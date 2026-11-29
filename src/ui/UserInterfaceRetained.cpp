@@ -362,8 +362,7 @@ bool SessionMenuValueCommand(const std::string& command) {
 		"createQuadHog","createVampiric","createFrenzy","createWeaponArena","createPowerups","createSelfDamage","createKnockback",
 		"createFallDamage","createWeaponRespawn","createPreset","createMapRotation","createMapQueue","createItemTimers",
 		"createTimeouts","createSpectatorLock","createInactivity","createMaxBrightskin","createForcedModels","weaponOrderEnable",
-		"audioVolume","audioMusic","audioDialogue","audioBackend","audioDevice","audioEax","audioSpeakers","audioHrtf",
-		"audioSubtitles","audioSubtitleSize","audioSubtitleBackground","audioSubtitleSpeakers","audioSubtitleUntranscribed",
+		"audioVolume","audioMusic","audioDialogue","audioBackend","audioDevice","audioEax","audioSpeakers","audioHrtf","audioRetailUpsampling",
 		"gameGunPosition","gameForceModel","gameCrosshair","gameCorpseTime","gameLanguage"};
 	return commands.contains(command);
 }
@@ -444,7 +443,11 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"hud_hitMarker",{1}},{"hud_crosshairAnimated",{1}},{"ui_hudLayout",{0,0,3,true,{},{0,1,2,3}}},{"ui_hudScale",{0,0.5,2,false}},
 		{"ui_hudWidth",{0,0,2,true,{},{0,1,2}}},{"ui_hudSafeInset",{0,0,10,false}},{"g_objectivesToggle",{1}},
 		{"ui_hudOpacity",{0,0.25,1,false}},{"ui_hudDamageDirection",{1}},{"ui_hudPickups",{1}},{"ui_hudWeaponStrip",{1}},
-		{"ui_reducedFlashing",{1}},{"ui_retainedOpaqueBacking",{1}},{"ui_tooltips",{1}},{"g_corpseSink",{0,0,2,true,{},{0,1,2}}},{"con_allowConsole",{0,0,1,true,{},{0,1}}},
+		{"ui_reducedFlashing",{1}},{"ui_retainedOpaqueBacking",{1}},{"ui_tooltips",{1}},
+		// ACCESSIBILITY's SUBTITLES section (AUD-07), once the AUDIO page's.
+		{"ui_subtitles",{1}},{"ui_subtitleScale",{0,1,2,false}},{"ui_subtitleBackground",{0,0,1,false}},
+		{"ui_subtitleSpeakers",{1}},{"ui_subtitleUntranscribed",{1}},
+		{"g_corpseSink",{0,0,2,true,{},{0,1,2}}},{"con_allowConsole",{0,0,1,true,{},{0,1}}},
 		{"r_screenshotFormat",{0,0,1,true,{},{0,1}}},{"g_autoSkipCinematics",{1}},{"ui_cinematicShake",{0,0,1,false}},{"g_screenShake",{0,0,1,false}},{"g_enhancedPhysics",{1}},
 		{"cl_gunfov",{0,0,179,false}},{"cl_gunfov_adjust",{0,0,1,true,{},{0,1}}},
 		{"cl_gun_x",{0,-5,5,false}},{"cl_gun_y",{0,-5,5,false}},{"cl_gun_z",{0,-5,5,false}},{"g_weaponMuzzleKick",{1}},{"g_viewKick",{0,0,1,false}},
@@ -453,7 +456,7 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"vr_moveDirection",{0,0,1,true,{},{0,1}}},{"vr_roomScale",{1}},{"vr_aimLaser",{0,0,2,true,{},{0,1,2}}},
 		{"vr_hapticStrength",{2,0,0,false,{"0","0.5","1"}}},{"vr_twoHanded",{1}},
 		{"vr_comfortVignette",{2,0,0,false,{"0","0.5","1"}}},{"vr_physicalCrouch",{1}},
-		{"vr_playSpace",{0,0,2,true,{},{0,1,2}}},{"vr_body",{0,0,2,true,{},{0,1,2}}},
+		{"vr_playSpace",{0,0,2,true,{},{0,1,2}}},{"vr_body",{0,0,2,true,{},{0,1,2}}},{"vr_hudMode",{0,0,1,true,{},{1,0}}},{"vr_hrtf",{1}},
 		// GENERAL's VIDEO CAPTURE section (recordVideo, src/framework/VideoCapture.cpp).
 		{"com_videoFormat",{2,0,0,false,{"mp4","mkv","webm","mov","avi","gif"}}},{"com_videoQuality",{0,1,100,true}},
 		{"com_videoFPS",{0,24,120,true,{},{24,30,60,120}}},{"com_videoHeight",{0,0,2160,true,{},{0,480,720,1080,1440,2160}}},
@@ -542,7 +545,14 @@ bool ValidOperation(const Action& action) {
 		};
 		const auto* setting = literal(cvar->second) ? FindPlayerSetting(std::get<std::string>(cvar->second.literal)) : nullptr;
 		if (!setting || value->second.type != setting->type) return false;
-		return value->second.inputValue || (literal(value->second) && PlayerSettingValue(std::get<std::string>(cvar->second.literal),value->second.literal));
+		const auto& name = std::get<std::string>(cvar->second.literal);
+		const auto allowed = [&](const Expression& expression) { return literal(expression) && PlayerSettingValue(name,expression.literal); };
+		// A check box over a setting of two values (Invert Mouse's m_pitch
+		// sign): its Boolean picks one of two literal values the setting takes.
+		const auto& pick = value->second.args;
+		if (value->second.op == "select")
+			return pick.size() == 3 && pick[0].inputValue && pick[0].type == 1 && allowed(pick[1]) && allowed(pick[2]);
+		return value->second.inputValue || allowed(value->second);
 	}
 	if (action.operation == "session.menuValue") {
 		// A literal value verb, and the control's own value as its operand.
@@ -773,6 +783,11 @@ bool WriteString(idFile& file, const std::string& value) {
 }
 }
 
+// RetainedUI_HoverGeneration: one more each time the pointer comes to rest
+// on another control of an active document.
+static unsigned retainedHoverGeneration = 0;
+unsigned RetainedUI_HoverGeneration() { return retainedHoverGeneration; }
+
 struct idUserInterfaceRetained::Impl {
 	idDict state;
 	// The public dictionary is a pending batch. Keep it intact for saves and
@@ -827,6 +842,10 @@ struct idUserInterfaceRetained::Impl {
 	}
 	void ApplicationCommitted() { fullApplication = false; dirtyApplication.clear(); }
 	idStr path;
+	// The file loaded for `path`: the touch variant's own document where the
+	// menu has one (UI_RetainedVariantPath), otherwise `path` itself.
+	idStr loadedPath;
+	bool touchDocument = false;
 	ID_TIME_T stamp = 0;
 	Document document;
 	retainedUIView_t* view = nullptr;
@@ -1065,7 +1084,18 @@ struct idUserInterfaceRetained::Impl {
 	// Prompts follow the active device (section 13.5): a document that declares
 	// prompt.glyphs gets RetainedUI_PromptGlyphs in the frame it changes, the
 	// keyboard's keycaps or a controller family's face buttons.
+	// A control the pointer newly rests on, of the document that takes input.
+	std::string lastHovered;
+	void TrackPointerHover() {
+		auto* runtime = RuntimeView();
+		if (!runtime || !active || !interactive) return;
+		auto hovered = runtime->HoveredControl();
+		if (hovered == lastHovered) return;
+		if (!hovered.empty()) ++retainedHoverGeneration;
+		lastHovered = std::move(hovered);
+	}
 	void PublishPromptGlyphs() {
+		TrackPointerHover();
 		static const char* const name = "prompt.glyphs";
 		static const char* const swapped = "prompt.swapped";
 		StateValues changed;
@@ -1120,6 +1150,14 @@ struct idUserInterfaceRetained::Impl {
 	// the safety fit is irrelevant to it.
 	bool DocumentViewport(Viewport& viewport) const {
 		if (!RetainedUI_DefaultViewport(viewport)) return false;
+		if (touchDocument) {
+			// A touch document lays out in the device's own dp: it fits only a
+			// window smaller than 320 dp, and its text takes the player's size
+			// over the device class's default, which the canvas menus need
+			// (docs/dev/ui/interface-variants.md).
+			viewport.FitToMinimum(320, 320);
+			viewport.textScale = (std::max)(1.f, viewport.textScale / RetainedUI_DeviceTextDefault());
+		}
 		if (document.Model().canvasHeight > 0) {
 			viewport.canvasHeight = static_cast<float>(document.Model().canvasHeight); viewport.fitScale = 1;
 			viewport.canvasMinWidth = static_cast<float>(document.Model().canvasMinWidth);
@@ -1361,10 +1399,35 @@ int idUserInterfaceRetained::NumTransitions() { return static_cast<int>(impl->do
 // The parse UI_RetainedPrefetchDocuments made of this source, if it made one.
 bool UI_RetainedTakePrefetched(const std::string& path, int size, std::string& source, ID_TIME_T& stamp, Document& document);
 
+// The touch variant's own document for a menu (docs/dev/ui/interface-variants.md):
+// guis/menu/touch/<name>.rui stands for guis/menu/[<folder>/]<name>[_awakening|_strogg].rui
+// while the interface variant is touch, where that file exists.
+static std::string UI_RetainedTouchPath(const std::string& logical) {
+	static const std::string menus = "guis/menu/", touch = "guis/menu/touch/";
+	if (logical.compare(0,menus.size(),menus) != 0 || logical.compare(0,touch.size(),touch) == 0 || logical.size() < 5) return {};
+	const auto slash = logical.find_last_of('/');
+	std::string name = logical.substr(slash+1,logical.size()-slash-1-4);
+	for (const std::string suffix : {"_awakening","_strogg"}) {
+		if (name.size() > suffix.size() && name.compare(name.size()-suffix.size(),suffix.size(),suffix) == 0) { name.resize(name.size()-suffix.size()); break; }
+	}
+	return touch+name+".rui";
+}
+static std::string UI_RetainedVariantPath(const std::string& logical) {
+	if (RetainedUI_InterfaceVariant() != openq4::ui::InterfaceVariant::Touch) return logical;
+	const auto touch = UI_RetainedTouchPath(logical);
+	if (touch.empty()) return logical;
+	// The packs do not change while the game runs; ask the file system once a path.
+	static std::map<std::string,bool> exists;
+	auto found = exists.find(touch);
+	if (found == exists.end()) found = exists.emplace(touch,fileSystem->ReadFile(touch.c_str(),nullptr) > 0).first;
+	return found->second ? touch : logical;
+}
+
 bool idUserInterfaceRetained::InitFromFile(const char* qpath, bool rebuild, bool cache) {
 	if (!UI_IsRetainedPath(qpath)) return false;
-	const std::string path(qpath);
-	if (path.find("..") != std::string::npos || path.find(':') != std::string::npos || path[0] == '/' || path[0] == '\\') return false;
+	const std::string logical(qpath);
+	if (logical.find("..") != std::string::npos || logical.find(':') != std::string::npos || logical[0] == '/' || logical[0] == '\\') return false;
+	const std::string path = UI_RetainedVariantPath(logical);
 	ID_TIME_T stamp = 0;
 	const int expectedSize = fileSystem->ReadFile(path.c_str(),nullptr);
 	if (expectedSize <= 0 || expectedSize > 16*1024*1024) return false;
@@ -1391,9 +1454,12 @@ bool idUserInterfaceRetained::InitFromFile(const char* qpath, bool rebuild, bool
 	if (!ValidateApplication(candidate.Model(),error)) { impl->Error(error); return false; }
 	StateValues application;
 	std::string snapshot;
-	const bool same = impl->Prepare() && path == impl->path.c_str() && source == impl->document.Source();
+	const bool same = impl->Prepare() && path == impl->loadedPath.c_str() && source == impl->document.Source();
 	if (!same && !ApplicationState(candidate.Model(),impl->state,application,error)) { impl->Error(error); return false; }
 	if (same && !impl->RuntimeView()->SaveSnapshot(snapshot,error,RetainedUI_PresentationTime())) { impl->Error(error); return false; }
+	// The same page in the other variant's document (Redraw's swap): it keeps
+	// its settings owner, so an unapplied DISPLAY draft survives the swap.
+	const bool variantSwap = impl->view && impl->path == logical.c_str() && impl->loadedPath != path.c_str();
 	const auto textDocument = UI_NextTextLifetime();
 	if (!impl->textBackend || !textDocument) { impl->Error("GUI text lifetime exhausted"); return false; }
 	auto* view = RetainedUI_CreateView(Impl::ResourceEvent,impl.get());
@@ -1415,16 +1481,17 @@ bool idUserInterfaceRetained::InitFromFile(const char* qpath, bool rebuild, bool
 	impl->settingsClosePending = false;
 	RetainedUI_DestroyView(impl->view); impl->view = view;
 	impl->RuntimeView()->ReleaseInputSources();
-	impl->document = std::move(candidate); impl->path = path.c_str(); impl->stamp = stamp;
+	impl->document = std::move(candidate); impl->path = logical.c_str(); impl->loadedPath = path.c_str(); impl->stamp = stamp;
+	impl->touchDocument = path != logical;
 	impl->IndexApplication();
 	if (!same) {
 		impl->initialized = false;
-		UI_SettingsReleaseOwner(impl->settingsOwner); impl->settingsOwner = UI_SettingsCreateOwner();
+		if (!variantSwap) { UI_SettingsReleaseOwner(impl->settingsOwner); impl->settingsOwner = UI_SettingsCreateOwner(); }
 	}
 	impl->settingsFields = std::any_of(impl->document.Model().state.begin(),impl->document.Model().state.end(),
 		[](const auto& field) { return field.first.starts_with("settings."); });
 	UI_SettingsConfirmationDocument(impl->settingsOwner,impl->document.Model());
-	impl->state.Set("name",path.c_str()); impl->lastError.clear();
+	impl->state.Set("name",logical.c_str()); impl->lastError.clear();
 	if (!impl->interactiveSet) impl->interactive = impl->hasControls && !NonInteractive(impl->state);
 	RegisterLoaded(); RefreshThinking();
 	PrecacheImages(impl->document.Model().root);
@@ -1444,7 +1511,7 @@ bool idUserInterfaceRetained::InitFromFile(const char* qpath, bool rebuild, bool
 bool idUserInterfaceRetained::KeepForLevelLoad() {
 	if (!impl->view || !impl->Prepare()) return false;
 	void* data = nullptr;
-	const int size = fileSystem->ReadFile(impl->path.c_str(),&data);
+	const int size = fileSystem->ReadFile(impl->loadedPath.c_str(),&data);
 	const auto& source = impl->document.Source();
 	const bool same = size >= 0 && data && static_cast<size_t>(size) == source.size() &&
 		std::memcmp(data,source.data(),source.size()) == 0;
@@ -1773,6 +1840,13 @@ void idUserInterfaceRetained::Redraw(int time, bool useAspectCorrection) {
 	if (!useAspectCorrection) {
 		if (!impl->worldReported) { impl->Error("World-surface output is not implemented for retained menu documents"); impl->worldReported = true; }
 		return;
+	}
+	// The interface variant changed: the menu takes its other document (the
+	// touch variant's own, or back), keeping the session's state, and starts
+	// as the page it replaces had.
+	if (impl->view && UI_RetainedVariantPath(impl->path.c_str()) != impl->loadedPath.c_str()) {
+		const idStr logical = impl->path;
+		if (InitFromFile(logical.c_str(),true,true) && impl->active) HandleNamedEvent("onActivate");
 	}
 	Viewport viewport;
 	if (!impl->DocumentViewport(viewport) || !impl->Prepare()) return;

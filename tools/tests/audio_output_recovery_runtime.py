@@ -161,7 +161,7 @@ def run(args, root, speakers, steps):
         'r_mode': '-1', 'r_customWidth': '1280', 'r_customHeight': '720', 'r_renderApi': args.renderer, 'r_multiSamples': '0',
         'r_swapInterval': '1', 'in_mouse': '0', 'in_joystick': '0', 'in_joystickRumble': '0',
         's_noSound': '0', 's_muteUnfocused': '0', 'com_skipLogoVideos': '1', 'g_autoSkipCinematics': '1',
-        's_numberOfSpeakers': str(speakers), 's_openALHRTF': '0', 's_streamThresholdKB': '512', 's_debugHardware': '1',
+        's_numberOfSpeakers': str(speakers), 's_openALHRTF': '1', 's_streamThresholdKB': '512', 's_debugHardware': '1',
         'com_skipLoadingContinue': '1', 'com_maxfps': '60', 'ui_autoJoin': '0', 'ui_retained': '1',
         'sys_lang': 'english', 'g_autoExecAfterMapLoad': 'audio-output.cfg', 'g_autoExecAfterMapLoadDelayMs': '3000',
     }
@@ -232,7 +232,9 @@ def check_stereo(args, root):
     paused_moved = resumed.get('dialogue', {}).get('offset', 0) - paused.get('dialogue', {}).get('offset', 0)
     checks['paused_line_resumes_in_place'] = bool(paused.get('dialogue') and resumed.get('dialogue')) and \
         resumed['dialogue']['state'] == 'playing' and abs(paused_moved - paused_elapsed) < 350 and resumed['dialogue']['offset'] > 2000
-    checks['stream_without_eos_streams'] = bool(re.search(r'Compressed stream: sound/audio_test/noeos\.ogg, \d+ Hz, 1 channels, \d+ frames\r?$', log, re.M))
+    # A track loaded outside a level load builds its envelope on a job worker, and says so; it still has its length.
+    checks['stream_without_eos_streams'] = bool(re.search(
+        r'Compressed stream: sound/audio_test/noeos\.ogg, \d+ Hz, 1 channels, \d+ frames(?: \(envelope on a job worker\))?\r?$', log, re.M))
     checks['stream_without_length_counted'] = 'Compressed stream: sound/audio_test/nogranule.ogg' in log and \
         bool(re.search(r'nogranule\.ogg, \d+ Hz, 1 channels, \d+ frames \(counted; no length metadata\)', log))
     checks['streams_playing'] = {'noeos', 'nogranule'} <= set(playing(s.get('STREAMS', '')))

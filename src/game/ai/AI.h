@@ -483,6 +483,9 @@ public:
 public:
 
 	idLinkList<idAI>		simpleThinkNode;
+	// openQ4: spawnArgs "noSimpleThink", read at spawn and restore rather than
+	// looked up in the dictionary on every think (not saved)
+	bool					noSimpleThinkArg;
 
 	// navigation
 	idAAS*					aas;
@@ -1093,6 +1096,7 @@ protected:
 	void					PerformAction						( const char* stateName, int blendFrames = 0, bool noPain = false );
 							// openQ4: ai_debugActions names this AI (or is *)
 	bool					DebugActions						( void ) const;
+	void					DebugMoveTrace						( const char* note );
 
 	// RAVEN BEGIN
 	// twhitaker: needed this for difficulty settings

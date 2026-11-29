@@ -73,7 +73,9 @@ If you have questions concerning this license or the applicable additional terms
 #include <SDL3/SDL_locale.h>
 #include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_cpuinfo.h>
-#include <SDL3/SDL_system.h>
+#if defined( __ANDROID__ )
+#include <SDL3/SDL_system.h>	// SDL_IsTablet
+#endif
 // The refresh of the display the game window is on, 0 when unknown (sdl3_backend.cpp).
 float Sys_SDL_GetWindowRefreshHz( void );
 // Reads the operating system's window messages into SDL's queue during a load (sdl3_backend.cpp).
@@ -178,7 +180,7 @@ idCVar com_showFramePacing( "com_showFramePacing", "0", CVAR_INTEGER | CVAR_SYST
 idCVar com_showMemoryUsage( "com_showMemoryUsage", "0", CVAR_BOOL|CVAR_SYSTEM|CVAR_NOCHEAT, "show total and per frame memory usage" );
 idCVar com_showAsyncStats( "com_showAsyncStats", "0", CVAR_BOOL|CVAR_SYSTEM|CVAR_NOCHEAT, "show async network stats" );
 idCVar com_showSoundDecoders( "com_showSoundDecoders", "0", CVAR_BOOL|CVAR_SYSTEM|CVAR_NOCHEAT, "show sound decoders" );
-idCVar com_timestampPrints( "com_timestampPrints", "0", CVAR_SYSTEM, "print time with each console print, 1 = msec, 2 = sec", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
+idCVar com_timestampPrints( "com_timestampPrints", "0", CVAR_SYSTEM, "print time with each console print, 1 = sec, 2 = msec", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 idCVar com_timescale( "timescale", "1", CVAR_SYSTEM | CVAR_FLOAT, "scales the time", 0.1f, 10.0f );
 idCVar com_logFile( "logFile", "0", CVAR_SYSTEM | CVAR_NOCHEAT, "1 = buffer log, 2 = flush after each print", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 idCVar com_logFileName( "logFileName", "qconsole.log", CVAR_SYSTEM | CVAR_NOCHEAT, "name of log file, if empty, qconsole.log will be used" );
@@ -197,6 +199,7 @@ static bool openQ4_IsValidGameModuleName( const char *moduleName );
 
 idCVar com_product_lang_ext( "com_product_lang_ext", "1", CVAR_INTEGER | CVAR_SYSTEM | CVAR_ARCHIVE, "Extension to use when creating language files." );
 idCVar r_skipGlowOverlay( "r_skipGlowOverlay", "0", CVAR_ARCHIVE | CVAR_RENDERER, "skip glow overlays when non-zero" );
+static idCVar r_softParticlesAutoMigrated( "r_softParticlesAutoMigrated", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "one-time migration flag for r_softParticles becoming automatic by preset tier" );
 static idCVar r_borderlessDefaultMigrated( "r_borderlessDefaultMigrated", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "one-time migration flag for legacy bordered window defaults" );
 static idCVar net_rateDefaultMigrated( "net_rateDefaultMigrated", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "one-time migration flag for the legacy 25600 B/s network rate caps" );
 static idCVar r_screenFractionPresetMigrated( "r_screenFractionPresetMigrated", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "one-time migration flag for render scales lowered by older performance presets" );
@@ -254,6 +257,30 @@ static void Common_MigrateLinuxLegacyLowVRamTexturePreset( void ) {
 	cvarSystem->SetCVarInteger( "image_downSizeSpecular", 0, CVAR_ARCHIVE );
 	cvarSystem->SetCVarInteger( "image_downSizeBump", 0, CVAR_ARCHIVE );
 #endif
+}
+
+/*
+==================
+Common_MigrateLegacySoftParticles
+
+r_softParticles was an on/off setting that defaulted to on and had no menu
+entry, and every config archives it. Its default is now -1, automatic: on from
+the Performance preset up and off on Minimum, Low Power and Low. A saved 1
+cannot be told from a deliberate one, so it moves to automatic once; a saved 0
+stays off, and a 1 set afterwards stays on.
+==================
+*/
+static void Common_MigrateLegacySoftParticles( void ) {
+	if ( r_softParticlesAutoMigrated.GetBool() ) {
+		return;
+	}
+
+	if ( cvarSystem->GetCVarInteger( "r_softParticles" ) == 1 ) {
+		common->Printf( "Migrating legacy display config: r_softParticles 1 -> -1 (on from the Performance preset up)\n" );
+		cvarSystem->SetCVarInteger( "r_softParticles", -1, CVAR_ARCHIVE );
+	}
+
+	r_softParticlesAutoMigrated.SetBool( true );
 }
 
 static void Common_MigrateLegacyBorderlessWindowDefault( void ) {
@@ -424,9 +451,17 @@ Step 2:
 - The minimum, lowpower and performance presets switched room reverb off. Every
   preset keeps it now, so a profile still on one of those presets with reverb
   off gets it back.
+
+Step 3:
+- s_openALHRTF 0 (auto) was the default, and OpenAL Soft turns HRTF on for any
+  endpoint the system labels headphones, which many laptop and front-panel
+  outputs are whatever is plugged in. Its built-in HRTF thins the bass of every
+  positional sound, so HRTF is a choice now (default 1, off). An archived 0
+  cannot be told from a deliberate Auto, so it moves to off once; Auto and On
+  stay in the menu.
 ==================
 */
-static const int OPENQ4_AUDIO_DEFAULTS_MIGRATION_STEPS = 2;
+static const int OPENQ4_AUDIO_DEFAULTS_MIGRATION_STEPS = 3;
 
 static void Common_MigrateLegacyAudioDefaults( void ) {
 	const int applied = s_audioDefaultsMigrated.GetInteger();
@@ -456,6 +491,10 @@ static void Common_MigrateLegacyAudioDefaults( void ) {
 				break;
 			}
 		}
+	}
+	if ( applied < 3 && cvarSystem->GetCVarInteger( "s_openALHRTF" ) == 0 ) {
+		common->Printf( "Migrating legacy audio config: s_openALHRTF 0 -> 1 (headphone HRTF is off unless chosen; Settings > Audio turns it on)\n" );
+		cvarSystem->SetCVarInteger( "s_openALHRTF", 1, CVAR_ARCHIVE );
 	}
 	s_audioDefaultsMigrated.SetInteger( OPENQ4_AUDIO_DEFAULTS_MIGRATION_STEPS );
 }
@@ -3670,13 +3709,68 @@ static bool Common_BootstrapStartupPerformancePreset(
 	return true;
 }
 
+#ifndef ID_DEDICATED
+static bool Common_PerformancePresetValueChanged(
+	const openQ4PerformancePresetCVarBackup_t before[OPENQ4_PERFORMANCE_PRESET_TOUCHED_CVAR_COUNT], const char *name ) {
+	for ( int i = 0; i < OPENQ4_PERFORMANCE_PRESET_TOUCHED_CVAR_COUNT; ++i ) {
+		if ( idStr::Icmp( before[i].name, name ) != 0 ) {
+			continue;
+		}
+		const idCVar *cvar = cvarSystem->Find( name );
+		return before[i].valid && cvar != NULL && idStr::Icmp( before[i].value.c_str(), cvar->GetString() ) != 0;
+	}
+	return false;
+}
+
+/*
+===============
+Common_StartupPresetRestartCommands
+
+What a first launch's detected preset needs restarted, given the values the
+running devices were created with (openPR06 issue #61). Every other target
+reaches them as it stands, as the Settings page applies it (settings-live-apply.md):
+texture reduction and sampling reload the images they affect
+(idImageManager::CheckCvars), image_ignoreHighQuality re-parses the materials
+that read it, the upload stream resizes itself at BeginFrame, and the shadow,
+post-processing and benchmark-budget cvars are read per frame. 3D views
+multisample in render targets, so r_multiSamples needs a new window only where
+the window itself carries the samples (OpenGL ES, or desktop OpenGL with
+r_glWindowMultisample); Vulkan's swapchain is single-sample. A renderer module
+selection still pending reloads through vid_restart. The sound device takes its
+speaker layout and EFX when it opens.
+
+The detection runs before any interface, game or menu media loads, so those load
+once, under the detected settings. Until this, every first launch shut the
+device down and brought it up again, whatever the preset changed.
+===============
+*/
+static idStr Common_StartupPresetRestartCommands(
+	const openQ4PerformancePresetCVarBackup_t before[OPENQ4_PERFORMANCE_PRESET_TOUCHED_CVAR_COUNT] ) {
+	const auto api = R_RendererModule_GetStatus().activeApi;
+	const bool windowCarriesSamples = api == RENDER_MODULE_API_GLES ||
+		( ( api == RENDER_MODULE_API_GL || api == RENDER_MODULE_API_GL_MODULE ) &&
+			( cvarSystem->GetCVarBool( "r_glWindowMultisample" ) || cvarSystem->GetCVarBool( "r_glesContext" ) ) );
+	idStr commands;
+	if ( R_RendererModule_SelectionReloadPending() ||
+		( windowCarriesSamples && Common_PerformancePresetValueChanged( before, "r_multiSamples" ) ) ) {
+		commands += "vid_restart\n";
+	}
+	if ( Common_PerformancePresetValueChanged( before, "s_numberOfSpeakers" ) ||
+		Common_PerformancePresetValueChanged( before, "s_useEAXReverb" ) ) {
+		commands += "s_restart\n";
+	}
+	return commands;
+}
+
 // First launch starts with a small bootstrap profile until a real device can be
 // observed. Keep settings supplied by autoexec/launch options over that profile;
 // a named profile is an explicit choice, including Minimum. Existing saved
 // configurations never enter this path just because their spec marker is gone.
+// restartCommands receives what the running devices cannot take as they stand.
 static bool Common_ApplyStartupPerformancePreset(
 	const openQ4PerformancePresetCVarBackup_t bootstrap[OPENQ4_PERFORMANCE_PRESET_TOUCHED_CVAR_COUNT],
-	const bool assigned[OPENQ4_PERFORMANCE_PRESET_TOUCHED_CVAR_COUNT] ) {
+	const bool assigned[OPENQ4_PERFORMANCE_PRESET_TOUCHED_CVAR_COUNT], idStr &restartCommands ) {
+	restartCommands.Clear();
 	idStr reason;
 	bool explicitPreset = false;
 	for ( int i = 0; i < OPENQ4_PERFORMANCE_PRESET_TOUCHED_CVAR_COUNT; ++i ) {
@@ -3711,11 +3805,13 @@ static bool Common_ApplyStartupPerformancePreset(
 	}
 	// The bootstrap ran before a device existed; record what the device reported.
 	if ( detectedVideoRamMB > 0 ) com_videoRam.SetInteger( detectedVideoRamMB );
+	restartCommands = Common_StartupPresetRestartCommands( configured );
 	common->Printf( "First-launch performance preset '%s'%s%s; preserving configured overrides.\n",
 		preset->name, reason.c_str()[0] == '\0' ? "" : ": ", reason.c_str() );
 	Common_PrintQualityProfile();
 	return true;
 }
+#endif // !ID_DEDICATED
 
 static const char *commonCommandCompletionMatch = NULL;
 static bool commonCommandCompletionFound = false;
@@ -3833,14 +3929,18 @@ void Common_ClearPerformancePresetCheck() {
 	com_performancePresetCheck.SetString( "" );
 }
 
-bool Common_ApplyPerformancePresetCheck( bool &changed, std::string &error ) {
+bool Common_ApplyPerformancePresetCheck( bool &changed, std::string &error, std::string &restartCommands ) {
 	changed = false;
+	restartCommands.clear();
 	openq4::PerformancePresetCheck check;
 	openQ4PerformancePreset_t resolved;
 	if ( !Common_DetectPerformancePresetCheck( check, resolved, error ) ) {
 		common->Printf( "Performance preset check: detection unavailable (%s); settings were preserved\n", error.c_str() );
 		return false;
 	}
+	// what the renderer and the sound device are running with
+	openQ4PerformancePresetCVarBackup_t before[OPENQ4_PERFORMANCE_PRESET_TOUCHED_CVAR_COUNT];
+	Common_BackupPerformancePresetCVars( before );
 	if ( !Common_ApplyPerformancePreset( resolved, true ) ) {
 		error = "the detected preset did not apply; settings were preserved";
 		common->Printf( "Performance preset check: %s\n", error.c_str() );
@@ -3855,6 +3955,15 @@ bool Common_ApplyPerformancePresetCheck( bool &changed, std::string &error ) {
 	common->Printf( "Performance preset check: applied '%s' (%d setting%s changed; %s)\n", resolved.name,
 		check.differences, check.differences == 1 ? "" : "s", check.summary.c_str() );
 	Common_RecordPerformancePresetCheck( "applied the recommendation" );
+#ifndef ID_DEDICATED
+	// The check used to restart the renderer and the sound device whatever
+	// had changed: a new window and device, every image and font loaded again
+	// and every menu document rebuilt, seconds of black between the check and
+	// the main menu. A preset's settings apply to running devices, as the
+	// Settings page applies them and as a first launch does; restart only
+	// what the same rule says cannot take them.
+	restartCommands = Common_StartupPresetRestartCommands( before ).c_str();
+#endif
 	return true;
 }
 
@@ -8441,6 +8550,7 @@ void idCommonLocal::InitGame( void ) {
 	}
 	Common_MigrateLinuxLegacyLowVRamTexturePreset();
 	Common_MigrateLegacyBorderlessWindowDefault();
+	Common_MigrateLegacySoftParticles();
 	Common_MigrateLegacyNetworkRateCaps();
 	Common_MigrateLegacyVRWeaponOffsets();
 	Common_MigrateLegacyVRHudHeight();
@@ -8469,6 +8579,10 @@ void idCommonLocal::InitGame( void ) {
 	idAsyncNetwork::Init();
 	Updater_Init();
 
+	// A first launch's detected preset, applied once the device exists.
+	bool startupPresetApplied = false;
+	idStr startupPresetRestart;
+
 #ifdef	ID_DEDICATED
 	idAsyncNetwork::server.InitPort();
 	cvarSystem->SetCVarBool( "s_noSound", true );
@@ -8494,6 +8608,14 @@ void idCommonLocal::InitGame( void ) {
 			return;
 		}
 		InitRenderSystem();
+		// Detect as soon as the device can be observed, before the interface,
+		// the game and the menu precache load anything: they then load once,
+		// under the detected settings, and the running device takes the preset
+		// without a restart unless it changes what the device was created with
+		// (openPR06 issue #61). A pending settings recovery owns these fields.
+		if ( detectStartupPreset && !UI_SettingsStartupActive() && !UI_SettingsRecoveryPending() ) {
+			startupPresetApplied = Common_ApplyStartupPerformancePreset( startupPresetBootstrap, startupPresetAssigned, startupPresetRestart );
+		}
 	}
 #endif
 
@@ -8527,30 +8649,23 @@ void idCommonLocal::InitGame( void ) {
 	// InitGame cannot mistake the temporary bootstrap for completed detection.
 	const bool startupRecovery = UI_SettingsStartupActive() || UI_SettingsRecoveryPending();
 	bool startupPresetReady = !detectStartupPreset;
-	const int bootstrapMultiSamples = cvarSystem->GetCVarInteger( "r_multiSamples" );
-	if ( detectStartupPreset && !startupRecovery && Common_ApplyStartupPerformancePreset( startupPresetBootstrap, startupPresetAssigned ) ) {
-		// Apply the selected AA/texture/resource policy to the live device before
-		// startup map commands run. Detection never changes the window mode.
-		// The device is rebuilt on the window the start-up screen is showing in,
-		// as a game-module swap keeps its window (ReloadEngine). A new window put
-		// the screen out from under the player, came up black and was not always
-		// given the focus. Only a window that carries its own samples must be
-		// replaced when the preset changes them.
-		struct preserveWindowScope_t {
-			explicit preserveWindowScope_t( bool preserve ) { GLimp_PreserveWindowOnShutdown( preserve ); }
-			~preserveWindowScope_t() { GLimp_PreserveWindowOnShutdown( false ); }
-		};
-		{
-			const bool windowSamples = cvarSystem->GetCVarBool( "r_glesContext" ) || cvarSystem->GetCVarBool( "r_glWindowMultisample" );
-			const bool preserveWindow = renderSystem != NULL && renderSystem->IsOpenGLRunning() && !R_RendererModule_SelectionReloadPending() &&
-				!( windowSamples && cvarSystem->GetCVarInteger( "r_multiSamples" ) != bootstrapMultiSamples );
-			preserveWindowScope_t preserveWindowScope( preserveWindow );
-			cmdSystem->BufferCommandText( CMD_EXEC_NOW, "vid_restart\ns_restart\n" );
+	if ( startupPresetApplied && !startupRecovery ) {
+		// What the running devices could not take as they stand restarts here,
+		// before startup map commands run. Detection never changes the window mode.
+		if ( !startupPresetRestart.IsEmpty() ) {
+			idStr shown = startupPresetRestart;
+			shown.Replace( "\n", " " );
+			shown.StripTrailingWhitespace();
+			common->Printf( "First-launch performance preset: restarting for settings the running devices cannot take (%s)\n",
+				shown.c_str() );
+			cmdSystem->BufferCommandText( CMD_EXEC_NOW, startupPresetRestart.c_str() );
 			cmdSystem->ExecuteCommandBuffer();
+			// A rebuilt device has presented nothing yet: show the start-up
+			// screen again at once, not a blank window until the menu draws.
+			if ( startupPresetRestart.Find( "vid_restart" ) >= 0 ) {
+				PrintLoadingMessage( common->GetLanguageDict()->GetString( "#str_104351" ) );
+			}
 		}
-		// The rebuilt device has presented nothing yet: show the start-up screen
-		// again at once, not a blank window until the menu or a level load draws.
-		PrintLoadingMessage( common->GetLanguageDict()->GetString( "#str_104351" ) );
 		startupPresetReady = true;
 		// This detection is the system check: a new configuration starts on the
 		// current presets, so the check has nothing to offer it.

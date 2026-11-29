@@ -131,6 +131,13 @@ bool idRenderWorldLocal::PortalIsFoggedOut( const portal_t *p ) {
 
 	// find the current density of the fog
 	const idMaterial	*lightShader = ldef->lightShader;
+	// A fog light material may have no stage (fogLight alone in a user's
+	// material): GetStage(0) is then an offset from a NULL array, and the
+	// flood through the portal read its colour registers. No stage, no
+	// density: the portal is not fogged out.
+	if ( lightShader == NULL || lightShader->GetNumStages() < 1 ) {
+		return false;
+	}
 	int		size = sizeof( float ) *lightShader->GetNumRegisters();
 	float	*regs =(float *)_alloca( size );
 	idSoundEmitter *soundEmitter = R_GetPortalShaderSoundEmitter( ldef->parms.referenceSoundHandle );
@@ -776,6 +783,36 @@ bool idRenderWorldLocal::CullEntityByPortals( const idRenderEntityLocal *entity,
 
 /*
 ===================
+R_EntityIndexInList
+
+True when a space-separated list cvar (r_skipEntity, r_onlyEntities) names this
+render entity index. Empty lists and negative numbers name nothing.
+===================
+*/
+bool R_EntityIndexInList( const idCVar &list, int index ) {
+	const char *s = list.GetString();
+	while ( *s != '\0' ) {
+		while ( *s == ' ' || *s == ',' || *s == '\t' ) {
+			s++;
+		}
+		if ( *s == '\0' ) {
+			break;
+		}
+		char *end = NULL;
+		const long value = strtol( s, &end, 10 );
+		if ( end == s ) {
+			return false;
+		}
+		if ( value >= 0 && value == index ) {
+			return true;
+		}
+		s = end;
+	}
+	return false;
+}
+
+/*
+===================
 AddAreaEntityRefs
 
 Any models that are visible through the current portalStack will
@@ -796,6 +833,12 @@ void idRenderWorldLocal::AddAreaEntityRefs( int areaNum, const portalStack_t *ps
 
 		// debug tool to allow viewing of only one entity at a time
 		if ( r_singleEntity.GetInteger() >= 0 && r_singleEntity.GetInteger() != entity->index ) {
+			continue;
+		}
+		if ( R_EntityIndexInList( r_skipEntity, entity->index ) ) {
+			continue;
+		}
+		if ( r_onlyEntities.GetString()[0] != '\0' && !R_EntityIndexInList( r_onlyEntities, entity->index ) ) {
 			continue;
 		}
 		if ( r_skipEntities.GetBool() &&

@@ -53,6 +53,7 @@ idAI::idAI
 */
 idAI::idAI ( void ) {
 	projectile_height_to_distance_ratio = 1.0f;
+	noSimpleThinkArg		= false;
 
 	freezeFactor			= 0.0f;
 	frozenSolidTime			= -1;
@@ -731,6 +732,7 @@ void idAI::Restore( idRestoreGame *savefile ) {
 	LinkCombat();
 
 	RestoreAwakeningState( savefile );
+	noSimpleThinkArg = spawnArgs.GetBool( "noSimpleThink" );
 }
 
 /*
@@ -772,6 +774,7 @@ idAI::Spawn
 void idAI::Spawn( void ) {
 // openQ4 BEGIN
 	liquidCanBreathe	= spawnArgs.GetBool( "canBreatheLiquid", "0" );
+	noSimpleThinkArg	= spawnArgs.GetBool( "noSimpleThink" );
 	liquidImmune		= spawnArgs.GetBool( "liquidImmune", "0" );
 	liquidAirTics		= pm_waterAirTics.GetInteger();
 	// the settle frames at the end of a map load must not burn a monster that starts in lava
@@ -1442,6 +1445,7 @@ void idAI::Think( void ) {
 
 	// if we are completely closed off from the player, don't do anything at all
 	if ( CheckDormant() ) {
+		DebugMoveTrace( "dormant" );
 		return;
 	}
 
@@ -1553,6 +1557,8 @@ void idAI::Think( void ) {
 		// UpdateAnimation won't call frame commands when hidden, so call them here when we allow hidden movement
 		animator.ServiceAnims( gameLocal.previousTime, gameLocal.time );
 	}
+
+	DebugMoveTrace( "move" );
 
 	aasSensor->Update();
 
@@ -5160,15 +5166,18 @@ bool idAI::Speak( const char *lipsync, bool random ){
 		return false;
 	}
 	
+	// openQ4: an enemy's growls and taunts have no transcript; subtitles
+	// leave them out unless the words really are transcribed
+	const int speechFlags = team != AITEAM_MARINE ? SSF_CREATURE_SPEECH : 0;
 	if ( head ) {
-		speakTime = head->StartLipSyncing( lipsync );
+		speakTime = head->StartLipSyncing( lipsync, speechFlags );
 	} else {
 		speakTime = 0;		
 		// openQ4: see idAFAttachment::StartLipSyncing
 		const char *unusedLipSync = lipsync;
 		const char *speechSound = NULL;
 		Awakening_SpeechNames( lipsync, unusedLipSync, speechSound );
-		StartSoundShader (declManager->FindSound ( speechSound ? speechSound : lipsync ), SND_CHANNEL_VOICE, SSF_IS_VO, false, &speakTime );
+		StartSoundShader (declManager->FindSound ( speechSound ? speechSound : lipsync ), SND_CHANNEL_VOICE, SSF_IS_VO | speechFlags, false, &speakTime );
 	}
 
 	speakTime += gameLocal.time;

@@ -50,8 +50,23 @@ the [development roadmap](../roadmap.md) for current scope.
   or standing, your height, recentre, turning, weapon hand, comfort vignette)
   opens the first time and stays on the pause menu, Settings opens on Virtual
   Reality, desktop-only settings step aside, menu text is larger, and typing
-  uses the in-game keyboard. Off never touches your VR software. See the
-  [VR guide](../../user/vr.md#vr-mode-and-headset-detection).
+  uses the in-game keyboard. Off never touches your VR software. During play
+  the menu grows out of your off hand on a panel, with the level still around
+  you: a light beam points from your other hand, buttons grow and light up
+  under it and your hand ticks as you move between them. The controllers now
+  tell you which side a hit came from and buzz with nearby blasts, each
+  reload step, a drawn weapon and a hard landing, always alongside a sound or
+  a sight (`vr_hapticEvents` turns those down without touching shots and
+  hits). See the [VR guide](../../user/vr.md#vr-mode-and-headset-detection).
+- **No HUD in your way in VR.** Health and armor show on your off-hand wrist
+  and ammunition on your weapon hand's, in clear figures beside the HUD's own
+  icons, turned towards you like a watch: the magazine and what you carry,
+  the infinity sign for the blaster, amber when low, red with RELOAD when
+  empty, and a red pulse when your health runs low. Only captions, hit
+  arrows, the weapon wheel, vehicle HUDs and multiplayer's scores and chat
+  stay in front of your eyes. **Status Display** on the Virtual Reality tab
+  and in VR SETUP brings the classic HUD back. See the
+  [VR guide](../../user/vr.md#health-and-ammunition-on-your-wrists).
 - **Play in 3D without a headset.** Turn on **Stereoscopic 3D** in Settings >
   Game Options > Virtual Reality and the game draws a view for each eye: side
   by side or top and bottom for 3D televisions and monitors, full-resolution
@@ -493,6 +508,13 @@ the [development roadmap](../roadmap.md) for current scope.
 
 ## Upgrade Notes
 
+- **3D headphone audio (HRTF) is now off unless you choose it.** If you had
+  **Headphone HRTF** on Auto, which was the default, it is moved to Off once. To
+  have it back, open Settings, then Audio, and set **Headphone HRTF** to **On**
+  or **Auto**. VR is not affected: the game uses it by itself while you wear
+  the headset, unless you turn **Headset 3D Audio** off on the Virtual Reality
+  tab of Game Options.
+
 - **Low** no longer draws shadows, so it holds its 60 FPS cap on low-end
   graphics. Select Low again (or accept the system check's recommendation) to
   adopt it. If your PC can afford them, turn **Shadows** back on or choose
@@ -569,6 +591,49 @@ the [development roadmap](../roadmap.md) for current scope.
 
 ## Change Log
 
+- **The Awakening's pause and settings menus run smoothly at high
+  resolutions.** At 2560x1440 they drew at 16 to 29 frames a second, because
+  their frost, snow and glowing frame edges were drawn with costly smoothing
+  on every pixel row; they now hold your full frame rate, as Quake 4's menus
+  do, and look the same. At some window sizes (2560x1440 among them) a
+  frame's glowing edge, or the title menu's wordmark halo, could also vanish;
+  they now always draw.
+- **The first launch gets to the menu several seconds sooner**, from openPR06,
+  thanks to danperisse-hue's report. It used to start the renderer, load the
+  interface, then shut everything down and start again with the detected
+  graphics preset. Now it detects the preset as soon as the renderer is up and
+  loads everything once (in testing, ready 5.2 s sooner on OpenGL and 8 s
+  sooner on Vulkan). Only an OpenGL window that carries its own antialiasing
+  samples still restarts when the preset changes them. On every start the
+  menu music's loudness track, which lip sync and sound-driven effects read,
+  is worked out in the background instead of holding up the menu.
+- **Quicker loads and a menu that appears without a stall**, from openPR06,
+  thanks to danperisse-hue. A sound or model read back and forth inside a pack
+  is inflated once instead of again at each seek (openPR06 measured first
+  visits of six maps 26% faster and revisits 11.5% faster). With the
+  level-load cache on, animation caches are written in the background (28%
+  off a first visit there). The game no longer rewrites its configuration file
+  at every launch, which held the screen for up to half a second as the menu
+  appeared. On Linux, level loads no longer probe every loose folder in every
+  letter case (about five times faster in openPR06), memory stays lower from
+  map to map, and the crash-report folder is created on a first run.
+- Weapons, creatures, voices and ambience sound clearer. Most Quake 4 sounds are
+  recorded at 22 kHz, and the filter that converts them to your sound device's
+  rate was too short: it removed most of what they have above 6 kHz, which made
+  them dull, as if heavily compressed. A longer filter keeps it, still without
+  adding distortion. Nothing to change.
+- **Original Game Sound** in Settings, Audio gives the original game's sound
+  instead: it repeats samples to bring 22 kHz sounds up to the mixing rate, as
+  Quake 4's own mixer did, which adds a bright, gritty edge the recordings do
+  not have. Those sounds take twice the sound memory.
+- **Headphone HRTF** no longer switches itself on when your system says the
+  output is headphones, which many laptop and front-panel outputs do whatever
+  is plugged in. It thinned the bass of every sound in the world beside your
+  own weapon and the music. It is a choice in Settings, Audio: Off (default),
+  On, or Auto for the old behaviour.
+- In VR, sounds are placed around your head whatever that desktop choice is:
+  the game turns 3D headphone audio on while it presents to a headset and back
+  to your choice afterwards, without interrupting the sound.
 - The **Low** preset holds its 60 FPS cap on low-end graphics again. Since the
   presets stopped lowering the resolution, Low drew every pixel and fell to
   44-55 FPS in battles and open areas on an Intel Iris Xe at 1080p. It now
@@ -773,6 +838,15 @@ the [development roadmap](../roadmap.md) for current scope.
   tune its brightness, sunlight, resolution and the lights with stencil
   shadows; `rendererVolumetricStatus` reports what it drew. See
   [advanced screen-space lighting](../../user/advanced-screen-space-lighting.md#volumetric-lighting).
+- **Not in 0.15.0:** with the experimental volumetric lighting on, the fog
+  patches in Quake 4's levels now catch the light. A lamp shining into mist
+  glows in it and casts its shafts and shadows through it, in the fog's own
+  colour, while the fog itself looks as it always did. Rooms no longer wash
+  out either: each light's haze levels off instead of piling up, and
+  shadowless fill lights add only a faint lift, so the milky wall some large
+  rooms turned into is gone and the beams stay. `r_volumetricLightLimit`,
+  `r_volumetricFillLimit`, `r_volumetricFogVolumes` and
+  `r_volumetricFogIntensity` tune or undo it.
 - Changing texture quality no longer freezes the game. Lowering or raising
   texture detail on the Display page, with a Performance Preset or from the
   console used to reload every texture in one pause of 4 to 7 seconds in Air

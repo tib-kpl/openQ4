@@ -66,6 +66,7 @@
 #include <chrono>
 #include "../RenderWorld_local.h"
 #include "../ShadowMapProjected.h"
+#include "../ShadowMapCacheWorlds.h"
 #include "../ClassicInteractionDomain.h"
 
 #undef snprintf
@@ -257,9 +258,9 @@ typedef struct vkShadowMapState_s {
 	unsigned int		frameSerial;			// frames begun (VK_ShadowMap_BeginFrame)
 	vkPointShadowCacheEntry_t pointCache[ VK_SHADOW_MAX_CACHE_SLOTS ];
 	vkShadowLightHistory_t lightHistory[ VK_SHADOW_LIGHT_HISTORY_SLOTS ];
-	const idRenderWorldLocal *cacheRenderWorld;
-	unsigned int		cacheMapFileCRC;
-	int					cacheMapNameHash;
+	// the render worlds the caches and the history hold entries for
+	// (ShadowMapCacheWorlds.h): a view empties only its own world's
+	shadowMapCacheWorlds_t cacheWorlds;
 
 	// per-view resource allocators + light table (reset every
 	// PrepareViewLights). pointCubesUsed counts scratch cubes: uncached
@@ -332,6 +333,8 @@ typedef struct vkShadowMapState_s {
 	VkImageView			momentViews[ 3 ];
 	int					momentAtlasSize;	// 0 = no atlas
 	int					momentAtlasFailedSize;	// creation failed at this size; translucent casters stay binary
+	int					atlasFailedSize;		// the depth atlas could not be created at this size...
+	int					atlasFailedGeneration;	// ...in this tr.videoRestartCount; smaller sizes are tried, this one is not
 	VkImage				momentPlaceholderImage;
 	VmaAllocation		momentPlaceholderAllocation;
 	VkImageView			momentPlaceholderView;
@@ -1198,13 +1201,29 @@ void VK_ShadowMap_Shutdown( void ) {
 // the hardware-compare and raw-depth samplers, then points the executor's
 // shadow descriptor sets at both. Failure leaves every light on retained
 // stencil for the view; publishing both receiver families is atomic.
+static const int VK_SHADOW_ATLAS_MIN_SIZE = 2048;
+
 static int VK_ShadowMap_AtlasSizeValue( void ) {
-	int wantedSize = idMath::ClampInt( 2048, 16384, r_shadowMapAtlasSize.GetInteger() );
+	int wantedSize = idMath::ClampInt( VK_SHADOW_ATLAS_MIN_SIZE, 16384, r_shadowMapAtlasSize.GetInteger() );
 	const int maxDim = (int)vkCtx.deviceProperties.limits.maxImageDimension2D;
 	if ( maxDim > 0 && wantedSize > maxDim ) {
 		wantedSize = maxDim;
 	}
+	// A size the device could not allocate (16384 squared is a gigabyte of
+	// depth) is not asked for again until the video restarts. Half of it
+	// may fit, and mapped shadows at a smaller atlas beat none at all.
+	if ( vkShadow.atlasFailedSize > 0 && vkShadow.atlasFailedGeneration == tr.videoRestartCount ) {
+		while ( wantedSize >= vkShadow.atlasFailedSize && wantedSize > VK_SHADOW_ATLAS_MIN_SIZE ) {
+			wantedSize = Max( VK_SHADOW_ATLAS_MIN_SIZE, wantedSize / 2 );
+		}
+	}
 	return wantedSize;
+}
+
+// The smallest atlas failed too: nothing is tried again until the video restarts.
+static bool VK_ShadowMap_AtlasCreationGaveUp( int wantedSize ) {
+	return vkShadow.atlasFailedSize > 0 && vkShadow.atlasFailedGeneration == tr.videoRestartCount
+		&& wantedSize >= vkShadow.atlasFailedSize;
 }
 
 static bool VK_ShadowMap_EnsureResources( void ) {
@@ -1221,6 +1240,10 @@ static bool VK_ShadowMap_EnsureResources( void ) {
 		// live resources are proof for the current video generation too
 		vkShadowProjectedResourcesOkGeneration = tr.videoRestartCount;
 		return true;
+	}
+
+	if ( VK_ShadowMap_AtlasCreationGaveUp( wantedSize ) ) {
+		return false;
 	}
 
 	if ( vkShadow.atlasImage != VK_NULL_HANDLE ) {
@@ -1259,7 +1282,16 @@ static bool VK_ShadowMap_EnsureResources( void ) {
 	vaci.usage = VMA_MEMORY_USAGE_AUTO;
 
 	if ( vmaCreateImage( vkCtx.allocator, &ici, &vaci, &vkShadow.atlasImage, &vkShadow.atlasAllocation, NULL ) != VK_SUCCESS ) {
-		common->Warning( "Vulkan: shadow atlas creation failed (%dx%d)", wantedSize, wantedSize );
+		// Every view of every frame used to repeat this allocation and warning.
+		vkShadow.atlasFailedSize = wantedSize;
+		vkShadow.atlasFailedGeneration = tr.videoRestartCount;
+		if ( wantedSize > VK_SHADOW_ATLAS_MIN_SIZE ) {
+			common->Warning( "Vulkan: shadow atlas creation failed (%dx%d); trying %dx%d", wantedSize, wantedSize,
+				VK_ShadowMap_AtlasSizeValue(), VK_ShadowMap_AtlasSizeValue() );
+		} else {
+			common->Warning( "Vulkan: shadow atlas creation failed (%dx%d); shadows stay on stencil volumes until the renderer restarts",
+				wantedSize, wantedSize );
+		}
 		vkShadow.atlasImage = VK_NULL_HANDLE;
 		return false;
 	}
@@ -2042,6 +2074,26 @@ static int VK_ShadowMap_ScratchCubesAllocated( void ) {
 	return allocated;
 }
 
+// Everything the caches and the history hold for one render world.
+static void VK_ShadowMap_ForgetCacheWorld( const idRenderWorldLocal *renderWorld ) {
+	for ( int i = 0 ; i < VK_SHADOW_MAX_CACHE_SLOTS ; i++ ) {
+		if ( vkShadow.projectedCache[ i ].renderWorld == renderWorld ) {
+			VK_ShadowMap_ClearProjectedEntryMetadata(
+					vkShadow.projectedCache[ i ] );
+		}
+		if ( vkShadow.pointCache[ i ].renderWorld == renderWorld ) {
+			VK_ShadowMap_ClearPointEntryMetadata(
+					vkShadow.pointCache[ i ] );
+		}
+	}
+	for ( int i = 0 ; i < VK_SHADOW_LIGHT_HISTORY_SLOTS ; i++ ) {
+		if ( vkShadow.lightHistory[ i ].renderWorld == renderWorld ) {
+			memset( &vkShadow.lightHistory[ i ], 0,
+					sizeof( vkShadow.lightHistory[ i ] ) );
+		}
+	}
+}
+
 static void VK_ShadowMap_BeginCacheView( const viewDef_t *viewDef ) {
 	const idRenderWorldLocal *renderWorld =
 			viewDef != NULL ? viewDef->renderWorld : NULL;
@@ -2053,20 +2105,23 @@ static void VK_ShadowMap_BeginCacheView( const viewDef_t *viewDef ) {
 	// two seconds at the default, at any display rate
 	const int residentFrames = R_ShadowMapResidentFrames();
 
-	if ( vkShadow.cacheRenderWorld != renderWorld
-			|| vkShadow.cacheMapFileCRC != mapFileCRC
-			|| vkShadow.cacheMapNameHash != mapNameHash ) {
-		for ( int i = 0 ; i < VK_SHADOW_MAX_CACHE_SLOTS ; i++ ) {
-			VK_ShadowMap_ClearProjectedEntryMetadata(
-					vkShadow.projectedCache[ i ] );
-			VK_ShadowMap_ClearPointEntryMetadata(
-					vkShadow.pointCache[ i ] );
+	// A view empties what its own world can no longer vouch for: another map
+	// in the same world object, or a world not seen before (a freed world's
+	// address is reused). It used to empty every world's entries whenever the
+	// world differed from the last view's, so a GUI's model window or the
+	// editor's preview beside the game left the game no cached map at all:
+	// each frame began empty and drew at most its update budget again.
+	if ( renderWorld != NULL ) {
+		const void *evicted = NULL;
+		if ( R_ShadowMapCacheWorldEnter( vkShadow.cacheWorlds, renderWorld,
+				mapFileCRC, mapNameHash, backEnd.frameCount, evicted )
+				!= SHADOWMAP_CACHE_WORLD_KNOWN ) {
+			VK_ShadowMap_ForgetCacheWorld( renderWorld );
+			if ( evicted != NULL ) {
+				VK_ShadowMap_ForgetCacheWorld(
+						static_cast<const idRenderWorldLocal *>( evicted ) );
+			}
 		}
-		memset( vkShadow.lightHistory, 0,
-				sizeof( vkShadow.lightHistory ) );
-		vkShadow.cacheRenderWorld = renderWorld;
-		vkShadow.cacheMapFileCRC = mapFileCRC;
-		vkShadow.cacheMapNameHash = mapNameHash;
 	}
 
 	for ( int i = 0 ; i < VK_SHADOW_MAX_CACHE_SLOTS ; i++ ) {

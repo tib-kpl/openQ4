@@ -148,6 +148,9 @@ public:
 	virtual void	 LoadResource();
 	// LoadResource for a level load: an Ogg's PCM decodes on a job worker (see the .cpp).
 	void			LoadResourceAsync();
+	// LoadResource outside a level load: a streamed track's amplitude envelope
+	// builds on a job worker (IsDecoding until FinishDecode joins it; see the .cpp).
+	void			LoadResourceDeferringEnvelope();
 	// Waits for an outstanding decode and uploads the sample; nothing without one.
 	void			FinishDecode();
 	bool			IsDecoding() const
@@ -384,6 +387,9 @@ protected:
 	ALuint			openalBuffer;
 	bool			openalBufferUploadFailed;
 	uint64			openalReserved;
+	// How many times each sample is repeated in openalBuffer (s_retailUpsampling): sample
+	// positions given to OpenAL for that buffer are multiplied by it.
+	int				openalRepeat = 1;
 
 	int				playBegin;
 	int				playLength;
@@ -396,6 +402,8 @@ protected:
 	// An Ogg decoding on a job worker into buffers[0] (LoadResourceAsync), and its file
 	idSoundSampleDecode*	pendingDecode;
 	idStr					pendingDecodeName;
+	// Set only inside LoadResourceDeferringEnvelope.
+	bool					deferStreamEnvelope;
 };
 
 /*

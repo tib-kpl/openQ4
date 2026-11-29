@@ -122,6 +122,7 @@ static const classicSubviewDomainView_t *VK_ClassicSubview_Preflight(
 
 // vk_GuiExecutor.cpp
 void VK_GuiExecutor_SetClearColor( const float color[ 4 ] );
+void VK_GuiExecutor_FrontEndFrame( int frameCount );
 void VK_GuiExecutor_Draw2DView( const viewDef_t *viewDef );
 void VK_GuiExecutor_Draw3DView( const viewDef_t *viewDef );
 void VK_GuiExecutor_PrepareSpecialEffects( const drawSpecialEffectsCommand_t *cmd );
@@ -435,7 +436,10 @@ static bool VK_PrepareRenderDevice( void ) {
 				// fullscreen/mode application changed the drawable size; a
 				// failure here belongs to the window, not to the adapter
 				vkStartupDeviceStage = "resized swapchain creation";
-				if ( !VK_Device_RecreateSwapchain() ) {
+				// A window minimized at this moment has no extent: the device
+				// keeps the swapchain it has and the frame loop builds the new
+				// one when a size shows up, so that is not a failed start.
+				if ( !VK_Device_RecreateSwapchain() && !vkCtx.surfaceExtentZero ) {
 					return false;
 				}
 			}
@@ -565,7 +569,8 @@ bool GLimp_SetScreenParms( glimpParms_t parms ) {
 		R_DisplayPresentationFailed( RDP_SCREEN_FAILED );
 		return false;
 	}
-	if ( !VK_Device_RecreateSwapchain() ) {
+	// as at start-up: a window minimized during the change keeps its swapchain
+	if ( !VK_Device_RecreateSwapchain() && !vkCtx.surfaceExtentZero ) {
 		return false;
 	}
 	glConfig.vidWidth = (int)vkCtx.swapchainExtent.width;
@@ -820,6 +825,7 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 				const setBufferCommand_t *cmd = (const setBufferCommand_t *)cmds;
 				backEnd.frameCount = cmd->frameCount;
 				c_setBuffers++;
+				VK_GuiExecutor_FrontEndFrame( cmd->frameCount );
 				VK_PostProcess_ResetLinearCapture();
 				// The clear color is the one RB_SetBuffer uses on OpenGL
 				// (RB_FrameClearColor, shared), including the colors the
@@ -1434,7 +1440,7 @@ static bool VK_SoftParticleBlendSupported( int drawStateBits ) {
 }
 
 bool VK_SoftParticleStageSupported( const drawSurf_t *surf, const shaderStage_t *pStage ) {
-	if ( !r_softParticles.GetBool() || surf == NULL || pStage == NULL || surf->geo == NULL ) {
+	if ( !R_SoftParticlesEnabled() || surf == NULL || pStage == NULL || surf->geo == NULL ) {
 		return false;
 	}
 	if ( ( surf->dsFlags & DSF_BSE_EFFECT ) == 0 || ( surf->geo->surfaceFlags & STF_SOFT_PARTICLE_CANDIDATE ) == 0 ) {
@@ -1484,7 +1490,7 @@ static bool VK_SoftParticleStageVisible( const shaderStage_t *pStage, const floa
 }
 
 bool RB_DrawSurfHasSoftParticleStage( const drawSurf_t *surf ) {
-	if ( !r_softParticles.GetBool() || surf == NULL || surf->material == NULL || surf->geo == NULL ) {
+	if ( !R_SoftParticlesEnabled() || surf == NULL || surf->material == NULL || surf->geo == NULL ) {
 		return false;
 	}
 	const idMaterial *shader = surf->material;

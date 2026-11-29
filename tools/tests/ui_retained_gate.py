@@ -2686,7 +2686,7 @@ int main() {
         audioDeviceValues = "\"__OPENQ4_DEFAULT_AUDIO_DEVICE__\";\"Speakers (Realtek)\";\"Headset \\\"Pro\\\";USB\"";
         for (const auto& [cvar, value] : std::map<std::string, std::string>{{"s_volume", "0.7"}, {"s_musicVolume", "0.4"},
                  {"s_dialogueVolume", "1"}, {"s_useOpenAL", "1"}, {"s_deviceName", "Headset \"Pro\";USB"}, {"s_useEAXReverb", "1"},
-                 {"s_numberOfSpeakers", "6"}, {"s_openALHRTF", "2"}, {"ui_subtitles", "1"}, {"ui_subtitleScale", "1.5"},
+                 {"s_numberOfSpeakers", "6"}, {"s_openALHRTF", "2"}, {"s_retailUpsampling", "1"}, {"ui_subtitles", "1"}, {"ui_subtitleScale", "1.5"},
                  {"ui_subtitleBackground", "0.3"}, {"ui_subtitleSpeakers", "0"},
                  {"ui_subtitleUntranscribed", "1"}}) cvarSystemObject.strings[cvar] = value;
         auto* settings = s.guiMainMenu; s.guiHandle = reinterpret_cast<HandleGuiCommand_t>(&audioDeviceNames);
@@ -2698,10 +2698,8 @@ int main() {
               page->state["audio.backend"] == "1" && page->state["audio.device.count"] == "3" && page->state["audio.device"] == "2" &&
               page->state["audio.device.1.label"] == "Speakers" && page->state["audio.device.2.label"] == "Headset \"Pro\"" &&
               page->state["audio.device.3.label"] == "" &&
-              page->state["audio.eax"] == "1" && page->state["audio.speakers"] == "2" && page->state["audio.hrtf"] == "2" &&
-              page->state["audio.subtitles"] == "1" && page->state["audio.subtitleSize"] == "150" &&
-              page->state["audio.subtitleBackground"] == "30" && page->state["audio.subtitleSpeakers"] == "0" &&
-              page->state["audio.subtitleUntranscribed"] == "1");
+              page->state["audio.eax"] == "1" && page->state["audio.speakers"] == "2" && page->state["audio.hrtf"] == "2" && page->state["audio.retailUpsampling"] == "1" &&
+              !page->state.count("audio.subtitles"));
         s.played.clear();
         s.HandleRetainedSessionRequest(page, "audioVolume 80");
         CHECK(cvarSystemObject.strings["s_volume"] == "0.8" && page->state["audio.volume"] == "80" &&
@@ -2719,13 +2717,10 @@ int main() {
         s.HandleRetainedSessionRequest(page, "audioBackend 0");
         CHECK(cvarSystemObject.strings["s_useOpenAL"] == "0" && s.played.back() == "sound drivar" && page->state["audio.backend"] == "0");
         s.HandleRetainedSessionRequest(page, "audioHrtf 1"); CHECK(cvarSystemObject.strings["s_openALHRTF"] == "1" && s.played.back() == "sound drivar");
-        s.HandleRetainedSessionRequest(page, "audioSubtitleSize 250"); CHECK(cvarSystemObject.strings["ui_subtitleScale"] == "2");
-        s.HandleRetainedSessionRequest(page, "audioSubtitleBackground 50"); CHECK(cvarSystemObject.strings["ui_subtitleBackground"] == "0.5");
-        s.HandleRetainedSessionRequest(page, "audioSubtitles 0"); s.HandleRetainedSessionRequest(page, "audioSubtitleSpeakers 1");
-        CHECK(cvarSystemObject.strings["ui_subtitles"] == "0" && cvarSystemObject.strings["ui_subtitleSpeakers"] == "1" &&
-              page->state["audio.subtitles"] == "0" && page->state["audio.subtitleSpeakers"] == "1");
-        s.HandleRetainedSessionRequest(page, "audioSubtitleUntranscribed 0");
-        CHECK(cvarSystemObject.strings["ui_subtitleUntranscribed"] == "0" && page->state["audio.subtitleUntranscribed"] == "0");
+        s.played.clear(); s.HandleRetainedSessionRequest(page, "audioRetailUpsampling 0");
+        CHECK(cvarSystemObject.strings["s_retailUpsampling"] == "0" && s.played.back() == "sound drivar" && page->state["audio.retailUpsampling"] == "0");
+        // The dialogue subtitles are GAME OPTIONS' rows now: the AUDIO page's old verbs do nothing.
+        s.HandleRetainedSessionRequest(page, "audioSubtitles 0"); CHECK(cvarSystemObject.strings["ui_subtitles"] == "1");
         // A malformed request, or the page's verbs from another screen, does nothing.
         s.played.clear(); s.HandleRetainedSessionRequest(page, "audioVolume"); s.HandleRetainedSessionRequest(page, "audioVolume x");
         s.HandleRetainedSessionRequest(page, "audioLoudness 5"); CHECK(s.played.empty() && cvarSystemObject.strings["s_volume"] == "0.8");
@@ -4771,7 +4766,8 @@ def check_prompt_glyphs(compiler: str, directory: Path) -> None:
         return None
     documents, shoulders, swapping = 0, 0, 0
     prompt_groups = {}
-    for path in sorted((ROOT / 'content/baseoq4/pak0/guis').rglob('*.rui')):
+    # pak3 is the Awakening's pack: its twins of the Quake 4 pages ship there
+    for path in sorted([*(ROOT / 'content/baseoq4/pak0/guis').rglob('*.rui'), *(ROOT / 'content/baseoq4/pak3/guis').rglob('*.rui')]):
         document = json.loads(re.sub(r'^\s*//.*$', '', path.read_text(encoding='utf-8'), flags=re.M))
         if generator.PROMPT_GLYPHS not in document.get('state', {}):
             continue
@@ -4813,7 +4809,8 @@ def check_prompt_glyphs(compiler: str, directory: Path) -> None:
         for pad in pads:
             assert pad.endswith('-pad') and pad[:-len('-pad')] in groups, (path.name, pad)
         shoulders += sum(1 for group_id in groups if group_id in ('tab-previous', 'tab-next', 'prompt-tabs-0', 'prompt-tabs-1'))
-        prompt_groups[path.relative_to(ROOT / 'content/baseoq4/pak0/guis').as_posix()] = groups
+        pak = path.relative_to(ROOT / 'content/baseoq4').parts[0]
+        prompt_groups[path.relative_to(ROOT / 'content/baseoq4' / pak / 'guis').as_posix()] = groups
     # The Awakening's family (6b6c48a1f, ac1ea4b50) restyles a page, never its
     # prompts: each twin carries its Quake 4 page's glyph groups exactly.
     twins = sorted(name for name in prompt_groups if name.endswith('_awakening.rui'))
@@ -5597,6 +5594,12 @@ def check_retained_multiplayer(menu: str, session: str) -> None:
     assert mp_game.count('ToggleFriend( client );') == 2
 
 
+def menu_document(name):
+    """A retained menu's source: the Awakening's ship in its own pack, pak3."""
+    pak = 'pak3' if name.endswith('_awakening') else 'pak0'
+    return ROOT / f'content/baseoq4/{pak}/guis/menu/{name}.rui'
+
+
 def main() -> int:
     menu = (ROOT / 'src/framework/Session_menu.cpp').read_text(encoding='utf-8')
     session = (ROOT / 'src/framework/Session.cpp').read_text(encoding='utf-8')
@@ -5695,7 +5698,7 @@ def main() -> int:
     sys.path.insert(0, str(ROOT / 'tools' / 'ui'))
     import retained_audio
     adapter_audio = [verb for verb in cpp_allowlist(adapter, 'bool SessionMenuValueCommand(') if verb.startswith('audio')]
-    assert set(adapter_audio) == set(audio_verbs) and len(adapter_audio) == len(audio_verbs) == 13
+    assert set(adapter_audio) == set(audio_verbs) and len(adapter_audio) == len(audio_verbs) == 9
     assert [verb for _section, _heading, rows in retained_audio.SECTIONS for _kind, _ident, _label, verb, _state, _extra in rows] == audio_verbs
     audio_document = json.loads(re.sub(r'^\s*//.*$', '', (ROOT / 'content/baseoq4/pak0/guis/menu/settings/audio.rui').read_text(encoding='utf-8'), flags=re.M))
     assert audio_document['canvas']['height'] == 720 and audio_document['actions']['back'] == {'operation': 'session.menu', 'arguments': {'command': 'audioBack'}}
@@ -5797,6 +5800,13 @@ def main() -> int:
         assert f'static idCVar {cvar}( "{cvar}"' in android_touch, f'{cvar} is no built-in touch control setting'
         assert not re.search(rf'(cvar\s+"?|consoleCMD\s+"){cvar}', stock_game), f'{cvar} has a stock row: drop its exemption'
     assert TOUCH_SETTINGS <= {cvar for cvar, _kind, _extra in retained_controls.setting_rows()}, 'a touch setting names no retained row'
+    # The dialogue subtitles stand on the stock-style AUDIO page and, in the
+    # retained menus, on GAME OPTIONS' ACCESSIBILITY tab.
+    SUBTITLE_SETTINGS = {'ui_subtitles', 'ui_subtitleScale', 'ui_subtitleBackground', 'ui_subtitleSpeakers', 'ui_subtitleUntranscribed'}
+    stock_audio = (ROOT / 'content/baseoq4/pak0/guis/menu/settings/audio.gui').read_text(encoding='utf-8', errors='replace')
+    for cvar in sorted(SUBTITLE_SETTINGS):
+        assert re.search(rf'cvar\s+"?{cvar}\b', stock_audio), f'{cvar} has no stock AUDIO row: drop its exemption'
+    assert SUBTITLE_SETTINGS <= {cvar for cvar, _kind, _extra in retained_game.setting_rows()}, 'a subtitle setting names no retained row'
     controls_document = json.loads(re.sub(r'^\s*//.*$', '', (ROOT / 'content/baseoq4/pak0/guis/menu/settings/controls.rui').read_text(encoding='utf-8'), flags=re.M))
     # The stock page's mouse and controller rows, with Free Look, Toggle Zoom
     # and Scope Sensitivity, stand on the CONTROLS page's device tabs (issue
@@ -5806,11 +5816,18 @@ def main() -> int:
     assert not set(game_cvars) & set(controls_cvars) and {'in_freeLook', 'pm_zoomedSlow', 'sensitivity', 'in_joystick'} <= set(controls_cvars)
     for document, settings in ((game_document, retained_game.setting_rows()), (controls_document, retained_controls.setting_rows())):
         for cvar, kind, extra in settings:
-            action = document['actions'][f'set.{cvar}']
-            assert action['operation'] == 'settings.player.set' and action['arguments'] == {'cvar': cvar, 'value': {'input': 'value'}}, cvar
-            assert cvar in rules and (kind != 'choice' or not isinstance(extra[1][0], str) or rules[cvar] == list(extra[1])), cvar
+            if kind == 'flag':
+                # A check box over a CVar of two texts (Invert Mouse's m_pitch): checked sets the second.
+                action = document['actions'][f'flag.{cvar}']
+                assert action == {'operation': 'settings.player.set', 'input': 'boolean', 'arguments': {
+                    'cvar': cvar, 'value': {'op': 'select', 'args': [{'input': 'value'}, extra[1], extra[0]]}}}, cvar
+                assert cvar in rules and rules[cvar] == list(extra), cvar
+            else:
+                action = document['actions'][f'set.{cvar}']
+                assert action['operation'] == 'settings.player.set' and action['arguments'] == {'cvar': cvar, 'value': {'input': 'value'}}, cvar
+                assert cvar in rules and (kind != 'choice' or not isinstance(extra[1][0], str) or rules[cvar] == list(extra[1])), cvar
             assert cvar in RETAINED_ONLY_GAME_SETTINGS or cvar in RETAINED_DOCUMENT_SETTINGS or cvar in STOCK_ROWS_PENDING or \
-                cvar in TOUCH_SETTINGS or \
+                cvar in TOUCH_SETTINGS or cvar in SUBTITLE_SETTINGS or \
                 re.search(rf'(cvar\s+"?|consoleCMD\s+"){cvar}\b', stock_game), f'{cvar} is not a stock GAME OPTIONS setting'
     # The CONTROLS page: the button's and the multiplayer menu's routes as
     # GAME OPTIONS'; its rows are the stock page's bindings in its order, the
@@ -6054,7 +6071,7 @@ def main() -> int:
     assert session.count('guiRetainedReleasing->Redraw(') == 1
     release_ms = int(re.search(r'static const int RETAINED_RELEASE_MSEC = (\d+);', menu).group(1))
     for name in ('pause', 'pause_strogg', 'pause_awakening'):
-        text = (ROOT / f'content/baseoq4/pak0/guis/menu/{name}.rui').read_text(encoding='utf-8')
+        text = menu_document(name).read_text(encoding='utf-8')
         document = json.loads(re.sub(r'^\s*//.*$', '', text, flags=re.M))
         release = next(item for item in document['timelines'] if item['id'] == 'release')
         assert release['durationMs'] == release_ms, name
@@ -6108,7 +6125,7 @@ def main() -> int:
                         ('joingame', 'subpageLeave'), ('demos', 'subpageLeave'),
                         *[('settings', enter) for *_rest, enter in settings_subpages],
                         *[(f'settings/{page}', 'subpageLeave') for page in ('controls', 'game', 'system', 'audio')]):
-        text = (ROOT / f'content/baseoq4/pak0/guis/menu/{name}.rui').read_text(encoding='utf-8')
+        text = menu_document(name).read_text(encoding='utf-8')
         document = json.loads(re.sub(r'^\s*//.*$', '', text, flags=re.M))
         timelines = {item['id']: item for item in document['timelines']}
         assert timelines[event]['durationMs'] == waits['DEEPER' if event.startswith('subpageEnter') else 'BACK'], name
@@ -6195,7 +6212,13 @@ def main() -> int:
             notices = ['notice-0', 'notice-1', 'notice-2'] if relative.endswith('/pause.rui') else []
             assert [child['id'] for child in document['root']['children']] == ['scene-softfocus', 'scrim', 'chrome', *notices], relative
         if 'pause' in relative:
-            layers = [child['id'] for child in document['root']['children'][2]['children']]
+            # The desktop home (field, Objectives bar, bands, page) stands down
+            # in VR as one group; its layers keep their order inside it.
+            layers = []
+            for child in document['root']['children'][2]['children']:
+                if child['id'] == 'desktop-home':
+                    layers += [inner['id'] for inner in child['children']]
+                layers.append(child['id'])
             assert layers.index('objectives-bar') < layers.index('band-top') < layers.index('objectives'), relative
         for action in document.get('actions', {}).values():
             if action['operation'] == 'settings.player.set':

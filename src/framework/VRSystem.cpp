@@ -63,6 +63,23 @@ idCVar vr_screenDistance( "vr_screenDistance", "2.5", CVAR_SYSTEM | CVAR_ARCHIVE
 	"distance of the virtual screen for menus, loading and cinematics in metres", 0.8f, 10.0f );
 idCVar vr_screenWidth( "vr_screenWidth", "3.0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_FLOAT,
 	"width of the virtual screen in metres", 0.5f, 12.0f );
+// Menus and the HUD in the world (VR-09): in play, the menus grow out of the
+// off hand on a panel it holds, and health and armor show on the off-hand
+// wrist and ammunition on the weapon hand's, so the game world stays in view.
+// The game reads vr_hudMode and vr_wristWidth by name (VRWristDisplay.cpp).
+idCVar vr_menuAnchor( "vr_menuAnchor", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_INTEGER,
+	"menus during play: 0 = on the virtual screen hung in front of you, 1 = on a panel that grows out of your off hand "
+	"and stays above it (the title, loading screens and cinematics keep the screen)", 0, 1, idCmdSystem::ArgCompletion_Integer<0,1> );
+idCVar vr_menuWidth( "vr_menuWidth", "0.5", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_FLOAT,
+	"width of the off-hand menu panel in metres", 0.3f, 1.2f );
+idCVar vr_hudMode( "vr_hudMode", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_INTEGER,
+	"the status in VR: 0 = the whole HUD hung in front of your eyes, 1 = on your wrists, health and armor on the off hand "
+	"and ammunition on the weapon hand, with only captions, damage direction, the weapon wheel, vehicle HUDs and the "
+	"multiplayer overlay in front of your eyes", 0, 1, idCmdSystem::ArgCompletion_Integer<0,1> );
+idCVar vr_wristWidth( "vr_wristWidth", "0.11", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_FLOAT,
+	"width of each wrist display (vr_hudMode 1) in metres", 0.06f, 0.2f );
+idCVar vr_menuHaptics( "vr_menuHaptics", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL,
+	"1 = the pointing hand ticks as the pointer moves onto another menu control, and the off hand as its panel opens" );
 idCVar vr_mirror( "vr_mirror", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_INTEGER,
 	"desktop window while in VR: 0 = black, 1 = left eye (the virtual screen while a menu is up, as the headset shows it), "
 	"2 = virtual screen", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
@@ -95,6 +112,9 @@ idCVar vr_roomScale( "vr_roomScale", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL
 	"1 = the body walks after your head as you move about the room (in multiplayer through its movement input); 0 = it stays put and leaning stops at vr_headOffsetLimit" );
 idCVar vr_hapticStrength( "vr_hapticStrength", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_FLOAT,
 	"controller vibration strength, from 0 (off) to 1", 0.0f, 1.0f );
+idCVar vr_hapticEvents( "vr_hapticEvents", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_FLOAT,
+	"scales the vibration for blasts, reload steps, drawing a weapon and landing from a fall, from 0 (off) to 1; "
+	"shots, hits, beams and grips keep vr_hapticStrength alone", 0.0f, 1.0f );
 idCVar vr_aimLaser( "vr_aimLaser", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_INTEGER,
 	"while aiming with the controller: 0 = no marker, 1 = a dot where the shot lands, 2 = the dot and a laser beam", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 idCVar vr_body( "vr_body", "2", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_INTEGER,
@@ -109,6 +129,9 @@ idCVar vr_standingHeight( "vr_standingHeight", "0", CVAR_SYSTEM | CVAR_ARCHIVE |
 	"the next recentre (vr_calibrateHeight measures it now)", 0.0f, 2.5f );
 idCVar vr_pauseOnFocusLoss( "vr_pauseOnFocusLoss", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL,
 	"single player: 1 = open the pause menu when the headset comes off or its own menu takes the controllers" );
+idCVar vr_hrtf( "vr_hrtf", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL,
+	"1 = 3D headphone audio (HRTF) while a headset session runs, whatever Headphone HRTF (s_openALHRTF) is set to for the desktop; "
+	"0 = the headset follows that setting too" );
 idCVar vr_debug( "vr_debug", "0", CVAR_SYSTEM | CVAR_INTEGER,
 	"1 = log OpenXR session and frame events, 2 = also log every submitted frame and, in gameplay, the head each frame is drawn from", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 

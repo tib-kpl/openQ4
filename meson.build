@@ -289,6 +289,10 @@ if get_option('build_native_tests')
     files('tools/tests/native/BSEParticleOrderTest.cpp'),
     include_directories: root_include_dir, install: false)
   test('openq4-bse-particle-order', bse_particle_order_test, timeout: 30)
+  bse_particle_math_test = executable('openq4-bse-particle-math-test',
+    files('tools/tests/native/BSEParticleMathTest.cpp'),
+    include_directories: root_include_dir, install: false)
+  test('openq4-bse-particle-math', bse_particle_math_test, timeout: 60)
   objective_marker_layout_test = executable('openq4-objective-marker-layout-test',
     files('tools/tests/native/ObjectiveMarkerLayoutTest.cpp'),
     include_directories: root_include_dir, install: false)
@@ -522,7 +526,8 @@ if get_option('build_native_tests')
   android_lifecycle_source = custom_target(
     'openq4-android-lifecycle-source',
     output: 'AndroidLifecycle.cpp',
-    depend_files: files('src/sys/sdl3/sdl3_backend.cpp', 'src/framework/Session.cpp', 'src/framework/KeyInput.cpp'),
+    depend_files: files('src/sys/sdl3/sdl3_backend.cpp', 'src/framework/Session.cpp', 'src/framework/KeyInput.cpp',
+      'src/sound/SoundMemoryTrim.h'),
     command: [py, files('tools/tests/android_lifecycle.py'), '--generate-native', '@OUTPUT@'],
   )
   android_async_source = custom_target(
@@ -571,7 +576,7 @@ if get_option('build_native_tests')
 
     android_lifecycle_test = executable(
       'openq4-android-lifecycle-' + platform, android_lifecycle_source,
-      cpp_args: platform == 'android' ? ['-D__ANDROID__=1'] : [], install: false,
+      cpp_args: platform == 'android' ? ['-D__ANDROID__=1'] : [], include_directories: root_include_dir, install: false,
     )
     test('openq4-android-lifecycle-' + platform, android_lifecycle_test, timeout: 30)
 
@@ -1069,6 +1074,14 @@ if get_option('build_native_tests')
     install: false,
   )
   test('openq4-vr-math-core', openq4_vr_math_core_test, timeout: 30)
+
+  openq4_vr_wrist_core_test = executable(
+    'openq4-vr-wrist-core-test',
+    files('tools/tests/native/VRWristCoreTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test('openq4-vr-wrist-core', openq4_vr_wrist_core_test, timeout: 30)
 
   openq4_openxr_runtime_probe_test = executable(
     'openq4-openxr-runtime-probe-test',
@@ -1752,9 +1765,9 @@ if build_engine or get_option('build_native_tests')
       meson.project_source_root() / 'content/baseoq4/pak0/guis/menu/campaign_skill.rui',
       meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/view_effects.rui',
       meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/weapon_wheel_marine.rui',
-      meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/weapon_wheel_marine_awakening.rui',
+      meson.project_source_root() / 'content/baseoq4/pak3/guis/hud/weapon_wheel_marine_awakening.rui',
       meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/weapon_wheel_strogg.rui',
-      meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/weapon_wheel_strogg_awakening.rui',
+      meson.project_source_root() / 'content/baseoq4/pak3/guis/hud/weapon_wheel_strogg_awakening.rui',
       meson.project_source_root() / 'content/baseoq4/pak0/guis/menu/loadgame.rui',
       meson.project_source_root() / 'content/baseoq4/pak0/guis/menu/savegame.rui',
       meson.project_source_root() / 'content/baseoq4/pak0/guis/menu/restartlevel.rui',
@@ -1827,16 +1840,16 @@ if build_engine or get_option('build_native_tests')
       args: ['--remastered',
              meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/remastered_marine.rui',
              meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/remastered_strogg.rui',
-             meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/remastered_marine_awakening.rui',
-             meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/remastered_strogg_awakening.rui',
+             meson.project_source_root() / 'content/baseoq4/pak3/guis/hud/remastered_marine_awakening.rui',
+             meson.project_source_root() / 'content/baseoq4/pak3/guis/hud/remastered_strogg_awakening.rui',
              meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/remastered_mp.rui',
              meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/remastered_vehicle.rui',
              meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/remastered_airdef.rui',
-             meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/remastered_turret.rui',
-             meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/remastered_mcc.rui',
-             meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/remastered_chaingun_turret.rui',
-             meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/remastered_speeder.rui',
-             meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/remastered_gev.rui',
+             meson.project_source_root() / 'content/baseoq4/pak3/guis/hud/remastered_turret.rui',
+             meson.project_source_root() / 'content/baseoq4/pak3/guis/hud/remastered_mcc.rui',
+             meson.project_source_root() / 'content/baseoq4/pak3/guis/hud/remastered_chaingun_turret.rui',
+             meson.project_source_root() / 'content/baseoq4/pak3/guis/hud/remastered_speeder.rui',
+             meson.project_source_root() / 'content/baseoq4/pak3/guis/hud/remastered_gev.rui',
              meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/remastered_medchange.rui',
              meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/remastered_objectives.rui',
              meson.project_source_root() / 'content/baseoq4/pak0/guis/hud/remastered_objectives_strogg.rui',

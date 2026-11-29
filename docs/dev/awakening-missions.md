@@ -1646,6 +1646,153 @@ do), so restart the level or load an earlier save. The armour a full repair
 gives was not read back, and no level was played through with a player moving;
 Linux and macOS were not run.
 
+## Tak ignores a fight while he walks over to repair armour — 28 November 2026
+
+Reported by the user after the fix above: Tak still hangs around and never
+reacts to enemies, in every mission, while the other techs fight.
+
+Every repair still blinded him while it lasted, and in The Awakening a repair
+is nearly always pending. The player starts each level with no armour
+(`player.def`: `armor 0`), and a tech volunteers once armour is 35 or less and
+nobody nearby has had an enemy for 5 seconds. `TakePatient` then makes him
+ignore enemies until he reaches the player and finishes the treatment.
+`SituationAllowsPatient` is meant to call a heal off when a fight starts. But
+its first test returns true for any healer that ignores enemies, and the heal
+itself set that flag, so for the whole approach the check never ran. Nor could
+he notice the fight himself: his enemy is cleared and `CheckForEnemy` is
+skipped. A player who keeps moving keeps him trailing behind, never close
+enough to start the treatment. Stock's medics and techs carry no gun and heal
+through fire by design. Tak, carrying the marines' machinegun, followed the
+player through each firefight without a shot. Probably the reason only Tak
+shows it: Mitchell heals health, which the player seldom lets fall to 35, and
+the red-shirt techs are near the player only briefly (not probed).
+
+The fix (`src/game/ai/AI_Medic.cpp`): `HealBlindsArmedHealer` is true while a
+healer that has a ranged attack (`def_attack_base`) ignores enemies only
+because of its heal. Such a healer breaks off on its way to the patient when
+the team check finds an enemy near its squad or patient
+(`rvAIManager::LocalTeamHasEnemies`, the check the 5-second rule already uses),
+or when something is attacking the healer itself. `DropPatient` hands its
+stance back and it fights, and it volunteers again only after the 5-second lull
+stock already requires. These cases keep stock behaviour:
+
+- a treatment already under way (it lasts about 4 seconds, and a hit still
+  interrupts it);
+- a repair the player asked for by using Tak;
+- a healer that a script or spawnArg made passive;
+- unarmed medics and techs, such as Strauss and stock's own.
+
+### Validation
+
+Windows x64 OpenGL, hidden, no input, `developer 1`, the user-supplied alpha
+content, M08 Cryofac with god mode. A Strogg marine (4000 health) is spawned in
+the squad's view about 400 units from Tak, and Tak and Navajas are sampled
+every 1.5 s for 24 s. `ai_debugActions tak` traces his moves, sightings and
+shots. Before: the staged `.install` game module. After: the same runtime with
+the rebuilt module, in `.tmp/runtime/awakening-tak`.
+
+| Probe | Before | After |
+| --- | --- | --- |
+| Repair the level starts itself (15 s in, 0 armour), Strogg spawned during the approach, player moving between two spots | Navajas takes cover and engages at once. Tak walks after the player for all 12 samples, ignoring enemies, with no enemy and no shot. | — |
+| `takePatient` 17 s in, Strogg spawned 0.75 s later | Tak reaches the player, plays the whole treatment, and only then takes the Strogg as his enemy (third sample, about 5 s) | Tak drops the repair when the Strogg appears, sights it 0.7 s later and fires 1.5 s later; 24 shots in the run |
+| No repair (control) | Tak engages and fires; 18 to 24 shots a run | — |
+
+`tools/tests/ai_medic_combat_stance_restore.py` now also pins the break-off.
+
+Also seen, and fixed separately: in the M08 opening, Tak and Navajas can spend
+several seconds walking in place short of a cover spot before they shoot.
+Both marines do it, so it is general cover movement, not something only Tak
+does. See [Marines walk in place short of a cover point](#marines-walk-in-place-short-of-a-cover-point--28-november-2026).
+
+Limits. Only the M08 opening was probed. No level was played through by hand,
+and Linux and macOS were not run.
+
+## Marines walk in place short of a cover point — 28 November 2026
+
+Found while validating the Tak fix above: in M08 Cryofac's opening fight, Tak
+and Navajas each walk in place 7 to 8 units short of a cover point, out of
+sight of the enemy, for 6 to 18 seconds, and do not fire. It is stock idAI
+cover movement, shared by every marine and Strogg that takes cover.
+
+Per-frame traces of the stuck moves show the physics move blocked by the world
+entity, with obstacle avoidance reporting nothing in the way, no actor or
+`func_static` involved, and the destination inside the AI's own AAS area. The
+blocker is decoration the aas32 file does not model. The recess south of the
+opening has a chamfered pillar trim (`textures/common_trims/trim5_1`) at each
+corner, x -2424 to -2408 and -2152 to -2136 at y -6176 to -6160. The AAS
+treats both corners as square, so the cover features at (-2400 -6177) and
+(-2160 -6177) sit where a 32-unit box cannot go: its corner meets the slanted
+face at x -2393 and -2167. A third feature, at (-1992 -5961), lies inside the
+breakable ice wall `door_ice_damage_1` until the wall is gone.
+
+Stock ends a cover move only within `AI_COVER_MINRANGE / 2` (2 units) of the
+point, and the body of its `idAI::BlockedFailSafe` is commented out, so
+nothing ends such a move. The AI keeps playing its near-cover walk, the
+5-second cover re-check (`CheckTactical`) finds it is not behind cover, and
+`MoveToCover` chooses the same nearest feature again. Navajas usually broke
+free when a different tactical won the re-check; Tak often did not.
+
+The fix, in `src/game/ai/AI_Move.cpp` and `AAS_tactical.cpp`:
+
+- **Fit test.** `MoveToCover` takes the best-ranked feature where the AI's
+  box, shrunk by the move's 2-unit arrival range and lifted off the floor by a
+  step, fits at the point the move will seek. An AI standing anywhere the move
+  would count as arrived (within 2 units, up to a step higher) holds a box
+  that contains this one, so a skipped feature is one no move could reach
+  while the obstruction stays. It is a position test against
+  the world and movers, ignoring actors (`ValidateDestination` already handles
+  those). It runs afresh on every choice, because a mover such as the ice wall
+  can be what is in the way. When the best feature fits, the choice is stock's.
+- **Watchdog.** As a backstop for anything else that stops a cover move short,
+  `AnimMove` gives up a move to cover that has not left an 8-unit circle in
+  `ai_coverMoveTimeout` seconds (1.5; 0 disables it). Only time spent thinking
+  outside actions counts, so turning, attacking, pain and dormancy never read
+  as a stall. An AI already within `AI_COVER_MINRANGE` of the feature just
+  finishes the move, since it counts as behind cover. Otherwise it gives the
+  cover up as `ClearEnemy` does: it releases the reservation before
+  `StopMove`, invalidates the cover and forces a tactical update. The tactical
+  sensor then skips that feature in its searches for 60 seconds, remembering
+  up to eight.
+
+Neither the watchdog state nor the rejected features are saved, and the save
+format is unchanged. `tools/tests/ai_cover_move_watchdog.py` pins both parts.
+
+### Validation
+
+Windows x64 OpenGL, hidden, no input, `developer 1`, the user-supplied alpha
+content, M08 Cryofac in god mode, with `ai_debugActions *` tracing every AI.
+The probe spawns a Strogg marine with 4000 health in the squad's view about
+14 seconds in, then samples for 40 seconds (`combat5`). A shorter probe moves
+the player between two spots every second (`natural`). Before: a build of
+the same tree with neither part active (no fit test, watchdog switched off).
+After: the final module, in `.tmp/runtime/awakening-tak`. Shots are counted as ranged-attack actions after the Strogg appears;
+"longest" is the longest stretch of a cover move without a shot.
+
+Times are game time from the map start; the Strogg appears at 14 s. Ranges
+cover three `combat5` runs each.
+
+| Probe | Tak | Navajas |
+| --- | --- | --- |
+| Before, `combat5` | Wedged at (-2400 -6177) until 21.9 s, then again later. Longest cover move without a shot 7.0 to 7.1 s. First shot 21.9 s; 17 to 21 bursts. | Wedged at (-2160 -6177). Longest 11.0 to 11.1 s. First shot 14.7 s; 16 to 19 bursts. |
+| Watchdog only, `combat5` (intermediate build) | One or two give-ups a run. Longest 1.2 to 3.6 s, but he walks to each bad point once before he can reject it. First shot 21.7 to 21.9 s; 13 to 15 bursts. | Longest 3.6 to 5.5 s, mostly while already firing. 21 to 28 bursts. |
+| After, `combat5` | Skips all four bad points; no wedge, no give-up. First shot 17.9 to 18.1 s; 15 to 18 bursts. | Skips them too; no wedge. First shot 15.0 to 15.3 s; 15 to 16 bursts. |
+| After, fit test only (`ai_coverMoveTimeout 0`) | No wedge; first shot 18.1 s; 17 bursts. | No wedge; 19 bursts. |
+| Before, `natural` | Longest cover move without a shot 11.4 s; no shot. | Longest 9.6 s; 1 burst. |
+| After, `natural` | No wedge; first shot 19.7 s; 4 bursts. | No wedge; 5 bursts. |
+
+In the final runs no cover search found a point that fits, so both marines
+fought from ranged positions instead. Before, Navajas also used a reachable
+point at (-2083 -5924). No search offered it in these runs, so the probes
+did not show whether they would still take it. They fire
+at the attack timer's pace, a burst every 1.5 to 2.5 s, which is why the
+burst totals hardly change in `combat5`. What changes is that no marine
+spends seconds out of the fight. The watchdog never fired in the final runs:
+the fit test leaves it nothing to catch here.
+
+Limits. Only the M08 opening was probed. No level was played through by hand,
+and Linux and macOS were not run. The fit test was checked against the
+collision model only at the points listed above.
+
 ## M09 frost hazard — 21 November 2026
 
 The user asked what M09's strategy is meant to be. The recovered map and script
@@ -1710,3 +1857,928 @@ opening thread; that is the probe's shortcut, not a map fault.
 Limits. This confirms the hazard's timing, reach and damage, not a descent made
 with player movement against it, the Valkaryne's attacks, or balance. Hard and
 Nightmare were not run, and neither were Vulkan, Linux or macOS.
+
+## M09 revision 5 — 28 November 2026
+
+The user asked for the final level to be scrutinised for bugs and for gaps in
+what its developers meant. This pass cross-checked every entity the recovered
+`m09_valkaryne.script` names against the map, every `call`, `target` and door
+`triggerOpened`/`triggerClosed` key against the script and the map, and every
+triggered-only entity (relays, timers, spawners, effects, speakers, objective
+items) against whatever can fire it. It then reran the boss with the current
+unified game module.
+
+### Fixed
+
+Fresh M09 starts compile `maps/game/m09_valkaryne.openq4-v5.script` into
+`oq4_m09_v5`. Revisions 1 to 4 are unchanged, and a save keeps the revision it
+was made with. Each edit must match the installed script exactly once, or the
+level keeps its installed behaviour.
+
+| Defect | Evidence | Repair |
+| --- | --- | --- |
+| The escape objective never completes. | The map places `item_objectivecomplete_2`, titled "Escape Cryo Facility" like `item_objective_2`. Nothing targets it, and the script's `m10_completeObjective( m )` helper is called only for objective 1. The campaign ended with its last objective open. | Boarding the dropship (`youAreTehWinnar`, after its v1 guard reserves the outcome) completes objective 2. |
+| The lift call panel re-runs its ambush and taunt on every press. | `func_elevator_1_call_1` targets `elevator_1`, `trigger_relay_7` (`domeRoomJump1`) and `trigger_relay_26` (`valktauntThree`). Neither relay has a `wait`, so each repeats; the puzzle's other relays (`trigger_relay_3`, `_4`, `_22`, `_23`) carry `wait -1`. The lift takes about 25 seconds to arrive, so a second press is ordinary. It sent the first jumper back to the ledge to jump again in the middle of the timed defence and replayed the lights-out taunt, hiding the real panel for 3.5 seconds. | Both relays fire once (`wait -1`), only where the map still has them without a `wait`. |
+| The first Valkaryne can stay to fire on the exit. | `trigger_once_93`, `_106`, `_107` and `_77` all call `valk01_moves`, which advances one shared counter. `_77` is her retreat: the fourth spline takes her down the tunnel and makes her passive. A player who skipped an earlier trigger made the retreat play an earlier spline, and she stayed aggressive over the exit pipes. | `trigger_once_77` calls `openq4_valk01_retreat`, which plays the fourth spline and moves the counter past its range, so a skipped trigger reached later leaves her at the tunnel. |
+| The shaft explosions can run twice. | `escapeSeqExplosions` starts from `trigger_once_44` on the lift ride and from `esc_playerEnteredShaft`'s 15-second timeout. Every `sys.trigger` on its hurt volumes and effects toggles them, so a second run switched each hurt volume it reached back off. | The sequence runs once. |
+| The second refinery tower's light fades early. | `steamersLoop` moves `steamer_2_part_2`, then waits on `steamer_1_part_2`, which is at rest; the copy for the first tower waits on its own part. | It waits on `steamer_2_part_2`. |
+
+### The Valkaryne's taunts in the fight
+
+`valk_speaker_15` to `_26` are twelve global speakers, numbered in the
+writers' order between `_14` (the dome room's line) and the boss's own three
+(`_27` as she is introduced, `_28` as she undocks, `_29` as she dies): "You
+will serve me", her laugh, "Witness your oblivion", "Behold Strogg glory",
+"Your persistence is your weakness", "Suffer", "Pain", "Conquest", "Humanity
+is mine", "My power is beyond limits", "You see my power" and "You see the
+power of the Strogg". All are declared and recorded (2.9 to 6.4 seconds).
+Nothing in the map, the script or the older `m10_valkaryne.script` plays them,
+and no trigger lacks a speaker. Their numbers place them after the last scene
+before the arena; the fight is the only stretch left where she speaks, so at
+the user's request revision 5 gives them to it.
+
+- `initValk` starts `openq4_valkTaunts`. It waits 14 seconds, past her
+  8-second introduction, then plays the twelve once each, in order, 16 to 22
+  seconds apart (seven seconds for the longest take, then 9 to 15 of quiet).
+  Twelve lines span the three minutes the freezing fog allows and a little
+  more; a quicker fight simply hears fewer.
+- The sphere's death holds the next taunt for 13 seconds, clear of her undock
+  line, which starts 8 seconds after it.
+- Her death stops a taunt still playing before her death line, and no taunt
+  starts after it.
+
+The pacing (when each starts, the gaps, the 13-second hold) is openQ4's
+choice; the lines, their order and their speakers are the content's.
+
+`awakening_content_repairs.py` pins the repairs and, with the content
+present, checks each against the installed map and script: every anchor
+matches once, the completion item is still uncollected, the two relays still
+repeat beside the puzzle's once-only ones, both explosion entry points
+remain, and each taunt is a global, untriggered speaker with its recording.
+Four negative controls (the typo already fixed, the item already collected,
+the relay already once-only, a taunt already targeted) were each rejected.
+
+### Checked and left alone
+
+- **The docked Valkaryne stays docked.** Her class falls through to the
+  generic AI actions while docked, which include evades, a jump back and a
+  leap. Under 15 seconds of explosive spike fire at her, docked in the arena,
+  she stayed at `dock` (-3520 -376 -4778) facing 90 and chose only her
+  death-ray volley, as in the 4 November checks.
+- **Her mobile turns face her target.** After the sphere died she undocked in
+  6.5 seconds, and her 90-degree turns took her from yaw 93 to -0.7 towards a
+  player due east of her: the turn animations carry the rotation the code
+  asks for.
+- **The streamer threads** for the dome, lift and boss rooms trigger the Nexus
+  room's hex effects (a copy of Raven's code). Each room's own hexes are
+  driven by its own loop; the copies only add effects in a room the player
+  has left. Not changed.
+
+### Her docked volleys
+
+Her model defines three docked attacks: `plugin_range_attack1` (two railgun
+shots from each of two barrels, 20 damage each with a small splash),
+`plugin_range_attack2` (two grenades, 60 direct and 80 splash) and
+`plugin_range_attack_big` (the death ray: twenty hits from each of two
+barrels at 60). Her one docked action, `action_pluginAttackBig`, draws its
+animation from the numbered two. The expansion's state ignored that draw and
+always played the death ray, and openQ4's did the same, so the railgun and
+grenade volleys never played. At the user's request,
+`State_Torso_PluginAttackBig` now plays the action's own draw two times in
+three and the death ray the third time. That ratio is openQ4's choice. The
+content authored the three takes and the action's draw; nothing records how
+often the developers meant the death ray to fire. Every volley commits its
+aim at the start of the windup, the rule set on 4 November for the death ray.
+Her class's save layout is unchanged. The choice uses the action's draw,
+which is already saved, and restored saves get the mix too.
+
+Probe `m09volleys2` (module `c98bf742…`, hidden, no input, god mode on the
+entrance ledge): 21 volleys in 103 seconds docked: 8 railgun, 6 grenade and
+7 death ray, in no fixed order. They fired 32 railgun, 12 grenade and 280
+death-ray attacks (40 a death ray). `m09volleys` is the rejected first form,
+which played the draw every time: 19 volleys, none of them the death ray.
+Damage to the player per volley was not measured (god mode zeroes it), so
+the change to the docked phase's pressure is not qualified.
+`awakening_gameplay_contract.py` pins the mix and the windup lock.
+
+### Not placed
+
+None of these has a scene or trigger the content supplies, so nothing was
+invented for them.
+
+- **Machine sounds in the dome room.** `machine_2_stop_spk`,
+  `machine_3_stop_spk` and `machine_4_stop_spk` wait for a trigger beside the
+  running loops `machine_2_spk` to `_4`. `machine_N_off` only fades the light.
+  Two of the three "stop" sounds are themselves loops of other machine
+  sounds, so how they were meant to replace the running loops is not clear.
+- **Effects nothing fires.** Steam relays `almostthere_relay_3`/`_4` (their
+  doors are gone), `spray_28`/`_29`, `dusty`, `outro_speaker_4` (evil laughter
+  for the commented-out `valk_awakens` ending), `fx_beam01_impact` (the
+  commented-out `beam_breaks01`) and the dropship thrusters, whose triggers
+  are commented out in `m10_valkaryne.script` too. `esc_dropBeamTwo` and the
+  second shaft's iris doors (`operate_4door`) have no caller.
+- **Encounters the developers switched off or left unlinked.** First-shaft
+  gunners `monster_gunner_1`/`_2` and the sentries `sentry01` to `_05` are
+  triggered only by commented-out lines. `monster_iron_maiden_2` and its
+  casket, `monster_gladiator_2` (a gunner) and `monster_scientist_2` wait for
+  a trigger no entity sends. `trigger_once_30` targets the absent
+  `q4x_grunt01`, and `trigger_once_61` the absent `_monster_makron_5`, `_6`,
+  `_8` and `_10` of the cut factory flyover. Forty-odd steam effects bind to
+  the absent `vents_low_south` and stay where they are placed.
+
+### Validation
+
+Windows x64 OpenGL, hidden, no input, `developer 1`, the user-supplied alpha
+content, `fs_awakeningpath` pointing at it. The runtime is
+`.tmp/runtime/awakening-missions`: `.install`'s client, renderers and packs
+of 28 November 11:12 with the rebuilt `game_x64.dll` (SHA-256 `055f392f…`).
+Logs are in `.tmp/awk/runs/<probe>`.
+
+| Probe | Result |
+| --- | --- |
+| `m09dock_base`, `m09dock_base2` (before) | "mission corrections v4 enabled"; the docked and mobile results above. |
+| `m09v5` | "mission corrections v5 enabled". `trigger trigger_once_77` takes `valkaryne01` from (176 264 1208) along the fourth spline to (-1325 -828 120) in six seconds; firing `trigger_once_93` afterwards leaves her there. A second `trigger trigger_relay_7` finds no entity: the relay fired once and removed itself. Calling the explosion sequence twice leaves its run flag at 1. |
+| `m09v5board` | With objective 2 given, `trigger trigger_once_82` (boarding): `item_objectivecomplete_2` is gone 9 seconds later, the completion item's own clean-up after it completes the objective. |
+| `m09v5end` | The same boarding: the player rides the dropship, is placed in the Patton bay scene, and the ending runs for about 78 seconds with no script warning. |
+| `m09v5save`, `m09v5load` | A save after the retreat restores in a fresh process, recompiling `m09_valkaryne.openq4-v5.script`. |
+| `m09v4save`, `m09v4load` | A save made with the previous module (revision 4) restores with the new one and keeps revision 4. |
+| `m09taunts` (taunt module, SHA-256 `039473a9…`) | Docked from 1.6 s: taunt 15 at 25.8 s, 16 at 46.0 s, 17 at 67.1 s. The sphere dies at 77.2 s; taunt 18 waits until 90.3 s. She dies at 105 s; no taunt follows. |
+| `m09taunts2` | Sphere at 27.9 s, her death at 43.0 s while the sequence is on taunt 15: the death path, including the silencing call, runs with no script warning, and no later taunt starts. |
+
+Limits. Console triggers stood in for walking into the triggers and pressing
+the panel; no route was played with player movement, so the call panel's
+repeat was established from the map's keys and the relay's once-only firing,
+not by pressing the panel twice in play. The end-of-game hand-off after the
+Patton scene was not separately logged (`g_nightmare` was already 1 in the
+shared probe profile). The taunt probes ran without a sound device: they
+prove when each speaker is triggered, not how the lines sound against the
+fight or that one cut off at her death goes quiet. Revision 5 had not left
+this checkout when the taunts were added to it, so no save carries the
+earlier form of it. Saves made before this change keep their revision and
+its behaviour. Vulkan, Linux and macOS were not run.
+
+## M09 revision 6 — 28 November 2026
+
+The user reported that the Valkaryne still does not behave as intended: off
+her platform she sticks in places, does not move, does not attack, and has no
+animation when she moves. They asked for the level to be scrutinised again and
+for what its developers meant to be captured in full. This pass traced her in
+play, compared her class with the recovered alpha's, measured her animations,
+and had the level's scripted flow audited end to end against the map.
+
+### What was wrong with her
+
+`ai_debugActions <name>` now also traces movement: one line whenever the named
+AI's move command, tactical state, animations or sight of its enemy change
+(`idAI::DebugMoveTrace`). With it, hidden no-input runs of the previous module
+(SHA-256 `54813cbe…`) showed each fault. Her class's states, events and action check matched the alpha's (Ghidra,
+`riMonsterValkaryne` at `20144c10`–`20145250`), so these are the expansion's
+own, unfinished behaviour.
+
+| Fault | Evidence | Cause |
+| --- | --- | --- |
+| On foot she stands and watches a player beside her. | `mob2`: undocked at 33.8 s with the player 326 units away, in sight, 19 degrees off her facing. No action and no movement for the 45 seconds left. | Inside 400 units she has only her claws (her guns' `action_rangedAttack_minRange` is 400), and a swing starts only with the enemy within five degrees of straight ahead (`CheckAction_MeleeAttack`, `CheckFOV( …, 10 )`). Ranged combat turns an AI only when its enemy leaves its 140-degree view, and her own turn steps waited for the same thing. |
+| She stands with her enemy in sight and nothing to fire. | `mob3`: 13.6 seconds idle at 431 units, enemy visible. | In range and in view is where ranged combat stays put, whether or not an attack can start from there. |
+| She turns back and forth without getting anywhere. | `mob3`, enemy out of sight: yaw -29, 14, -44, -30 against an ideal of -27. | Her "90 degree" clips rotate 45 (root yaw of `turn_left`/`turn_right.md5anim`), and the alpha stepped for any error at all while `enemy.fl.inFov` was false. That flag is false on every other frame when the enemy is unseen (simple-think frames clear it). |
+| On her first-shaft mover she twitches for the whole ride. | `s1look`: twelve turn steps in twelve seconds, standing in her idle pose, carried along the spline. | The mover turns her, her ideal yaw stays, and with no enemy the same test stepped her left and right. |
+| The first-shaft Valkaryne can be killed. | `v5load_s1`: a `damage` call plays her pain animation; she has 4,000 health and no protection until the z 672 floor's trigger docks her. | The script docks her only in `valk01_attacks_player`. Every later line that names her would then end its thread. |
+| Plugged in, she cannot touch a player within 200 units. | `s1v6` before the shockwave: 10.7 seconds at 89 units with no attack. | `action_pluginAttackBig_minRange` is 200. The attack meant for inside it is commented out of her definition. |
+| Shots at her body do not count as shots at her. | `evade5`: 121 machinegun shots, each hitting her, none passing her "shot at" test. | The test uses her collision box (48 by 48 by 80) grown by 16. She stands 266 units tall, with her body joint at 154. |
+
+Two probe positions turned out to be inside geometry, (-3808, 736) at floor
+height and (-2800, -300). She could neither see nor reach the player there
+and stood still; that is not a finding.
+
+### The Valkaryne on foot
+
+`riMonsterValkaryne::CheckMobileActions` keeps her authored ranges, timers
+and animations and adds what was missing around them. Her save layout is
+unchanged, so all of this applies to saves too. It applies once the script
+has undocked her, which is the fight. A Valkaryne that was never undocked
+(Cryofac's set pieces) has no attacks and keeps the expansion's turn steps
+exactly as they were.
+
+- **She faces the enemy she last saw** whenever she stands: a turn step for
+  an error of 45 degrees or more, her `turn_rate` (60 degrees a second) for
+  less. Nothing steps her for a small error any more.
+- **A target her claws cannot reach is shot.** `TestMelee` is the swing's own
+  reach test (her box's height, in sight); when it fails inside 400 units her
+  guns' minimum range is lifted for that check.
+- **She never stands with an enemy and nothing to do.** Three seconds of
+  action time without an action or a move and she walks at her enemy
+  (`MoveToEnemy`, which goes to the nearest reachable point). When ranged
+  combat finds no firing position inside her 512-unit attack range she no
+  longer falls back to standing as a turret: the melee tactical state is
+  open to her as a fallback (ranged combat still comes first, as her
+  definition's `tactical_rush 0` intends), and if that fails too she takes any place
+  she can see her enemy from, out to 2,048 units, and looks for a closer one
+  every eight seconds. While she cannot close, her guns reach those 2,048
+  units, the reach of her plugged-in volleys.
+- **Her evade, jump back and leap are switched on.** Her definition gives
+  each its animation, sound and timer (`action_evadeLeft_anim`,
+  `action_jumpBack_maxRange`, `action_leapAttack_rate` and so on; the clips
+  `evade_left`, `evade_right` and `melee03` are her own, and the sounds are
+  recorded). Like her ranged and melee attacks, none carries the enabling key,
+  and the alpha's code enabled only those two. They are enabled and disabled
+  with her dock state.
+- **Shots at her body count.** With no `shotAtReactionRange` of her own she
+  gets 160, which carries her 80-unit box to her head, so fire aimed at her
+  starts her evades.
+- **She stays awake once plugged in**, and one carried by a script mover
+  takes no damage and makes no turn steps.
+
+openQ4's choices, where the content gives no figure: the three seconds and
+eight seconds above; the leap's range (400 to 600 units, the band just outside
+her claws that its 193-unit lunge closes; with none it would have replaced her
+guns across her whole attack range); the 160-unit reaction range; and using
+the plugged-in volleys' 2,048 units as the reach of her guns when she cannot
+close.
+
+### The shockwave
+
+Her definition still holds the attack meant for close range, commented out:
+`action_pluginAttackShockwave` with range 0 to 200, an animation
+`plugin_shockwave_attack` that is her plugged-in pose with `fx_stomp_wave` at
+her origin and the Makron's `Frame_StompAttack`. The keys it needs are live:
+`def_valkarye_shockwave_damage` (the Makron's stomp damage: 35, knockback
+400), `fx_stomp_wave` and `snd_shockwave`, whose sound is recorded. The
+alpha's class has no stomp, so the attack was never finished.
+
+openQ4 gives her that attack whenever she is plugged in and her visible enemy
+is inside her volleys' 200-unit minimum, on the volleys' own timer. She keeps
+her pose, as the commented animation did. The sound plays, half a second
+later the ground burst, and a ring runs outward along her floor exactly as the
+Makron's does (its start, width and step: 32, 32 and 12 units a frame),
+hurting enemies it passes whose feet are on her floor and who are in sight of
+her. It stops at 512 units, her attack range. The half-second, the 512 units
+and the height band (48 units below her origin to 16 above, because her
+finale perch sits 22 units above the arena floor) are openQ4's. The two
+authored wave clips, `plugin_wave_attack` and `ranged_wave_attack`, were not
+part of this revision; they are a different attack, added the same day (see
+[The Valkaryne's blast wave](#the-valkarynes-blast-wave--28-november-2026)).
+
+### The first shaft's Valkaryne
+
+Fresh M09 starts compile `maps/game/m09_valkaryne.openq4-v6.script` into
+`oq4_m09_v6`. Revisions 1 to 5 are unchanged and a save keeps the revision it
+was made with.
+
+- **Plugged in from the start.** `main` docks her after showing her. The map
+  places her with the plugged-in pose as her preview (`anim plugin`) on an
+  unseen mover, and the script's two attacking Valkarynes are docked as they
+  appear. She is immune from the first walkway on.
+- **Her legs work while a spline carries her.** Each spline takes six
+  seconds and the first two are about 650 units long: her walking pace (193
+  units a stride at rate 1.5, 114 units a second). She rode them frozen. A
+  scripted `walk` loop now runs from the start of each ride until the mover
+  stops; bound to the mover, the walk's own travel is not applied.
+  (`sys.waitFor` returns at once for a spline, so the loop watches the mover's
+  position.)
+
+### Flow repairs
+
+An end-to-end read of the script against the map (trigger bounds, door
+teams, sound lengths and waits) found these. Each is in revision 6.
+
+| Defect | Evidence | Repair |
+| --- | --- | --- |
+| The level's goal is never announced. | `m10_giveObjective( 1 )` triggers `item_objective_1` ("Confront The Valkaryne") and `obj_project_navajas` in one frame; the HUD announces only the newest. | The escort objective follows four seconds later, on its own thread so the opening's clock is unchanged. |
+| A quick first descent strands the egg. | `moveIceCubeDown` owns `$mover_icecube` for about 81 seconds; `playerBottomShaftOne` (`trigger_once_68`) rebinds and moves it at once, and the first thread then drags it back. | The hand-off waits for the descent to finish, or for 100 seconds of level time. |
+| Dying on the second descent replays Navajas's death. | The shaft's checkpoint is the first line of `moveIceCubeDown2`, before a scene of about 40 seconds with no camera to skip. | One more checkpoint as the descent opens, at the end of `navajasDies`. |
+| The second shaft's exit can stay locked. | `func_door_95` shares team `descent3` with the locked `func_door_171`, and only `trigger_once_105` unlocks it: a trigger on the last pipe, 296 units above the door. A fall from the pipes costs 30 health, not a life. | Reaching the floor (below z -1300) unlocks the door and removes the attacker, as the pipe does. |
+| The lift's music plays under the boss's. | `music_elevator` (48 seconds, global) is never stopped; `valkIntro` starts `music_valk_intro`. | `valkIntro` switches the lift's music off first. |
+| The arena turns lethal during Markswell's call. | The call starts 12.75 seconds after her death; `valkroom_hurt` (the whole floor, 1,000 a tick) starts at 22.75, five seconds into "…get out of there, double time". | The call and the escape objective start with the last explosion, four seconds sooner. The arena's timer is untouched. |
+| Starting the escape lift late kills its rider. | The "did not board" timeout fires 15 seconds in unless the lift has passed `trigger_once_52`, 4.5 seconds up. Started late in those 15 seconds, the explosions ran with no head start (revision 5 runs them once, so that was the only run). | A lift already moving counts as boarded; `trigger_once_44` on the ride starts them with their 40 seconds. |
+| The last checkpoint can be unwinnable. | It is taken two seconds into the dropship's countdown, with the shaft's explosions already on their own clock from the lift ride. | It is taken as the lift arrives. |
+
+`awakening_content_repairs.py` pins the revision and, with the content
+present, checks every anchor against the installed script and each repair's
+premise against the map (her bind and passive keys, no dock in `main`, the
+splines' six seconds, the door's team, the one unlock, the checkpoint entity,
+the music speakers, the lift and its boarding trigger).
+`awakening_gameplay_contract.py` pins her mobile checks in order, the
+shockwave, the switched actions and her four-field save layout.
+
+### Checked and left alone
+
+- **The cut three-stage fight.** The older `m10_valkaryne.script` re-docked
+  her as the sphere lost health (her `run_to_plugin` clip, `requestDocking`
+  and the `valkStage` speeds are its leftovers). The newer script marks it
+  "NOT NEEDED ANYMORE"; that is a decision, not an accident.
+- **The escape's music.** `music_not_over` plays the 58-second escape cue for
+  the last five seconds of the ending, and nothing plays from her death to
+  boarding. The cue belongs to the commented-out `valk_awakens` ending. Which
+  cue the developers wanted over the escape is not recorded.
+- **The second shaft's perch moves** stay instant (`setWorldOrigin`). A
+  player who runs west at once can use up her first move before she exists;
+  she then stays at her first perch. Low impact, not changed.
+- **A checkpoint at the bottom of the second shaft** was not added: the fog
+  is on its way down there, and a save under it could not be won.
+- **`ai_valkaryneShots`** is registered in the alpha ("Number of projectiles
+  the Valkaryne shoots") and nothing reads it. (The blast wave, below, now
+  does.)
+- **`m09_valk_vo.script`** is not compiled; all of its lines play through
+  speakers or the radio.
+
+### Validation
+
+Windows x64 OpenGL, hidden, no input, `developer 1`, the user-supplied alpha
+content, `fs_awakeningpath` pointing at it, god mode. The runtime is
+`.tmp/runtime/awakening-m09`: the `.install` client, renderers and packs of
+28 November 17:03 (client `b3cf5ae1…`, OpenGL renderer `c1218dc9…`) with the
+rebuilt `game_x64.dll` (SHA-256 `7d9dca81…`). One runner
+(`.tmp/awk-m09/suite.py`) ran every probe below against that one module, one
+at a time; logs are in `.tmp/awk-m09/runs/<probe>`. Console teleports,
+triggers and `damage` calls stood in for play, and `openq4_testInput` held
+the player's aim and fire. The earlier module used for revision 5 saves is
+`c6d80757…`.
+
+| Probe | Result |
+| --- | --- |
+| `mob2`, `mob3`, `s1look` (before, module `54813cbe…`) | The faults in the table above. |
+| `r6_arena` | "mission corrections v6 enabled". Plugged in with the player 147 units away: one shockwave, which hit at 147 units. On foot, across six player positions in 113 seconds: 28 attacks (20 ranged, 4 melee, 4 leaps) and 8 turn steps, and never more than 3.8 seconds neither moving nor acting. With the player on the entrance ledge (128 units up, out of her claws' reach) she walked under it and fired three ranged volleys and leapt once in 19 seconds. |
+| `r6_evade` | 29 seconds of machinegun fire at her body: 6 evades (4 right, 2 left) among 15 actions. Before the reaction range, the same fire started none (`evade5`). |
+| `r6_shaft1` | Plugged in from the start (`plugin` on legs and torso); three `damage_triggerhurt_1000` hits leave her at 4,000. Each of the four rides plays `walk` for 6.4 seconds and ends in her pose, with no turn step in the run. At the z 672 trigger, with the player 110 units away: a shockwave, which hit, then railgun and grenade volleys once it had thrown the player clear. The retreat trigger takes her to (-1325, -828). |
+| `r6_shaft2` | From the egg scene: the attacker exists after Navajas's death; with the player moved to the shaft floor, she and `trigger_once_105` are gone 2.5 seconds later. The one warning is the probe's shortcut (the first shaft's opening thread, as in the frost runs). |
+| `r6_death` | With a sound device stubbed (`s_showStartSound`): her death line at 0, Markswell's three lines at +9.2, +14.4 and +22.75 seconds, the first tick of the arena's hurt volume right after the third. The second line is 7.5 seconds long and ends at +21.9. No script warning through her death, the objective and the shaft timeout. |
+| `r5_save_mob`, `r5_load_mob` | A save made on foot with the revision 5 module restores in a fresh process with the new one, recompiles `m09_valkaryne.openq4-v5.script`, and she fights on (8 attacks in 23 seconds). |
+| `r5_save_s1`, `r5_load_s1` | A revision 5 first-shaft save restores and keeps revision 5: she stands in `idle` and rides without the walk, but takes no pain from `damage` and makes no turn step. |
+| `r6_save_mob`, `r6_load_mob`, `r6_save_s1`, `r6_load_s1` | Revision 6 saves, one on foot and one mid-ride, restore in fresh processes; the ride's walk continues to the spline's end and the next ride walks too. |
+| `m08_drop` | Cryofac's ceiling drop (revision 6 of that level) still plays `cr_idle_upside_down`, then `cr_idle_land_attack`, with no turn step. Its warnings are the staged scene's own, as in the 28 November runs. |
+
+`awakening_content_repairs.py` (with the content) and
+`awakening_gameplay_contract.py` pass.
+
+Limits. Nothing here was played by hand, and god mode hides what any of it
+costs the player: the shockwave (35 a hit, with a hard knockback), the evades
+and the leap all change how hard the fight is, and that is not judged. Her
+melee already threw a god-mode player 400 to 700 units; that is the content's
+knockback and was left alone. The walk on her spline rides, the shockwave's
+effect and every sound were not looked at or listened to, only logged; the
+first shaft's rides were captured from two poor angles and tell nothing about
+how the walk reads against the shaft. The flow repairs were exercised where a
+console trigger reaches them (objective order, egg hand-off and the lift
+timeout were read from the script and compiled, not staged). The module was
+built from the shared working tree, which at the time also held another
+session's AI cover-move changes, since committed. Hard and Nightmare,
+Vulkan, Linux and macOS were not run.
+
+## The Valkaryne's blast wave — 28 November 2026
+
+The user asked for her two authored wave animations to be implemented.
+Revision 6 had left them out: `ranged_wave_attack` and `plugin_wave_attack`
+are in her export block, both md5anims ship, and her model definition
+declares neither. This section records what they turned out to be and the
+attack built around them.
+
+### What the content holds
+
+Read from the files; nothing here was guessed from names alone.
+
+| Piece | What it is |
+| --- | --- |
+| `plugin_wave_attack.md5anim` | 131 frames at 24 a second (5.46 s), on her 59 joints. She braces in the first 0.8 seconds, then gathers until 3.9: her head sinks five units and her gun barrels are drawn down from 215 to 186 units above her origin. At frame 96 everything moves at once (the joints' summed travel is 542 units in that one frame, against under 8 a frame during the charge): the barrels kick up 80 units in six frames and her head snaps back. Her legs never move. |
+| `ranged_wave_attack.md5anim` | 167 frames (6.96 s), the same attack on foot. Her claws go up, she sinks from 150 to 115 units with the barrels held forward and low, and at frames 97 to 102 she springs up 35 units, rocks back 23 and the barrels whip from 106 to 227. She is back in her stance by frame 140 and holds it for the last 27. |
+| `snd_projectilespread` | A live key on her definition, `valkaryne_projectilespread`, that nothing plays. Its recording is 5.32 seconds: the length of the plugged-in clip, as her death-ray recording (6.99 s) is the length of the death-ray clip (6.92 s). Her shockwave recording, by contrast, is 2.48 seconds. |
+| `ai_valkaryneShots` | A cvar the alpha's game module registers ("Number of projectiles the Valkaryne shoots", default 60, range 1 to 999,999) and no code reads. |
+| `blastwave_fly.fx`, `blastwave_impact.fx` | Two effects in her folder that nothing references: a blaster bolt 252 units long wrapped in electricity, and an impact that is only a blaster-hit sound. |
+| `//"def_projectile" "projectile_blastewave"` | Commented out of her definition. No `projectile_blastewave` is defined in the expansion or in Quake 4. Quake 4 does define `projectile_blaster_base`, the base every monster blaster bolt inherits: 850 units a second, `damage_monster_base` (8), no effects of its own. |
+
+So the two clips are one attack in her two stances: four seconds of charge
+and a single discharge from both gun arms, with a recording cut to its
+length, a bolt effect, and a count of 60 bolts. Its code was never written
+(the cvar is unread and the projectile undefined). It is not the shockwave,
+which is the instant stomp her definition's commented action describes.
+
+### What openQ4 does with it
+
+- **The clips are declared when her model loads.** `idDeclModelDef::Parse`
+  asks `Awakening_AuthoredAnims` for clips a model's content exports and its
+  definition lacks, and adds each one after the definition's own, only when
+  no anim of that name is declared and the file is there with the mesh's
+  joint count. Added last, they move no anim number a saved game holds. Each
+  plays `snd_projectilespread` on its first frame and fires the wave from a
+  frame command on the recoil: frame 96 plugged in, 97 on foot.
+- **The wave** is `ai_valkaryneShots` bolts (60; openQ4 caps it at 180, since
+  each bolt is an entity) launched from between her two top barrels. Each is
+  `projectile_blaster_base` with `fx_fly` and `fx_impact` set to her two
+  effects: the stock bolt's speed, her look, and her shockwave's damage (see
+  below). The bolts are built
+  from that definition at the moment of firing and carry it as their class,
+  so nothing is added to the content and a save holding bolts in flight
+  restores on stock definitions.
+- **Its shape** is a 90-degree fan ahead of her. At 1.5 degrees apart the
+  bolts are 27 units apart at the wave's far range, less than a player is
+  wide. The middle of the fan is pitched to pass an enemy in front of her at
+  knee height (16 units), so a jump clears it; if her platform's rim is in
+  the way of that line it aims at the chest, then the head. The ends of the
+  fan stay level. Getting behind her during the charge, or behind a pillar,
+  avoids it altogether.
+- **When.** Plugged in or on foot, at most once every twenty seconds and not
+  in the first eight after she plugs in or steps off, on an enemy she can see
+  ahead of her between 200 units (inside that the shockwave is hers) and
+  1,024 (her `aggressiveRange`). Plugged in it takes a volley's turn on the
+  volleys' timer; on foot she must be standing.
+
+The fan's width, the knee height, the twenty and eight seconds, the 180 cap
+and the choice of the stock base bolt are openQ4's.
+
+**Damage.** The content gives the wave none. As first built each bolt did
+the stock bolt's 8, and a four-second charge cost a standing player 8 or 16.
+The user chose to make it 35 a bolt, the figure her definition names for her
+shockwave (`def_valkarye_shockwave_damage`, the Makron's stomp) and the only
+one the content gives either wave. It is applied as a scale on the stock
+bolt's own damage (35 over 8) and the bolts keep the stock damage
+definition. Giving them the stomp's definition was tried first and dropped:
+its 400 knockback, from two or three bolts landing together, threw the
+player hard enough to take the 300-point fatal fall on landing
+(`dmg_arena`, first form).
+
+`awakening_gameplay_contract.py` pins the clip table, the parser's
+conditions, the cvar, the states and the firing order.
+`awakening_content_repairs.py` checks, with the content present, that the
+clips are still exported and undeclared with these frame and joint counts,
+that the two effects exist and nothing uses them, that the projectile is
+still commented out and undefined, and that the recording, the barrel joints
+and the two range keys are there.
+
+### Validation
+
+The same runtime and method as revision 6 above, with the rebuilt
+`game_x64.dll` (SHA-256 `3877b932…`, the 35-damage form; the hit counts at 8
+a bolt were taken with `8160ff01…`). `.tmp/awk-m09/suite.py` reran every
+revision 6 probe against it and added the wave's; logs are in
+`.tmp/awk-m09/runs/<probe>`.
+
+| Probe | Result |
+| --- | --- |
+| `wave1` (captures) | Plugged in and on foot the clips play in full and the wave leaves on the recoil: a band of bolts and electricity across her front. |
+| `wave_arena` (undying, not god, so hits are counted) | Each wave fires 3,968 to 4,000 ms after its clip starts (frame 96 or 97 at 24 a second), 60 bolts each time, twenty seconds apart. On a player standing still: plugged in, one bolt at 967 units and one at 662; on foot, three at 324 and two at 278. Every hit is 35, so 35 to 105 a wave. At 8 a bolt the earlier module landed one at 789, two at 276, two at 310 and none at 506. |
+| `dmg_180` | `ai_valkaryneShots 180`: four to six bolts land together at 446 to 789 units, 35 each, and none throws the player into a fall. With the stomp's definition on the bolts, two or three were enough to. |
+| `r6_arena` | The revision 6 run with the wave in it: five waves among 33 actions in 111 seconds on foot. |
+| `r6_shaft1` | The first shaft's Valkaryne, plugged in at the bottom, fires one at a player 525 units away. |
+| `wave_save`, `wave_load_2`, `wave_load_4` | Saves a second apart across a wave. One made during the charge restores in a fresh process with the clip still playing and fires at game time 23,632 ms, the same tick as the run that made it. One made just after the release restores with no error. |
+| `r5_load_mob`, `r6_load_mob`, `r5_load_s1`, `r6_load_s1` | Saves made before the clips were declared restore, and the on-foot ones go on to use the wave. |
+| `m08_drop` and the rest of the revision 6 probes | Unchanged; Cryofac's Valkaryne plays neither clip. |
+
+`awakening_gameplay_contract.py` and `awakening_content_repairs.py` (with the
+content) pass.
+
+Limits. Not played by hand, and at 35 a bolt the wave can take most of a
+full health bar at close range; whether that is fair for its four-second
+warning is not judged. The hit counts are from a player standing still
+and facing her, at four ranges; a moving or jumping player was not measured,
+so "low enough to jump" is from the geometry (the fan's middle is aimed 16
+units above the floor and a jump lifts the feet 48), not from a jump. Fewer
+bolts land than the fan's spacing predicts (two or three where four or five
+could); why was not run down. The 506-unit miss at 8 a bolt was not explained
+either.
+The aim's fallback to chest and head height was exercised only by the
+276-unit case, and which height it chose was not logged. The recording was
+not listened to against the clip. Hard and Nightmare, Vulkan, Linux and macOS
+were not run.
+
+## M08 revision 5 — 28 November 2026
+
+The user asked for Cryofac to be scrutinised for bugs and for gaps in what its
+developers meant, as M09 was. This pass cross-checked every entity the
+recovered `m08_cryofac.script` names against the map (including the names
+`TakOpenDoor` and `FrostBlaster` build from strings), every `call`,
+`script_death`, `gui_Parm1`, `target` and door `triggerOpened`/`triggerClosed`
+key against the script and the map, the objective items against what gives
+and collects them, and every triggered-only entity (relays, counters, locks,
+light fades, speakers, effects, hidden actors) against whatever can fire it.
+
+### Fixed
+
+Fresh M08 starts compile `maps/game/m08_cryofac.openq4-v5.script`. Revisions 1
+to 4 are unchanged, and a save keeps the revision it was made with. Each edit
+must match the installed script exactly once, or the level keeps its installed
+behaviour. The 18 November entity repairs apply to revision 5 as well.
+
+| Defect | Evidence | Repair |
+| --- | --- | --- |
+| "Cryogenic Security Station and Deep Freeze Laboratory" never completes. | `trigger_once_16`, just past cryodoor 5, gives `item_objective_3`. The map places `item_objectivecomplete_3` with the same title, and nothing targets it or names it. Every other objective the level gives before it is completed (1 at the lift, 2 in the first laboratory), so this one stayed in the list beside "Cryoclys Generator Destruction" until the level ended. | When the cooling shuts down (`TurnOffFreeze`) and the laboratory's exit unlocks, the completion item is triggered. It ignores the trigger unless the objective was given. |
+| The exit indicator never appears. | `exit_trigger` covers the ladder down to M09 and targets `target_exitareaalert_1`, which shows the HUD's exit marker. It is a `trigger_multiple` with `triggerFirst 1`: it does nothing until something triggers it once. Nothing does. m03 (`playerchairtrigger`) and m06's invasion (`exitareaalert`) use the same pattern and arm theirs from script. | Navajas's descent of the ladder (`FinalValkaryne`) arms it. |
+
+### Checked and left alone
+
+- **Objective 4 stays open into M09.** "Cryoclys Generator Destruction:
+  Locate Cryoclys Generator and destroy its source" is given after the
+  freezer and nothing in M08 destroys a generator. In M09 Navajas plants the
+  bomb that destroys the facility. M09 has its own objectives, and objectives
+  do not carry between maps, so leaving it open at the ladder was left as the
+  hand-off it reads as.
+- **`freezer_doors2_lock` names `func_door_370` twice.** Target locks toggle,
+  but this one carries `locked 0`, so the second toggle leaves the door
+  unlocked. The cooling shutdown opens the exit, as the November traversal
+  showed.
+- **The fog lights' second fade-in.** `TurnOffFreeze` triggers
+  `fog_light_fade_in` again rather than a fade-out. The fog light is bound to
+  `fog_lifter`, which the same function lowers back under the floor, so the
+  fog still goes.
+- **The Valkaryne monitor's light fades** (`valkaryne_monitor_fadeout`/`_fadein`)
+  name the same seventeen lights, so the room returns to its own lighting.
+- **The final room's camera console** (`func_static_54167`) uses the cooling
+  button GUI to toggle `CoreMonitor2`. The button's one-way red-to-blue
+  animation does not match a toggle, but the camera view toggles correctly.
+- **`team_elevator_block`** is non-solid and has no `hide` key, so the
+  `sys.trigger` in `TeamOnElevator` does nothing. The lift ride already works
+  with both marines aboard.
+- **`maiden_2_trigger`** triggers `new_maiden_2` twice in the same frame; the
+  second activation of an awake actor changes nothing.
+- **Revision 1's cryodoor-frame correction is inert.** It corrects
+  `UnlockCryoDoor`, which nothing calls (`LockCryoDoor`, `OpenStartDoor`,
+  `TakNavajasJumpDown` and `DarnellForwardPos` are never called either). It
+  stays, since revision 1 is a published save input.
+- **Load warnings.** The level's 31 "entity in solid" pickups sit on their
+  floors, as in the alpha; nothing here was moved.
+
+### Not placed
+
+None of these has a scene or trigger the content supplies, so nothing was
+invented for them.
+
+- **The cut gravity-gun thread.** `item_objective_5` ("Locate Cryoclys
+  Generator", with objective 4's text) is never given. Its completion item,
+  fired by `trigger_once_22` in the tunnel, carries a different title
+  ("Locate Gravity Gun and destroy Valkaryne before she can escape") that no
+  objective has, so it completes nothing. Objectives 6 and 7 ("Use Gravity
+  Gun to gain access to Valkaryne's Core", "Follow the Valkaryne to her
+  Lair") have `*TEMP*` texts; only an untriggered `trigger_relay_3` names
+  objective 7.
+- **Superseded relays.** The forward-position relays for positions 4, 6 and 9
+  (`trigger_relay_30`/`31`, `34`/`35`, `41`/`42`), `trigger_relay_107` and
+  the `TakOpenDoor` relays for cryodoors 2 to 6 (`trigger_relay_102` to
+  `_106`) are never fired; the scenes move the marines and open those doors
+  themselves.
+- **The cut start door.** `trigger_relay_12` and `OpenStartDoor` name
+  `entrance_strogg_grunt_1`, `entrance_strogg_marine_1`/`_2`, `func_door_158`
+  and `func_static_54504`, none of which the map has.
+- **Unfired content.** `lab1_scientist_4` (on a ledge above the second cave),
+  the looping `intruder_alarm_1` in the first lit room, the empty
+  `trigger_once_126` before cryodoor 1, the cameras `intro_cam_1` to `_3` and
+  `makron_cam_2`/`_3`, `cryo_radiochatter_1`/`_2`, and the objective beacons
+  (`obj_target_4` is absent, `obj_target_6` unfired; nothing reads beacons).
+  Steam relays named by seven doors and `maze_door_steam_relay`'s effects are
+  absent, and 73 steam effects bind to the absent `vents_low_south`.
+- **Markswell's call repeated at the end.** `FinalValkaryne` starts
+  `vo_marks_falconsqkn`, already played in the tunnel, on the Valkaryne's
+  voice and replaces it at once with "Reborn". Left as authored.
+
+### Validation
+
+Windows x64 OpenGL, hidden, no input, `developer 1`, the user-supplied alpha
+content, `fs_awakeningpath` pointing at it. The runtime is
+`.tmp/runtime/awakening-missions`: `.install`'s client, renderers and packs of
+28 November 11:12 with the rebuilt `game_x64.dll` (SHA-256 `8c32df5e…`). Logs
+are in `.tmp/awk/runs/<probe>`.
+
+| Probe | Result |
+| --- | --- |
+| `m08v5obj` | "mission corrections v5 enabled". `trigger trigger_once_16` lists the objective; with the shutdown's readiness latch set, `TurnOffFreeze` runs and the objective is gone from the list and the completion item removed. |
+| `m08v5obj_base` (`g_awakeningLateMissions 0`) | The same steps leave the objective in the list and the completion item in place. |
+| `m08v5exit` | With `g_debugTriggers 1`: standing over the ladder before the scene fires nothing. After `trigger_relay_113` (`FinalValkaryne`) `exit_trigger` is armed as Navajas goes down the ladder, and over the ladder `target_exitareaalert_1` then fires every three seconds. |
+| `m08v4save` (`.install` module), `m08v4load` | A revision 4 save restores with the new module and recompiles `m08_cryofac.openq4-v4.script`. |
+| `m08v5save`, `m08v5load` | A revision 5 save restores in a fresh process, recompiling `m08_cryofac.openq4-v5.script`. |
+
+`awakening_content_repairs.py` pins both edits and, with the content present,
+checks them against the installed map and script: each anchor matches once,
+objective 3 is given and its completion item shares its title and is never
+collected, `TurnOffFreeze` still opens the exit, and `exit_trigger` is an
+armed-later exit alert that nothing arms. Five negative controls (the item
+already collected, the exit already armed, a differing completion title, an
+exit trigger without `triggerFirst`, a missing anchor) were each rejected.
+
+Limits. The shutdown ran from the console with its latch set and the marines
+away from the scene (their moves to `tak_pos_33`/`navajas_pos_33` could not
+start), and the final scene ran with the marines placed at their marks; no
+route was played with player movement. The HUD's exit marker was proved
+through its trigger, not seen on screen. Saves made before this change keep
+their revision. Vulkan, Linux and macOS were not run.
+
+## Cryofac's ceiling drop — 28 November 2026
+
+The user asked for the Valkaryne's unused ceiling drop to be implemented in
+full. The freezer scene (`StartValkaryne`, after the fireteam's two Iron
+Maidens die) shows her hanging upside down while Darnell dies from scripted
+pain animations. Its commented-out lines show the developers trying a run,
+strafes and a leap attack there; none of them was finished.
+
+### What the content holds
+
+The model's `cr_` takes are Cryofac scene animations. Their root and joint
+motion, read from the md5anims at 24 fps:
+
+| Take | Length | What it does |
+| --- | --- | --- |
+| `cr_idle_upside_down` | 161 frames | Hanging inverted: body 160 units above the origin, feet 250. The scene plays it. |
+| `cr_idle_land_attack` | 194 frames (source frames 0-193) | The same hang 235.2 units higher and 8.6 further forward, still for 2.5 s. Then she drops 51 units (feet 485 to 434) and attacks: both claws thrust down and forward at 2.8-3.0 s (about 120-175 ahead, chest height); low sweeps to both sides at 3.2-4.2 s; she rears with claws raised; a second lunge, a 273-unit jab and a low sweep at 6.0-7.3 s; then back to the raised hang. Its frame commands switch off her pain, gravity and collision on frame 1 and switch them back on at frame 193. |
+| `cr_ceiling_idle` | 67 frames (source frames 194-260) | The raised hang, looping. Gravity and collision off from frame 1 to 66. |
+| `cr_idle` | 161 frames | Standing idle. Not used here. |
+
+The two hang poses match exactly once offset by (8.6, 0, 235.2): the
+upside-down loop is the land attack's opening hang, lowered. The freezer is
+384 units tall (floor −896, ceiling −512, by trace). The recovered placement
+at z −832 left her feet 70 units under the ceiling, hanging from nothing.
+
+### What revision 6 does
+
+Fresh starts of m08 compile `maps/game/m08_cryofac.openq4-v6.script`.
+Revisions 1 to 5 are unchanged, and saves keep their revision.
+
+- **Facing.** Only where the map still has the recovered spawn (`-1552 -584
+  -832`, no angle) and the program is revision 6, she spawns facing yaw 111:
+  `darnell_pos_6`, the mark Darnell falls back to. A spawn facing sets both
+  her current and her ideal yaw; a scripted turn would play while she is
+  inverted.
+- **Hang.** `openq4_valkCeilingHang` traces up from her origin to the ceiling.
+  It places the land attack's origin 434 below the ceiling, so her feet meet
+  the ceiling after the drop, and the upside-down loop 235.2 above that. Her
+  claws then reach a standing marine's chest, and her feet grip the ceiling
+  through the hang (51 units into it before the drop).
+- **Hold.** Both takes switch her collision and gravity back on at their last
+  frame, with her origin 50 units under the floor. She is bound to
+  `darnell_pos_6` for the scene instead of relying on physics.
+- **Drop.** Darnell's death waits for her. `openq4_valkCeilingDrop` plays the
+  land attack and then loops the ceiling idle until the scene removes her as
+  before. Darnell's pain animations start 2.9 seconds into the drop, as her
+  first thrust lands; at that frame her claw tips are 30 to 60 units from his
+  mark, at chest height.
+
+Nothing else in the scene changes: its lines, the window break and her
+removal are the content's. The attack has no sound of its own, and none was
+added.
+
+### Validation
+
+Windows x64 OpenGL, hidden, no input, the user-supplied alpha content,
+`.tmp/runtime/awakening-missions` with the rebuilt `game_x64.dll`. The scene
+was reached through its own triggers (`trigger_once_7`, then damage to both
+Maidens). The probes that show it set the first-thaw latch from the console,
+so they make no saves.
+
+| Probe | Result |
+| --- | --- |
+| `m08drop` (silent) | "mission corrections v6 enabled". She hangs at origin z −711.05, drops to (−1548.92 −592.03 −946.25), and Darnell dies after the thrust. |
+| `m08drop2` (sound device at zero volume, so speech takes its real length) | She appears 35.1 s in and hangs for 2.3 s. She drops at 37.4 s, Darnell dies at 41.5 s, and the scene removes her at 47.1 s, after the full 8-second attack. Screenshots from inside the freezer show her feet at the ceiling through the vent's steam, then her claws spread over his mark. |
+| `m08window` | From outside the freezer window, the frosting glass and the vent steam veil her, as they veiled the original placement. She now hangs near the top of the window's view and shows most clearly once she drops. |
+| `m08dropsave`, `m08dropload` | A save made before she appears restores in a fresh process, recompiles revision 6 and plays the hang and drop. |
+| `m08dropsave2`, `m08dropload2` | A save made 1.4 s into the drop restores. She stays bound at her drop position and the scene removes her on schedule; no script warning. |
+
+`awakening_content_repairs.py` pins the revision and checks it against the
+content. Each anchor must match once, no script may already play the two
+takes, and the recovered spawn, the yaw to `darnell_pos_6` and the takes'
+gravity commands must all still be there. Three negative controls were each
+rejected: the drop already scripted, the spawn moved, and the gravity
+commands gone.
+
+Limits. The scene was set up from the console rather than played into, and
+it was watched in captures, not in motion; no one has judged its look or
+pacing. From the player's spot the hang is partly hidden above the window's
+view; lowering her would put her claws at the floor. Saves made before this
+change keep their revision; a save made on revision 5 keeps the old hang.
+Vulkan, Linux and macOS were not run.
+
+## M04 revision 4 — 28 November 2026
+
+The user asked for the prison to be scrutinised for bugs and for gaps in what
+its developers meant. The [4 November review](#m03-and-m04-review-4-november-2026)
+and its follow-ups repaired the encounter callbacks, the alarms, the cameras
+and the security console. This pass cross-checked the rest of the level in
+the same way as [M09 revision 5](#m09-revision-5--28-november-2026):
+
+- every entity the level script names, against the map;
+- every `call`, `script_*`, `spawn_script_init`, target and door key;
+- every entity that waits to be triggered, against whatever can fire it;
+- all 209 scripted animations and activation poses, against the actors'
+  model declarations;
+- the writers' line list (`m04_prison_vo.def`), against what the level plays.
+
+It then staged each affected scene as a hidden, input-free probe, before and
+after the change.
+
+### Fixed
+
+Fresh M04 starts compile `maps/game/m04_prison.openq4-v4.script`; the
+revision 1 to 3 callback repairs and helper scripts are unchanged and still
+apply. A save keeps the revision it was made with. Each edit must match the
+installed script exactly once, or the level keeps its installed behaviour.
+
+| Defect | Evidence | Repair |
+| --- | --- | --- |
+| Tak's death does not fail the mission. | Tak is undying except while the player holds the turret for him (`manTheTurret` gives him 200 health). His `script_death`, `takDies`, triggers `item_objectivefailed_3`, which the map does not contain. In the probe he died, the thread ended on "Entity not found", and the level went on without the tech who opens every later door. Darnell's death on the bridge triggers its own failure item, which exists. | `takDies` spawns a failure under the mission's own title, "Rescue Strauss" (captured from `item_objective_2` at the start, before collecting removes it), and triggers it once. The probe shows the failure item activated and the map shut down to the game-over flow. No new display string. |
+| "Locate mainframe control room" is completed but never given. | The map places `objective_controlroom` and `objectivecomplete_controlroom`. Only the completion is wired, to `trigger_once_130` at the control room. Tak's line in `lostStraussDialog` is "We have to find the central control room". | That line gives the objective. The probe shows it listed after the line and gone after `trigger_once_130`. |
+| Tak's radio reminders through the heat exchanger never play. | `secRoomNag` loops Tak's "We've got to get going…" and "That alarm is bound to bring more attention…" every 30 seconds until the security console is used; `gotSpecs` kills it. Nothing starts it. | `darnellAtHatch`, where Darnell sends Dekard into the tunnel alone, starts it unless the console is already done. The probe heard both lines 30 and 60 seconds later, and the console's "That's it, Dekard" stopped them. A save made during the loop restores it, and the next line plays on time. |
+| Markswell's three urgings are unplayed. | "Dekard, get going!", "Are you hard of hearing, marine…" and "…we can't hold this position forever, go!" are recorded and declared on Markswell. His last scripted line is "Get moving Dekard, now!" | After that line, he says the three in the writers' order, 20 seconds apart, while he is still in the level; he leaves with the squad when Dekard locks the control room. The interval is openQ4's, after the level's own reminder loops (10 and 30 seconds). |
+| Mitchell's lift warning is silent. | `liftOperative` has `$mitchell` say "There's something coming up that lift". That Mitchell was removed when Dekard left the control room; the one at the lift is the Viper squad's `mitchell_RS`, the same class with the same line. | `mitchell_RS` says it. The probe hears it start. |
+| Each cellblock's seventh prisoner never appears. | `cellblock2_prisoners` and `cellblock3_prisoners` trigger prisoners 1 to 6. Prisoner 7 of each block shares the bottom cell with prisoner 6 and has an activation pose like the others. | Both lists trigger the seventh. |
+| The prisoners and tube marines stand idle. | Twenty-eight marines name the pose they take when triggered in `on_activate`. That is a Doom 3 key: no Quake 4 code reads it (neither the SDK nor the expansion's game library), and the script's matching `aiScriptedAnimLoop` calls are commented out. The prisoners were placed as retail `char_marine_unarmed`, whose model lacks the poses. The conveyor's three marines, named `char_marine_naked_1` to `_3`, are the same clothed class and stood upright in their pods. | On fresh starts a prisoner whose pose the expansion's own unarmed-marine model has (`waving_down_tram`, `ad_wounded_on_knee_loop`) uses that model, which is the same mesh (`char_q4x_marine_unarmed` is exactly this class with it), and holds the pose once triggered until a script moves him on. The tube marines become retail's naked marine, the only model with `med_tube_float`, with no talk name. Retail's non-AI `env_tube_marines` cannot be used: its model names an animation that never shipped, so it fails to load. |
+
+Twenty prisoners now kneel or wave, and the three tube marines float. The
+three `lay_loop_2a` and two `idle_sitting_2` prisoners keep standing: both
+poses are commented out of both marine models; only the fatigues marine,
+another mesh, has a sitting take. Strauss and the working scientist, the
+level's other two `on_activate` keys, already play theirs.
+
+The pose is held through `State_WakeUp`, where a repair-only key,
+`oq4_activatePose`, plays a looping scripted animation, as `trigger_anim`
+plays a one-shot. A waving prisoner settles up to about 25 units on his first
+cycle, then stays put (sampled over 90 seconds). A released Cellblock 1
+prisoner leaves the pose for his escape run.
+
+`awakening_content_repairs.py` pins the repairs and, with the content present,
+checks each against the installed map, script and models: every anchor
+matches once, the failure item and the given objective are still missing,
+the seventh prisoners and `secRoomNag` are still unstarted, Markswell's lines
+are recorded and unplayed, the lift's two Mitchells share a class, and the
+poses are on the models revision 4 uses and not on the retail one. Seven
+negative controls were each rejected. The test's comment stripper is now a
+single left-to-right pass: M04's `//****` banners had opened a block comment
+in the old one and hidden `lostStraussDialog` from it.
+
+### Checked and left alone
+
+- **The cellblock medics are visible.** `CB1_marine_medic_upr` and `_lwr` are
+  hidden actors nothing triggers, but `idAI::ScriptedBegin` wakes and shows
+  an actor, so they appear when their first scripted move starts.
+- **`cleanupBridgeSpawns` is never called, and need not be.** `ai_avoid`
+  entities register their zone and delete themselves when they spawn, so its
+  `remove` calls had nothing left to remove.
+- **`trigger_leave_controlroom`** (re-show "Rescue Strauss" after 10 seconds,
+  set objective beacon 1 after 5) is never fired. The objective is already
+  held and the beacon has nothing on screen, so wiring it would change
+  nothing a player sees.
+- **`tubeTransportSystem2` starts twice** (from `main` and `trigger_once_36`),
+  but the second start is after the conveyors are switched off and returns
+  at once.
+- **Broken links nothing relies on**, all content gaps with nothing to
+  restore: the scientist `cellblock2_prisoners` names
+  (`monster_scientist_7`; the thread ends there after the prisoners are
+  triggered), a turret-room spawn point (`spawner2_pos_7`), two door wake-ups
+  (`monster_tactical_blaster_2`, `monster_tactical_mgun_3`), a scientist
+  (`monster_scientist_3`), two death targets (`trigger_relay_23`,
+  `trigger_once_133`) and the abandoned ending cinematic, already described
+  in the 4 November review. The exit lift's console ends the level as before.
+- **Tak's and Darnell's "busy" lines** ("Ready when you are, Sarge…") are
+  reached through `lipsync_busy_*` when the player talks to them during a
+  scene; they are not unplayed.
+- Debug helpers (`controlRoomCheat`) and the `development` give-all
+  (`target_give_1`, active only under `developer`) stay as they are.
+
+### Not placed
+
+Of the recorded lines nothing plays, these stay unplaced; no scene, speaker
+or trigger exists for them:
+
+- Lieutenant Rose's "Where are you, Falcon squad…", "Falcon squad, double
+  time it!", "Keep these squibs offa' us!" and "Damnit, we need cover!", and
+  Klauson's "More Strogg, take 'em down!": combat calls with no authored
+  moment;
+- Navajas's offer of the lightning gun, an alternate of Markswell's, which
+  plays;
+- Strauss's muffled line;
+- Tak's door lines 3 to 6, whose scenes are commented out.
+
+### Validation
+
+The tests ran on Windows x64 OpenGL with the user-supplied alpha content, as
+hidden, input-free clients with `developer 1` and `fs_awakeningpath`
+pointing at the content. The runtime is `.tmp/runtime/awakening-m05` (the
+client, renderers and packs of 28 November 11:12). The baseline module is
+HEAD's (`3b98561bf`, SHA-256 `1689a9bc…`); the candidate is `builddir` with
+this change (`1aa4ce71…`). Logs are in `.tmp/awk-m04/runs/<probe>`.
+
+| Probe | Result |
+| --- | --- |
+| `poses_base`, `poses_cand`, `poses_cand2` | Baseline: tube marines and prisoners in `unarmed_idle`, `cellblock2_prisoner_7` hidden, Tak killed in `manTheTurret` with no failure. Candidate: "mission corrections v4 enabled", tube marines in `med_tube_float`, prisoners in their poses or standing, prisoner 7 shown, a released prisoner running, and `takDies` activating the failure item. |
+| `takfail_cand` | Tak killed during the turret wave: the failure item fires and the map shuts down to the game-over flow. |
+| `sway` | Waving prisoners settle once and keep the same origin for 90 seconds. |
+| `lines_base`, `lines_cand` (sound on OpenAL's null device) | Candidate only: the control-room objective after "We have to find the central control room" and its completion at `trigger_once_130`; Tak's two reminders 30 and 60 seconds after the hatch and none after the console; Markswell's three urgings; `vo_mitch_theresome` starting from `liftOperative`. |
+| `rl_base`, `rl_cand` (four simulation tics a frame, attackers near the cells periodically killed, as in `awakening_chapter_followup.py`'s rescue) | Both builds complete the evacuation: all six prisoners removed, the last grid open, both medics alive. In the candidate the posed prisoners kneel or wave until their grid opens, then run out. In both builds a medic's scripted move stalls behind the fight and the movement watchdog lets the script continue; the baseline finished two samples sooner in this pair. A shorter pair (`rescue_base`, `rescue_cand`) finished in neither build; in the candidate the lower medic died in the doorway and blocked prisoner 5, which is the combat variance the 4 November review describes, not the pose. |
+| `save_orig`, `load_orig`, `save_v4`, `load_v4`, `load_v4s` | A baseline save restores with the candidate in a fresh process, recompiles `maps/game/m04_prison.script` and resaves; its prisoners stay as they were. A candidate save restores, recompiles `m04_prison.openq4-v4.script`, keeps the poses, the naked tube marines and the running `secRoomNag`, resaves, and plays the next reminder on time. |
+
+Limits. Console calls and kills stood in for walking and fighting, and each
+scene was staged out of order. No route was played with player movement, and
+no one has watched the poses or heard the lines in play. The `.install`
+harnesses (`awakening_prison_runtime.py`, `awakening_chapter_followup.py`)
+were not rerun: they require `.install` to match `builddir`, which a peer had
+staged, so the rescue fixture ran in the kit instead. Vulkan, Linux and
+macOS were not run.
+
+## Activation poses in M05 and M07 — 28 November 2026
+
+After [M04 revision 4](#m04-revision-4--28-november-2026), the user asked for
+the same dead `on_activate` key to be checked in the other maps that use it.
+Besides M04's 30 keys, M05 has six and the three M07 races have sixteen;
+three empty ones in `m01_stranarus_trench2` play nothing either way.
+
+- **M05: nothing to do.** The six `tubemarine` actors name `floating_tube`.
+  `tubeTransportSystem` and `tubeTransportSystem2` trigger each one and loop
+  that pose straight away. A probe shows `tubemarine1` and `tubemarine4`
+  floating 8 seconds in.
+- **`m07_race1`: Tak and Darnell sat upright on their speeders all race.**
+  Both are passive, non-solid riders bound to their speeders with
+  `on_activate "speeder_idle"`. The other two races loop that pose on the
+  riders they script; this race's script never names Tak or Darnell, so they
+  stood in `relaxed_idle` for the whole level.
+- **`m07_race2`'s ending riders** (`tak_cine`, `darnell_cine`,
+  `dekard_cine`) stood in `relaxed_idle` until the ending loops their pose,
+  parked on their speeders in the meantime.
+
+Repair: `Awakening_RestoreActivationPose` (`ContentRepairs.inl`), run with
+each map entity's arguments after its definition's defaults. An actor whose
+`on_activate` is `speeder_idle`, who is bound to something, and whose own
+model has the pose, gets the `oq4_activatePose` that revision 4 added, so
+`idAI::State_WakeUp` holds it from the moment the rider wakes. A visible
+rider wakes at spawn, a hidden one when triggered. The races' own loops
+replace it with the same pose, and a later scripted move, death or removal
+ends it. Prisoner poses that need another model stay with their map's
+repair. It is behind `g_awakeningContentRepairs` like the other content
+repairs, and applies to fresh starts.
+
+`m07_race`'s `cine_tak_speeder` dies about 27 seconds in. That is the
+intro's `cineTakExplodes`, which blows up his speeder; both builds do it.
+
+`awakening_content_repairs.py` checks that the five riders still name the
+pose, that their class's model has it, and that `m07_race1.script` still
+never names Tak or Darnell; two negative controls (race1 scripting Tak, the
+pose renamed) were each rejected.
+
+| Probe | Result |
+| --- | --- |
+| `m05tubes` | Both tube marines in `floating_tube` under the unchanged build. |
+| `riders_m07_race1`, `riders2_m07_race1` | Baseline: Tak and Darnell in `relaxed_idle` at 6 and 16 seconds. Candidate: both in `speeder_idle` at 6 and 44 seconds, into the race. |
+| `riders_m07_race2`, `riders2_m07_race2` | Baseline: `tak_cine` in `relaxed_idle`. Candidate: all three ending riders in `speeder_idle`; the racers as before. |
+| `riders2_m07_race`, `riders2b_m07_race` | Both builds: `RS_rider_1` in `speeder_idle`, `bridge_rider_1` still hidden, and the unplayed race ending on its timer before the late sample. |
+| `r1save`, `r1load` | A candidate `m07_race1` save restores in a fresh process, recompiles `m07_race1.openq4-v3.script` and keeps both riders in the pose. |
+
+The baseline is the module before revision 4 (`1689a9bc…`); the candidate is
+`builddir` with this change (`f13bd657…`). Limits as for revision 4: staged
+by console, not raced, and not watched in play.
+
+## Squad patches — 28 November 2026
+
+Reported by the user: the Falcon squad wears Viper squad's emblem.
+
+An armoured marine (`newmarine_mesh2`) wears its squad on two decal surfaces,
+`decal_rhino` on the chest and `decal_rhino2` on a shoulder, and a squad
+skin (`skins/models/characters/marine/<squad>`) swaps both. Without one it
+wears Rhino, Kane's squad. Quake 4 draws nine squads: Rhino, Viper, Eagle,
+Raven, Wolf, Badger, Cobra, Warthog and Kodiak. The tech, medic, doctor and
+fatigues meshes have no squad decal.
+
+The squad was renamed from Viper to Falcon late in development. `persona.def`
+still lists its members under "Viper Squad", and `persona_viper`, which every
+Falcon persona inherits, sets `"npc_description" "Falcon Squad"` beside
+`"skin" "skins/models/characters/marine/viper"`; `char_q4x_marine_dekard`
+carries the same skin. Every Falcon marine in armour therefore wore the real
+Viper squad's patch, the squad of Burleson (m05) and Mustaine (m06). The m01
+classes `m01_townsend` and `m01_atkins` name Falcon but have no persona, so
+those two wore Rhino. A census of the 235 marines with a persona or a squad in
+the 13 maps found the same for most borrowed marines: only the m06 mappers' few
+explicit `skin` keys (Viper, Raven, Badger, Cobra, Warthog) matched the squad
+named. Fox (m04, m05) and Hades (m05, m06 invasion) have no Quake 4 patch at
+all.
+
+The fix:
+
+- openQ4 draws Falcon, Fox and Hades patches
+  (`tools/assets/awakening_squad_patches.py`, pak3
+  `models/openq4/awakening/marine/`), in the retail manner: a black-edged grey
+  rim, a split field and a flat emblem (a peregrine, a fox's mask, a skull
+  before a flame). Their materials blend like retail's, a double-strength
+  modulate, so the 128 grey around each badge leaves the armour alone. The
+  shoulder copy is the chest one squeezed and turned by the average of the
+  affine fits of retail's raven, wolf and badger pairs (residual under one grey
+  level for raven), so it sits upright on the shoulder.
+- `skins/openq4_awakening_squads.skin` declares a skin for each.
+- `Awakening_ApplySquadPatch` (`src/game/awakening/SquadPatches.inl`) runs in
+  `idEntity::Spawn` after the persona's keys are copied and before the skin is
+  parsed, so it sees the persona's skin and covers script spawns too. In The
+  Awakening's single player it reads the squad from `npc_description`, written
+  in English or as the retail language-table id (`#str_400233` Viper and so
+  on), and sets that squad's skin. Dekard's own class, placed in m03 and m09
+  with no description, wears Falcon. Only a marine with no skin or a squad
+  skin is changed, so a fatigues, burnt or otherwise dressed body keeps its
+  look; a squad skin on a mesh without the decal changes nothing. Saves keep
+  the skin each entity was saved with.
+
+### Validation
+
+Hidden probes on the staged `.install` client, `listSpawnArgs` after load:
+
+| Map | Marines | Skin |
+|---|---|---|
+| m01 trench 1 (intro running) | `ds_dekard`, `ds_townsend`, `ds_atkins`, `ds_navajas`, `ds_markswell`, `ds_darnell`, `ds_mitchell`, `ds_tak` | Falcon |
+| M03 air assault | `dekard_end` (class only), `tak_end` | Falcon |
+| m04 prison | `shotty`, `marine_climbdown`, `sq2_marine_2`, `tolson_RS`; `insane_marine` | Fox; Badger |
+| m06 MCC | `markswell`; `RED_SHIRT_1`, `GRAVES`; `marineBlocker1`; `general_convoy1`, `randomGuard1`; `RED_SHIRT_3`; `YOSHIDA2` | Falcon; Viper; Eagle; Raven; Wolf; Warthog |
+| m06 invasion | `dekard`, `navajas_outro`; `crblocker1`, `crblocker2`; `morgan`, `naymushin`; `tubemarine0`; `FLANAGAN` | Falcon; Hades; Viper; Eagle; Warthog |
+| airdefense1 (Quake 4) | spawned `char_marine` named Falcon and Viper | unchanged (no skin) |
+
+Spawned Falcon, Fox, Hades and Viper marines in m06, screenshotted from both
+sides, show each patch on the chest and the squeezed copy upright on the
+shoulder. `tools/tests/awakening_squad_patch_contract.py` pins the skins,
+materials, images, generator output, squad table and call order. Not checked:
+a full play-through.

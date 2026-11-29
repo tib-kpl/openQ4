@@ -118,6 +118,7 @@ jobs:
             tools/build/write_pak_manifest.py \
             src/sys/linux/pk4/id_utils.py \
             tools/analysis/clang_tidy_input_safety.py \
+            tools/assets/elevenlabs_voice.py \
             tools/assets/pack_pbr_orm.py \
             tools/validation/audit_source_provenance.py \
             tools/validation/generate_pbr_fixture.py \
@@ -302,6 +303,7 @@ jobs:
             tools/tests/awakening_speeder_physics_contract.py \
             tools/tests/awakening_gameplay_contract.py \
             tools/tests/awakening_content_repairs.py \
+            tools/tests/voice_generation_lines.py \
             tools/tests/mp_buying_rules_contract.py \
             tools/tests/mp_classic_grapple_contract.py \
             tools/tests/mp_casual_match_flow_contract.py \
@@ -325,6 +327,7 @@ jobs:
             tools/tests/awakening_m01_dropship_contract.py \
             tools/tests/awakening_m01_retch_contract.py \
             tools/tests/awakening_m02_squad_contract.py \
+            tools/tests/awakening_squad_patch_contract.py \
             tools/tests/clip_query_fast_path_contract.py \
             tools/tests/interaction_cull_bits_test.py \
             tools/tests/awakening_status_behavior.py \
@@ -546,6 +549,7 @@ jobs:
             tools/tests/rigid_body_recovery_diagnostics.py \
             tools/tests/ai_medic_approach_watchdog.py \
             tools/tests/ai_medic_combat_stance_restore.py \
+            tools/tests/ai_cover_move_watchdog.py \
             tools/tests/savegame_corruption_contract.py \
             tools/tests/savegame_gui_layout_contract.py \
             tools/tests/weapon_gui_event_queue_contract.py \
@@ -604,12 +608,15 @@ jobs:
             tools/tests/sound_retail_reverb_contract.py \
             tools/tests/sound_volume_retail_contract.py \
             tools/tests/sound_screen_shake.py \
+            tools/tests/sound_resampler.py \
+            tools/tests/sound_vr_hrtf.py \
             tools/tests/audio_asset_inventory.py \
             tools/tests/audio_center.py \
             tools/tests/audio_decode_budget.py \
             tools/tests/audio_dialogue.py \
             tools/tests/audio_dialogue_coverage.py \
             tools/tests/audio_memory.py \
+            tools/tests/audio_memory_class.py \
             tools/tests/audio_memory_runtime.py \
             tools/tests/audio_mod_reverb.py \
             tools/tests/audio_output_recovery_runtime.py \
@@ -724,9 +731,12 @@ jobs:
             tools/tests/openxr_vr_smoke.py \
             tools/tests/openxr_objective_markers.py \
             tools/tests/openxr_vr_menu_smoke.py \
+            tools/tests/openxr_vr_touch_smoke.py \
             tools/tests/openxr_vr_mp_smoke.py \
             tools/tests/openxr_vr_controller_profiles_smoke.py \
             tools/tests/openxr_vr_hold_closeup.py \
+            tools/tests/openxr_vr_wall_clearance_smoke.py \
+            tools/tests/openxr_vr_haptics_smoke.py \
             tools/tests/renderer_display_presentation.py \
             tools/tests/renderer_debug_readback.py \
             tools/tests/renderer_image_residency.py \
@@ -781,6 +791,7 @@ jobs:
             tools/tests/vk_display_color_mapping_capture.py \
             tools/tests/savegame_restore_matrix.py \
             tools/tests/savegame_cross_load.py \
+            tools/tests/game_mode_switch_smoke.py \
             tools/tests/release_profile_runtime.py \
             tools/tests/archived_settings_across_modules.py \
             tools/tests/release_archive_formats.py \
@@ -926,6 +937,7 @@ jobs:
           python tools/tests/awakening_speeder_physics_contract.py
           python tools/tests/awakening_gameplay_contract.py
           python tools/tests/awakening_content_repairs.py
+          python tools/tests/voice_generation_lines.py
           python tools/tests/mp_buying_rules_contract.py
           python tools/tests/mp_classic_grapple_contract.py
           python tools/tests/mp_casual_match_flow_contract.py
@@ -941,6 +953,7 @@ jobs:
           python tools/tests/awakening_m01_dropship_contract.py
           python tools/tests/awakening_m01_retch_contract.py
           python tools/tests/awakening_m02_squad_contract.py
+          python tools/tests/awakening_squad_patch_contract.py
           python tools/tests/clip_query_fast_path_contract.py
           python tools/tests/interaction_cull_bits_test.py
           python tools/tests/awakening_status_behavior.py
@@ -1140,6 +1153,7 @@ jobs:
           python tools/tests/rigid_body_recovery_diagnostics.py
           python tools/tests/ai_medic_approach_watchdog.py
           python tools/tests/ai_medic_combat_stance_restore.py
+          python tools/tests/ai_cover_move_watchdog.py
           python tools/tests/savegame_corruption_contract.py
           python tools/tests/savegame_gui_layout_contract.py
           python tools/tests/weapon_gui_event_queue_contract.py
@@ -1185,8 +1199,11 @@ jobs:
           python tools/tests/sound_retail_reverb_contract.py
           python tools/tests/sound_volume_retail_contract.py
           python tools/tests/sound_screen_shake.py
+          python tools/tests/sound_resampler.py
+          python tools/tests/sound_vr_hrtf.py
           python tools/tests/audio_decode_budget.py
           python tools/tests/audio_memory.py
+          python tools/tests/audio_memory_class.py
           python tools/tests/audio_stream_budget.py
           python tools/tests/audio_subtitles.py
           python tools/tests/physics_enhanced_solver.py
@@ -1313,6 +1330,7 @@ jobs:
           python tools/tests/vk_display_color_mapping_capture.py --self-test
           python tools/tests/savegame_restore_matrix.py --self-test
           python tools/tests/savegame_cross_load.py --self-test
+          python tools/tests/game_mode_switch_smoke.py --self-test
           python tools/tests/release_profile_runtime.py self-test
           python tools/tests/archived_settings_across_modules.py
           python tools/tests/release_archive_formats.py

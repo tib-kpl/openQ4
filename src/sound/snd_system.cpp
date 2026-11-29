@@ -29,6 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "snd_local.h"
 #include "SoundSettings.h"
+#include "SoundHrtfPolicy.h"
 #include "SoundRestart.h"
 #include "SoundMemoryTrim.h"
 #include "SoundCapture.h"
@@ -54,7 +55,31 @@ idCVar s_frequencyShift( "s_frequencyShift", "1", CVAR_BOOL, "enable sound shade
 idCVar s_useOpenAL( "s_useOpenAL", "1", CVAR_ARCHIVE | CVAR_BOOL, "use OpenAL audio backend" );
 idCVar s_deviceName( "s_deviceName", "", CVAR_ARCHIVE, "OpenAL device name override" );
 idCVar s_useEAXReverb( "s_useEAXReverb", "1", CVAR_SOUND | CVAR_ARCHIVE | CVAR_BOOL, "use EAX reverb if available" );
-idCVar s_openALHRTF( "s_openALHRTF", "0", CVAR_ARCHIVE | CVAR_INTEGER, "OpenAL Soft HRTF mode: 0 = auto, 1 = off, 2 = on", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
+// Off unless the player chooses it: the runtime's automatic mode turns HRTF on for any
+// endpoint the system labels headphones, whatever is plugged in, and its built-in HRTF
+// thins the bass of every positional sound (docs/dev/audio-modernization.md).
+idCVar s_openALHRTF( "s_openALHRTF", "1", CVAR_ARCHIVE | CVAR_INTEGER, "OpenAL Soft HRTF (3D headphone audio): 0 = auto (on when the output device says it is headphones), 1 = off, 2 = on", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
+// A headset is headphones: its session asks for HRTF by itself (vr_hrtf), and keeps it
+// through a short stop so the output is not reset twice (SoundHrtfPolicy.h).
+extern idCVar vr_hrtf;
+static soundVrHrtfState_t soundVrHrtf;
+
+static bool Sound_HeadsetEngaged()
+{
+	return SoundVrHrtfEngaged( soundVrHrtf, vrSystem != NULL && vrSystem->IsPacing(), Sys_Milliseconds() );
+}
+
+int Sound_RequestedHrtfMode()
+{
+	return SoundRequestedHrtfMode( s_openALHRTF.GetInteger(), vr_hrtf.GetBool(), Sound_HeadsetEngaged() );
+}
+
+bool Sound_HrtfRequestedForHeadset()
+{
+	const int chosen = SoundRequestedHrtfMode( s_openALHRTF.GetInteger(), false, false );
+	return chosen != Sound_RequestedHrtfMode();
+}
+
 idCVar s_openALEfxDebugMode( "s_openALEfxDebugMode", "0", CVAR_INTEGER, "OpenAL wet/dry debug mode (0=normal, 1=wet-only, 2=dry-only)" );
 // 0 leaves the layout to the output device, so headphones get stereo (and OpenAL
 // Soft's automatic HRTF) and a 5.1 or 7.1 system gets its own channels. Requesting
@@ -92,10 +117,11 @@ void S_SetDevicePaused( bool paused )
 }
 
 // Engine/platform lifecycle hook for an operating-system low-memory notice
-// (SDL_EVENT_LOW_MEMORY, delivered on Android and iOS).
-void S_TrimMemory( const char* reason )
+// (SDL_EVENT_LOW_MEMORY, delivered on Android and iOS). osLevel is Android's
+// onTrimMemory level, which decides how much goes (SoundTrimIdleSecondsForLevel).
+void S_TrimMemory( const char* reason, int osLevel )
 {
-	soundSystemLocal.TrimMemory( reason, s_trimIdleSeconds.GetInteger() );
+	soundSystemLocal.TrimMemory( reason, SoundTrimIdleSecondsForLevel( osLevel, s_trimIdleSeconds.GetInteger() ), osLevel );
 }
 
 static const int SOUND_RUMBLE_DURATION_MSEC = 120;
@@ -853,6 +879,13 @@ void idSoundSystemLocal::Render()
 {
 	SoundVoiceChat_Render();
 
+	// Envelope jobs of tracks loaded outside a level load (LoadSampleOutsideLevelLoad):
+	// join each once its worker is done, device or not. A level load joins its own.
+	if( !insideLevelLoad && decodingSamples.Num() > 0 )
+	{
+		FinishSampleDecodes( false );
+	}
+
 	if( s_noSound.GetBool() )
 	{
 		Sound_UpdateControllerRumble( 0.0f );
@@ -1338,7 +1371,7 @@ idSoundSample* idSoundSystemLocal::LoadSample( const char* name )
 				}
 				else
 				{
-					samples[i]->LoadResource();
+					LoadSampleOutsideLevelLoad( samples[i] );
 				}
 			}
 			return samples[i];
@@ -1355,7 +1388,7 @@ idSoundSample* idSoundSystemLocal::LoadSample( const char* name )
 	if( !insideLevelLoad )
 	{
 		sample->SetNeverPurge();
-		sample->LoadResource();
+		LoadSampleOutsideLevelLoad( sample );
 	}
 	else
 	{
@@ -1374,6 +1407,24 @@ idSoundSample* idSoundSystemLocal::LoadSample( const char* name )
 	}
 
 	return sample;
+}
+
+/*
+========================
+idSoundSystemLocal::LoadSampleOutsideLevelLoad
+
+Loads a sample the menus or a running level reference at once, as before, except
+that a streamed track's amplitude envelope builds on a job worker (see
+idSoundSample_OpenAL::LoadResourceDeferringEnvelope). Render joins the job.
+========================
+*/
+void idSoundSystemLocal::LoadSampleOutsideLevelLoad( idSoundSample* sample )
+{
+	sample->LoadResourceDeferringEnvelope();
+	if( sample->IsDecoding() )
+	{
+		decodingSamples.Append( sample );
+	}
 }
 
 /*
@@ -1440,7 +1491,7 @@ this level's samples no sound has started for that long. Nothing a channel
 references is touched, and a freed sample reloads when a sound starts it again.
 ========================
 */
-void idSoundSystemLocal::TrimMemory( const char* reason, int idleSeconds )
+void idSoundSystemLocal::TrimMemory( const char* reason, int idleSeconds, int osLevel )
 {
 	// Decide what to keep before joining work. Finishing every pending decode here
 	// used to upload more PCM under memory pressure, even for samples about to be
@@ -1517,8 +1568,8 @@ void idSoundSystemLocal::TrimMemory( const char* reason, int idleSeconds )
 	}
 	common->Printf( "Audio memory trim (%s): freed %d samples (%.1f MB) and %d CPU copies (%.1f MB); %d samples in use kept\n",
 		reason, freed, freedBytes / ( 1024.0 * 1024.0 ), copies, copyBytes / ( 1024.0 * 1024.0 ), kept );
-	common->Printf( "AUDIO_TRIM reason=%s idle=%d freed=%d freedKiB=%lld copies=%d copyKiB=%lld active=%d\n", reason, idleSeconds,
-		freed, static_cast<long long>( freedBytes / 1024 ), copies, static_cast<long long>( copyBytes / 1024 ), kept );
+	common->Printf( "AUDIO_TRIM reason=%s idle=%d freed=%d freedKiB=%lld copies=%d copyKiB=%lld active=%d level=%d loading=%d\n", reason, idleSeconds,
+		freed, static_cast<long long>( freedBytes / 1024 ), copies, static_cast<long long>( copyBytes / 1024 ), kept, osLevel, insideLevelLoad ? 1 : 0 );
 }
 
 /*

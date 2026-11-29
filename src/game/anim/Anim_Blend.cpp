@@ -849,6 +849,16 @@ void idAnim::CallFrameCommandSound( const frameCommand_t& command, idEntity* ent
 	} else {
 		ent->StartSoundShader( command.soundShader, channel, flags, false, NULL );
 	}
+
+	// openQ4 VR: each sound a reload animation plays on the local player's
+	// view weapon (a magazine out, a magazine in, the bolt, a shell) ticks the
+	// off hand, which goes to the gun to work it; no new sound or animation.
+	if ( name.Icmpn( "reload", 6 ) == 0 ) {
+		idPlayer *player = gameLocal.GetLocalPlayer();
+		if ( player != NULL && player->weapon != NULL && player->weapon->GetViewModel() == ent ) {
+			player->VREventPulse( false, true, 0.45f, 25, "reload" );
+		}
+	}
 }
 // RAVEN END
 
@@ -3111,6 +3121,29 @@ bool idDeclModelDef::Parse( const char *text, const int textLength, bool noCachi
 			src.Warning( "unknown token '%s'", token.c_str() );
 			MakeDefault();
 			return false;
+		}
+	}
+
+	// openQ4 (The Awakening): clips the content exports for this model and
+	// never declares. They go last, so no saved anim number moves.
+	if ( modelHandle ) {
+		int numAuthored = 0;
+		const awakeningAuthoredAnim_t *authored = Awakening_AuthoredAnims( GetName(), numAuthored );
+		for ( i = 0; i < numAuthored; i++ ) {
+			if ( HasAnim( authored[ i ].name ) || fileSystem->ReadFile( authored[ i ].file, NULL, NULL ) <= 0 ) {
+				continue;
+			}
+			const idMD5Anim *clip = animationLib->GetAnim( authored[ i ].file );
+			if ( !clip || clip->NumJoints() != modelHandle->NumJoints() ) {
+				continue;
+			}
+			const idStr block = va( "%s %s {\n%s}\n", authored[ i ].name, authored[ i ].file, authored[ i ].commands );
+			idLexer more;
+			more.LoadMemory( block.c_str(), block.Length(), "openQ4 authored anim" );
+			more.SetFlags( DECL_LEXER_FLAGS );
+			if ( !ParseAnim( more, numDefaultAnims ) ) {
+				return false;
+			}
 		}
 	}
 

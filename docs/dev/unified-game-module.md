@@ -76,6 +76,24 @@ merged code follows, and the compatibility guarantees and their evidence.
   the campaign took the multiplayer declaration (`si_useReady`,
   `net_mpLagCompensation`); `g_fov` and `g_gunX/Y/Z` are archived in both modes,
   since the campaign already inherited the archived values.
+- The engine keeps every cvar's value across the reload, so a mode would
+  inherit the previous mode's value with its own default. `pm_usecylinder`'s
+  value therefore follows the mode until the player sets it
+  (`idModeCVar::ApplyModeDefaults`, right after the registration). A value
+  counts as the player's when it was set after a load gave it the mode's
+  default (the console, a cfg, a server this process hosts), when it came from
+  the command line, or when a config archived a value that is neither mode's
+  default. A config's archived default is not a choice, because network play
+  archives whichever default its session had. A value the server synced to a
+  client, or a demo played, is not the player's either: the module notes each
+  client session (`NoteClientSession`) and lets the value follow the mode again
+  at the next load. A mode whose declaration does not archive the cvar (the
+  campaign) drops the archive mark an earlier load left on a value it follows,
+  so the campaign never saves the box into the config network play reads; a
+  value the player set keeps the mark. `si_pure` keeps its value across a mode
+  change, because the Create Server page shows it and sets it, so a server
+  starts with the value the page showed. `unified_game_mode_parity_contract.py`
+  runs these cases against a stand-in cvar system.
 - Code the campaign always ran through the multiplayer game object
   (`idMultiplayerGame::Reset`, `Precache`, `Shutdown`) keeps network-play-only
   work behind the mode: the match session, evidence and live-event logs,
@@ -113,7 +131,7 @@ merged code follows, and the compatibility guarantees and their evidence.
 | Network demos (`.netdemo`, retail `.ndmo85`) and MVDs | Play as before | Read paths keep the multiplayer text; MVD schema versioning is independent of the API version. |
 | Render demos (`.demo`) | Unaffected | Recorded and played by the engine. |
 | Configurations | Same cvars, same archived values | Mode-specific defaults are `idModeCVar`s; every cvar now registers in both modes, so the other mode's settings are no longer bare console cvars between sessions. |
-| Mods with their own game code | Must rebuild | The single `game_<arch>` name and the current game API (64 added the mode; 65 since 25 November). A mod that still ships only `game-sp_<arch>`/`game-mp_<arch>` runs on `baseoq4`'s module, and the console warns once, naming the file. Content-only mods are unaffected. |
+| Mods with their own game code | Must rebuild | The single `game_<arch>` name and the current game API (`GAME_API_VERSION` in `src/game/Game.h`; 64 added the mode, and later interface changes raise it, 66 on 27 November). A mod that still ships only `game-sp_<arch>`/`game-mp_<arch>` runs on `baseoq4`'s module, and the console warns once, naming the file. Content-only mods are unaffected. |
 
 ## Build and packaging
 
@@ -401,6 +419,58 @@ commands and the multiplayer main menu.
   round's extra joint buffer per animator moves the heap, which changes the
   fields neither build initialises. The dedicated-server smoke and the
   campaign, network play and campaign switch pass.
+
+### Fourth check (28 November 2026)
+
+An audit of the tree, the build, the loader, packaging, the updater, the launch
+generator and the tests for anything that still assumes two modules, and a
+comparison with openPR06, the PREY port that also runs one game library.
+
+- **Leftovers.** No compile-time mode switch, second idlib flavour or second
+  game tree remains, and every tool that names `game-sp_<arch>` or
+  `game-mp_<arch>` does so to retire or reject them. Four places still
+  described the split and now describe the one module: `BUILDING.md`'s
+  Awakening note, two source comments and this document's game API number
+  (66 since the VR menu pointer on 27 November).
+- **A checked-in mode-switch smoke.** The campaign, network play and campaign
+  sequence in one process had only run from scratch scripts.
+  `tools/tests/game_mode_switch_smoke.py` now drives one hidden, silent client
+  through airdefense1, a listen server on q4dm1 and hub1, and passes when the
+  loader selects `game_sp`, `game_mp`, `game_sp` from `game_<arch>`, every
+  phase runs in gameplay (the network phase on a live server), the mode cvars
+  take each mode's default, and nothing logs an error or a mode cvar declared
+  twice. On Linux, `--loader-trace` also requires the module to be loaded
+  fresh in each mode. Its `--self-test` runs in local validation and CI. It
+  passes on Windows x64 in 34 seconds, and the dedicated-server smoke passes
+  on the same stage.
+- **openPR06.** PREY shipped one game library, so openPR06 never merged two
+  trees and has no technique of its own for it. It loads one module named
+  `game` and **never reloads it between single-player and multiplayer**: the
+  game reads the mode from `isServer || isClient` at each map load and has no
+  state fixed for the module's lifetime. This is the first follow-up below.
+  For Quake 4 it waits on everything that reads `IsMultiplayerMode()` (`Init`,
+  precache, the menus, the script stack size and the `idModeCVar` defaults)
+  being redone per session. PREY needs no `idModeCVar` because its retail
+  library has one default per cvar. Quake 4's `pm_usecylinder` and `si_pure`
+  really differ between the retail libraries, so openQ4 keeps them.
+- **Mode cvar values carried across a switch, fixed the same day.** A
+  reload keeps every cvar's value, so a listen server started after the
+  campaign, or from the main menu (which runs `game_sp`), kept the campaign's
+  `pm_usecylinder 0` (box collision), although network play's default is 1
+  (cylinder). Network play archives `pm_usecylinder`, so the first such
+  session wrote `seta pm_usecylinder "0"` and every later one kept the box. A
+  dedicated server starts in `game_mp` and used the cylinder. The pre-merge
+  build behaved the same. On the user's decision, the value now follows the
+  mode until the player sets it (see the game-side contract above), and a
+  config holding either mode's default is read as that default, which also
+  repairs the configs that archived the box. The checks, on Windows x64:
+  - The mode-switch smoke now also requires the value to be 0, then 1, then 0,
+    and the config the run leaves to hold no carried-over 0. It passes, where
+    the earlier build gave the listen server 0 and saved it.
+  - Seeded with `seta pm_usecylinder "0"`, the listen server uses 1.
+  - Seeded with `seta pm_usecylinder "12"`, all three phases keep 12.
+  - `mp_client_demo_smoke` passes (a dedicated server, a joined client and its
+    recording), and no network-synced value is refused on the client.
 
 ## Follow-ups
 

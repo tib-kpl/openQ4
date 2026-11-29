@@ -1319,9 +1319,32 @@
       ],
       "target_type": "cvar",
       "target": "s_openALHRTF",
-      "default": "0",
+      "default": "1",
       "restart_required": false,
       "accessibility": "Standard focusable choiceDef row."
+    },
+    {
+      "id": "audio.original_game_sound",
+      "pane": "Audio",
+      "section": "Effects",
+      "path": "Settings > Audio > Effects > Original Game Sound",
+      "source": "audio",
+      "container": "set_audio_retail",
+      "widgets": [
+        "set_audio_retail_val"
+      ],
+      "widget_type": "choice",
+      "label_key": "#str_233572",
+      "choices_key": "#str_200059",
+      "values": [
+        "0",
+        "1"
+      ],
+      "target_type": "cvar",
+      "target": "s_retailUpsampling",
+      "default": "0",
+      "restart_required": false,
+      "accessibility": "Standard focusable choiceDef row. Restarts the sound system on release, as the device rows do."
     },
     {
       "id": "audio.music_volume",
@@ -4552,6 +4575,52 @@
       "default": "2",
       "restart_required": false,
       "accessibility": "Focusable choiceDef row. Chooses whether the headset shows the player's own body: none, legs and torso, or with arms that reach the hands."
+    },
+    {
+      "id": "game.vr_hud",
+      "pane": "Game Options",
+      "section": "Virtual Reality",
+      "path": "Settings > Game Options > Virtual Reality > Status Display",
+      "source": "game",
+      "container": "set_game_vr_hud",
+      "widgets": [
+        "set_game_vr_hud_value"
+      ],
+      "widget_type": "choice",
+      "label_key": "#str_233560",
+      "choices_key": "#str_233561",
+      "values": [
+        "1",
+        "0"
+      ],
+      "target_type": "cvar",
+      "target": "vr_hudMode",
+      "default": "1",
+      "restart_required": false,
+      "accessibility": "Focusable choiceDef row. Chooses whether the headset shows health, armor and ammunition on the wrists or the whole HUD in front of the eyes."
+    },
+    {
+      "id": "game.vr_hrtf",
+      "pane": "Game Options",
+      "section": "Virtual Reality",
+      "path": "Settings > Game Options > Virtual Reality > Headset 3D Audio",
+      "source": "game",
+      "container": "set_game_vr_hrtf",
+      "widgets": [
+        "set_game_vr_hrtf_value"
+      ],
+      "widget_type": "choice",
+      "label_key": "#str_233570",
+      "choices_key": "#str_200246",
+      "values": [
+        "0",
+        "1"
+      ],
+      "target_type": "cvar",
+      "target": "vr_hrtf",
+      "default": "1",
+      "restart_required": false,
+      "accessibility": "Focusable choiceDef row. Chooses whether a headset session uses 3D headphone audio by itself or follows the Audio page's Headphone HRTF."
     },
     {
       "id": "game.videoformat",

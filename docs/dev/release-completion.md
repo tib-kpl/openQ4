@@ -12,14 +12,847 @@ does not restore the withdrawn release. See
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Effects cost half as much to run, 28 November 2026
+
+- **Outdoor maps no longer build every effect twice.** A map with a sky box
+  draws the sky as a second view, and that view used to prepare every
+  explosion, fire and smoke effect in the level again, wherever it was. It now
+  skips the ones it cannot see, like the main view does. In a heavy fight on
+  Air Defense Bunker this takes 0.6 ms off each frame on OpenGL and 0.35 ms on
+  Vulkan, on the processor.
+- **Particles are cheaper to animate and to spawn.** Rotating, fading and
+  colouring each particle takes about a fifth less time, and adding a particle
+  to a busy effect no longer searches the whole effect for its place. With
+  many large effects on screen, effects take 3.5 ms a frame where they took
+  8.4. Effects look the same.
+- **The three lowest presets draw smoke and dust without the soft edge.**
+  On Minimum, Low Power and Low, particles no longer fade where they meet a
+  wall, which on integrated graphics costs more than it shows: a heavy fight
+  on an Intel Iris Xe at 1080p drops from 12.4 to 10.4 ms of graphics time a
+  frame. Performance and higher presets look as before. To keep the soft edge
+  on a low preset, set `r_softParticles 1`; `0` turns it off everywhere.
+  Existing configurations move to the new automatic setting once.
+- Older and slower processors gain the most; nothing needs to be changed in
+  the settings. Developers: `bse_speeds 1` now also prints the time effects
+  take, `bse_cullPortalSky 0` and `bse_fastTrig 0` restore the previous
+  behaviour for comparison, and the measurements are in
+  [performance report section 30](performance-report.md#30-effects-the-portal-sky-and-the-particle-hot-path-fps-08-28-november-2026).
+
+## Fog catches the light, and volumetric haze stops washing rooms out, 28 November 2026
+
+- **Lamps glow in the fog** (experimental volumetric lighting,
+  `r_rendererFroxelVolumetrics 1`, OpenGL and Vulkan). The fog patches that
+  most Quake 4 levels have, mist over a floor or a hazy shaft, are now thicker
+  air to the lights around them: a lamp shining into fog glows in it and throws
+  its shafts and shadows through it, tinted by the fog's colour and dimmed by
+  the fog in front of it. The fog itself is drawn as before, and black fog
+  stays black.
+- **No more milky rooms.** A large or bright light could fill a whole room
+  with haze; the opening view of Tram 1 turned into a grey wall. Each light's
+  haze now levels off smoothly, and shadowless fill lights add only a faint
+  lift. That view's added haze fell from 80 to 20 brightness levels at the
+  median, while beams and shafts kept their strength.
+- **What to do.** Nothing: volumetric lighting stays off by default, and off
+  leaves the picture exactly as before. If you had it on, rooms look less
+  washed out; `r_volumetricLightLimit 0` and `r_volumetricFillLimit 0` bring
+  the 0.15.0 look back, and `r_volumetricFogVolumes 0` turns the fog glow off.
+- Evidence: `renderer_volumetric_fog.py` on OpenGL and Vulkan, with the
+  earlier volumetric harnesses passing again.
+  [Volumetric lighting evidence](volumetric-lighting.md#fog-volumes-and-light-limits-28-november-2026),
+  [player guide](../user/advanced-screen-space-lighting.md#volumetric-lighting).
+
+## Enemies' growls no longer get subtitles, 28 November 2026
+
+- **Subtitles stay with real speech** (Quake 4 and The Awakening). An enemy's
+  growls, alerts and taunts showed **[untranscribed speech]**, and a few showed
+  a developer's note about the sound instead, such as the gladiator's "test
+  sound for gladiator alert voice". They are now never captioned. Enemies that
+  speak real, transcribed lines, such as the Valkaryne, keep their captions.
+- **What to do.** Nothing.
+- Evidence: `openq4-sound-dialogue`, `audio_subtitles.py` and a hidden m01
+  probe that has a grunt and a gladiator bark.
+  [Enemy barks are not captioned](audio-voice-evidence.md#enemy-barks-are-not-captioned-28-november-2026).
+
+## The Awakening's marines wear their own squads' patches, 28 November 2026
+
+- **Squad patches** (all Awakening missions). The squad was renamed from
+  Viper to Falcon late in development, but its marines still wore the Viper
+  squad's patch, and most marines from other squads wore Rhino's, Kane's squad
+  from Quake 4. Every armoured marine now wears the patch of the squad shown
+  when you aim at them. Quake 4 never drew Falcon, Fox or Hades patches, so
+  openQ4 adds its own.
+- **What to do.** Nothing. Marines already in a save keep the patch they had.
+- Evidence: hidden probes on m01, M03, m04, m06 and the m06 invasion, a
+  Quake 4 control and screenshots; `awakening_squad_patch_contract.py`.
+  [Squad patches](awakening-missions.md#squad-patches--28-november-2026).
+
+## Applying a recommended preset is instant, and renderer restarts are a second shorter, 28 November 2026
+
+- **No black screen after the system check.** When the game recommends a
+  different graphics preset before the main menu and you choose Apply, the
+  main menu now appears at once (under 0.2 s, where it took 3 to 4 s of
+  black on a fast machine and longer on a slow one). The check used to
+  restart the whole renderer and the sound device for any change; a preset's
+  settings apply to the running game, with textures refining over the next
+  moment. A restart still happens in the rare case that needs one (OpenGL
+  with multisampling carried by the window, or a renderer switch waiting),
+  and the screen then says it is working first.
+- **Restarting the renderer is about a second shorter.** After the device
+  came back, every menu page was parsed again from megabytes of text and
+  its saved state decoded in full before the first picture. They are now
+  rebuilt from what was already parsed. From the command to the first
+  picture at the main menu: 1.6 to 1.7 s where it was 2.5 to 2.7 s, on both
+  renderers.
+- The log gains one line after a restart, `Retained UI resource refresh
+  phases`, with where that time went. Evidence and what a restart still
+  costs: [performance report section 29](performance-report.md#29-applying-a-preset-and-restarting-the-renderer-fps-07-28-november-2026). No ABI change.
+
+## Shadows stay cached while a model viewer is on screen, 28 November 2026
+
+- **A 3D model window no longer wipes the game's shadow maps.** A GUI that
+  shows a model (the stock multiplayer menu's player model over a running
+  match, a mod's in-world screen, the level editor's preview) is drawn from a
+  small world of its own, and each of the two worlds emptied the other's
+  cached shadow maps every frame. The game then redrew what its per-frame
+  budget allowed and lights past the budget lost their mapped shadow. Each
+  world now keeps its own. In the hub level with such a window in view,
+  Vulkan uses 11 cached maps where it used none and redrew 7 point-light
+  maps (42 cube faces) every frame; OpenGL reuses 47 of 59 shadow passes
+  where it reused none.
+- **A screen in the world that holds a 3D model window no longer breaks the
+  picture.** A mod's GUI on a wall or a console with a `renderDef` window
+  could draw over the whole view or take the level's lighting away,
+  differently from one launch to the next. The model is left out there and
+  the rest of the screen draws normally, with a warning in the console.
+  Full-screen menus with a model window are unaffected.
+- Nothing changes with one world on screen. Evidence:
+  [performance report sections 28.7 and 28.8](performance-report.md#287-the-shadow-caches-keep-each-worlds-maps).
+  No ABI change.
+
+## The renderers hold up when something gives way, 28 November 2026
+
+- **A long session of changing graphics settings no longer ends without
+  lights or effects on Vulkan.** Every anti-aliasing, HDR and resolution
+  setting tried leaves its compiled pipelines behind. The tables for world
+  shaders already emptied themselves when full; the ones for lights, shadows,
+  fog and every post effect did not, and once full they dropped those draws
+  until the game restarted. They now recover the same way.
+- **Restarting the renderer while recording a video, or while a save's
+  thumbnail is being read, is safe on OpenGL.** The capture buffers used to
+  survive the restart and name unrelated graphics memory afterwards, which
+  could corrupt geometry.
+- **Auto exposure meters the whole screen above 4096 pixels.** On a
+  5120x1440, 5K or 8K picture OpenGL read the brightness of the left half (or
+  one quarter) only.
+- **Vulkan keeps mapped shadows when the shadow atlas is too large for the
+  card.** It used to try the same allocation again in every view of every
+  frame; it now steps down to half the size and tries once.
+- **Texture filtering stays correct after many filter changes on Vulkan.**
+  The sampler table is larger, and when full it reuses the closest match
+  instead of the first sampler ever made.
+- **A window minimized while Vulkan starts or changes mode no longer fails
+  the start.**
+- **Models and maps that are damaged or unusual fail politely.** MD3 models
+  load correctly on 64-bit builds (every one had a corrupted triangle before)
+  and a missing or broken one becomes the placeholder box; an ASE model with a
+  bad material number, a LightWave object with its geometry on a second layer,
+  an MD5 skeleton with a parent listed after its child, a map file with a bad
+  shadow index, and a fog light material with no stage are refused or
+  defaulted instead of crashing. A map that failed to load is no longer
+  treated as loaded the second time it is asked for.
+- **Large meshes no longer overflow the stack** in 22 places that sized a
+  temporary buffer from a vertex count (shadow volumes, deforms, overlays,
+  tangents): above 256 KB the buffer comes from the heap.
+- **OpenGL sends soft-particle settings once a view, not once a puff**: 13
+  uniform writes a frame where there were 461 in a firefight. Pictures are
+  identical.
+- Nothing here changes a picture: the old and new builds match within the
+  variation between two launches of the old build. Most of these failures
+  need a device limit, a malformed file or a very long session to reach and
+  were fixed from reading the code; what was exercised and what was not is in
+  [performance report section 28](performance-report.md#28-a-hardening-round-what-gives-way-and-one-saving-fps-08-28-november-2026), with the leads left for later.
+  No ABI change.
+
+## Marines stop walking into walls on their way to cover, 28 November 2026
+
+- **Squadmates and enemies no longer freeze on the way to cover.** Some cover
+  spots sit where an AI does not fit: a wall trim or a breakable ice wall
+  overlaps them by a few units. A marine sent there walked in place against the wall,
+  usually unable to see the enemy, so it did not fire, sometimes for 6 to 18
+  seconds. In The Awakening's Cryofac opening it caught Tak and Navajas in
+  every probe. AI now skips a cover spot it has no room to stand in.
+  If a move to cover stops making progress for 1.5 seconds anyway, it gives
+  that spot up for a minute and chooses again. This applies to every AI that
+  takes cover, in Quake 4 and The Awakening. Cover that can be reached is
+  chosen as before.
+- **What to do.** Nothing: it applies to saves too. `ai_coverMoveTimeout 0`
+  turns the give-up off.
+- Evidence: hidden M08 probes before and after with all AI traced;
+  `ai_cover_move_watchdog.py`.
+  [Marines walk in place short of a cover point](awakening-missions.md#marines-walk-in-place-short-of-a-cover-point--28-november-2026).
+
+## The Awakening's menus run smoothly at high resolutions, 28 November 2026
+
+- **The Awakening's pause and settings menus hold your full frame rate.** At
+  2560x1440 the pause drew at 29 frames a second, the SETTINGS page at 16 and
+  GAME OPTIONS at 22, because their frost, snow and glowing frame edges were
+  drawn with per-pixel smoothing that cost about four times the vertices of
+  Quake 4's menus. They now draw that soft art with hard edges, where the
+  smoothing never showed, and keep pace as Quake 4's menus do. They look the
+  same; the frost reads a little crisper at 720 lines.
+- **No more missing frame edges.** At some window sizes (2560x1440 among
+  them) a page's glowing frame edge, and on the title the wordmark's K halo,
+  failed to draw because of a rounding residue the vector renderer rejected;
+  it now clamps residue under half a colour step.
+- **What to do.** Nothing: update openQ4 as usual.
+- Evidence: hidden Awakening probes on m01 at 1280x720 (OpenGL) and 2560x1440
+  (Vulkan), `ui_retainedProfile` before and after, offline benchmarks, and
+  pointer, list and confirmation checks against the Quake 4 pages; native UI
+  tests pass. Details: [menu frame costs](ui/menu-frame-costs.md#the-awakening-frame-at-high-resolution-28-november-2026).
+
+## Tak fights while he comes to repair your armour, 28 November 2026
+
+- **Tak shoots back** (all Awakening missions). You start every level with no
+  armour, so Tak was almost always on his way to repair it. While he was, he
+  ignored enemies: he trailed you through firefights without firing, and kept
+  following as long as you kept moving. He now breaks off the repair when a
+  fight starts near you or the squad, fights, and comes back for your armour
+  once things are quiet again. A repair already under way, or one you asked
+  for by using him, still finishes.
+- **What to do.** Nothing: it applies to saves too.
+- Evidence: hidden M08 probes before and after, a Strogg in view during a
+  repair; `ai_medic_combat_stance_restore.py`.
+  [Tak ignores a fight while he walks over to repair armour](awakening-missions.md#tak-ignores-a-fight-while-he-walks-over-to-repair-armour--28-november-2026).
+
+## The Awakening's content gets its own pack, 28 November 2026
+
+- **Everything openQ4 adds for The Awakening is now in `baseoq4/pak3.pk4`**:
+  its new voices, its menus and HUDs, its mission scripts and the chaingun
+  turret's skin and effects. The game plays exactly as before.
+- **What to do.** Nothing: `pak3.pk4` is in both the update archive and the
+  full package. Extract the update into your openQ4 folder as usual. openQ4
+  will not start without it and says so, naming the pack.
+- **Smaller core pack.** `pak0.pk4` drops from 24.0 to 12.3 MB; `pak3.pk4` is
+  11.7 MB. A dedicated server can do without `pak3.pk4`, as with the light
+  grids and loading screens. The Awakening's loading screens stay in
+  `pak2.pk4`, downloaded once.
+- Evidence: hidden probes on Windows x64. The client verifies pak3 at startup;
+  the prison loads the Awakening pause, HUD and weapon wheel from it and plays
+  Darnell's new voice, m01 compiles its scripts from it, stock Quake 4 boots
+  with it mounted, and a client without it stops with the localized report.
+  The pack, release, installer and packaging tests cover it.
+  [The Awakening's pack](content-pack-distribution.md#the-awakenings-pack-28-november-2026).
+
+## Darnell gets a new voice, 28 November 2026
+
+- **Darnell sounds like the tough guy he plays.** Every one of his 165 lines
+  in The Awakening, face to face, over the radio and through his helmet in
+  the races, now uses an original voice designed for openQ4 with ElevenLabs:
+  a loud, cocky veteran, not a copy of the alpha's actor. His lines keep their
+  captions, his mouth moves with the new words, and they follow Dialogue
+  Volume. The rest of the squad keeps the alpha's voices.
+- **The alpha's recordings stay one setting away:** `g_awakeningDarnellVoice
+  0`, before starting the map.
+- **The new audio is about 5.4 MB**, stored as Ogg Vorbis in `pak3.pk4`, the
+  Awakening's pack.
+- Evidence: hidden probes with no sound device. In the prison his speech and
+  radio play the new takes as dialogue with captions and retimed mouth shapes,
+  the setting at 0 restores the originals, a save restores with the new voice,
+  Cryofac's radio repair reaches his new death cry, and the races play his
+  helmet lines. `voice_generation_lines.py` covers it. The takes have been
+  measured, not listened to. Generated on the paid ElevenLabs plan.
+  [Darnell re-voiced](voice-generation-breakdown.md#darnell-re-voiced).
+
+## The Valkaryne gets a machine voice, 28 November 2026
+
+- **The Awakening's Valkaryne speaks with a new, synthesized voice**: every
+  line in Cryofac (m08) and the finale (m09), plus her pain and death cries. It
+  is original openQ4 audio, made with ElevenLabs from a designed voice (not a
+  clone of the alpha's actor) and processed into a metallic, inhuman delivery.
+  Her lines keep their captions and follow Dialogue Volume.
+- **The alpha's recordings stay one setting away:** `g_awakeningValkaryneVoice
+  0`, before starting the map.
+- **The new audio is about 1.4 MB**, stored as Ogg Vorbis in `pak3.pk4`, the
+  Awakening's pack, since 28 November (it was 8 MB as WAV, in pak0).
+- Evidence: hidden probes with the sound device at zero volume. The finale's
+  speakers, Cryofac's radio and her pain and death play the new sounds as
+  dialogue with captions, the setting at 0 restores the originals, and a save
+  restores with the new voice. `voice_generation_lines.py` covers it. The full
+  set has been measured, not listened to. The audio was generated on a paid
+  ElevenLabs plan, which grants commercial use.
+  [The Valkaryne re-voiced](voice-generation-breakdown.md#the-valkaryne-re-voiced).
+
+## Frame-rate targets declared, and where the Quality floor stands, 28 November 2026
+
+- **HF-07 budgets declared:** `docs/dev/performance-budgets.json` now carries
+  `frameRateTargets`. The Quality floor is p99 ≤ 6.67 ms. The supported 240 Hz
+  target is p95 ≤ 4.6 ms, p99 ≤ 6.3 ms, ≤ 1 ms engine input-to-draw and no
+  missed tick at p99. It is judged in the reference suite's airdefense1 turn
+  at Enhanced with the cap raised, on the operator's desktop reference only.
+  360 Hz is reported only. The block also carries the loading, menu,
+  background and preset-cap policy. `performance_suite.py budgets` keeps the
+  block when it rewrites the file.
+- **Quality floor measured, not met:** native 1440p fullscreen Quality with
+  the Remastered HUD now averages 187–197 FPS on Vulkan and 176–180 FPS on
+  OpenGL. The p99 is 7.30–8.40 ms and 9.25–10.90 ms, against 6.67 ms. The long
+  frames are one heavy sector of the turn: main-thread scene building on
+  Vulkan, both GPU and CPU on OpenGL. No player-visible change.
+- **Gate harness:** `airdefense_performance.py` checks Quality's shadow
+  settings as the shadow ladder defines them and mutes audio during the run.
+- Evidence: three quiet fullscreen runs per renderer and mode, fullscreen
+  attribution probes and an automated run of the whole 240 Hz matrix; see
+  [where the floor stands](presentation-owners.md#where-the-quality-floor-stands-28-november-2026)
+  and the [matrix rehearsal](presentation-owners.md#automated-240-hz-matrix-rehearsal-28-november-2026).
+  Physical VSync/VRR, sensor latency and the by-eye review remain open.
+
+## The Awakening's prison and first race, 28 November 2026
+
+- **Losing Tak fails the mission** (m04). Tak becomes mortal while you hold
+  the turret for him; if the Strogg killed him, the level carried on without
+  the tech who opens every door that follows. It now ends with "Objective
+  failed: Rescue Strauss", as losing Darnell on the bridge already did.
+- **"Locate mainframe control room" appears when Tak says you need it.** The
+  level completed this objective at the control room but never gave it.
+- **Prisoners look like prisoners.** The captured marines in the cellblocks
+  kneel wounded or wave for help instead of standing idle, and the marines
+  in the conveyor's tubes float unconscious, as the level asked. Five
+  prisoners whose sitting or lying pose never shipped keep standing.
+- **Two cellblocks have their last prisoner.** Each had one marine who never
+  appeared in the bottom cell.
+- **More of the squad's recorded lines:** Tak radios while you cross the heat
+  exchanger alone, Markswell urges you out of the control room, and Mitchell
+  warns that something is coming up the lift at the end.
+- **Your squad sits on their speeders in the first race** (m07). Tak and
+  Darnell rode the whole of the first race standing upright on their
+  speeders; they now sit, as in the other two races, and so do the riders
+  waiting for the last race's ending.
+- Fresh starts only: a save keeps the mission revision it was made with.
+- Evidence: hidden, input-free scene probes before and after on a null audio
+  device, Tak killed in the turret defence, the cellblock evacuation with
+  posed prisoners, fresh and original saves restored, and
+  `awakening_content_repairs.py` with seven negative controls.
+  [M04 revision 4](awakening-missions.md#m04-revision-4--28-november-2026).
+
+## The Awakening's bio-processing facility, 28 November 2026
+
+- **Mitchell keeps up after the service lift** (m05). If he missed the ride
+  down, the level moved him to the bottom but left him standing there until
+  the next scripted scene; now he follows you as he does after riding it.
+- **The grunt's entrance has its music sting.** The level's script had the
+  cue switched off with a note that it would not play; it now plays.
+- **Tak guides you to Strauss over the radio.** Between the service lift and
+  the Pain Lord, four of his recorded lines ("I've got a lock on Strauss" to
+  "Strauss doesn't have much time") now play on the level's own timing, a
+  minute or so apart, waiting while anyone else is talking. Nothing had
+  played them.
+- **Toalson has his own voice for pain and squad chatter.** His character
+  named a voice set that does not exist; he now uses the one it meant. He
+  looks the same.
+- Fresh starts only: a save keeps the mission revision it was made with.
+- Evidence: hidden, input-free scene probes from the descent to the bridge,
+  before and after (the lift fallback, the radio timing, the stinger and the
+  radio line starting on a null audio device), a run with the Viper tech
+  killed that still completes the bridge, v2 and v3 save restores, and
+  `awakening_content_repairs.py`.
+  [M05 revision 3](awakening-m05-m06.md#m05-revision-3--28-november-2026).
+
+## Cryofac's last objectives, 28 November 2026
+
+- **"Cryogenic Security Station and Deep Freeze Laboratory" completes**
+  (m08) when you shut down the cooling and the laboratory's exit opens. The
+  level placed its completion and nothing collected it, so it stayed in the
+  objective list for the rest of the level.
+- **The HUD points you to the exit** over the ladder down to the finale once
+  Navajas starts down it. The level's exit marker waited to be switched on
+  and nothing switched it on.
+- Fresh starts only: a save keeps the mission revision it was made with.
+- Evidence: hidden, input-free probes on the rebuilt module (revision 5
+  loads, the objective completes at the shutdown and stays open with the
+  corrections off, the exit alert fires only once armed, v4 and v5 save
+  restores) and `awakening_content_repairs.py`.
+  [M08 revision 5](awakening-missions.md#m08-revision-5--28-november-2026).
+- **The Valkaryne drops on Darnell from the freezer's ceiling** (m08). She
+  hangs from the ceiling itself (before, she floated beneath it) and, as
+  Darnell falls back, drops and slashes with both claws. This is the ambush
+  animation the alpha made for the scene and never played. Fresh starts
+  only. Evidence: scene probes with real speech timing, captures, and saves
+  made before and during the drop, restored in a fresh process.
+  [Cryofac's ceiling drop](awakening-missions.md#cryofacs-ceiling-drop--28-november-2026).
+
+## Skipping a cinematic answers at once, 28 November 2026
+
+- **Pressing Esc to skip a cinematic answers straight away.** The game
+  played out the rest of the scene in one long frame with the last picture
+  frozen and the sound cut, so the press seemed to do nothing for a second or
+  more: 1.3 s for Air Defense 1's three-minute opening on a fast PC, longer on
+  slower ones. Now the picture softens and dims at once and a small spinner
+  turns in the corner while the scene catches up a little each frame, and you
+  take control after about the same wait (some 40 ms longer). With reduced
+  motion (`ui_retainedReducedMotion 1`) the spinner holds still.
+- **The level you land in is the same.** The skip still runs every game frame
+  of the scene and ends on the same one.
+- Auto Skip Cinematics at the start of a level still finishes behind the
+  loading screen. VR and demo playback keep the held picture, and
+  `g_cinematicSkipFrameMsec 0` brings back the old behaviour.
+- Evidence: the Air Defense 1 skip probe on hidden, input-free clients, the
+  old and new behaviour alternating (same final frame and game time, 39-41
+  frames presented instead of none), mid-skip screenshots on OpenGL and Vulkan
+  showing the softened picture and the spinner with no warnings, and an
+  unchanged load-time auto skip.
+  [Skipping the intro in play](airdefense1-optimization-evidence.md#2026-11-28-skipping-the-intro-in-play).
+
+## The Valkaryne's blast wave, 28 November 2026
+
+- **Her two unused wave animations are an attack now** (m09). The alpha
+  exported a four-second charge and a two-armed discharge for her in both
+  stances and never declared either clip; its recording, bolt effects and
+  shot count (`ai_valkaryneShots`, 60) were left unused beside them. She
+  gathers, both gun arms kick, and 60 electric bolts sweep the 90 degrees
+  ahead of her, low enough to jump. Behind her, or behind a pillar, it misses.
+- At most once every twenty seconds, plugged in or on foot, on a target she
+  can see 200 to 1,024 units ahead. Each bolt is the stock monster blaster
+  bolt wearing her effects and doing 35 damage, her shockwave's figure, at
+  the user's choice (it was the stock 8). One to three bolts land on a
+  standing player: 35 to 105 a wave.
+- Applies to saves too. Nothing is added to the content: the clips are
+  declared on her model as it loads, after its own, and the bolts are built
+  from a stock definition.
+- Not judged in play: seen only in captures from hidden, input-free clients.
+- Evidence: hidden, input-free probes on one rebuilt module: the clips fire 60
+  bolts on their recoil frame in both stances, twenty seconds apart; one to
+  three bolts land on a standing player at 278 to 967 units, 35 each, and six
+  at once do not throw the player; saves made during
+  the charge and with bolts in flight restore; earlier saves restore and use
+  it; `awakening_gameplay_contract.py` and `awakening_content_repairs.py`.
+  [The Valkaryne's blast wave](awakening-missions.md#the-valkarynes-blast-wave--28-november-2026).
+
+## The Valkaryne fights on foot, 28 November 2026
+
+- **She no longer stops and stands** (m09). Off her platform she had only a
+  swing inside 400 units, a swing needs its target dead ahead, and nothing
+  turned her towards a player she could see; with her guns blocked or the
+  player on the entrance ledge she had no attack and no reason to move. She
+  now faces you, shoots what her claws cannot reach, fires from where she
+  stands when she cannot close, and walks to where she can see you.
+- **She sidesteps, backs off and leaps.** Her definition animated, recorded
+  and timed all three and never switched them on.
+- **A shockwave guards her platform.** Plugged in, she could not hurt anyone
+  within 200 units. The attack the alpha planned for it (a sound, a ground
+  burst and a ring along the floor, the Makron's stomp) was commented out of
+  her definition and is now hers.
+- **In the first shaft she is plugged in, immune and walking.** She could be
+  killed before her part in the level, rode her splines frozen and twitched
+  from side to side the whole way.
+- **The level's flow.** "Confront The Valkaryne" is announced; a checkpoint
+  follows Navajas's death; the second shaft's exit unlocks from its floor; a
+  quick first descent no longer strands the egg; Markswell's call finishes
+  before the arena turns lethal; starting the escape lift late no longer
+  kills its rider; the last checkpoint is taken as the lift arrives; the
+  lift's music stops when the boss's starts.
+- Her behaviour applies to saves too (her save layout is unchanged). The
+  level's flow repairs are mission revision 6: fresh starts only, and a save
+  keeps the revision it was made with.
+- Not judged in play: the shockwave, evades and leap change how hard the
+  fight is, and all of this was measured on hidden, input-free clients with
+  god mode on.
+- Evidence: hidden, input-free probes on one rebuilt module: 28 attacks and 8 turn
+  steps in 113 seconds on foot with never more than 3.8 seconds idle (before:
+  45 seconds standing beside the player), a shockwave hit at 147 units, 6
+  evades under 29 seconds of fire, the first shaft's rides, immunity and
+  retreat, the second shaft's floor unlock, the post-boss call timed against
+  the arena, revision 5 and 6 save restores, Cryofac's ceiling drop
+  unchanged, `awakening_content_repairs.py` and
+  `awakening_gameplay_contract.py`.
+  [M09 revision 6](awakening-missions.md#m09-revision-6--28-november-2026).
+
+## The Awakening's finale finishes what it starts, 28 November 2026
+
+- **Boarding the dropship completes "Escape Cryo Facility"** (m09). The
+  level placed the objective's completion and nothing collected it, so the
+  campaign ended with its last objective still open.
+- **The lift call panel's ambush and taunt happen once.** Pressing the panel
+  again while the lift travelled sent the first jumping Strogg back to the
+  ledge mid-fight and replayed the Valkaryne's lights-out taunt.
+- **The Valkaryne always retreats down the first shaft's tunnel** at her
+  retreat point, even on a route that skipped her earlier moves; before, she
+  could stay behind to fire on the exit pipes.
+- **The exit shaft's explosions run once**, and a refinery tower's light no
+  longer fades while its part still moves.
+- **The Valkaryne taunts you through the boss fight.** Twelve recorded lines
+  the level set up and never played ("You will serve me" to "You see the
+  power of the Strogg") now play once each, in the writers' order, about
+  every 20 seconds, holding back around her undock line and stopping when
+  she dies.
+- **Her docked volleys vary.** Docked, she fired only her death ray. Her
+  twin-railgun and grenade volleys, animated for the platform and never used,
+  now take turns with it at random, about one in three each; every volley
+  still commits its aim at the start of its windup.
+- Fresh starts only, except the volleys: a save keeps the mission revision it
+  was made with, while the volleys are the Valkaryne's own behaviour and
+  apply to saves too.
+- Evidence: hidden, input-free probes on the rebuilt module (revision 5
+  loads, retreat, once-only relay, objective completion, the Patton ending,
+  v4 and v5 save restores, taunt timing through the fight, 21 docked volleys:
+  8 railgun, 6 grenade, 7 death ray), `awakening_content_repairs.py` and
+  `awakening_gameplay_contract.py`.
+  [M09 revision 5](awakening-missions.md#m09-revision-5--28-november-2026).
+
+## Check boxes for on/off settings, and subtitles under Accessibility, 28 November 2026
+
+- **Clicking empty space in a settings page deselects the row you had
+  selected.** The next arrow key or controller press picks up from that row
+  again, so the keyboard does not lose its place.
+- **On/off settings are check boxes everywhere.** V-Sync and Expand Across
+  Displays (Settings, Display, Screen) and Invert Mouse (Settings, Controls,
+  Mouse) were No/Yes lists. Expand Across Displays can be ticked only in a
+  window mode that can span your displays; the line under it says why.
+- **Dialogue subtitles moved to Settings, Game Options, Accessibility**,
+  beside the other comfort settings, under their own Subtitles heading. Your
+  subtitle settings are kept. The classic menus keep them on the Audio page.
+- **Sliders step by useful amounts.** Mouse Sensitivity moves 0.1 a step (it
+  was 0.01, so crossing the range took thousands of presses) and still takes
+  two decimal places typed. Controller Turn and Look Speed move 10 a step,
+  Trigger Threshold 0.05, Touchpad Sensitivity 0.1, the low-battery rumble
+  settings 5%, and the weapon's X, Y and Z offsets 0.1. Mouse Sensitivity's
+  slider now starts at 0.1; a lower value set in the console is kept.
+- **Volume still goes to 200%**, as in Quake 4: 50% is the default, 100% plays
+  sounds at their recorded level, and above that quieter sounds get louder.
+- Evidence: the retained screens, display catalog, interaction and adapter
+  tests, and the `settings-checkboxes` capture scenarios in the hidden client
+  (a click on the page's background clears the focus and Down restores it;
+  the check boxes set `ui_subtitles`, `m_pitch` and the V-Sync draft).
+  [Check boxes, subtitles on ACCESSIBILITY and slider steps](ui/retained-screens.md#check-boxes-subtitles-on-accessibility-and-slider-steps-28-november-2026).
+
+## Android memory warnings reach the sound system in time, 28 November 2026
+
+- **A phone short of memory now gets sound memory back while openQ4 is in the
+  background.** Android warns an app before it ends it to free memory. openQ4
+  frees sounds nothing is playing when warned, but a warning that arrived while
+  the game was in the background waited until you came back, after Android had
+  already chosen what to end. It is now answered at once, even in the middle of
+  loading a level, which keeps everything that level needs.
+- **The response follows how hard Android is pressed.** Going to the home screen
+  frees only earlier levels' sounds, so coming back does not reload this level's.
+  A warning that memory is low also frees this level's sounds unused for 30
+  seconds (`s_trimIdleSeconds`), and a critical one every sound not playing. Freed
+  sounds load again when next played.
+- **Sound memory budgets now suit the device.** Phones with more than 4 GiB of
+  memory keep the desktop's 256 MiB for sounds; phones with 4 GiB or less use
+  192 MiB, and on those the busiest levels may leave a few rarely heard sounds
+  out (they are tried again when played; nothing playing is ever dropped).
+  Phones decode with 48 MiB instead of 64 MiB, which can lengthen level loads a
+  little. Desktops are unchanged. `listSounds` reports the device class and the
+  budgets in force.
+- **Upgrade note:** `s_audioMemoryMB`, `s_decodeMemoryMB` and `s_streamMemoryMB`
+  now default to `0`, which follows the device. A configuration saved by an
+  earlier build holds the old figures (256, 64 and 32), which still apply; set
+  the three to `0` to follow the device. `s_audioMemoryClass` (`auto`, `desktop`,
+  `mobile` or `constrained-mobile`) picks a class by hand. Original Game Sound
+  (`s_retailUpsampling 1`) roughly doubles sound memory, so on a 4 GiB phone more
+  sounds may be left out with it on.
+- For developers: Android's `onTrimMemory` level reaches the engine through
+  `OpenQ4Activity.nativeTrimMemoryLevel` before SDL turns it into
+  `SDL_EVENT_LOW_MEMORY`; levels reported before the engine answers fold to the
+  most severe (`src/sound/SoundMemoryTrim.h`). The device
+  classes are in `src/sound/SoundMemoryClass.h`.
+  `testLowMemoryNotice <level>` sends a notice at a level on any platform.
+- Evidence: `audio_memory_class.py`, `android_lifecycle.py` (Android and desktop
+  branches), `audio_decode_budget.py` (production trim with Android levels),
+  `audio_memory.py`, `audio_stream_budget.py`, `android_host_storage.py` and
+  `android_build.py` pass. On the API 35 emulator (a 4 GiB-class system),
+  `android_emulator_smoke.py --mode memory` passes all 17 checks: a critical
+  warning in play freed 46 MiB of idle sounds (and 48 MiB of process memory) with
+  every voice playing on, warnings during a level load in the background were
+  answered before the return, and nothing was refused
+  ([audio and voice evidence](audio-voice-evidence.md#android-memory-notices-and-device-budgets-28-november-2026)).
+  The fixed Android build break (`SDL_IsTablet`) is a separate commit. No phone has
+  run this build; AUD-03 stays open for physical devices.
+
+## Servers you host play like dedicated servers, 28 November 2026
+
+- **Hosted servers use multiplayer's player collision.** A server started from
+  the main menu, or after playing the campaign, kept the campaign's box-shaped
+  player collision instead of multiplayer's rounded one. It also saved that
+  setting, so every server you hosted afterwards kept it. Hosted servers now
+  use multiplayer's collision, as dedicated servers always did, and the
+  campaign keeps its own.
+- **Upgrade note:** if your settings saved the campaign's collision, they are
+  read as the default and the setting is removed from your config the next
+  time you play the campaign. A different value you set yourself with
+  `pm_usecylinder` is kept and saved. Nothing to reinstall.
+- For developers: `pm_usecylinder`'s value follows the mode (`game_sp` or
+  `game_mp`) until the player sets it. A value synced by a server, or an
+  archived default, does not count as set. `si_pure` keeps its value, because
+  the Create Server page shows and sets it. See
+  [unified game module](unified-game-module.md) (CORE-07).
+- Evidence, Windows x64: `game_mode_switch_smoke.py` (campaign, listen server,
+  campaign in one process: 0, 1, 0); seeded configs with the campaign's `0`
+  (the listen server uses 1) and a custom `12` (kept in all three phases);
+  the config a campaign, listen server and campaign run leaves holds no `0`;
+  `windows_dedicated_server_smoke.py`;
+  `mp_client_demo_smoke.py`; `unified_game_mode_parity_contract.py`, whose
+  fixture fails on the previous rule.
+
+## A first launch starts the renderer once, from openPR06, 27 November 2026
+
+Issue #61 in openPR06 (danperisse-hue) measured a first launch bringing the
+renderer up twice and the main-menu precache decoding the menu music on the
+main thread. openPR06 fixed both in 21ec144b1; this ports it to openQ4.
+
+- **Detection runs once the device exists**, right after `InitRenderSystem`,
+  before the interface, the game library and the menu precache load. The
+  running devices take the preset as the Settings page applies it
+  ([settings live apply](ui/settings-live-apply.md)). `vid_restart` runs only
+  while a renderer module selection is pending, or when an OpenGL ES window, or
+  a desktop OpenGL window with `r_glWindowMultisample 1`, carries the samples
+  and `r_multiSamples` changed. `s_restart` runs only when the speaker layout
+  or EFX changed. Vulkan never restarts for MSAA. The old code always ran
+  `vid_restart` and `s_restart` after the session had initialized.
+- **A streamed track's envelope builds on a job worker outside level loads
+  too.** Samples referenced from the menus or mid-level load through
+  `LoadResourceDeferringEnvelope`, and the sound system's frame joins the job.
+  The track streams and starts as before; its amplitude reads silent until the
+  job finishes.
+- Evidence (hidden window, OpenAL Soft's null device, fresh save folder each
+  run, today's previous build against this one):
+  - OpenGL: one `R_InitOpenGL` instead of two, ready for commands at 5.6 s
+    instead of 10.8 s.
+  - Vulkan: one device start instead of two, ready at 6.9 s instead of 14.9 s.
+  - Both: the same 71 warnings, the same preset values in the saved
+    configuration, and both menu tracks' envelopes on a job worker.
+  - An explicit Quality first launch into `game/airdefense1`: Vulkan and
+    default OpenGL did not restart and drew the scene at 2x MSAA
+    (`gfxInfo`: requested 2, effective 2). OpenGL with
+    `r_glWindowMultisample 1` restarted once and got a 2-sample window.
+  - `ui_performance_presets` checks the restart rule natively for OpenGL,
+    windowed-sample OpenGL, OpenGL ES, Vulkan and a pending module swap.
+- **Not tested:** the `s_restart` branch, because no preset's speaker layout
+  or EFX differs from the Minimum bootstrap; Android; macOS.
+
+## The original game's sound as an option, 27 November 2026
+
+- **`s_retailUpsampling 1` makes the game sound the way Quake 4's own mixer
+  did.** Most of its sounds are recorded at 22 kHz. The original brought them up
+  to its mixing rate by repeating each sample, which keeps a little more treble
+  and adds a bright, gritty edge above it that is not in the recordings. openQ4
+  reproduces the recordings cleanly by default; with this setting it repeats
+  samples exactly as the original did.
+- **How to use it:** turn on **Original Game Sound** in Settings, Audio. The
+  sound restarts for a moment, and the choice is kept between sessions. From
+  the console it is `s_retailUpsampling 1` and then `s_restart`.
+- **Cost:** those sounds take twice the sound memory (four times for the few
+  recorded at 11 kHz). Air Defense holds 213 MiB instead of 139 MiB, inside the
+  256 MiB sound budget. Music and other 44 kHz sounds are unchanged.
+- Evidence: test signals through the hidden game show the level and the mirror
+  images that sample repetition predicts, within 0.5 dB, for ordinary and
+  streamed sounds at 22 and 11 kHz, and nothing of the kind with the setting
+  off. A sound restarted part-way after a simulated device interruption resumes
+  in place. `sound_resampler.py` checks the rule, its wiring and the same
+  measurement on the OpenAL library. Nobody has compared it by ear with the
+  original game.
+  [The original mixer's upsampling](audio-modernization.md#the-original-mixers-upsampling-as-an-option-november-27).
+
+## Pack seeks, background animation caches and no config rewrite at launch, from openPR06, 27 November 2026
+
+The third openPR06 port round: danperisse-hue's pull requests #53-#81 and
+issues #61-#78, reviewed from openPR06 eae938d69 to 181cd5749.
+
+- **Pack members keep what they inflate when seeked** (#53). A deflated PK4
+  member could only be read forward, so every seek reopened it and inflated
+  everything before the target again. From the first seek that moves, a
+  member up to 32 MiB keeps its inflated bytes and serves reads and seeks
+  from memory; larger members keep the old path, and a seek to the current
+  position does nothing.
+- **Animation caches are written in the background** (#54, with openPR06's
+  version-3 adaptation). With `com_levelLoadModernization 1`, each `.banim`
+  record is built in memory and written, synced and closed by a writer thread;
+  the main thread promotes it. See
+  [MD5 animations](loading-cache-modernization.md#md5-animations).
+- **The configuration is not rewritten at every launch** (#63). A module
+  that registered an archived cvar the config had already set flagged the
+  archive as modified, so the first frame wrote `openQ4Config.cfg` again.
+  Archive is now flagged only when the declaration makes a cvar archived.
+- **Script result temporaries are indexed by scope** (#64), so the compiler no
+  longer walks every `<RESULT>` of every function compiled so far for each
+  expression. openQ4 already had its own index of immediates, so #59 was not
+  needed.
+- **Linux:** the loose-directory memo also runs on case-sensitive filesystems
+  (#56; openPR06 measured 2.4 million stat calls for one startup and map
+  load without it). glibc malloc arenas are capped at two unless
+  `MALLOC_ARENA_MAX` is set (#71). The fatal-breadcrumb directory is created
+  level by level like `mkdir -p` (#57). `com_timestampPrints` describes its
+  values as they behave (1 seconds, 2 milliseconds; #60).
+- **Docs:** BUILDING.md explains running the Linux stock smokes under a
+  headless Weston (from #81).
+- **Not ported, because openQ4 already has it or it is Prey-only:** #48,
+  #55, #59, #66-#68, #70, #73, #74, #76 (openQ4's `idPVS::Shutdown` already
+  uses `delete[]`, and no class derives from `idMD5Anim`), #77, #79, #80, and
+  issues #62, #75 and #78. Issue #61's first-launch fix (one renderer start
+  instead of two, and the menu-music envelope off the main thread) is left for
+  a separate change, because it decides which preset cvars the running GL and
+  Vulkan devices take without a restart.
+- Evidence: the client and dedicated server build, and the 20 contract tests
+  that read the changed code pass. A hidden-window, soundless
+  `game/airdefense1` run with a fresh save folder wrote 820 animation caches
+  and left no `.tmp`; the second run read every one back without rewriting
+  any, in 14.7 s against 23.2 s. On a copy of that save folder, today's
+  previous build rewrote the configuration on a launch where nothing changed,
+  and this build did not. An autosave written by the previous build restores
+  on this one. The dedicated server ran `mp/q4dm1`, writing 234 animation
+  caches, with the same 108 warnings as the previous build. No native Linux
+  build was made: `Posix_MkdirParents` compiles and runs in the Android
+  save-path harness, and the `mallopt( M_ARENA_MAX, 2 )` call compiles and
+  returns success in a WSL glibc probe.
+
+## 3D headphone audio is a choice, not a guess, 27 November 2026
+
+- **Sounds in the world keep their full tone unless you ask for 3D headphone
+  audio.** Headphone HRTF used to switch itself on whenever your system said the
+  output was headphones. Many laptop and front-panel outputs say so whatever is
+  plugged in, speakers included. With it on, every sound in the world loses bass
+  (7 dB at 125 Hz) and some treble beside your own weapon and the music, which
+  made the game sound thin. It is now off until you choose it.
+- **If you want it:** Settings > Audio > Headphone HRTF. **On** always uses it,
+  **Auto** brings back the old behaviour. It helps you hear where sounds are on
+  headphones, at the cost of that change in tone.
+- **In VR it is on by itself.** A headset's speakers sit on your ears, so the
+  game uses 3D headphone audio while it presents to a headset and goes back to
+  your desktop choice afterwards. **Headset 3D Audio** on the Virtual Reality
+  tab of Game Options turns that off (`vr_hrtf 0`), and the headset then follows
+  your desktop choice.
+- **Upgrading:** a profile that had this on Auto, which was the default, is
+  moved to Off once. A choice you make afterwards is kept.
+- Evidence: hidden launches show a fresh profile and a profile from an earlier
+  version both starting with HRTF off, the move happening once, and On and Auto
+  staying where they are put. On a real output that Windows labels headphones,
+  opened at zero volume, the default reports HRTF disabled where Auto reports
+  it enabled. The gameplay run that switches HRTF on and off in the middle of a
+  line passes all its checks. With the simulated headset, entering VR turns HRTF
+  on without restarting the sound, a session restart leaves it alone, leaving
+  VR turns it off after a five-second hold, and `vr_hrtf 0` keeps it off.
+  Nobody has listened to it yet, on headphones or in a headset.
+  [Fidelity audit](audio-modernization.md#resampler-passband-and-a-fidelity-audit-november-27).
+
+## Sounds get their treble back, 27 November 2026
+
+- **Weapons, creatures, voices and ambience sound clearer.** Most Quake 4
+  sounds are recorded at 22 kHz and are converted to your sound device's rate as
+  they play. The filter openQ4 has used for that since 0.14.1 was too short: it
+  removed most of what those sounds have above 6 kHz (9 dB at 8 kHz, 18 dB at
+  9 kHz), which made them dull, as if heavily compressed. The game now uses a
+  longer filter that keeps them intact up to 8 kHz and most of the way to their
+  limit, still without adding distortion. Music and other 44 kHz sounds gain
+  their top octave back too.
+- **Nothing to change.** `s_resampler auto`, the default, picks the new filter
+  after an update. If you set `s_resampler` yourself, your choice is kept.
+  `listResamplers` lists every choice, and `s_retailUpsampling 1` gives the
+  original game's brighter, grittier sound (see the entry above).
+- Reported by a player as sounds seeming compressed or low in quality.
+- Evidence: test signals played through the hidden game and captured from the
+  mix show the old filter's loss and the new one's flat response; 371 stock
+  sounds lose a median 0.5 dB above 5 kHz now, against 2.9 dB before.
+  `sound_resampler.py` repeats the measurement on the OpenAL library and fails
+  on the old filter. The mix stays within the output limiter at the default
+  volume in Air Defense's opening battle. Nobody has listened to it yet: the
+  check is measured, on rendered output.
+  [Fidelity audit](audio-modernization.md#resampler-passband-and-a-fidelity-audit-november-27).
+
+## Alt+Tab out of Fullscreen and Borderless is instant, 27 November 2026
+
+- **Switching away from the game no longer takes a moment in Fullscreen or
+  Borderless.** On Windows the game minimized every fullscreen window when it
+  lost focus, including the desktop-resolution Fullscreen mode, which has no
+  display mode to give back; minimizing it, then rebuilding the picture on the
+  way back, made Alt+Tab slow both ways. Only Exclusive Fullscreen minimizes
+  now, as SDL itself does. Setting the `SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS`
+  environment variable still overrides this either way.
+- **Vulkan on Windows keeps a full-screen window a window.** Some drivers take
+  exclusive control of any window that covers the display, which blanks the
+  screen and delays Alt+Tab in Borderless too. Where the driver offers
+  `VK_EXT_full_screen_exclusive`, every swapchain outside Exclusive Fullscreen
+  now refuses that; Exclusive Fullscreen leaves the choice to the driver as
+  before. The log says which applies ("Vulkan: exclusive fullscreen ...").
+- Reported on Discord alongside #263, #264 and #265 (NVIDIA RTX 3070 Ti,
+  Vulkan).
+- Evidence: the SDL3 windowing source test checks both rules; the Vulkan
+  device-selection, display-presentation, probe-safety and portability tests
+  pass. A hidden-window Vulkan client (RTX 4060 Laptop, driver 591.74, with
+  the validation layer) enabled the extension, created its swapchains with
+  exclusive control refused and reached Air Defense 1 with no validation
+  messages. Alt+Tab itself was not timed: that needs a visible window and real
+  input, so the reporter's confirmation is still wanted.
+
+## VR vibration that tells you where, and what happened, 27 November 2026
+
+- **Feel which side a hit came from.** The hand on that side takes the hit
+  whole and the other a quarter of it, judged from where your head faces, so
+  a glance over your shoulder changes which hand feels it. A hit from ahead or
+  behind still shakes both hands alike, and bigger hits shake harder, as
+  before.
+- **Blasts you feel.** A rocket, a grenade, an exploding barrel or vehicle,
+  or a heavy Strogg's footfall rumbles both hands along with its screen
+  shake, harder the nearer and bigger it is, whether or not it hurts you. In
+  multiplayer the hands feel it although the screen keeps still.
+- **Reloads, draws and landings.** The off hand, the one that goes to the gun
+  in VR, ticks with each sound a reload makes (magazine out, magazine in, the
+  bolt, each shotgun shell), in both campaigns' guns; the weapon hand feels a
+  new gun come up; and a fall jolts both hands, harder the farther you fell,
+  while an ordinary jump stays still.
+- **Never touch alone.** Every new pulse comes with a sound or something you
+  see, because touch alone is too easy to miss for some players.
+- **What to do.** Nothing. To keep shots and hits but turn the rest down or
+  off, set `vr_hapticEvents` (0 to 1, default 1) in the console. Desktop
+  play, gamepad rumble and multiplayer's network traffic are unchanged.
+- Inspiration: Half-Life: Alyx's haptics (ideas only; nothing taken from it);
+  see [vr-half-life-alyx-study.md](vr-half-life-alyx-study.md),
+  recommendation 4.
+- Not yet felt on a real headset: how strong each pulse is and whether the
+  hit's side is easy to tell (VR headset checklist 3.21 to 3.25).
+- Development: `idPlayer::VRHitSide` (the hit's side from the tracked head's
+  yaw, the body's view without one), the weighting in `idPlayer::VRVibrate`
+  (both hands, as `Sys_PulseJoystickRumbleDirected` does for a gamepad's two
+  motors), `idPlayer::VREventPulse` (headset only, `vr_hapticEvents`, new
+  frames only, so prediction never repeats a pulse), `idPlayer::VRBlastPulse`
+  from `idGameLocal::StartViewEffect` (each BSE shake segment, already scaled
+  by its author's size and distance attenuation, run once a rendered frame;
+  a hit in the last 250 ms keeps its side), the reload tick in
+  `idAnim::CallFrameCommandSound` (sound frame commands of an animation named
+  `reload*` on the local player's view weapon), the draw in
+  `rvWeapon::PlayAnim` (the raise), and the landing in `idPlayer::CrashLand`
+  (beside the landing sound, from 1.2 times a level jump's landing speed).
+  Each kind has its own duration (draw 35 ms, reload 25, hit 90, blast 150,
+  landing 80), and `vr_debug 1` logs each one. No wire, save or game API
+  change.
+- Evidence: `tools/tests/openxr_vr_haptics_smoke.py` on the OpenXR test
+  runtime, which logs every pulse's hand, amplitude and duration: in
+  `game/airdefense1` the machinegun and shotgun draws and reload ticks, hits
+  from the head's right, left and front and from the room's forward with the
+  head turned, rocket blasts at 150, 400 and 900 units (`testVRHaptics`, a
+  cheat-gated dev command), `vr_hapticEvents 0` keeping the shot, and a
+  200-unit fall against a 30-unit drop; with `--game q4xbase`, The
+  Awakening's goob gun draws and ticks on each reload step (its cylinder's
+  reload animation also runs after every shot, with its sound) and
+  `vr_hapticEvents 0` holds, in `m01_stranarus_trench1`. Hits, blasts and the
+  fall share their code between the campaigns and are checked in Quake 4
+  only: that map opens in a battle whose own fire would muddle them. The
+  contract pins
+  the paths in `openxr_vr_contract.py`.
+
 ## Menus that fit phones, tablets and the Steam Deck, 27 November 2026
 
-- **The new interface now knows what it is running on.** On a phone, a
-  tablet or a Steam Deck it takes a touch layout: Game Options, Controls,
-  Audio and Display stand in one column with taller rows that are easier to
-  tap, and a tap just beside a small button or tab still reaches it.
-  Connecting a mouse switches the menus to their desktop layout at once;
-  touching the screen switches back. Desktop players see no change.
+- **Simple, finger-sized menus on phones and tablets.** On a touch device
+  the new interface takes a touch layout: one column of big buttons (at least
+  56 dp tall, the width of a phone) with large, plain text, the same in
+  landscape and portrait. It covers the title, the pause menus, Single
+  Player, New Game's difficulty, Multiplayer, Settings, the death and Restart
+  Level screens, every Yes/No question and message box, and Game Options,
+  Controls, Audio and Display, which show their categories as buttons and
+  then their settings as large rows, with Display's **Apply Changes** always
+  at the bottom. Load/Save, Chapters, the multiplayer browser and lobby
+  pages, Demos and Credits keep their current layout for now, and a tap just
+  beside one of their small buttons still reaches it. Connecting a mouse
+  switches the menus to their desktop layout at once; touching the screen
+  switches back. Desktop players see no change.
 - **Touch controls in the game's own Settings (Android).** **Settings →
   Controls → Touch** holds **Show in Play**, **Layout Preset**, **Control
   Size**, **Look Sensitivity** and **Touch Layout**, applied at once. Without
@@ -34,10 +867,161 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 - Evidence: `openq4-ui-scrollbar-runtime` (variant resolution, the
   pointer-held latch, view sources, touch reach at two densities),
   `openq4-ui-retained-screens --controls/--game/--audio`, Android
-  setup JVM/JNI tests, and hidden-window OpenGL captures of Game Options,
-  Controls and Audio at desk, phone and tablet sizes in both orientations.
+  setup JVM/JNI tests, and hidden-window OpenGL captures of the touch menus,
+  dialogs, message box and the four settings pages at phone and tablet sizes
+  in both orientations.
   No phone, tablet, Steam Deck or desktop touchscreen has been used by hand.
   Contract: [ui/interface-variants.md](ui/interface-variants.md).
+
+## Press screens with a fingertip in VR, 27 November 2026
+
+- **Press door panels, lift calls and terminals with your finger.** In single
+  player, reach out with your free hand (the off hand, or the weapon hand
+  when you have no weapon) and the screen's cursor moves under your fingertip
+  once it is within about 6 cm. Push in to press: one poke is one click, a
+  firm tick in that hand confirms it, and drawing back lets go. A hand resting
+  near a screen, or reaching through one, presses nothing. Pointing with the
+  laser and the trigger works as before.
+- **Your fingertip, as you see it.** With **Your Body** on With Arms
+  (`vr_body 2`) the press comes from the off hand's drawn index fingertip;
+  otherwise from a point about 8 cm ahead of the controller.
+- **The hand menu answers your finger too.** Press its buttons with the
+  weapon hand's fingertip as on a touch screen, or point and pull the
+  trigger as before.
+- **Feel the buttons.** Your hand ticks lightly as the cursor, from the laser
+  or a fingertip, moves onto another button of a screen in the world, as the
+  menus already do, and more firmly for a click or a press
+  (`vr_menuHaptics`).
+- **What to do.** Nothing. Multiplayer is unchanged: there world screens
+  still follow your view, as the server decides what you look at.
+- Inspiration: Half-Life: Alyx's touchable screens and menus (ideas only;
+  nothing taken from it).
+- Not yet checked on a real headset: where the drawn fingertip sits against
+  a real finger, how the contact distances feel, and the tick strengths (VR
+  headset checklist 3.26, 6.6 to 6.8 and 8.19).
+- Development: `src/framework/VRTouchCore.h` (the one-poke-one-click
+  hysteresis and the panel touch, native tests in `VRMathCoreTest.cpp`),
+  `idPlayer::GetVRFingertip`, `FindVRTouch` and `UpdateVRTouchPress` (single
+  player: the focus trace runs along the screen's normal through the
+  fingertip), `rvWeapon::GetVRFingertip` (the drawn support hand's
+  `lft_ndx_2`/`lft_ndx_3`), `idVRSystemOpenXR::TouchPanel`, and
+  `idUserInterface::HoverControl` (appended after the existing slots) for the
+  world screens' hover ticks. `tools/tests/openxr_vr_touch_smoke.py` drives
+  the scripted hands step by step from the game's log; it pokes airdefense2's
+  lift calls with `vr_body` 2, 1 and 0, left-handed and with no weapon, the
+  hand panel right- and left-handed, and Prison's dead-lift call and the
+  Awakening pause with `--game q4xbase`. The Awakening's freeze gun has no
+  measured hold, so its support hand stays as animated and a touch comes
+  from the point ahead of the controller instead of the drawn fingertip.
+
+## Health on one wrist, ammunition on the other, no HUD in VR, 27 November 2026
+
+- **No HUD in front of you in a headset.** Your health and armor show on
+  your off-hand wrist and your ammunition on your weapon hand's, each a
+  small display turned towards your face, in clear figures beside the HUD's
+  own icons. The weapon wrist shows the magazine in large figures with the
+  rest you carry under it, one count for a weapon without a magazine and the
+  infinity sign for the blaster and gauntlet, turning amber when low and red
+  with RELOAD or NO AMMO when empty; the new weapon's name shows for a moment
+  after a change. The off-hand wrist pulses red below a quarter of your
+  health, and shows your air under water, a boss's health, powerups, a
+  carried flag and the latest pickups and objective notices.
+- **Only what you must see stays in front:** captions, red arcs round the
+  middle of your view pointing to each hit, the weapon wheel while open, a
+  vehicle's or turret's own HUD, and multiplayer's scores, timer and chat.
+- **Prefer the HUD?** Settings > Game Options > Virtual Reality > **Status
+  Display** (also in VR SETUP) switches between **On Wrists** and **HUD**.
+  Left-handed play swaps the wrists; the Strogg HUD's colours follow after
+  the Stroggification; The Awakening and multiplayer work the same.
+- **What to do.** Nothing. If you had set `vr_wristWidth`, its range is now
+  6 to 20 cm for each display.
+- Not yet checked on a real headset: legibility at arm's length, where the
+  displays sit, and how the hit arcs feel (VR headset checklist 8.13 to 8.18).
+- Development: `src/game/VRWristDisplay.cpp` draws both displays into each eye
+  over its 3D pass (projected like the aim marker, so they fuse at the
+  wrist's depth), from stock icons and the UI's localized text shaper
+  (`uiManager->BuildHudText`); `idPlayer::GetVRWristStatus` reads what the
+  HUD reads; the stock HUD keeps its state but is not drawn
+  (`VRWrist_HudOnWrists`), and the objective notices go to the wrist unless
+  the objectives are open or failed. The engine's HUD-band crop and wrist
+  quad layer are gone. Decisions in `src/game/VRWristCore.h` with native
+  tests (`VRWristCoreTest.cpp`); captures with
+  `tools/tests/openxr_vr_wrist_smoke.py`. No game API, save or network
+  change. Strings `#str_233560`-`#str_233567`.
+
+## VR: a gun pushed through a wall no longer fires from the far side, 27 November 2026
+
+- **Shots start on your side of the wall.** In single player a VR shot
+  leaves the gun in your hand, so a gun pushed through a wall, a door or a
+  crate, by reaching out or by stepping up to it in room scale, could fire
+  from the far side. Every hand-held shot now finds its way from your body's
+  own eyes, through your hand, to the muzzle. If anything is in the way, the
+  shot starts just in front of it and strikes it, and the laser dot shows
+  that. This covers bullets and pellets, rockets, grenades and every other
+  projectile, the lightning gun and the gauntlet, and The Awakening's guns.
+- **Big shots respect invisible barriers.** Rockets, grenades, napalm and the
+  dark matter gun burst on the large-shot clips that levels use to stop them,
+  where a gun pushed through one used to fire them from beyond it. The 17
+  November clearance traced only what stops bullets. Tracers and the
+  lightning beam start on your side too.
+- **Crouching under something low is safe.** The way starts at the crouched
+  body's eye, not at the standing-height point that tracking uses, which
+  could be inside a low ceiling.
+- **What to do.** Nothing. Multiplayer is unchanged: its shots already leave
+  your eyes, and no network or save format changed.
+- Inspiration: Half-Life: Alyx's solid hands (ideas only; nothing taken from
+  it). The drawn gun still passes into the wall. Stopping it there, as Alyx's
+  hands stop, would pull the gun out of your tracked hand and the arms off
+  the grip.
+- Evidence: `openxr_vr_wall_clearance_smoke.py` stands at the large-shot clip
+  over dispersal's tram trench. With the hand drawn back, a control rocket
+  bursts on the clip and hurts the player on either build. With the hand a
+  metre ahead, through the clip, the rocket hurt no one on the build before
+  the fix, because it started beyond the clip. Now it bursts there, and the
+  log puts its start on the near side and the marker on the clip. A machine
+  gun aimed down with the hand under the floor starts above the floor, and
+  the marker lands where its line meets the floor. Crouched, the way starts
+  at the body's crouched eye. `openxr_vr_contract.py` pins the multiplayer
+  paths.
+- Not yet checked on a real headset: VR headset checklist 3.20.
+- Development: `idPlayer::ClearVRShot` (eye, hand, launch; the shot's clip
+  mask and, for a projectile, its clip model), used by `GetVRAimOrigin`,
+  `rvWeapon::Attack`, `LaunchProjectiles`, `Hitscan`'s tracer origin, the
+  lightning gun's beam (`ClearVREffectOrigin`) and the single-player branch
+  of `GetVRAimMarker`. `rvWeapon::GetVRShotClipMask` gives the shot's mask,
+  from `idProjectile::GetClipMask`, which `Spawn` now also uses. `vr_debug 1`
+  logs each hand-held shot (`VR shot ...`).
+
+## VR menus from your hand and a HUD on your wrist, 27 November 2026
+
+- **Menus grow out of your off hand.** Press the menu button during play and
+  a panel grows out of your off hand and stands above it, facing you, with
+  the level still around you. It follows your hand when you move it and holds
+  still while you hold steady, so the button you point at stays put. Hold it
+  closer to read small text. `vr_menuAnchor 0` puts menus back on the screen
+  hung in front of you; the title, loading screens and cinematics stay there.
+- **A pointer you can see, and buttons that answer it.** A light beam runs
+  from your pointing hand to the panel. The pause is nothing but a column of
+  big, plain buttons, and the one under the beam grows and lights up while
+  your hand ticks lightly as the pointer moves onto another control
+  (`vr_menuHaptics`).
+- **Your HUD on your wrist.** Health, armor and ammunition ride on your
+  off-hand wrist; glance at it as at a watch. Notices, messages and
+  objective updates stay before your eyes. `vr_hudMode 0` brings the whole
+  HUD back in front. (Superseded the same day by the wrist displays above.)
+- **What to do.** Nothing; your bindings are unchanged.
+- Inspiration: Half-Life: Alyx's hand-held menus and wrist readouts (ideas
+  only; nothing taken from it).
+- Not yet checked on a real headset: the panel's place, the beam and the
+  wrist display's readability (VR headset checklist 8.11 to 8.13).
+- Development: `src/framework/VRPanelCore.h` (panel and wrist placement,
+  native tests in `VRMathCoreTest.cpp`), `idVRSystemOpenXR::PlaceHandPanel`
+  and the wrist's two quad layers from the HUD image (`ScreenRect`, which
+  flips rows for OpenGL), the session drawing the world behind in-game menus
+  in VR, `retained_vr.hand_menu` in the pause families, the
+  `vrFrameState_t::menuPointer` beam (game API 66), `RetainedUI_HoverGeneration`
+  for the tick, and `vrFrameState_t::menuUp`, which keeps the HUD out of the
+  screen image the menu shares while a menu is up.
 
 ## VR finds your headset, and the menus fit the headset, 27 November 2026
 
@@ -130,6 +1114,26 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   Custom, the mark returned Soft (Low), and Soft (High) applied as 4096
   shadow maps in an 8192 atlas with cascaded sunlight. Frame rates were not
   measured: no preset's values changed.
+## Sunlight shadows soften with distance, 27 November 2026
+
+- **Outdoor shadows are sharp where things touch the ground and softer the
+  further they are thrown.** With soft shadows on (Quality and above), the
+  shadow of a tower or a rock face now has a gentler edge than the shadow at
+  the foot of a crate, as sunlight does. Before, sunlight shadows were almost
+  uniformly sharp however far away the object casting them was.
+- **What to do.** Nothing. `r_shadowMapSunAngle` sets how large the sun
+  appears, in degrees (default `1.0`; the real Sun is `0.53`): raise it for
+  softer shadows from tall objects, lower it for crisper ones, or set `0` for
+  the old look. Above about `2`, thin shadows thrown a long way (pipes,
+  railings) start to look grainy. The widest edge is still limited by
+  `r_shadowMapPCSSMaxRadius`.
+- **Cost.** Next to nothing: about 0.05 to 0.1 ms of GPU time a frame at
+  2560x1440 in the heaviest stock sunlit view, on either renderer. Scenes
+  without sunlight are unaffected.
+- Developer detail:
+  [sunlight softens with the gap](shadowmapping-audit-2026-11-27.md#sunlight-softens-with-the-gap-not-with-height-in-the-lights-box).
+  No ABI change.
+
 ## Less shadow work on physically based materials, 27 November 2026
 
 - **Materials with physically based (PBR) textures cost a little less to

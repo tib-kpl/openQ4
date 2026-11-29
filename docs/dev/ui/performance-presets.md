@@ -161,8 +161,20 @@ Ultra retains its documented maximum-quality role rather than becoming an
 automatic recommendation or a performance promise.
 
 Fresh installations now bootstrap at Minimum until a real renderer exists,
-then use the same canonical detection/expansion as Auto-Detect and recreate
-video/audio resources before startup map commands. The old frequency-based
+then use the same canonical detection/expansion as Auto-Detect. Detection runs
+as soon as the device exists, before the interface, the game library and the
+main-menu precache load anything, so their media loads once, under the
+detected settings (openPR06 issue #61). The running devices take the preset as
+the Settings page applies it ([settings live apply](settings-live-apply.md)):
+images reload through `idImageManager::CheckCvars`, the upload stream resizes
+itself, and shadow, post-processing and benchmark-budget cvars are read per
+frame. 3D views multisample in render targets, so `r_multiSamples` applies
+live. `Common_StartupPresetRestartCommands` asks for `vid_restart` only while a
+renderer module selection is pending, or when the window itself carries the
+samples (OpenGL ES, or desktop OpenGL with `r_glWindowMultisample 1`) and
+`r_multiSamples` changed. It asks for `s_restart` only when the speaker layout
+or EFX changed. Either runs before startup map commands. Until then every
+first launch rebuilt the device, whatever the preset changed. The old frequency-based
 four-tier classifier no longer chooses initial settings. `setMachineSpec`
 also derives its legacy classification from the shared policy, without
 guessing VRAM from system memory. An existing saved config is preserved when
@@ -707,7 +719,7 @@ scale and frame cap. It offers three answers:
 
 | Answer | Effect |
 | --- | --- |
-| Apply recommended (*Continue* when nothing would change) | Applies the detected preset through `Common_ApplyPerformancePreset`, records the device's video memory and the version. If any target moved, it runs `vid_restart` and `s_restart` before the main menu opens, as a first launch does. |
+| Apply recommended (*Continue* when nothing would change) | Applies the detected preset through `Common_ApplyPerformancePreset`, records the device's video memory and the version. If any target moved, it runs `vid_restart` and `s_restart` before the main menu opens. (A first launch restarts only what its running devices cannot take; see above.) |
 | Keep current | Records the version; no setting changes. |
 | Ask me next time (and Back/Escape) | Records nothing; no setting changes. |
 
@@ -1093,3 +1105,38 @@ differ without a mark. The stock interface has no marks.
 - Not run: Vulkan for this page (the page is renderer-independent and the
   preset values did not change), the stock interface beyond its source
   contract, and any frame-rate measurement.
+
+## Soft particles follow the tier (29 November 2026)
+
+Soft particles fade smoke and dust where they meet a wall, by sampling the
+scene's depth in the particle's fragment shader. `r_softParticles` is now
+`-1` by default, automatic: on from Performance up and off on Minimum, Low
+Power and Low, the three presets that set `com_machineSpec 0`. `0` and `1`
+force it. No preset target was added: the presets own the tier, so the
+55-field footprint, the SYSTEM catalog, the effect journal and the preset
+system version are unchanged and nobody is offered the system check again.
+
+Every existing configuration archives `r_softParticles "1"`, the old default,
+and the setting never had a menu entry. A saved `1` therefore moves to `-1`
+once (`r_softParticlesAutoMigrated`); a saved `0` stays off, and a `1` set
+afterwards stays on.
+
+**Measured** on the Intel Iris Xe (Vulkan, 1920x1080, hidden window, Low
+preset, the combat wave on `game/airdefense1`): eight alternating windows of
+200 frames in one launch, GPU phase timestamps.
+
+| `r_softParticles` | GPU frame | Portal-sky view | Main view |
+| --- | ---: | ---: | ---: |
+| `1` | 12.4 ms | 4.7 ms | 7.4 ms |
+| `-1` (off on Low) | 10.4 ms | 2.8 ms | 7.4 ms |
+
+The 2.0 ms is almost all in the portal-sky view, which drew its own soft
+particles and copied its own depth for them. The main view's depth copy
+(`feedbackDepthCopy`, 1.8 to 2.0 ms) stays: heat haze still reads depth to
+keep nearer geometry out of its refraction. On Vulkan the first soft particle
+stage logs once, and at tier 0 it never does; a legacy configuration with `1`
+logs the migration once and then draws none, and one with `0` is left alone.
+
+- Not run: OpenGL on the integrated GPU (it lands on the discrete GPU on this
+  laptop), a visible window, and the other two bottom presets, which take the
+  same path.

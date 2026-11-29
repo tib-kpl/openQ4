@@ -33,6 +33,8 @@
 
 #include "../../framework/VRSystemLocal.h"
 #include "../../framework/VRMathCore.h"
+#include "../../framework/VRPanelCore.h"
+#include "../../framework/VRTouchCore.h"
 #include "../../framework/PresentationClock.h"
 #include "../../ui/RetainedUI.h"
 #include "OpenXRRuntimeProbe.h"
@@ -504,7 +506,10 @@ private:
 	void					ApplyTrackpadRegions( int weaponHand );
 	void					ApplyTwoHandedAim( int weaponHand );
 	void					UpdateMenuPointer( int weaponHand, bool menu );
+	// The weapon hand's fingertip pressing the hand panel (VRTouchCore.h)
+	void					TouchPanel( int hand, bool touching, float distance, float u, float v );
 	void					AnchorScreen( void );
+	bool					PlaceHandPanel( int offHand );
 	void					ScreenQuadSize( float &width, float &height ) const;
 	void					ScreenSizeForWindow( int &width, int &height ) const;
 	bool					ResizeScreenSwapchain( void );
@@ -624,7 +629,21 @@ private:
 	int						screenResizeFailedHeight;
 	XrPosef					aimLocalPoses[VR_NUM_HANDS];	// raw LOCAL space, for the menu pointer
 	bool					aimLocalValid[VR_NUM_HANDS];
+	XrPosef					gripLocalPoses[VR_NUM_HANDS];	// the same for the grips: the hand panel
+	bool					gripLocalValid[VR_NUM_HANDS];
+	XrPosef					headLocalPose;		// the head this frame, in the base space
+	bool					headLocalValid;
+	// The menu panel that grows out of the off hand (vr_menuAnchor 1, VR-09);
+	// while it shows, screenAnchor is its drawn pose and panelWidth its drawn width
+	vrHandPanel_t			handPanel;
+	bool					panelActive;
+	float					panelWidth;
+	int						panelMsec;			// when it last stepped
+	unsigned int			hoverGeneration;	// RetainedUI_HoverGeneration as the pointer last ticked for it
 	bool					pointerOnScreen;	// a menu took the pointer at ( pointerU, pointerV )
+	bool					fingerOnPanel;		// the weapon hand's fingertip, not its beam, holds the pointer
+	vrTouch_t				panelTouch;			// that fingertip's press on the hand panel
+	XrVector3f				pointerHitLocal;	// where the weapon hand's ray meets the menu, base space
 	float					pointerU;
 	float					pointerV;
 	const idMaterial *		pointerMaterial;
@@ -825,10 +844,22 @@ idVRSystemOpenXR::idVRSystemOpenXR( void ) {
 	screenAnchor = VR_IdentityPose();
 	screenAnchored = false;
 	lastFrameHud = false;
+	headLocalPose = VR_IdentityPose();
+	headLocalValid = false;
+	memset( &handPanel, 0, sizeof( handPanel ) );
+	panelActive = false;
+	panelWidth = 0.0f;
+	panelMsec = 0;
+	hoverGeneration = 0;
+	fingerOnPanel = false;
+	VR_TouchReset( panelTouch );
+	pointerHitLocal.x = pointerHitLocal.y = pointerHitLocal.z = 0.0f;
 	screenResizeFailedWidth = screenResizeFailedHeight = 0;
 	for ( int i = 0; i < VR_NUM_HANDS; i++ ) {
 		aimLocalPoses[i] = VR_IdentityPose();
 		aimLocalValid[i] = false;
+		gripLocalPoses[i] = VR_IdentityPose();
+		gripLocalValid[i] = false;
 	}
 	pointerOnScreen = false;
 	pointerU = pointerV = 0.0f;
@@ -2012,6 +2043,8 @@ void idVRSystemOpenXR::ReleaseInput( void ) {
 		pointerOnScreen = false;
 		Sys_PostVRPointer( false, 0.0f, 0.0f );
 	}
+	fingerOnPanel = false;
+	VR_TouchReset( panelTouch );
 	for ( int i = 0; i < 16; i++ ) {
 		UpdateKey( i, heldKeys[i], false );
 	}
@@ -3015,6 +3048,8 @@ void idVRSystemOpenXR::LocateFrame( XrTime time ) {
 	}
 
 	frame.head = ToEnginePose( head.pose, headValid );
+	headLocalPose = head.pose;
+	headLocalValid = headValid;
 	for ( int i = 0; i < VR_NUM_EYES; i++ ) {
 		frame.eyes[i].pose = ToEnginePose( views[i].pose, viewsValid );
 		const vrFovTangents_t fov = VR_FovTangentsFromAngles( views[i].fov.angleLeft, views[i].fov.angleRight, views[i].fov.angleUp, views[i].fov.angleDown );
@@ -3046,6 +3081,8 @@ void idVRSystemOpenXR::LocateFrame( XrTime time ) {
 		}
 		valid = gripSpaces[hand] != XR_NULL_HANDLE && ( location.locationFlags & required ) == required;
 		frame.grip[hand] = ToEnginePose( location.pose, valid );
+		gripLocalPoses[hand] = valid ? location.pose : VR_IdentityPose();
+		gripLocalValid[hand] = valid;
 	}
 }
 
@@ -3198,7 +3235,8 @@ enum vrKeySlot_t {
 	VR_SLOT_OFF_STICK_CLICK,
 	VR_SLOT_WEAPON_STICK_Y,
 	VR_SLOT_MENU_STICK_X,
-	VR_SLOT_MENU_STICK_Y
+	VR_SLOT_MENU_STICK_Y,
+	VR_SLOT_FINGER_PRESS		// the weapon hand's fingertip on the hand panel (TouchPanel)
 };
 
 void idVRSystemOpenXR::SyncInput( float frameSeconds ) {
@@ -3320,6 +3358,10 @@ void idVRSystemOpenXR::SyncInput( float frameSeconds ) {
 	const int heldTrigger = heldKeys[VR_SLOT_WEAPON_TRIGGER];
 	UpdateKey( VR_SLOT_WEAPON_TRIGGER, heldTrigger != 0 ? heldTrigger : ( pointerOnScreen ? K_MOUSE1 : K_JOY15 ),
 		weapon.trigger > ( heldTrigger != 0 ? 0.55f : 0.75f ) );
+	// a click on a menu ticks the hand more firmly than a hover does
+	if ( heldTrigger != K_MOUSE1 && heldKeys[VR_SLOT_WEAPON_TRIGGER] == K_MOUSE1 && vr_menuHaptics.GetBool() ) {
+		Vibrate( weaponHand, 0.5f, 25 );
+	}
 	UpdateKey( VR_SLOT_OFF_TRIGGER, K_JOY16, off.trigger > ( heldKeys[VR_SLOT_OFF_TRIGGER] ? 0.55f : 0.75f ) );
 	UpdateKey( VR_SLOT_WEAPON_SQUEEZE, K_JOY2, weapon.squeeze > ( heldKeys[VR_SLOT_WEAPON_SQUEEZE] ? 0.55f : 0.75f ) );
 	// The off-hand squeeze opens the weapon wheel, unless it closes on the
@@ -3702,7 +3744,7 @@ bool idVRSystemOpenXR::ResizeScreenSwapchain( void ) {
 }
 
 void idVRSystemOpenXR::ScreenQuadSize( float &width, float &height ) const {
-	width = idMath::ClampFloat( 0.5f, 12.0f, vr_screenWidth.GetFloat() );
+	width = panelActive ? panelWidth : idMath::ClampFloat( 0.5f, 12.0f, vr_screenWidth.GetFloat() );
 	height = width * static_cast<float>( screenSwapchain.height ) / static_cast<float>( Max( 1, screenSwapchain.width ) );
 }
 
@@ -3718,34 +3760,100 @@ would also take focus from stick navigation.
 void idVRSystemOpenXR::UpdateMenuPointer( int weaponHand, bool menu ) {
 	const bool wasOnScreen = pointerOnScreen;
 	pointerOnScreen = false;
+	fingerOnPanel = false;
 	// the screen re-anchors on the first menu frame: point from the next one
 	if ( !menu || !screenAnchored || lastFrameHud || !aimLocalValid[weaponHand] ) {
 		if ( wasOnScreen && menu ) {
 			Sys_PostVRPointer( false, 0.0f, 0.0f );
 		}
+		TouchPanel( weaponHand, false, 0.0f, 0.0f, 0.0f );
 		return;
 	}
 	float width = 0.0f, height = 0.0f;
 	ScreenQuadSize( width, height );
 	const XrPosef &aim = aimLocalPoses[weaponHand];
 	const vrVec3_t direction = VR_RotateVector( VR_FromXrQuat( aim.orientation ), VR_Vec3( 0.0f, 0.0f, -1.0f ) );
-	const vrQuadHit_t hit = VR_RayQuadIntersect( VR_FromXrVec( aim.position ), direction,
-		VR_FromXrVec( screenAnchor.position ), VR_FromXrQuat( screenAnchor.orientation ), width, height );
+	// The weapon hand's fingertip near the hand panel takes the pointer from
+	// its beam and presses the panel like a touch screen (VRTouchCore.h), once
+	// the panel has grown into place
+	vrQuadTouch_t touch = { false, 0.0f, 0.0f, 0.0f };
+	if ( panelActive && handPanel.open >= 1.0f && gripLocalValid[weaponHand] ) {
+		const vrVec3_t tip = VR_FingertipPoint( VR_FromXrVec( gripLocalPoses[weaponHand].position ), VR_FromXrQuat( aim.orientation ) );
+		touch = VR_QuadTouch( tip, VR_FromXrVec( screenAnchor.position ), VR_FromXrQuat( screenAnchor.orientation ), width, height );
+	}
+	vrQuadHit_t hit = { false, 0.0f, 0.0f, 0.0f };
+	if ( touch.inReach ) {
+		hit.hit = true;
+		hit.u = touch.u;
+		hit.v = touch.v;
+		fingerOnPanel = true;
+		// the pointer sits on the face, under the fingertip
+		const vrVec3_t onFace = VR_Vec3( ( touch.u - 0.5f ) * width, ( 0.5f - touch.v ) * height, 0.0f );
+		pointerHitLocal = VR_ToXrVec( VR_Add( VR_FromXrVec( screenAnchor.position ),
+			VR_RotateVector( VR_QuatNormalize( VR_FromXrQuat( screenAnchor.orientation ) ), onFace ) ) );
+	} else {
+		hit = VR_RayQuadIntersect( VR_FromXrVec( aim.position ), direction,
+			VR_FromXrVec( screenAnchor.position ), VR_FromXrQuat( screenAnchor.orientation ), width, height );
+		if ( hit.hit ) {
+			pointerHitLocal = VR_ToXrVec( VR_Add( VR_FromXrVec( aim.position ), VR_Scale( direction, hit.distance ) ) );
+		}
+	}
 	if ( !hit.hit ) {
 		if ( wasOnScreen ) {
 			Sys_PostVRPointer( false, 0.0f, 0.0f );
 		}
+		TouchPanel( weaponHand, false, 0.0f, 0.0f, 0.0f );
 		return;
 	}
 	const float deadBand = 0.0015f;
 	if ( wasOnScreen && idMath::Fabs( hit.u - pointerU ) < deadBand && idMath::Fabs( hit.v - pointerV ) < deadBand ) {
 		pointerOnScreen = true;
-		return;
-	}
-	if ( Sys_PostVRPointer( true, hit.u, hit.v ) ) {
+	} else if ( Sys_PostVRPointer( true, hit.u, hit.v ) ) {
 		pointerOnScreen = true;
 		pointerU = hit.u;
 		pointerV = hit.v;
+	}
+	// the pointer moves before the button goes down, so the press lands under the fingertip
+	TouchPanel( weaponHand, fingerOnPanel && pointerOnScreen, touch.distance, hit.u, hit.v );
+	// A light tick in the pointing hand as the pointer moves onto another
+	// control: the controls also grow and light up under it (VR-09). The menu
+	// finds the control a frame after the pointer moves, while the hand holds
+	// still inside the dead band, so this looks every frame.
+	const unsigned int hover = RetainedUI_HoverGeneration();
+	if ( hover != hoverGeneration ) {
+		hoverGeneration = hover;
+		if ( pointerOnScreen && vr_menuHaptics.GetBool() ) {
+			Vibrate( weaponHand, 0.15f, 12 );
+		}
+	}
+}
+
+/*
+====================
+idVRSystemOpenXR::TouchPanel
+
+One poke of the weapon hand's fingertip on the hand panel is one click
+(VR_TouchStep), a mouse button pressed on contact and released as the finger
+draws back, with a firmer tick than a hover's. While the trigger already
+holds a click there, the fingertip leaves it alone.
+====================
+*/
+void idVRSystemOpenXR::TouchPanel( int hand, bool touching, float distance, float u, float v ) {
+	const bool triggerClicks = heldKeys[VR_SLOT_WEAPON_TRIGGER] == K_MOUSE1;
+	const vrTouchEvent_t event = VR_TouchStep( panelTouch, touching && !triggerClicks, distance, Sys_Milliseconds() );
+	if ( event == VR_TOUCH_DOWN ) {
+		UpdateKey( VR_SLOT_FINGER_PRESS, K_MOUSE1, true );
+		if ( vr_menuHaptics.GetBool() ) {
+			Vibrate( hand, 0.5f, 25 );
+		}
+		if ( vr_debug.GetInteger() > 0 ) {
+			common->Printf( "OpenXR: fingertip press on the hand panel at %.3f %.3f, %.1f mm\n", u, v, distance * 1000.0f );
+		}
+	} else if ( event == VR_TOUCH_UP ) {
+		UpdateKey( VR_SLOT_FINGER_PRESS, 0, false );
+		if ( vr_debug.GetInteger() > 0 ) {
+			common->Printf( "OpenXR: fingertip release on the hand panel\n" );
+		}
 	}
 }
 
@@ -3900,6 +4008,42 @@ void idVRSystemOpenXR::DrawMenuPointer( void ) {
 	renderSystem->SetColor4( 1.0f, 1.0f, 1.0f, 1.0f );
 }
 
+/*
+====================
+idVRSystemOpenXR::PlaceHandPanel
+
+A menu during play grows out of the off hand on a panel it holds
+(vr_menuAnchor 1, VRPanelCore.h): the world stays in view around it, and
+the weapon hand points at it. False when the off hand or the head is not
+tracked, and the screen hangs in front instead.
+====================
+*/
+bool idVRSystemOpenXR::PlaceHandPanel( int offHand ) {
+	if ( !gripLocalValid[offHand] || !headLocalValid ) {
+		return false;
+	}
+	const int now = Sys_Milliseconds();
+	const float seconds = panelMsec != 0 ? static_cast<float>( now - panelMsec ) * 0.001f : 0.0f;
+	panelMsec = now;
+	const float width = idMath::ClampFloat( 0.3f, 1.2f, vr_menuWidth.GetFloat() );
+	const float height = width * static_cast<float>( screenSwapchain.height ) / static_cast<float>( Max( 1, screenSwapchain.width ) );
+	const vrVec3_t hand = VR_FromXrVec( gripLocalPoses[offHand].position );
+	if ( VR_HandPanelStep( handPanel, hand, VR_FromXrVec( headLocalPose.position ), height, seconds ) ) {
+		if ( vr_menuHaptics.GetBool() ) {
+			Vibrate( offHand, 0.25f, 30 );
+		}
+		if ( vr_debug.GetInteger() > 0 ) {
+			common->Printf( "OpenXR: the menu panel grows out of the %s hand\n", offHand == VR_HAND_LEFT ? "left" : "right" );
+		}
+	}
+	screenAnchor.position = VR_ToXrVec( VR_HandPanelDrawnCentre( handPanel, hand ) );
+	screenAnchor.orientation = VR_ToXrQuat( handPanel.orientation );
+	panelWidth = width * VR_HandPanelDrawnScale( handPanel );
+	screenAnchored = true;
+	panelActive = true;
+	return true;
+}
+
 // The virtual screen hangs straight ahead of the head's current heading, at
 // eye height, whenever the view leaves gameplay.
 void idVRSystemOpenXR::AnchorScreen( void ) {
@@ -3993,6 +4137,23 @@ void idVRSystemOpenXR::BeginFrame( void ) {
 	SyncInput( frameSeconds );
 	if ( RecoverIfNeeded() ) {
 		return;
+	}
+
+	// the menu's pointer beam, for the eyes to draw from the weapon hand (VR-09)
+	{
+		const int weaponHand = vr_leftHanded.GetBool() ? VR_HAND_LEFT : VR_HAND_RIGHT;
+		// the HUD and a menu draw into the one screen image; a menu shows only
+		// its buttons over the world, so the HUD must not show through it
+		frame.menuUp = ::session != NULL && ::session->IsGUIActive();
+		frame.menuPointer = MenuMode() && screenAnchored && !lastFrameHud && aimLocalValid[weaponHand];
+		frame.menuPointerHit = frame.menuPointer && pointerOnScreen;
+		if ( frame.menuPointerHit ) {
+			XrPosef end = VR_IdentityPose();
+			end.position = pointerHitLocal;
+			frame.menuPointerEnd = ToEnginePose( end, true ).origin;
+		} else {
+			frame.menuPointerEnd.Zero();
+		}
 	}
 
 	frame.frameNumber++;
@@ -4092,9 +4253,22 @@ void idVRSystemOpenXR::EndFrame( void ) {
 	}
 
 	if ( result.presented ) {
-		// gameplay keeps the HUD in view; menus, loading and cinematics get a
-		// screen that stays where it was hung
+		// gameplay keeps the HUD in view; menus during play grow out of the off
+		// hand (vr_menuAnchor 1); the title, loading and cinematics get a screen
+		// that stays where it was hung
 		const bool hud = stereo && !MenuMode();
+		const int offHand = vr_leftHanded.GetBool() ? VR_HAND_RIGHT : VR_HAND_LEFT;
+		const bool handMenu = !hud && stereo && vr_menuAnchor.GetInteger() == 1 && PlaceHandPanel( offHand );
+		if ( !handMenu ) {
+			// the next panel grows out of the hand again; a screen hung in front
+			// is hung afresh rather than where the panel was
+			handPanel.valid = false;
+			panelMsec = 0;
+			if ( panelActive ) {
+				panelActive = false;
+				screenAnchored = false;
+			}
+		}
 		float screenWidth = 0.0f, screenHeight = 0.0f;
 		ScreenQuadSize( screenWidth, screenHeight );
 		memset( &quad, 0, sizeof( quad ) );
@@ -4113,6 +4287,10 @@ void idVRSystemOpenXR::EndFrame( void ) {
 			quad.pose.position.z = -idMath::ClampFloat( 0.5f, 5.0f, vr_hudDistance.GetFloat() );
 			quad.size.width = idMath::ClampFloat( 0.3f, 4.0f, vr_hudWidth.GetFloat() );
 			quad.size.height = quad.size.width * screenHeight / screenWidth;
+			// With the status on the wrists (vr_hudMode 1) the game draws the
+			// wrist displays in the eyes and leaves on this layer only what
+			// must be seen without looking down: captions, the weapon wheel, a
+			// vehicle's HUD, the multiplayer overlay (VR-09).
 		} else {
 			if ( !screenAnchored || lastFrameHud ) {
 				AnchorScreen();
@@ -4124,6 +4302,10 @@ void idVRSystemOpenXR::EndFrame( void ) {
 			quad.pose = screenAnchor;
 			quad.size.width = screenWidth;
 			quad.size.height = screenHeight;
+			// the panel in the hand lets the world show round what the menu draws
+			if ( handMenu ) {
+				quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+			}
 		}
 		layers[layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader *>( &quad );
 		lastFrameHud = hud;

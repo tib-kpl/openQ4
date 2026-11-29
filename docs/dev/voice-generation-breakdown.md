@@ -6,7 +6,11 @@ voices, the consent questions, the cost and the work around it. Audited on 16
 November 2026 from the source, the installed Awakening content (`q4xbase`), the
 retail Quake 4 assets and the Steam paks. The machine-readable list is
 [`voice-generation-lines.json`](voice-generation-lines.json), one entry per line
-with its group, ID, voice, text, tier and notes.
+with its group, ID, voice, text, tier and notes. Schema 2 adds `voices`, the
+profiles `tools/assets/elevenlabs_voice.py` designs and speaks with, and
+optional per-line fields (`caption`, `preset`, `hive`, `reference_seconds`,
+`original`, `target`, and `kind`/`duration_seconds`/`loop` for sound
+effects).
 
 ## Summary
 
@@ -19,8 +23,11 @@ with its group, ID, voice, text, tier and notes.
 | Multiplayer announcer: end-game award names | 10 | 90 | optional | the announcer |
 | Multiplayer quick chat | 16 | 156 | optional | a Marine and a Strogg player voice |
 | Multiplayer announcer: the stock set re-voiced | 70 | 988 | only with a new announcer voice | the announcer |
-| **Required** | **80** | **2,170** | | |
-| **Everything** | **207** | **3,764** | | |
+| Awakening Valkaryne re-voiced | 37 (+6 sound effects) | 723 | required (2 optional), decided 28 November | the Valkaryne (designed, machine) |
+| Awakening Darnell re-voiced | 165 | 7,161 | required, decided 28 November | Darnell (designed) |
+| Awakening Strauss re-voiced | 25 | 2,295 | on hold (not counted) | Strauss: no usable voice yet |
+| **Required** | **280** | **10,023** | | |
+| **Everything** | **409 (+6 sound effects)** | **11,648** | | |
 
 Not counted: the 100 m01 draft lines whose scenes the shipped maps do not have
 (their scenes must exist first; see the
@@ -30,6 +37,360 @@ names).
 
 The stock Quake 4 campaign has nothing to commission: every reachable retail
 line that is missing is also missing its text, so retail is silent there too.
+
+## The Valkaryne re-voiced
+
+**Decision (the user, 28 November 2026).** The Valkaryne gets a new voice
+for every line she has. She is visibly mechanical and soulless, so the voice is
+heavily synthesised and menacing, and must not seem human. The alpha's takes are a
+natural alto with a light metallic comb on the long ones. Next to a machine voice
+they would sound like another character, so none of them is kept. They are a real
+actor's performance: nothing is cloned, remixed or derived from them for shipping.
+
+### Her sounds
+
+The inventory reads the installed Awakening content: sound declarations,
+including the entries `valkaryne.sndshd` declares without the `sound` keyword;
+her definition's `snd_*` keys and the frame commands that play them; her
+effects; and every speaker, radio call and script that plays a line.
+
+**Voice: 37 lines, all recorded, all re-voiced.** Every one is listed under
+[the lines](#awakening-valkaryne-re-voiced-37-clips-6-sound-effects-723-characters)
+with its synthesis text, preset and where it plays. In summary:
+
+| Where | Lines | How they play | Preset |
+| --- | --- | --- | --- |
+| m08 Cryofac, the core monitor | `vo_valk_iseeyou` | Radio on the monitor (`$valkaryne_voice`) in `CoreMonitor` | monitor |
+| m08 Cryofac, Tak's death | `vo_valk_reborn`, `_stroggetern`, `_makrons`, `_immort`, `_racedies` | Radio on the monitor in `FinalValkaryne` | monitor |
+| m08, placed nowhere | `vo_valk_timedie`, `vo_valk_youcntstop` | None: the monitor scene holds the screen 9 s, and the two need 13.9 s ([Cryofac, not placed](awakening-missions.md#not-placed)) | monitor (optional) |
+| m09, through the level | `vo_valk_useless` to `vo_valk_youhum2` (`valk_speaker_1`-`_14`) | Global speakers fired by the level's triggers and scripts | nexus |
+| m09, the boss fight | `vo_valk_youwillserv2` to `vo_valk_youpowstrgg` (`valk_speaker_15`-`_26`) | Revision 5's `openq4_valkTaunts` | nexus |
+| m09, the boss's own | `vo_valk_advanevo` (intro), `_etern2` (undock), `_impstrgg2` (death) | `valkIntro`, `valkaryne_undock`, `valkDead` | nexus |
+
+Lines spoken for the hive ("our", "we", "the Strogg", "All is Strogg") carry
+`hive`, and the processing adds the collective to them. Two pairs share their
+words, so each line is generated separately: `vo_valk_iseeyou` and
+`vo_valk_timedie` for the monitors, and `_iseeyou2` and `_timedie2` for the
+finale.
+
+**Creature vocalisations: six candidates (optional).** These are sound effects,
+not speech. Listen to each original before replacing it; nothing here has been
+heard.
+
+| Original | Plays as | Plays when |
+| --- | --- | --- |
+| `valkaryne_idle_breath.ogg` | `snd_idle`, `snd_plugin`, `snd_crouch` | Idle, docked, crouching |
+| `valkaryne_pain_one` to `_four.ogg` | `snd_pain` | `pain1`-`pain6`, the docked flinches |
+| `valkaryne_death.ogg` | `snd_death` | `death` |
+
+**Body and weapons: kept.** These are machine sounds already, and nothing in
+the request asks for them. They are footsteps (`snd_step`), walking, running
+and turning servos, docking (`plugin`, `plugintoidle`, `runtoplugin`), evades,
+the leans, melee and leap attacks, and weapon charges and shots
+(`valkaryne_plugin_range`, `_plugin_range_big`, `_range_one`/`_two`, whose
+files also serve `snd_range_fire_one`/`_two`). Also kept are the shockwave and
+projectile spread, which belong to the cut attack. Her melee, leap and lean
+sounds may be vocal efforts; listen before deciding. Her effects borrow the
+Tank's railgun sounds (`tank_railgun`, `tank_chargerailgun`) and impact and
+explosion sounds from the Gladiator and the player's weapons. Thirteen more
+`valkaryne_*` declarations (machine gun, nail gun, missiles, growl, breathe,
+swing) name files that were never made, and nothing plays them.
+
+### The voice
+
+The profile is `voices.valkaryne` in the line list:
+
+- **Description** (499 characters, Voice Design's limit is 500): "A soulless
+  machine intelligence speaking through a cybernetic war body; nothing human
+  remains. Heavily synthesized, robotic voice: vocoded, metallic and resonant,
+  flat controlled pitch, no breath, warmth or emotion. Low layered tones with a
+  cold digital edge and faint electronic distortion. Slow, deliberate delivery;
+  every word clipped and final. Unnerving, menacing calm, like a hive mind
+  passing judgment. Feminine only in contour, never in warmth. Clean recording,
+  no music or background noise."
+- **Preview text:** original lines in her register, about 270 characters.
+- **Models:** `eleven_ttv_v3` to design, `eleven_v3` to speak,
+  `eleven_text_to_sound_v2` for the effects. Speech uses stability 0.7,
+  similarity 0.8, style 0 and speed 0.85, for a slow and even delivery.
+  `vo_valk_laff2` uses v3's `[menacing laughter]` tag; if a take comes out
+  wrong, generate the laugh as a sound effect instead.
+
+The character brief behind the description is her role in the content: the
+Makron Guardian and data conduit, a pale human face sealed into a crowned war
+machine. Her recordings were analysed for this brief on 28 November. The same
+brief for every other speaking character, with the alpha's measured
+registers, is [The Awakening's characters](awakening-characters.md).
+
+### Generating
+
+`tools/assets/elevenlabs_voice.py` runs the whole pipeline. It reads the key
+from `ELEVENLABS_API_KEY` or, failing that, from a file holding only the key:
+`~/.elevenlabs/api_key`, outside the repository (`ELEVENLABS_API_KEY_FILE` names
+another path). You set the key yourself, and the tool never prints it. It writes
+only under `.tmp/voice/valkaryne/`. Voice ids are kept there too, because they
+belong to the account. A voice already designed in the ElevenLabs app skips
+steps 1 and 2: record its id as `{"voice_id": "..."}` in `voice.json`, as was
+done for the Valkaryne's voice on 28 November.
+
+1. `design`: about three previews from the description (`design/*.mp3`,
+   recorded with their `generated_voice_id`). Listen, and repeat with
+   `--seed N` until one is right.
+2. `create --preview <generated_voice_id>` saves it as a voice in the account.
+3. `speak --takes 3 [--sfx]` writes three takes of each line (`dry/<id>.takeN.wav`).
+   It requests 24 kHz PCM, which every plan has, and resamples to the game's
+   44.1 kHz; `--format pcm_44100` needs Pro. Sound effects are requested as WAV,
+   because their PCM is stereo. `--dry-run` prints the text and the character
+   count without a request.
+4. `process --all-takes` processes every take into `processed/takes/`, so takes
+   are compared as they will sound. Write the choices in `picks.json`
+   (`{"vo_valk_useless": 2, ...}`), then run `process` (`processed/<id>.wav`).
+
+**Cost.** 723 characters × 3 takes is 2,169 characters for the speech. Add the
+Voice Design previews, and, with `--sfx`, six sound effects × 3, billed by the
+account's sound-effect pricing. Check the plan's credits first (see
+[Cost](#cost)).
+
+**Processing** (the `process` command). Each step is tied to her design or to
+her original recordings:
+
+| Step | Setting | Why |
+| --- | --- | --- |
+| Lowered core | −5 semitones | Her finale takes sit 4-7 semitones under her spoken ones. |
+| Vocoder, about 70% of the mix | 28 bands from 80 Hz to 9 kHz; carrier a sawtooth root, fifth and octave following her pitch lowered 5 semitones with 35% of its movement, plus noise above 3 kHz | Synthesised and flat: "feminine only in contour". |
+| Sub-octave | −12 semitones, at 0.4 | Weight and menace. |
+| Ring modulation | 45 Hz, 30% depth, on the core | An electrical buzz under every word. |
+| Metal | Comb at 0.84 ms, feedback 0.65 | The one machine trait her alpha takes had (measured), made stronger. |
+| Grit | 2-8 kHz band crushed to 6 bits, held 4 samples, at 0.12 | Nexus data. |
+| Hive (hive lines) | Three copies at +15, −20 and +25 cents, delayed 12, 19 and 27 ms | The Strogg speak through her. |
+| Space | nexus: dark 1.3 s tail, 28% wet. monitor: 300 Hz-3.5 kHz speaker and a 0.3 s room | Global voice; Cryofac's screens. |
+| Level | About −13 dBFS while speaking, soft ceiling −0.5 dBFS | Her originals' levels. |
+
+The `creature` preset keeps the metal, the ring modulation and the grit, with
+no vocoder, for the sound effects.
+
+**Checked so far (no key).** `list` and `speak --dry-run` read all 43 entries.
+`process --input` on five of the alpha's takes (`behold`, `youwillserv2`,
+`impstrgg2`, `laff2` and the monitor line `racedies`) writes 44.1 kHz mono WAVs
+to `.tmp/voice/valkaryne/audition/`, for a local listen only:
+
+- the comb rises from 8 to 21-22 dB at 0.84 ms;
+- the voice centres 4-7 semitones lower, and the sub-octave rises from −25 to
+  −31 dB up to −10 to −17 dB;
+- the laugh's pitch movement flattens to 1.5 semitones;
+- speech lands at −13.1 to −13.4 dBFS (the monitor line at −14.7, after its
+  band), with peaks −1.1 to −2.2 dBFS.
+
+**Generated, 28 November 2026.** The user designed the voice in the
+ElevenLabs app. A three-line pilot was approved, and then `speak --takes 3
+--sfx` produced 111 speech takes (`eleven_v3`, 2,169 characters) and 18
+sound-effect takes. None was silent, and every speech take runs 0.64-4.40 s.
+
+- **Her voice is synthetic before any processing:** the raw takes sit at
+  117-165 Hz and already carry a 14-18 dB comb at about 0.86 ms.
+- **Effect PCM is stereo.** The effects first came back twice their length,
+  because their headerless PCM is stereo and was read as mono. The received
+  streams were de-interleaved and averaged, which restored 1, 3 and 4 s, and
+  the tool now asks for WAV.
+- **Processed takes** measure −14.7 to −12.5 dBFS while speaking, with peaks
+  −2.2 to −0.9 dBFS. Every finale line fits the 7-second taunt slot.
+- **Cryofac's monitor lines** come within 0.7 s of the originals.
+  `vo_valk_timedie` and `vo_valk_youcntstop` now total 3.5 s against 13.9 s,
+  which would fit the 9-second monitor scene that could not hold them.
+- **The idle breath** loops in the game, so it must go in without the reverb
+  tail and trim the processing adds.
+
+The takes stay under `.tmp/voice/valkaryne/`; `install` encodes the chosen
+ones into the game (below). Only the pilot has been listened to, by the user.
+
+### In the game (28 November 2026)
+
+`install` encodes the processed takes into `pak3`, the Awakening's pack (it
+was `pak0` until 28 November), and writes their declarations; the game swaps
+them in.
+
+- **Audio.** 37 lines go under `sound/vo_openq4/valkaryne/`. A `sound/vo_<name>/`
+  folder is the engine's dialogue path, so the lines get captions and follow
+  Dialogue Volume, and the `sound/vo/` language remap leaves the folder alone.
+  The four pains and the death go under `sound/openq4/valkaryne/`. Since
+  28 November they are Ogg Vorbis at quality 0.6, as retail's voice is
+  Vorbis: together about 1.4 MB (as WAV they were 10.4 MB). They ship in
+  `pak3`, the Awakening's client-only pack, which a dedicated server can do
+  without.
+- **Declarations.** `sound/openq4_valkaryne.sndshd` declares `oq4_<name>` for
+  each of her 37 line shaders, `valkaryne_pain` (four takes) and
+  `valkaryne_death`, keeping the original's distances and volume.
+  `lipsync/openq4_valkaryne.lipsync` gives each line an authored caption,
+  `subtitle/oq4_<shader>`, with the original line's text, the laugh included.
+- **The swap** (`ContentRepairs.inl`, "The Valkaryne's voice") runs while
+  `g_awakeningValkaryneVoice` is 1, the saved default. It changes a name only
+  when its `oq4_` declaration exists, and it does not depend on
+  `g_awakeningContentRepairs`. Her sounds reach the game three ways, and each
+  asks the swap:
+  - a speaker's `s_shader`, at spawn and media precache;
+  - her definition's `snd_*` keys, set on her map entities, which the
+    definition's defaults never override;
+  - a radio call (`Awakening_RecordedLine`), as it plays.
+- **Not swapped.** Her idle breath stays the alpha's. Her docked idle is a
+  2-frame animation that restarts `snd_plugin` every 350 ms (measured), so a
+  4-second breath would be cut to its first third of a second. A breath worth
+  replacing needs its own looping channel. Her body and weapon sounds stay too
+  (see above).
+
+Validation, on a hidden Windows x64 runtime built from this tree (the client
+with the new `pak0`'s digest), sound device at zero volume, `s_showStartSound`
+and `s_logSpeech`:
+
+| Probe | Result |
+| --- | --- |
+| `m09swap_1` / `m09swap_cap` | The intro, a taunt, the laugh, undock and death lines play `oq4_vo_valk_*` from `sound/vo_openq4/`, classed as dialogue with authored captions; her pains and death play `oq4_valkaryne_pain`/`_death`. |
+| `m09swap_0` | `g_awakeningValkaryneVoice 0`: the same moments play the alpha's `vo_valk_*`, `valkaryne_pain` and `valkaryne_death`. |
+| `m08radio` | Cryofac's `FinalValkaryne` plays `oq4_vo_valk_reborn`, `_stroggetern`, `_makrons`, `_immort` and `_racedies` over the radio, as dialogue with captions. |
+| `m09vsave` / `m09vload` | A save restored in a fresh process: a speaker still plays its new line, with its caption. |
+
+`tools/tests/voice_generation_lines.py` checks the installed takes (44.1 kHz
+mono Ogg Vorbis, read from their headers), that each `oq4_` declaration names exactly its installed takes,
+a caption for every line, and that the swap runs before the content-repair
+gate. Three negative controls were each rejected.
+
+**Limits.**
+
+- Only the three pilot lines have been heard, by the user; the full set has
+  been measured, not listened to.
+- The takes are each line's take 0 until `picks.json` changes them; then run
+  `process` and `install`, and rebuild `pak3`.
+- A save keeps the speakers and her keys as they were when its level started.
+- **Usage rights.** The audio was generated on a paid ElevenLabs plan (the
+  user confirmed this, 28 November 2026), which grants commercial use. The
+  free plan would have required attribution. Future generations need a paid
+  plan too, and the README credits ElevenLabs either way.
+- The setting is console-only, like the other Awakening options.
+- Vulkan, Linux and macOS were not run.
+
+## Darnell re-voiced
+
+**Decision (the user, 28 November 2026).** Darnell gets a new voice for every
+line he has, and keeps his overdone tough-guy persona: the loudest, cockiest
+man in the squad, whose swagger is an act for his men. A designed voice beside
+the alpha's actor would sound like a second man, so all 165 of his lines are
+re-voiced: the 164 the alpha recorded and `vo_dar_tre_reloading`, which it
+never did. The character brief is
+[The Awakening's characters](awakening-characters.md#darnell).
+
+### The voice
+
+The profile is `voices.darnell` in the line list. The user designed the voice
+in the ElevenLabs app from the description below; the account lists it as
+`generated`, a designed voice, which `elevenlabs_voice.py voice` checks before
+recording its id (it refuses a clone). The description keeps to words Voice
+Design can read: no "Strogg" or "Squibs", which mean nothing to it.
+
+- **Description** (480 characters): "Loud, cocky American soldier in his
+  early thirties, a combat veteran who plays the tough guy harder than anyone
+  in his unit. Chesty, gravelly baritone with a swagger and a grin you can
+  hear; blue-collar and streetwise, drops his g's. Fast, punchy delivery that
+  swings from wisecracks to bellowed battlefield orders, laughing in the face
+  of danger. The bravado hides real warmth for his men, and his rare quiet
+  lines land hard. Clean studio recording, no music or background noise."
+- **Speech:** `eleven_v3`, stability 0.5, similarity 0.8, speed 1.05 (he is
+  the squad's fastest talker).
+- **Performance tags** on 56 lines: `[shouting]` on exclaimed barks of five
+  words or fewer; effort, pain and death tags on his wordless lines; `[sad]`,
+  `[grim]`, `[sarcastic]`, `[cocky]` and `[laughs]` on the few lines whose
+  scene asks for them, from Mitchell's death to his last joke in the freezer.
+  Captions keep the original text.
+
+### Generating
+
+`speak --takes 3` produced 495 takes (21,483 characters) on the paid plan.
+Each line's take is the one nearest the alpha's in length, so scenes timed to
+the original still fit (`.tmp/voice/darnell/picks.json`; a listening pass can
+change it). Chosen takes run a median 1.10 times the original's length,
+0.82-2.62: the longest are his wordless efforts and two-word barks.
+
+**Lip sync.** Darnell speaks face to face, so each new line needs mouth shapes
+for its own timing. `install` keeps the original line's visemes and stretches
+each word's shapes over the time the new take spends on that word; a word
+the original lacks gets shapes from its letters. Word times come from
+`align`:
+
+- eleven_v3's own character timings (the `with-timestamps` request) keep the
+  words' order and relative lengths, but run late and loose: on the pilot they
+  placed the first word 0.2-0.4 s after the voice began.
+- ElevenLabs Forced Alignment would measure the take itself, but the account's
+  key is not permitted to use it.
+- So `align` falls back to aligning locally: the text-to-speech timings are
+  stretched onto the take's measured speech, and the word boundary nearest
+  each pause of 120 ms or more moves into it. On the pilot the words then fall
+  on the voiced stretches.
+
+**Processing.** `human` keeps his voice dry (a 70 Hz high-pass, levelled to
+the game's dialogue). `helmet` is for the 12 radio lines whose alpha takes are
+cut below 250 Hz, as the races' helmet radio and Cryofac's radio are: a
+320 Hz high-pass, a 7 kHz low-pass and a little drive. The installed takes
+run 0.63-9.42 s, at -13.6 to -11.9 dBFS while speaking, peaks -3.8 to
+-0.8 dBFS.
+
+### In the game (28 November 2026)
+
+- **Audio.** 165 Ogg Vorbis takes under `sound/vo_openq4/darnell/` (the
+  dialogue path), 5.4 MB. `install` encodes them at quality 0.6 (about
+  112 kbps) with libsndfile, through the `soundfile` Python package
+  (`python -m pip install --user soundfile`); as WAV they were 34.3 MB. They
+  ship in `pak3`, the Awakening's pack, with the rest of openQ4's Awakening
+  content (11.7 MB in all).
+- **Declarations.** `sound/openq4_darnell.sndshd` declares `oq4_<name>` for
+  each line with the original's distances and volume.
+  `lipsync/openq4_darnell.lipsync` gives each `oq4_<name>` its caption and
+  retimed visemes; one declaration serves the face and the caption.
+- **The swap** (`ContentRepairs.inl`, "Re-voiced characters") follows
+  `g_awakeningDarnellVoice`, saved and on by default, independent of
+  `g_awakeningContentRepairs`. The declaration's file says whose line it is,
+  so later characters join with one table row and their own setting. His
+  lines reach the game three ways, and each asks:
+  - a speaker's dialogue keys (`lipsync_*`) and `s_shader`, rewritten on the
+    map entity at spawn and media precache, with keys only the definition
+    holds copied onto the entity;
+  - speech under an old name that a script set at run time
+    (`Awakening_SpeechNames`);
+  - a radio call, after the radio repairs have found its recorded name
+    (Cryofac's `vo_darn_dir` becomes `vo_darn_die`, then `oq4_vo_darn_die`).
+
+Validation, on a hidden Windows x64 runtime built from this tree
+(`.tmp/runtime/awakening-voice`), no sound device (`ALSOFT_DRIVERS=null`),
+`s_showStartSound`, `s_logSpeech` and `fas_debug`:
+
+| Probe | Result |
+| --- | --- |
+| `m04on` | In the prison, `openq4_testSpeak darnell` plays `oq4_vo_darn_shittrig` and `oq4_vo_darn_aboveus` face to face, under their retimed visemes, as dialogue with their captions; the radio plays `oq4_vo_darn_foxmeet`. |
+| `m04off` | `g_awakeningDarnellVoice 0`: the same calls play the alpha's `vo_darn_*`. |
+| `m04save` / `m04load` | A save restored in a fresh process: his speech and radio still play the new takes. |
+| `m08radio` | Cryofac's radio repair: `vo_darn_dir` plays `oq4_vo_darn_die`; his entrance line plays its new take. |
+| `m07radio` | The first race's radio plays his helmet lines, including one its own script starts (`oq4_vo_darn_reactcrit`). |
+
+The probes log no new warnings. Two race lines load unprecached, as the race's
+original radio lines do. `tools/tests/voice_generation_lines.py` checks his
+165 entries, each installed take, its declaration, and a caption with
+well-formed visemes for each line, and that his setting is wired as hers is.
+
+**Limits.**
+
+- Nothing has been listened to: the takes, the picks and the lip sync are
+  measured, not heard or seen.
+- Five of his m01 replies when talked to still play the missing-sample tone,
+  in either voice: m01's key slip
+  ([register](awakening-missing-voice-lines.md#m01-use-replies-23-open-recorded-a-key-slip)).
+- A save keeps the keys its level started with.
+- The squad around him keeps the alpha's actors.
+- Vulkan, Linux and macOS were not run.
+
+## Strauss: on hold
+
+His 25 Awakening lines are listed (`voices.strauss`, `install: false`); his
+54 combat barks are retail Quake 4's recordings and stay so. The voice id
+first supplied is listed by ElevenLabs as a clone of retail's Strauss, so
+nothing was generated: openQ4 designs its voices (decision 1 below). The tool
+is ready for his face-to-face lines and his two muffled tube lines (the `tube`
+preset) once a designed voice exists.
 
 ## Decisions before generating
 
@@ -85,7 +446,8 @@ These came out of the same audit. Each is a recording the content already has.
 ## Output and integration
 
 - **Format.** Awakening voice is 44.1 kHz, 16-bit mono WAV
-  (`sound/vo_english/<mission>/`). The multiplayer announcer is 22.05 kHz mono
+  (`sound/vo_english/<mission>/`); openQ4's own voices install as 44.1 kHz
+  mono Ogg Vorbis, a sixth of the size. The multiplayer announcer is 22.05 kHz mono
   Ogg Vorbis (`sound/vo_english/mp/`). Match loudness to the clips each line
   plays beside.
 - **Where it ships.** Generated audio is original openQ4 content, so it can go
@@ -348,3 +710,221 @@ retakes and voice design.** Either can be cancelled after the month.
 | `stock_tourney_arena_6` | announcer | Join arena six | exact retail words unconfirmed: no transcripts ship; listen before recording |
 | `stock_tourney_arena_7` | announcer | Join arena seven | exact retail words unconfirmed: no transcripts ship; listen before recording |
 | `stock_tourney_arena_8` | announcer | Join arena eight | exact retail words unconfirmed: no transcripts ship; listen before recording |
+
+#### Awakening Valkaryne re-voiced (37 clips, 6 sound effects, 723 characters)
+
+| ID | Voice | Text | Notes |
+| --- | --- | --- | --- |
+| `vo_valk_useless` | valkaryne | Useless. | nexus; required; original 0.93 s; m09: speaker valk_speaker_1 <- moveIceCubeDown |
+| `vo_valk_nohope` | valkaryne | There is no hope for you. | nexus; required; original 1.82 s; m09: speaker valk_speaker_2 <- trigger_once_10 |
+| `vo_valk_racewill` | valkaryne | Your race will become ours. | nexus, hive; required; original 1.86 s; m09: speaker valk_speaker_3 <- trigger_once_11 |
+| `vo_valk_defeat` | valkaryne | Defeat is inevitable. | nexus; required; original 1.4 s; m09: speaker valk_speaker_4 <- trigger_once_68 |
+| `vo_valk_yield` | valkaryne | You will yield... or you will die. | nexus; required; original 2.45 s; m09: speaker valk_speaker_5 <- trigger_relay_24 |
+| `vo_valk_behold` | valkaryne | Behold our perfection. | nexus, hive; required; original 1.74 s; m09: speaker valk_speaker_6 <- trigger_relay_25 |
+| `vo_valk_allis` | valkaryne | All is Strogg. | nexus, hive; required; original 1.77 s; m09: speaker valk_speaker_7 <- trigger_once_70 |
+| `vo_valk_deathserv` | valkaryne | In death, you will serve. | nexus; required; original 1.79 s; m09: speaker valk_speaker_8 <- trigger_once_71 |
+| `vo_valk_makronrs` | valkaryne | The Makron will rise. | nexus; required; original 1.93 s; m09: speaker valk_speaker_9 <- trigger_once_15 |
+| `vo_valk_iseeyou2` | valkaryne | I see you. | nexus; required; original 4.92 s; m09: speaker valk_speaker_10 <- trigger_once_16 |
+| `vo_valk_timedie2` | valkaryne | Time to die. | nexus; required; original 4.76 s; m09: speaker valk_speaker_11 <- trigger_once_72 |
+| `vo_valk_toolate2` | valkaryne | Too late. | nexus; required; original 3.67 s; m09: speaker valk_speaker_12 <- trigger_once_73 |
+| `vo_valk_iamthestrg2` | valkaryne | I am... the Strogg. | nexus, hive; required; original 5.41 s; m09: speaker valk_speaker_13 <- trigger_once_30 |
+| `vo_valk_youhum2` | valkaryne | You are human. | nexus; required; original 4.71 s; m09: speaker valk_speaker_14 <- trigger_once_19 |
+| `vo_valk_youwillserv2` | valkaryne | You will serve me. | nexus; required; original 5.13 s; m09: speaker valk_speaker_15 <- openq4_valkTaunts (M09 revision 5) |
+| `vo_valk_laff2` | valkaryne | [menacing laughter] Ha... ha... ha... ha. | nexus; required; original 5.32 s; m09: speaker valk_speaker_16 <- openq4_valkTaunts (M09 revision 5) |
+| `vo_valk_witnesso2` | valkaryne | Witness... your oblivion. | nexus; required; original 5.78 s; m09: speaker valk_speaker_17 <- openq4_valkTaunts (M09 revision 5) |
+| `vo_valk_behold2` | valkaryne | Behold... Strogg glory. | nexus, hive; required; original 5.55 s; m09: speaker valk_speaker_18 <- openq4_valkTaunts (M09 revision 5) |
+| `vo_valk_persist2` | valkaryne | Your persistence... is your weakness. | nexus; required; original 6.41 s; m09: speaker valk_speaker_19 <- openq4_valkTaunts (M09 revision 5) |
+| `vo_valk_suffer2` | valkaryne | Suffer. | nexus; required; original 3.55 s; m09: speaker valk_speaker_20 <- openq4_valkTaunts (M09 revision 5) |
+| `vo_valk_pain2` | valkaryne | Pain. | nexus; required; original 2.9 s; m09: speaker valk_speaker_21 <- openq4_valkTaunts (M09 revision 5) |
+| `vo_valk_conq2` | valkaryne | Conquest. | nexus; required; original 3.48 s; m09: speaker valk_speaker_22 <- openq4_valkTaunts (M09 revision 5) |
+| `vo_valk_human2` | valkaryne | Humanity... is mine. | nexus; required; original 5.22 s; m09: speaker valk_speaker_23 <- openq4_valkTaunts (M09 revision 5) |
+| `vo_valk_power2` | valkaryne | My power... is beyond limits. | nexus; required; original 5.64 s; m09: speaker valk_speaker_24 <- openq4_valkTaunts (M09 revision 5) |
+| `vo_valk_yousee2` | valkaryne | You see my power. | nexus; required; original 5.43 s; m09: speaker valk_speaker_25 <- openq4_valkTaunts (M09 revision 5) |
+| `vo_valk_youpowstrgg` | valkaryne | You see the power... of the Strogg. | nexus, hive; required; original 6.22 s; m09: speaker valk_speaker_26 <- openq4_valkTaunts (M09 revision 5) |
+| `vo_valk_advanevo` | valkaryne | Advancement... Evolution... Perfection. | nexus; required; original 8.03 s; m09: speaker valk_speaker_27 <- valkIntro |
+| `vo_valk_etern2` | valkaryne | Eternal. | nexus; required; original 3.69 s; m09: speaker valk_speaker_28 <- valkaryne_undock |
+| `vo_valk_impstrgg2` | valkaryne | Impossible... We are Strogg. | nexus, hive; required; original 6.92 s; m09: speaker valk_speaker_29 <- valkDead |
+| `vo_valk_iseeyou` | valkaryne | I see you. | monitor; required; original 3.81 s; m08: monitor/radio $valkaryne_voice <- CoreMonitor |
+| `vo_valk_timedie` | valkaryne | Time to die. | monitor; optional; original 4.88 s; m08: recorded, placed nowhere (the monitor scene holds the screen 9 s; with vo_valk_timedie this needs 13.9 s) |
+| `vo_valk_youcntstop` | valkaryne | You cannot stop us. | monitor, hive; optional; original 5.2 s; m08: recorded, placed nowhere (the monitor scene holds the screen 9 s; with vo_valk_timedie this needs 13.9 s) |
+| `vo_valk_reborn` | valkaryne | Reborn. | monitor; required; original 1.21 s; m08: monitor/radio $valkaryne_voice <- FinalValkaryne |
+| `vo_valk_stroggetern` | valkaryne | The Strogg are eternal. | monitor, hive; required; original 1.6 s; m08: monitor/radio $valkaryne_voice <- FinalValkaryne |
+| `vo_valk_makrons` | valkaryne | The Makrons... | monitor; required; original 1.1 s; m08: monitor/radio $valkaryne_voice <- FinalValkaryne |
+| `vo_valk_immort` | valkaryne | ...are immortal. | monitor, hive; required; original 0.93 s; m08: monitor/radio $valkaryne_voice <- FinalValkaryne |
+| `vo_valk_racedies` | valkaryne | Your race dies here. | monitor; required; original 1.53 s; m08: monitor/radio $valkaryne_voice <- FinalValkaryne |
+| `valkaryne_idle_breath` | valkaryne (sound effect) | Slow mechanical breathing of a female cyborg war machine: hydraulic intake, hissing exhale, low servo hum, synthetic and cold, seamless loop. | sound effect, 4 s, loop; vocalisation for snd_idle, snd_plugin, snd_crouch; replaces sound/strogg/valkaryne/valkaryne_idle_breath.ogg; listen to the original first |
+| `valkaryne_pain_one` | valkaryne (sound effect) | Short distorted shriek of a synthetic female cyborg in pain, metallic, electronic glitch, no human breath. | sound effect, 1 s; vocalisation for snd_pain (pain1-6, plugin_pain1/2); replaces sound/strogg/valkaryne/valkaryne_pain_one.ogg; listen to the original first |
+| `valkaryne_pain_two` | valkaryne (sound effect) | Sharp mechanical female screech of pain, vocoded and metallic, abrupt. | sound effect, 1 s; vocalisation for snd_pain; replaces sound/strogg/valkaryne/valkaryne_pain_two.ogg; listen to the original first |
+| `valkaryne_pain_three` | valkaryne (sound effect) | Guttural synthetic female growl of pain with digital distortion and servo whine. | sound effect, 1 s; vocalisation for snd_pain; replaces sound/strogg/valkaryne/valkaryne_pain_three.ogg; listen to the original first |
+| `valkaryne_pain_four` | valkaryne (sound effect) | Electronic female cry of pain breaking into static, metallic resonance. | sound effect, 1 s; vocalisation for snd_pain; replaces sound/strogg/valkaryne/valkaryne_pain_four.ogg; listen to the original first |
+| `valkaryne_death` | valkaryne (sound effect) | Dying female cyborg machine: a long vocoded scream collapsing into electronic static and a falling power-down whine. | sound effect, 3 s; vocalisation for snd_death; replaces sound/strogg/valkaryne/valkaryne_death.ogg; listen to the original first |
+
+#### Awakening Darnell re-voiced (165 clips, 7161 characters)
+
+| ID | Voice | Text | Notes |
+| --- | --- | --- | --- |
+| `vo_darn_stopworry` | darnell | Stop worryin doc, those Tetranode squads are some of the marine core's finest- the Squibs don't stand a chance. | human; m01_stranarus_trench; original 6.02 s |
+| `vo_nava_shutupnav` | darnell | Shut up Navajas! You and Sci-Tech get your gear ready. The new Sarge isn't going to put up with your shit. | human; m01_stranarus_trench; original 5.91 s |
+| `vo_darn_yeahknwdek` | darnell | Yea - I know him. Name's Dekard. We were in the same unit during the Earth invasion - man, that was some crazy shit. Strogg just kept comin'.. | human; m01_stranarus_trench; original 8.08 s |
+| `vo_darn_holdonman` | darnell | [shouting] Hold on man, grab on! | human; m01_stranarus_trench; original 1.63 s |
+| `vo_darn_shit` | darnell | [shouting] Shit! | human; m01_stranarus_trench; original 0.75 s |
+| `vo_darn_dekoverhr` | darnell | [shouting] Dekard! Over here! | human; m01_stranarus_trench; original 1.61 s |
+| `vo_darn_dekhere` | darnell | [shouting] Dekard! Here! | human; m01_stranarus_trench; original 1.24 s |
+| `vo_darn_welandmss` | darnell | We landed in a real mess huh? The rest of the squad moved ahead to provide support for Hades and Atlas squads, they're getting torn to shreds by these Strogg turrets. | human; m01_stranarus_trench; original 7.9 s |
+| `vo_darn_wenedgetmv` | darnell | We need to get moving, stay low and take cover when those Strogg turrets take aim. | human; m01_stranarus_trench; original 3.82 s |
+| `vo_darn_letsgo` | darnell | [shouting] Let's go! | human; m01_stranarus_trench; original 0.78 s |
+| `vo_darn_theywait` | darnell | They're waiting on us, Dekard. | human; m01_stranarus_trench, Darnell +use; original 1.31 s |
+| `vo_darn_therest` | darnell | The rest of the Squad is pinned down ahead, we need to move! | human; m01_stranarus_trench, Darnell +use; original 2.92 s |
+| `vo_darn_thisreminsthat` | darnell | This reminds of that shit-storm we made it through back on Earth, eh Dekard? | human; m01_stranarus_trench, Darnell +use; original 3.67 s |
+| `vo_darn_holdon` | darnell | Hold on, we need to stay back until those fire positions are off of us. | human; m01_stranarus_trench; original 3.51 s |
+| `vo_darn_marinegtdwn` | darnell | Marine! Get down! You're in their line of fire! | human; m01_stranarus_trench; original 2.66 s |
+| `vo_darn_okgtrdymv` | darnell | Ok, get ready to move. | human; m01_stranarus_trench; original 1.76 s |
+| `vo_darn_gogogo` | darnell | [shouting] Go Go Go! | human; m01_stranarus_trench; original 1.1 s |
+| `vo_darn_gonow1` | darnell | [shouting] Go! Now! | human; m01_stranarus_trench; original 1.04 s |
+| `vo_darn_okltsgo1` | darnell | [shouting] Ok, let's go! | human; m01_stranarus_trench; original 1.22 s |
+| `vo_darn_strg1` | darnell | [shouting] Strogg! | human; m01_stranarus_trench; original 0.91 s |
+| `vo_darn_openfr1` | darnell | [shouting] Open Fire! | human; m01_stranarus_trench; original 1.12 s |
+| `vo_darn_dekexposcvr` | darnell | Dekard! You're exposed, get to cover! | human; m01_stranarus_trench; original 1.98 s |
+| `vo_darn_keepmov` | darnell | Keep movin' | human; m01_stranarus_trench; original 0.83 s |
+| `vo_darn_sqddedah` | darnell | The squad is dead ahead | human; m01_stranarus_trench; original 1.3 s |
+| `vo_darn_tkcov` | darnell | [shouting] Take cover! | human; m01_stranarus_trench; original 0.83 s |
+| `vo_darn_strggturrdwn` | darnell | The Strogg turrets are on us, get down! | human; m01_stranarus_trench; original 2.0 s |
+| `vo_darn_webefine` | darnell | Well be fine, Dekard. The lieutenant and I can hold our own. | human; m01_stranarus_trench, Darnell +use; original 2.92 s |
+| `vo_darn_getgoforev` | darnell | Get going Dekard, we can't stay here forever. | human; m01_stranarus_trench, Darnell +use; original 2.3 s |
+| `vo_darn_yessir2` | darnell | Yes sir. | human; m01_stranarus_trench; original 0.95 s |
+| `vo_dar_tre_stayback` | darnell | [shouting] Stay back! | human; m01_stranarus_trench; original 0.88 s |
+| `vo_dar_tre_hold` | darnell | [shouting] Hold on! | human; m01_stranarus_trench; original 0.8 s |
+| `vo_dar_tre_whatdoing` | darnell | Dekard, what are you doing? | human; m01_stranarus_trench; original 1.45 s |
+| `vo_dar_tre_go` | darnell | [shouting] Go! | human; m01_stranarus_trench; original 0.75 s |
+| `vo_dar_tre_move` | darnell | [shouting] Move! | human; m01_stranarus_trench; original 0.88 s |
+| `vo_dar_tre_moving` | darnell | Moving | human; m01_stranarus_trench; original 0.86 s |
+| `vo_dar_tre_moving2` | darnell | I'm moving | human; m01_stranarus_trench; original 0.86 s |
+| `vo_dar_tre_reloading` | darnell | [shouting] They're reloading, go! | human; m01_stranarus_trench; the alpha never recorded it |
+| `vo_dar_tre_takecover` | darnell | [shouting] Take cover! | human; m01_stranarus_trench; original 0.93 s |
+| `vo_dar_tre_getcover` | darnell | [shouting] Get to cover! | human; m01_stranarus_trench; original 1.13 s |
+| `vo_dar_tre_atlasflank` | darnell | [shouting] Atlas is moving to flank! | human; m01_stranarus_trench; original 1.63 s |
+| `vo_dar_tre_moveup` | darnell | [shouting] Move up marines! | human; m01_stranarus_trench; original 1.28 s |
+| `vo_dar_tre_stop` | darnell | [shouting] Everybody stop! | human; m01_stranarus_trench; original 1.11 s |
+| `vo_dar_tre_getdown` | darnell | [shouting] Dekard! Get down! | human; m01_stranarus_trench; original 1.21 s |
+| `vo_dar_tre_harvester` | darnell | [shouting] Harvester! | human; m01_stranarus_trench; original 1.03 s |
+| `vo_dar_tre_getharvest` | darnell | [shouting] Get Down! Harvester! | human; m01_stranarus_trench; original 1.5 s |
+| `vo_dar_tre_coverwalk` | darnell | Dekard, keep us covered while we move this walker! | human; m01_stranarus_trench; original 2.29 s |
+| `vo_dar_tre_123move` | darnell | On three, one, two THREE. | human; m01_stranarus_trench; original 2.37 s |
+| `vo_dar_tre_urgmove` | darnell | [straining hard] Urghhh! | human; m01_stranarus_trench; original 1.03 s |
+| `vo_dar_tre_got_it_go` | darnell | [shouting] Got it! Let's go! | human; m01_stranarus_trench; original 0.94 s |
+| `vo_dar_tre_letsmove` | darnell | [shouting] Got it, Let's move! | human; m01_stranarus_trench; original 1.16 s |
+| `vo_dar_tre_comeon` | darnell | [shouting] Dekard, come on, let's go! | human; m01_stranarus_trench; original 1.38 s |
+| `vo_dar_harvestleg` | darnell | We need to move this harvester leg! | human; m01_stranarus_trench; original 1.43 s |
+| `vo_dar_tre_behindyou` | darnell | Dekard, behind you, keep us covered! | human; m01_stranarus_trench; original 1.87 s |
+| `vo_dar_tre_again123move` | darnell | Again, on three, one, two, three! | human; m01_stranarus_trench; original 3.1 s |
+| `vo_tak_tre_urgmove2` | darnell | [straining hard] Urgghh! | human; m01_stranarus_trench; original 0.58 s |
+| `vo_dar_tre_letsgo` | darnell | [shouting] Let's go! | human; m01_stranarus_trench; original 0.79 s |
+| `vo_dar_tre_stroggturrets` | darnell | This channel is directly in line with the Strogg turrets. | human; m01_stranarus_trench; original 2.3 s |
+| `vo_dar_tre_shreds` | darnell | They'll tear us to shreds unless we move while they reload. | human; m01_stranarus_trench; original 2.67 s |
+| `vo_dar_tre_movereload` | darnell | We need to move while they are reloading! | human; m01_stranarus_trench; original 1.66 s |
+| `vo_darn_ltmitchwnd` | darnell | Lieutenant, Mitchell has stabilized the wounded, we are pushing into the facility | human; m02_trian; plays by radio; original 4.24 s |
+| `vo_darn_yessir` | darnell | Yes sir. | human; m02_trian; plays by radio; original 0.86 s |
+| `vo_darn_mitchlocterm` | darnell | Darnell here, Mitchell and I have located a terminal that Tak needs to ID for data mining, could be paydirt. | human; m02_trian; plays by radio; original 5.9 s |
+| `vo_darn_copylttell` | darnell | Copy Lieutenant, tell that pair to double time it, we've got some company down here. | human; m02_trian; plays by radio; original 3.89 s |
+| `vo_darn_gladjoin` | darnell | Glad you two could join us! | human; m02_trian; original 1.68 s |
+| `vo_darn_calmmitch` | darnell | Calm down Mitch. | human; m02_trian; original 1.08 s |
+| `vo_darn_strogg3` | darnell | [shouting] Strogg! | human; m02_trian; original 0.95 s |
+| `vo_darn_greatmake` | darnell | Great, make sure and tell that to the Strogg. | human; m02_trian; original 2.5 s |
+| `vo_darn_darndekrais` | darnell | Darnell and Dekard, raising hell once again! | human; m02_trian, Darnell +use; original 2.4 s |
+| `vo_darn_squibsdont` | darnell | The Squibs don't stand a chance! | human; m02_trian, Darnell +use; original 1.9 s |
+| `vo_darn_hmmonlyway` | darnell | Hmm, this is the only way - Mitchell, help me with the door. | human; m02_trian; original 3.8 s |
+| `vo_darn_takgetunderths` | darnell | Tak, get under this door and see if there is an access panel on the other side. | human; m02_trian; original 3.45 s |
+| `vo_darn_takgetdoor` | darnell | Tak, get through this door and see if there is an access panel on the other side | human; m02_trian; original 3.27 s |
+| `vo_darn_pain` | darnell | [grunts in pain] Urrggh! | human; m02_trian; original 0.91 s |
+| `vo_darn_dekseefind` | darnell | Dekard, see if you can find something to shove under this door. | human; m02_trian; original 2.95 s |
+| `vo_darn_takfindany` | darnell | [shouting] Tak, you find anything?! | human; m02_trian; original 1.79 s |
+| `vo_darn_dekforget` | darnell | Dekard, forget it, get under the door. | human; m02_trian; original 2.32 s |
+| `vo_darn_dekgothru` | darnell | [shouting] Dekard, go through the door! | human; m02_trian; original 1.36 s |
+| `vo_darn_dekhrry` | darnell | [shouting] Dekard, hurry up! | human; m02_trian; original 1.06 s |
+| `vo_darn_comondek` | darnell | Come on Dekard, we can't hold this any longer! | human; m02_trian; original 2.86 s |
+| `vo_darn_pain2` | darnell | [grunts in pain] Ugh! | human; m02_trian; original 1.17 s |
+| `vo_darn_takmeetmarks` | darnell | Tak, Dekard, we're meeting back up with Markswell and Navajas, you should keep moving | human; m02_trian; plays by radio; original 4.06 s |
+| `vo_darn_itnotthatbg` | darnell | It's not that big, the REAL big ones take more than just Dekard here to take down! | human; m02_trian; original 3.84 s |
+| `vo_darn_alrightvans` | darnell | Allright! Vansen's back, this time with some heavier air support firepower! | human; m02_trian; original 4.1 s |
+| `vo_darn_townsatk` | darnell | Townsend and Atkins weren't so lucky. | human; m03_airassault; original 1.96 s |
+| `vo_darn_goodhobtakdek` | darnell | [shouting] Good job Tak and Dekard! | human; m03_airassault; original 1.44 s |
+| `vo_darn_whathellwar` | darnell | What the hell, this war just took ten steps in the wrong direction. | human; m03_airassault; original 3.61 s |
+| `vo_darnell_wetwomen` | darnell | [shouting] We're two men short! | human; m03_airassault; original 1.29 s |
+| `vo_darn_topsideturr` | darnell | Topside turret good to go. | human; m03_airassault; plays by radio; original 1.84 s |
+| `vo_darn_gotalock` | darnell | I got a lock. Strogg down. | human; m03_airassault; original 1.75 s |
+| `vo_darn_watchtarg` | darnell | Watch out, Dekard, target headed your way. | human; m03_airassault; plays by radio; original 2.31 s |
+| `vo_darn_flydown` | darnell | Flyer down. | human; m03_airassault; plays by radio; original 1.06 s |
+| `vo_darn_destdown` | darnell | Destroyer down. | human; m03_airassault; original 1.25 s |
+| `vo_darn_threemore` | darnell | Three more down. | human; m03_airassault; plays by radio; original 1.2 s |
+| `vo_darn_cannonsuseless` | darnell | Cannons are useless, I'm switching to missiles. | human; m03_airassault; original 2.3 s |
+| `vo_darn_illkeepcov` | darnell | I'll keep us covered, go Dekard. | human; m03_airassault; plays by radio; original 1.77 s |
+| `vo_darn_rogerthtlt` | darnell | Roger that lieutenant. | human; m03_airassault; original 1.23 s |
+| `vo_darn_shitgunsdead` | darnell | Shit, my guns are dead, missiles are dead too. | human; m03_airassault; plays by radio; original 2.71 s |
+| `vo_darn_sittduck` | darnell | Come on Dekard, we're sitting ducks here! | human; m03_airassault; plays by radio; original 2.31 s |
+| `vo_darn_firingweback` | darnell | [shouting] Firing! We're back up! | human; m03_airassault; plays by radio; original 1.75 s |
+| `vo_darn_ishldbrt` | darnell | I should've brought my shotgun for this shit. | human; m04_prison, Darnell +use; original 2.02 s |
+| `vo_darn_justlikeold` | darnell | Just like the good old days eh Deckard? | human; m04_prison, Darnell +use; original 1.64 s |
+| `vo_darn_letsgetmov` | darnell | [shouting] Let's get movin! | human; m04_prison, Darnell +use; original 0.95 s |
+| `vo_darn_shittrig` | darnell | Shit, they triggered the alarm. | human; m04_prison; original 1.79 s |
+| `vo_darn_ifoundh` | darnell | I found the hatch. | human; m04_prison; original 1.07 s |
+| `vo_darn_overhere3` | darnell | Over here. | human; m04_prison; original 0.88 s |
+| `vo_darn_thistunn` | darnell | This tunnel is some kind of heat exchanger, your cold cannon should allow you to bypass the high temperature exhaust. | human; m04_prison; original 4.92 s |
+| `vo_darn_imonit` | darnell | I'm on it. Cover me. | human; m04_prison; original 1.23 s |
+| `vo_darn_iseeit` | darnell | I see it. | human; m04_prison; plays by radio; original 0.72 s |
+| `vo_darn_gettclose` | darnell | Getting close. | human; m04_prison; plays by radio; original 0.76 s |
+| `vo_darn_almostthr` | darnell | Almost there. | human; m04_prison; plays by radio; original 0.84 s |
+| `vo_darn_gotitkeep` | darnell | Got it. Keep 'em off me 'til I get back. | human; m04_prison; plays by radio; original 1.97 s |
+| `vo_darn_lookcondits` | darnell | Look at these conditions. | human; m04_prison; original 1.63 s |
+| `vo_darn_anystrauss` | darnell | Are any of these Strauss? | human; m04_prison; original 1.36 s |
+| `vo_darn_falcsqenroute` | darnell | This is Falcon squad, en route to your location. | human; m04_prison; original 2.35 s |
+| `vo_darn_dekifyouman` | darnell | Dekard, If you man that mounted turret, I'll cover Tak up close. | human; m04_prison; original 3.02 s |
+| `vo_darn_incom3` | darnell | [shouting] Incoming! | human; m04_prison; original 0.93 s |
+| `vo_darn_aboveus` | darnell | [shouting] Above us! | human; m04_prison; original 0.85 s |
+| `vo_darn_foxsquad` | darnell | Fox squad, we've got a live marine at our location in no condition to join us | human; m04_prison; original 3.51 s |
+| `vo_darn_whatgoon` | darnell | What's going on? | human; m04_prison; original 0.95 s |
+| `vo_darn_wednttime` | darnell | We don't have a lot of time, Tak. Find him. | human; m04_prison; original 1.97 s |
+| `vo_darn_lookslikeweatt` | darnell | Looks like we've attracted some attention | human; m04_prison; original 1.68 s |
+| `vo_darn_wherestrss` | darnell | Where's Strauss? | human; m04_prison; original 0.91 s |
+| `vo_darn_whattalk` | darnell | What are you talking about? | human; m04_prison; original 0.97 s |
+| `vo_darn_takfndstrs` | darnell | Tak, find Strauss. | human; m04_prison; original 1.58 s |
+| `vo_darn_whathapp` | darnell | What happened? | human; m04_prison; original 0.67 s |
+| `vo_darn_secdoors` | darnell | Secure these doors. | human; m04_prison; original 1.26 s |
+| `vo_darn_weholed` | darnell | We're holed up in a control room that can track Strauss, but it sounds like we're about to have some serious company. | human; m04_prison; original 4.48 s |
+| `vo_darn_openfire` | darnell | [shouting] Open fire! | human; m04_prison; original 1.03 s |
+| `vo_darn_navamarkwhr` | darnell | Navajas, Markswell, where are you? | human; m04_prison; original 1.67 s |
+| `vo_darn_howlongwe` | darnell | How long do we have? | human; m04_prison; original 0.91 s |
+| `vo_darn_wegotincom` | darnell | We've got incoming! The Strogg are trying get back in here! | human; m04_prison; original 2.46 s |
+| `vo_darn_foxmeet` | darnell | Dekard, Tak needs to stay at the control terminal if he's going to keep tracking Strauss. Navajas and I will hold this position with him. I've sent Mitchell and a member of Fox squad to meet up with you. | human; m04_prison; plays by radio; original 8.68 s |
+| `vo_darn_dammitch` | darnell | [sad] Damn, Mitchell...This was his first tour. We can't just leave him here.. | human; m05_bio; original 4.23 s |
+| `vo_darn_roomclr` | darnell | Room clear, Tak, Navajas, move up with Strauss. | human; m05_bio; original 2.58 s |
+| `vo_darn_allclr` | darnell | All clear. | human; m05_bio; original 0.7 s |
+| `vo_darn_takmoveup` | darnell | Tak, move up. | human; m05_bio; original 0.86 s |
+| `vo_darn_taklift` | darnell | Tak, we need you at this lift. | human; m05_bio; original 1.29 s |
+| `vo_darn_evlift` | darnell | Everybody on the lift, let's move | human; m05_bio; original 1.59 s |
+| `vo_darn_ahwhthell` | darnell | Ah what the hell? | human; m05_bio; original 1.0 s |
+| `vo_darn_getout` | darnell | We need to get hell outta here. | human; m05_bio, Darnell +use; original 1.11 s |
+| `vo_darn_workloc` | darnell | Good work locating Strauss Dekard. | human; m05_bio, Darnell +use; original 1.72 s |
+| `vo_darn_hardbrass` | darnell | It's going to be hard to keep the brass away from you after this operation. | human; m05_bio, Darnell +use; original 2.76 s |
+| `vo_darn_sndtort` | darnell | [grim] Sounds like they tortured the information out of the marines from what I heard. | human; m05_bio; original 2.92 s |
+| `vo_darn_overdef` | darnell | Dekard, over here, this defense turret is ready for you! | human; m06_mcc; original 2.6 s |
+| `vo_darn_wasted` | darnell | Holy shit, Dekard, I almost wasted you. Let's get to the speeder hanger! | human; m06_mcc; original 3.48 s |
+| `vo_darn_notime` | darnell | [shouting] No time to chat now! | human; m06_mcc, Darnell +use; original 1.0 s |
+| `vo_darn_getmv` | darnell | [shouting] Let's get moving! | human; m06_mcc, Darnell +use; original 0.8 s |
+| `vo_darn_comeon5` | darnell | [shouting] Come on! | human; m06_mcc, Darnell +use; original 0.65 s |
+| `vo_darn_reactcrit` | darnell | If those reactors go critical; it's gonna blow a crater in this place a half mile wide. | human; m07_race; plays by radio; original 3.65 s |
+| `vo_darn_ihopeshipt` | darnell | [sad] I hope everybody got out before the ship went up. | helmet; m07_race; plays by radio; original 2.0 s |
+| `vo_darn_haulassdeklk` | darnell | Haul ass Dekard, the locks are closing! | helmet; m07_race; plays by radio; original 1.86 s |
+| `vo_darn_gettocryo` | darnell | Get to the Cryogenics facility as fast as possible Dekard! | helmet; m07_race; plays by radio; original 2.65 s |
+| `vo_darn_sargeem` | darnell | Sarge, I've got residual EM interference wrecking havoc with my guidance systems. Me and the rest of Anchor squad are taking the secondary approach vector. | helmet; m07_race; plays by radio; original 6.75 s |
+| `vo_darn_shitlock` | darnell | Shit, the lock is closed! Dekard didn't make it! | helmet; m07_race; plays by radio; original 2.48 s |
+| `vo_darn_harvest` | darnell | [shouting] Harvester! | helmet; m07_race; original 0.88 s |
+| `vo_darn_wealmost` | darnell | We're almost to the Cryogenics facility, ETA three minutes. | helmet; m07_race; plays by radio; original 3.0 s |
+| `vo_darn_lookout2` | darnell | [shouting] Look out! | helmet; m07_race; original 0.74 s |
+| `vo_darn_private` | darnell | [cocky] This a private party or is anyone invited? | human; m08_cryo; plays by radio; original 1.95 s |
+| `vo_darn_aliveprime` | darnell | Alive and Prime-Time, Tak. It was tough ride, though, we lost a few men en route. We've already split formation, and my fireteam's already headed your way | helmet; m08_cryo; plays by radio; original 7.34 s |
+| `vo_darn_whatmattb` | darnell | [cocky] What's the matter, boys? Things get a little drafty and you come crying to Uncle Darnell. So, you gonna thank me now, or later. | human; m08_cryo; plays by radio; original 6.2 s |
+| `vo_darn_solaterthn` | darnell | [sarcastic] So... later then. | human; m08_cryo; plays by radio; original 1.7 s |
+| `vo_darn_therecryoc` | darnell | There... the cryocene should be clearing. | helmet; m08_cryo; plays by radio; original 2.05 s |
+| `vo_darn_noprobfiretm` | darnell | No problem, my fireteam is moving ahead, we should meet up shortly | helmet; m08_cryo; plays by radio; original 3.32 s |
+| `vo_darn_holyshitcold` | darnell | [laughs] Holy shit is it cold in here. Dekard, I guess it's your turn to save my ass. Damn, karma's a bitch. Now, don't go thinking that - What the hell is that? | human; m08_cryo; plays by radio; original 9.13 s |
+| `vo_darn_die` | darnell | [screams in agony] Arrrghh! | helmet; m08_cryo; original 0.95 s |

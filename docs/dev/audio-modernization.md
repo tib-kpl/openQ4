@@ -15,6 +15,9 @@ survive output loss and layout changes, adds the low-memory response and streams
 files without usable length metadata.
 The [22 November volume audit](audio-volume-parity.md) restores retail's master volume
 range and its music classification.
+The [27 November fidelity audit](#resampler-passband-and-a-fidelity-audit-november-27)
+measures what the mixer does to a known signal, and replaces a resampler that cut
+the treble of every 22 kHz sound.
 
 ## Where openQ4 starts from
 
@@ -39,8 +42,8 @@ a protected master bus, streaming), not with any one game's tuning, which is not
 | Close sources | Blend to omni inside the inner radius | Spread / focus by distance | Hard point panning; the inner radius was stored but never applied | `AL_SOURCE_RADIUS` from `minDistance` (`s_sourceRadiusScale`) |
 | Unpositioned sounds | Equal to every speaker | Non-spatialized | Rendered as a point straight ahead | Full spread around the listener |
 | Stereo and music | Straight to left and right | Non-diegetic bus | Virtual speakers, so through HRTF on headphones | Direct channels (`s_directStereo`) |
-| Speaker layout and HRTF | XAudio2 device channels | Endpoint layout, binaural option | 5.1 forced everywhere; `s_openALHRTF 1` ignored | Device layout by default; HRTF preference honoured; reopen keeps both |
-| Resampling | XAudio2 SRC | High-quality SRC | OpenAL Soft cubic spline | 11th order sinc (`s_resampler`) |
+| Speaker layout and HRTF | XAudio2 device channels | Endpoint layout, binaural option | 5.1 forced everywhere; `s_openALHRTF 1` ignored | Device layout by default; HRTF a choice, off by default; reopen keeps both |
+| Resampling | XAudio2 SRC | High-quality SRC | OpenAL Soft cubic spline | 23rd order sinc (`s_resampler`); the original mixer's sample repetition as an option (`s_retailUpsampling`) |
 | Master bus | XAudio2 mastering voice | Limiter / HDR | No limiter on float devices | OpenAL Soft limiter (`s_outputLimiter`) |
 | Distance filtering | None | Attenuation low-pass | None | Air absorption from the room preset (`s_airAbsorption`) |
 | Gain headroom | Unclamped sounds above unity | Bus headroom | Clamped to 1 by `AL_MAX_GAIN` | 16x headroom |
@@ -80,7 +83,9 @@ a protected master bus, streaming), not with any one game's tuning, which is not
 - **Output limiter.** OpenAL Soft's log showed "Output limiter disabled" on a Float32
   shared-mode WASAPI device; it now asks for `ALC_OUTPUT_LIMITER_SOFT` (`s_outputLimiter`).
 - **Resampler.** 4,762 of the 5,737 stock sounds are 22.05 kHz, so nearly every voice is
-  upsampled about 2.2x. `s_resampler auto` picks the runtime's "11th order Sinc"; `default`
+  upsampled about 2.2x. `s_resampler auto` picks the runtime's "23rd order Sinc" (it picked
+  the 11th order one until 27 November, which
+  [cut the treble](#resampler-passband-and-a-fidelity-audit-november-27)); `default`
   keeps OpenAL Soft's own (cubic spline in 1.25); `listResamplers` lists them.
 - **Units.** `AL_SPEED_OF_SOUND` is set in game units (343.3 / 0.0254). Stock content uses no
   Doppler, but a `useDoppler` sound faster than about 9 m/s would have run away in pitch.
@@ -285,7 +290,8 @@ and tests.
   `jobs_enable 0`, the main thread decodes as before. A failed decode takes the normal
   synchronous probe, so fallbacks to other variants and the default are unchanged.
   The October 21 follow-up also reserves compressed input, fixed decoder arenas and pending PCM against
-  `s_decodeMemoryMB` (64 MiB by default). Admission joins older work before growing
+  `s_decodeMemoryMB` (64 MiB by default on desktops and 48 MiB on phones since November 28; see
+  [Android memory notices and device classes](#android-memory-notices-and-device-classes-november-28)). Admission joins older work before growing
   a reservation. Reservations survive worker completion until join/cancellation;
   oversized individual samples warn and follow normal loader fallback. This is a
   transient Vorbis allocation bound, not a limit on resident OpenAL data. Long
@@ -315,7 +321,7 @@ and tests.
 Ogg tracks above 512 KiB of decoded PCM now use the engine filesystem directly,
 including PK4 members and localized voice fallback. Each playing voice owns a
 2 MiB decoder arena, 64 KiB input cache and three 4,096-frame PCM buffers. The
-`s_streamMemoryMB` admission limit defaults to 32 MiB and includes conservative
+`s_streamMemoryMB` admission limit defaults to 32 MiB (24 MiB on phones with 4 GiB or less) and includes conservative
 VFS and scratch reservations. Stop, cancellation and sample purge release them.
 `s_streamThresholdKB` controls selection on load; zero restores full decoding.
 
@@ -423,8 +429,15 @@ compressed bytes go to a job worker, which fills the 60 Hz envelope sized before
 submission (`BeginOggStreamEnvelope`); the full pass had cost the main thread a tenth
 to a third of a second per music track. Voices can stream the track before the
 envelope is complete; until `FinishDecode` joins the job the envelope reads silent.
-Outside level loads, with jobs synchronous, or for a stream without length metadata
-the pass stays synchronous.
+Samples referenced outside a level load (the main-menu precache, a sound a script
+reaches for mid-level) do the same since openPR06 issue #61:
+`idSoundSystemLocal::LoadSampleOutsideLevelLoad` loads them through
+`LoadResourceDeferringEnvelope`, which hands only a streamed track's envelope pass
+to a worker. Everything else still loads synchronously, as before, and `Render`
+joins each such job once its worker is done. The menu music then streams and
+starts exactly as before, and its amplitude reads silent for the moment the job
+runs. With `s_asyncSampleDecode 0`, with jobs synchronous, or for a stream without
+length metadata the pass stays synchronous.
 
 ### Authored scenes, centred reverb and portrait captions (October 23)
 
@@ -659,7 +672,214 @@ test: varying network delay can exceed the 10 ms drift injected over ten seconds
 This diagnostic observes the existing timestamp; it does not alter admission or
 the wire protocol.
 
+### Resampler passband and a fidelity audit (November 27)
+
+A player reported that some sounds seemed compressed or low in quality. The audit
+plays known signals through the real mixer instead of reading the code again:
+loose probe sounds (white noise at 22.05 and 44.1 kHz, a 1 kHz + 9 kHz tone pair
+and a full-scale tone) loop from speakers in Hangar 1's sky room, at the
+listener, 300 units ahead and 300 units to the right. The mix goes to a float
+WAV through OpenAL Soft's wave writer with the window hidden, and each
+placement's spectrum is compared with the signal that went in.
+
+**The resampler cut the treble.** OpenAL Soft's band-limited sincs end their
+transition band at the source's Nyquist frequency, so a shorter filter starts
+rolling off lower. The "11th order Sinc" that `s_resampler auto` chose on
+6 October is flat only to about 5 kHz for a 22.05 kHz sound. Response of a
+22.05 kHz source in a 48 kHz mix, relative to 1 kHz:
+
+| Resampler | 6 kHz | 8 kHz | 9 kHz | 10 kHz | Images above 11 kHz | Mixing, 48 voices |
+| --- | --- | --- | --- | --- | --- | --- |
+| 11th order Sinc (old `auto`) | -1.2 dB | -9.4 dB | -18.4 dB | -33.5 dB | none | about 1% of a core |
+| 23rd order Sinc (new `auto`) | 0 dB | -0.2 dB | -3.8 dB | -16.5 dB | none | 1-3% |
+| 47th order Sinc | 0 dB | 0 dB | -0.3 dB | -9.1 dB | none | 5-7% |
+| Cubic Spline (OpenAL Soft's default) | -0.6 dB | -2.4 dB | -3.8 dB | -5.4 dB | -15 dB | 0.4% |
+| Nearest | -0.6 dB | -1.7 dB | -2.6 dB | -3.1 dB | -7 dB | 0.2% |
+
+44.1 kHz sounds lost less: -4.4 dB at 14 kHz and -9 dB at 16 kHz with the 11th
+order sinc, flat to 14 kHz and -0.7 dB at 16 kHz with the 23rd.
+
+The stock sounds do have that treble. Of 600 Oggs drawn at random from the
+installed packs, 371 are 22.05 kHz; their energy from 9 to 10 kHz is within 2 dB
+of their energy from 8 to 9 kHz, so the encoder did not cut it. Weighting each
+sound's spectrum by the measured responses, the 11th order sinc removed a median
+2.9 dB of everything above 5 kHz, and 5.5 dB from the brightest tenth. The 23rd
+order removes 0.5 dB (1.8 dB), the 47th 0.2 dB (1.1 dB). `auto` now picks the
+23rd order sinc (`SoundResamplerAutoChoice` in `src/sound/SoundResampler.h`):
+the 47th adds 0.3 dB for several times the mixing cost and stays available by
+name. A runtime with neither keeps its own default, never a short sinc.
+
+Retail's mixer upsampled by repeating samples (`UpSamplePCMTo44kHz` in the SDK),
+which keeps the treble and adds strong images above 11 kHz. The default stays
+the filter that reproduces the files;
+[`s_retailUpsampling`](#the-original-mixers-upsampling-as-an-option-november-27) does what retail did for players who want that
+brighter, grittier sound.
+
+**What the audit cleared.**
+
+- *Dry path.* At the listener, with the 23rd order sinc, the response is flat
+  within 1 dB from 125 Hz to 8 kHz, the tone pair's distortion and images are
+  73 dB down, and a full-scale tone comes out at its level with no clipping.
+- *Reverb, air absorption and the pass-through filters* (stock defaults, stereo):
+  within 1 dB of the dry path at 300 units, apart from the room's own reverb.
+- *Output limiter.* Air Defense's opening battle, rendered for a minute at
+  `s_volume 1` with the limiter off, peaks at 1.22 of full scale; a tenth of its
+  100 ms blocks pass full scale. At the default `s_volume 0.5` nothing reaches the
+  limiter. At the menu's maximum of 2 it works through every loud moment, which
+  is what it is for.
+- *Decode.* Unchanged: every stock Ogg already decodes bit-identically to the
+  reference decoder (6 October).
+
+**HRTF colours positional sounds.** With OpenAL Soft's built-in HRTF, a sound
+300 units ahead measures -7 dB at 125 Hz and -3 dB at 250 Hz against 500 Hz,
+with a 15 dB notch at 8 kHz; to the side the bass loss is the same. Sounds at
+the listener (your own weapon, music, the interface) bypass it, so the world
+sounds thin beside them. `s_openALHRTF 0` leaves the choice to OpenAL Soft, which
+turns HRTF on whenever Windows calls the endpoint headphones, as it does for
+many laptop and front-panel outputs whatever is plugged in.
+
+**HRTF is opt-in (decided the same day).** `s_openALHRTF` now defaults to 1, off.
+Auto and On stay in the menu. An archived 0 cannot be told from a deliberate
+Auto, so step 3 of `Common_MigrateLegacyAudioDefaults` moves it to 1 once and
+says so in the log; a choice made afterwards is kept. Hidden launches confirm
+it: a fresh profile requests off, a profile archived on Auto moves to off on
+its first launch and prints nothing on the second, and Auto or On chosen after
+that survive. On this machine's `Headphones (Realtek(R) Audio)` endpoint,
+opened at zero volume, the default reports HRTF disabled and basic stereo,
+where Auto and On both report HRTF enabled. `audio_output_recovery_runtime.py`
+still passes its 34 checks, which switch HRTF on and off during a line. The
+audio harnesses that passed `s_openALHRTF 0` only to mean the default now pass 1.
+
+**A VR headset asks for HRTF by itself (decided the same day).** A headset is
+headphones, and the [Alyx study](vr-half-life-alyx-study.md) had counted on
+Auto. A default Off cannot be told from a chosen one, so the headset gets its
+own setting instead of reading the desktop's: `vr_hrtf`, on by default. Every
+reader of the mode goes through `Sound_RequestedHrtfMode`: Headphone HRTF, or on
+while a headset session runs (`idVRSystem::IsPacing`) and `vr_hrtf` is set. The
+rule is `SoundHrtfPolicy.h`, which also holds the mode for five seconds after
+a session stops, so a session restart, the runtime's own menu or a headset
+lifted for a moment does not reset the output device twice. The device
+attributes, the periodic monitor and the checked settings transaction all use
+it, so changing Surround Speakers in VR keeps HRTF. Against the openQ4 OpenXR
+test runtime, hidden and rendered to a file: the device opens with HRTF off,
+the session presents and the mode changes to on in place (`for the VR headset,
+vr_hrtf` in the log) with HRTF enabled; `vr_restart` causes no reset; turning VR
+Mode off holds for 2.5 s and has gone back to off by 10 s; `vr_hrtf 0` never
+turns it on; and with Headphone HRTF already On nothing resets either way.
+`sound_vr_hrtf.py` pins the rule, the hold and the wiring. No real headset has
+been listened to, and whether each headset's audio device is the system's
+default output is the player's set-up, as before.
+
+**Stale test doubles.** `sound_settings.py` and `sound_recovery.py` had not
+compiled since the 23 November capture work added a loopback flag and a capture
+clock to the two production functions they extract. Their doubles now carry
+both, and the suites pass again (38,423 and 44,969 checks, every mutant killed).
+
+Evidence and the probes are in `.tmp/audio-quality/` (`probe.py`,
+`stock_spectrum.py`, `resampler_cost.py`, `scene.py`). Timings are from a shared
+machine and vary by a factor of two between runs.
+
+### The original mixer's upsampling as an option (November 27)
+
+`s_retailUpsampling 1` (off by default, archived, applied on `s_restart`) brings
+11.025 and 22.05 kHz sounds up to 44.1 kHz by repeating each sample four times
+or twice, which is what Quake 4's mixer did (`idSIMD_Generic::UpSamplePCMTo44kHz`
+and `UpSampleOGGTo44kHz` in the SDK). `s_resampler` then only takes 44.1 kHz to
+the output rate. OpenAL Soft's `Nearest` resampler is not the same thing: it
+holds samples straight to a 48 kHz output, which folds the images above 24 kHz
+back into the audible band as inharmonic noise retail never had.
+
+Repeating a sample L times is an L-sample average at 44.1 kHz. For 22.05 kHz
+that is `cos(pi f / 44100)`: the sound keeps a little more of its own treble
+than the 23rd order sinc leaves it (-1.9 dB at 9 kHz against -3.8 dB), and its
+mirror image above 11.025 kHz stands only a few dB under it (-2.5 dB at
+13.05 kHz for a 9 kHz tone). That image is the bright, gritty edge of the
+original game.
+
+**Where it happens.** At the two places PCM is handed to OpenAL, and nowhere
+else (`SoundSampleRepeat.h`):
+
+- a resident sample's buffer is uploaded repeated, at 44.1 kHz, and remembers
+  its factor (`idSoundSample_OpenAL::openalRepeat`); the two sample positions the
+  voice gives OpenAL for such a buffer are multiplied by it;
+- every queue buffer (streamed Ogg blocks, the CPU-resident fallback, centre
+  routing) goes through `SoundVoice_BufferData`, and the queue sizes its blocks
+  by the repeated bytes, so each still fits the buffer the reservations count.
+
+Everything the engine keeps stays at the sound's own rate: lengths, offsets,
+envelopes, stream positions, saved games. The hardware latches the setting when
+the device starts (`idSoundHardware_OpenAL::SampleRepeat`), and each resident
+buffer carries its own factor, so a device reset cannot mix the two. Other
+rates are left to the resampler, as retail accepted no others.
+
+**Cost.** The repeated copy is what OpenAL holds, so 22 kHz sounds take twice
+their sound memory and 11 kHz sounds four times. Air Defense's opening reserves
+213 MiB of managed audio instead of 139 MiB (peak 228 against 181), inside the
+256 MiB `s_audioMemoryMB` budget with nothing refused. A sample the budget does
+refuse plays from its CPU copy through the queue, repeated the same way.
+
+**Measured in the engine** (`.tmp/audio-quality/retail_probe.py`, hidden, the
+mix captured through the wave writer), off and on:
+
+| Signal | Off | On | Repetition predicts |
+| --- | --- | --- | --- |
+| 9 kHz tone at 22.05 kHz, against 1 kHz | -3.7 dB | -1.9 dB | -1.9 dB |
+| its image at 13.05 kHz, against 1 kHz | -75 dB | -4.5 dB | -4.4 dB |
+| the same from a streamed 16 s Ogg | -3.8, -75 dB | -1.6, -4.2 dB | -1.9, -4.4 dB |
+| 4 kHz tone at 11.025 kHz; images at 7.0 and 15.0 kHz | 0, -70, -90 dB | -1.8, -6.1, -11.3 dB | -1.7, -6.4, -11.6 dB |
+| 22.05 kHz noise: 7.7-9.9 kHz against 1.1-3.3 kHz; image band | -2.7, -66 dB | -1.7, -2.8 dB | -1.7, -2.8 dB |
+| 44.1 kHz noise, 12-16 kHz | 0.0 dB | 0.0 dB | unchanged |
+
+The streamed tone holds its level within 0.1 dB over the window (no gaps). A
+loop of two seconds of 1 kHz and two of 3 kHz, cut off by `s_testDeviceInterruption
+400` and restarted at the scene clock, switches tones at the same place in its
+four seconds before and after, in both modes, which is the check on the
+positions given to OpenAL. `sound_resampler.py` compiles the rule, pins the
+wiring and repeats the tone measurement on the OpenAL library (26 checks).
+Nobody has compared it by ear with retail.
+
+**The menu row.** Original Game Sound, a toggle after Headphone HRTF under
+EFFECTS on the retained Audio page and on the stock one, with a tooltip, in all
+12 languages (the translations are not reviewed by native speakers). Changing
+it runs the stock page's `sound drivar`, as the device rows do, so the sound
+system restarts and every sample is uploaded the chosen way. The retained row
+is the session verb `audioRetailUpsampling`.
+
+### Android memory notices and device classes (November 28)
+
+**Notices.** Android's `onTrimMemory(level)` reaches the engine as SDL's
+`SDL_EVENT_LOW_MEMORY`, which carries no level. `OpenQ4Activity.onTrimMemory`
+first hands the level to the engine (`nativeTrimMemoryLevel`, an atomic store
+safe on the UI thread), then lets SDL queue the event; levels reported before the
+engine answers fold to the most severe (`SoundTrimFoldLevel`). SDL's Android pump
+sends the event on the engine thread and, in the background, stays blocked there
+until the app returns, so the lifecycle watcher answers a notice it sees on the
+engine thread at once instead of flagging it for a pump that will not run. The
+queued copy does not trim again. The level decides what goes
+(`SoundTrimIdleSecondsForLevel` in `SoundMemoryTrim.h`): `UI_HIDDEN` and
+`RUNNING_MODERATE` free earlier levels' samples and CPU copies only;
+`RUNNING_LOW` and `BACKGROUND` also this level's samples idle for
+`s_trimIdleSeconds`; `RUNNING_CRITICAL`, `MODERATE` and `COMPLETE` every sample no
+channel uses. A notice with no level (iOS, `testLowMemoryNotice` without one)
+keeps the earlier behavior. `AUDIO_TRIM` lines report the level and whether a load
+was in progress.
+
+**Device classes.** `SoundMemoryClass.h` declares payload, decode and stream
+budgets and a provider allowance for desktops, phones above 4 GiB and phones with
+4 GiB or less (256/64/32 MiB with 64 MiB of provider allowance; 256/48/32 with 48;
+192/48/24 with 48). `s_audioMemoryMB`, `s_decodeMemoryMB` and `s_streamMemoryMB`
+default to `0`, the class's figure; `s_audioMemoryClass` overrides the detected
+class. The payload budget bounds a phone with or without streaming, and 48 MiB of
+decode admits the largest track whole. `listSounds` prints the class
+(`AUDIO_MEMORY_CLASS`). Measurements and the emulator run:
+[Android memory notices and device budgets](audio-voice-evidence.md#android-memory-notices-and-device-budgets-28-november-2026).
+
 ## Deferred
+
+- **Listening in a headset.** `vr_hrtf` has its row (Headset 3D Audio, on the
+  Virtual Reality tab of both the retained and the stock Game Options, with a
+  tooltip, in all 12 languages; the translations are not reviewed by native
+  speakers). The behaviour is checked on the simulated headset only.
 
 - **Audible distance units.** Current `DOOM_TO_METERS` and `METERS_TO_DOOM` are both
   `1.0f` in `src/sound/sound.h`; the earlier claim that the mixer necessarily converts
@@ -710,7 +930,12 @@ the wire protocol.
   `tools/tests/sound_screen_shake.py` (camera strength, range and aggregation),
   `tools/tests/macos_openal_provider_policy.py`, `tools/tests/ui_performance_presets.py` and the
   in-engine `performancePresetSelfTest`.
-- The log reports `OpenAL voices: source radius on, direct stereo on (remixed), resampler 11th
+- `tools/tests/audio_memory_class.py` (device classes, budgets, Android trim levels and the
+  activity's hand-over) and `tools/tests/android_emulator_smoke.py --mode memory` (real
+  activity-manager notices on the emulator, one sent mid-load in the background).
+- `tools/tests/sound_resampler.py` (the resampler `auto` picks on each OpenAL Soft release, and
+  on the staged library the treble it keeps at 22.05 kHz, with the short sinc as a control).
+- The log reports `OpenAL voices: source radius on, direct stereo on (remixed), resampler 23rd
   order Sinc` and `OpenAL output limiter: on`.
 - Audible checks without a device: point `ALSOFT_CONF` at a config with `drivers=wave` and a
   `[wave] file=` path, as in [retail-audio-reverb.md](retail-audio-reverb.md).

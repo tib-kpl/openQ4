@@ -1,0 +1,1325 @@
+// Darnell's openQ4 voice: original audio generated with ElevenLabs
+// from the profile in docs/dev/voice-generation-lines.json and processed by
+// tools/assets/elevenlabs_voice.py, which writes this file (install).
+// Each oq4_<name> replaces the Awakening's <name> while g_awakeningDarnellVoice is 1;
+// distances, volume and captions are the original declarations'.
+
+sound oq4_vo_darn_stopworry {
+	description	"<Darnell:> Stop worryin doc, those Tetranode squads are some of the marine core's finest- the Squibs don't stand a chance."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_stopworry.ogg
+}
+
+sound oq4_vo_nava_shutupnav {
+	description	"<Darnell:> Shut up Navajas!  You and sci-tech get your gear ready.  The new Sarge isn't going to put up with your shit."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/nava_shutupnav.ogg
+}
+
+sound oq4_vo_darn_yeahknwdek {
+	description	"<Darnell:> Yea - I know him.  Name's Dekard.  We were in the same unit during the Earth invasion - man, that was some crazy shit.  Strogg just kept comin'.."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_yeahknwdek.ogg
+}
+
+sound oq4_vo_darn_holdonman {
+	description	"<Darnell:> Hold on man, grab on!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_holdonman.ogg
+}
+
+sound oq4_vo_darn_shit {
+	description	"<Darnell:> Shit!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_shit.ogg
+}
+
+sound oq4_vo_darn_dekoverhr {
+	description	"<Darnell:> Dekard!  Over here!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_dekoverhr.ogg
+}
+
+sound oq4_vo_darn_dekhere {
+	description	"<Darnell:> Dekard!  Here!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_dekhere.ogg
+}
+
+sound oq4_vo_darn_welandmss {
+	description	"<Darnell:> We landed in a real mess huh?  The rest of the squad moved ahead to provide support for Hades and Atlas squads, they're getting torn to shreds by these Strogg turrets."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_welandmss.ogg
+}
+
+sound oq4_vo_darn_wenedgetmv {
+	description	"<Darnell:> We need to get moving, stay low and take cover when those Strogg turrets take aim."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_wenedgetmv.ogg
+}
+
+sound oq4_vo_darn_letsgo {
+	description	"<Darnell:> Let's go!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_letsgo.ogg
+}
+
+sound oq4_vo_darn_theywait {
+	description	"<Darnell +use:> They're waiting on us, Dekard."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_theywait.ogg
+}
+
+sound oq4_vo_darn_therest {
+	description	"<Darnell +use:> The rest of the Squad is pinned down ahead, we need to move!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_therest.ogg
+}
+
+sound oq4_vo_darn_thisreminsthat {
+	description	"<Darnell +use:> This reminds of that shit-storm we made it through back on Earth, eh Dekard?"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_thisreminsthat.ogg
+}
+
+sound oq4_vo_darn_holdon {
+	description	"<Darnell:> Hold on, we need to stay back until those fire positions are off of us."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_holdon.ogg
+}
+
+sound oq4_vo_darn_marinegtdwn {
+	description	"<Darnell:> Marine!  Get down!  You're in their line of fire!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_marinegtdwn.ogg
+}
+
+sound oq4_vo_darn_okgtrdymv {
+	description	"<Darnell:> Ok, get ready to move."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_okgtrdymv.ogg
+}
+
+sound oq4_vo_darn_gogogo {
+	description	"<Darnell:> Go Go Go!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_gogogo.ogg
+}
+
+sound oq4_vo_darn_gonow1 {
+	description	"<Darnell:> Go!  Now!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_gonow1.ogg
+}
+
+sound oq4_vo_darn_okltsgo1 {
+	description	"<Darnell:> Ok, let's go!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_okltsgo1.ogg
+}
+
+sound oq4_vo_darn_strg1 {
+	description	"<Darnell:> Strogg!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_strg1.ogg
+}
+
+sound oq4_vo_darn_openfr1 {
+	description	"<Darnell:> Open Fire!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_openfr1.ogg
+}
+
+sound oq4_vo_darn_dekexposcvr {
+	description	"<Darnell:> Dekard!  You're exposed, get to cover!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_dekexposcvr.ogg
+}
+
+sound oq4_vo_darn_keepmov {
+	description	"<Darnell:> Keep movin'"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_keepmov.ogg
+}
+
+sound oq4_vo_darn_sqddedah {
+	description	"<Darnell:> The squad is dead ahead"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_sqddedah.ogg
+}
+
+sound oq4_vo_darn_tkcov {
+	description	"<Darnell:> Take cover!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_tkcov.ogg
+}
+
+sound oq4_vo_darn_strggturrdwn {
+	description	"<Darnell:> The Strogg turrets are on us, get down!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_strggturrdwn.ogg
+}
+
+sound oq4_vo_darn_webefine {
+	description	"<Darnell +use:> Well be fine, Dekard.  The lieutenant and I can hold our own."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_webefine.ogg
+}
+
+sound oq4_vo_darn_getgoforev {
+	description	"<Darnell +use:> Get going Dekard, we can't stay here forever."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_getgoforev.ogg
+}
+
+sound oq4_vo_darn_yessir2 {
+	description	"<Darnell:> Yes sir."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_yessir2.ogg
+}
+
+sound oq4_vo_dar_tre_stayback {
+	description	"<Darnell:> Stay back!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_stayback.ogg
+}
+
+sound oq4_vo_dar_tre_hold {
+	description	"<Darnell:> Hold on!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_hold.ogg
+}
+
+sound oq4_vo_dar_tre_whatdoing {
+	description	"<Darnell:> Dekard, what are you doing?"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_whatdoing.ogg
+}
+
+sound oq4_vo_dar_tre_go {
+	description	"<Darnell:> Go!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_go.ogg
+}
+
+sound oq4_vo_dar_tre_move {
+	description	"<Darnell:> Move!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_move.ogg
+}
+
+sound oq4_vo_dar_tre_moving {
+	description	"<Darnell:> Moving"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_moving.ogg
+}
+
+sound oq4_vo_dar_tre_moving2 {
+	description	"<Darnell:> I'm moving"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_moving2.ogg
+}
+
+sound oq4_vo_dar_tre_reloading {
+	description	"<Darnell:> They're reloading, go!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_reloading.ogg
+}
+
+sound oq4_vo_dar_tre_takecover {
+	description	"<Darnell:> Take cover!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_takecover.ogg
+}
+
+sound oq4_vo_dar_tre_getcover {
+	description	"<Darnell:> Get to cover!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_getcover.ogg
+}
+
+sound oq4_vo_dar_tre_atlasflank {
+	description	"<Darnell:> Atlas is moving to flank! "
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_atlasflank.ogg
+}
+
+sound oq4_vo_dar_tre_moveup {
+	description	"<Darnell:> Move up marines!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_moveup.ogg
+}
+
+sound oq4_vo_dar_tre_stop {
+	description	"<Darnell:> Everybody stop!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_stop.ogg
+}
+
+sound oq4_vo_dar_tre_getdown {
+	description	"<Darnell:> Dekard!  Get down!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_getdown.ogg
+}
+
+sound oq4_vo_dar_tre_harvester {
+	description	"<Darnell:> Harvester!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_harvester.ogg
+}
+
+sound oq4_vo_dar_tre_getharvest {
+	description	"<Darnell:> Get Down!  Harvester!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_getharvest.ogg
+}
+
+sound oq4_vo_dar_tre_coverwalk {
+	description	"<Darnell:> Dekard, keep us covered while we move this walker!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_coverwalk.ogg
+}
+
+sound oq4_vo_dar_tre_123move {
+	description	"<Darnell:> On three, one, two THREE. "
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_123move.ogg
+}
+
+sound oq4_vo_dar_tre_urgmove {
+	description	"<Darnell:> URGHHH"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_urgmove.ogg
+}
+
+sound oq4_vo_dar_tre_got_it_go {
+	description	"<Darnell:> Got it!  Let's go!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_got_it_go.ogg
+}
+
+sound oq4_vo_dar_tre_letsmove {
+	description	"<Darnell:> Got it, Let's move!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_letsmove.ogg
+}
+
+sound oq4_vo_dar_tre_comeon {
+	description	"<Darnell:> Dekard, come on, let's go!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_comeon.ogg
+}
+
+sound oq4_vo_dar_harvestleg {
+	description	"<Darnell:> We need to move this harvester leg!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_harvestleg.ogg
+}
+
+sound oq4_vo_dar_tre_behindyou {
+	description	"<Darnell:> Dekard, behind you, keep us covered!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_behindyou.ogg
+}
+
+sound oq4_vo_dar_tre_again123move {
+	description	"<Darnell:> Again, on three, one, two, three!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_again123move.ogg
+}
+
+sound oq4_vo_tak_tre_urgmove2 {
+	description	"<Darnell:> URGGHH"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/tak_tre_urgmove2.ogg
+}
+
+sound oq4_vo_dar_tre_letsgo {
+	description	"<Darnell:> Let's go!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_letsgo.ogg
+}
+
+sound oq4_vo_dar_tre_stroggturrets {
+	description	"<Darnell:> This channel is directly in line with the Strogg turrets."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_stroggturrets.ogg
+}
+
+sound oq4_vo_dar_tre_shreds {
+	description	"<Darnell:> They'll tear us to shreds unless we move while they reload."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_shreds.ogg
+}
+
+sound oq4_vo_dar_tre_movereload {
+	description	"<Darnell:> We need to move while they are reloading!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/dar_tre_movereload.ogg
+}
+
+sound oq4_vo_darn_ltmitchwnd {
+	description	"<Darnell:> Lieutenant, Mitchell has stabilized the wounded, we are pushing into the facility"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_ltmitchwnd.ogg
+}
+
+sound oq4_vo_darn_yessir {
+	description	"<Darnell:> Yes sir."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_yessir.ogg
+}
+
+sound oq4_vo_darn_mitchlocterm {
+	description	"<Darnell:> Darnell here, Mitchell and I have located a terminal that Tak needs to ID for data mining, could be paydirt."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_mitchlocterm.ogg
+}
+
+sound oq4_vo_darn_copylttell {
+	description	"<Darnell:> Copy Lieutenant, tell that pair to double time it, we've got some company down here."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_copylttell.ogg
+}
+
+sound oq4_vo_darn_gladjoin {
+	description	"<Darnell:> Glad you two could join us!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_gladjoin.ogg
+}
+
+sound oq4_vo_darn_calmmitch {
+	description	"<Darnell:> Calm down Mitch."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_calmmitch.ogg
+}
+
+sound oq4_vo_darn_strogg3 {
+	description	"<Darnell:> Strogg!  "
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_strogg3.ogg
+}
+
+sound oq4_vo_darn_greatmake {
+	description	"<Darnell:> Great, make sure and tell that to the Strogg."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_greatmake.ogg
+}
+
+sound oq4_vo_darn_darndekrais {
+	description	"<Darnell +use:> Darnell and Dekard, raising hell once again!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_darndekrais.ogg
+}
+
+sound oq4_vo_darn_squibsdont {
+	description	"<Darnell +use:> The Squibs don't stand a chance!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_squibsdont.ogg
+}
+
+sound oq4_vo_darn_hmmonlyway {
+	description	"<Darnell:> Hmm, this is the only way - Mitchell, help me with the door."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_hmmonlyway.ogg
+}
+
+sound oq4_vo_darn_takgetunderths {
+	description	"<Darnell:> Tak, get under this door and see if there is an access panel on the other side."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_takgetunderths.ogg
+}
+
+sound oq4_vo_darn_takgetdoor {
+	description	"<Darnell:> Tak, get through this door and see if there is an access panel on the other side"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_takgetdoor.ogg
+}
+
+sound oq4_vo_darn_pain {
+	description	"<Darnell:> Urrggh!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_pain.ogg
+}
+
+sound oq4_vo_darn_dekseefind {
+	description	"<Darnell:> Dekard, see if you can find something to shove under this door."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_dekseefind.ogg
+}
+
+sound oq4_vo_darn_takfindany {
+	description	"<Darnell:> Tak, you find anything?!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_takfindany.ogg
+}
+
+sound oq4_vo_darn_dekforget {
+	description	"<Darnell:> Dekard, forget it, get under the door."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_dekforget.ogg
+}
+
+sound oq4_vo_darn_dekgothru {
+	description	"<Darnell:> Dekard, go through the door!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_dekgothru.ogg
+}
+
+sound oq4_vo_darn_dekhrry {
+	description	"<Darnell:> Dekard, hurry up!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_dekhrry.ogg
+}
+
+sound oq4_vo_darn_comondek {
+	description	"<Darnell:> Come on Dekard, we can't hold this any longer!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_comondek.ogg
+}
+
+sound oq4_vo_darn_pain2 {
+	description	"<Darnell:> Ugh!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_pain2.ogg
+}
+
+sound oq4_vo_darn_takmeetmarks {
+	description	"<Darnell:> Tak, Dekard, we're meeting back up with Markswell and Navajas, you should keep moving"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_takmeetmarks.ogg
+}
+
+sound oq4_vo_darn_itnotthatbg {
+	description	"<Darnell:> It's not that big, the REAL big ones take more than just Dekard here to take down!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_itnotthatbg.ogg
+}
+
+sound oq4_vo_darn_alrightvans {
+	description	"<Darnell:> Allright!  Vansen's back, this time with some heavier air support firepower!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_alrightvans.ogg
+}
+
+sound oq4_vo_darn_townsatk {
+	description	"<Darnell:> Townsend and Atkins weren't so lucky.  "
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_townsatk.ogg
+}
+
+sound oq4_vo_darn_goodhobtakdek {
+	description	"<Darnell:> Good job Tak and Dekard!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_goodhobtakdek.ogg
+}
+
+sound oq4_vo_darn_whathellwar {
+	description	"<Darnell:> What the hell, this war just took ten steps in the wrong direction."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_whathellwar.ogg
+}
+
+sound oq4_vo_darnell_wetwomen {
+	description	"<Darnell:> We're two men short!  "
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darnell_wetwomen.ogg
+}
+
+sound oq4_vo_darn_topsideturr {
+	description	"<Darnell:> Topside turret good to go."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_topsideturr.ogg
+}
+
+sound oq4_vo_darn_gotalock {
+	description	"<Darnell:> I got a lock.  Strogg down."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_gotalock.ogg
+}
+
+sound oq4_vo_darn_watchtarg {
+	description	"<Darnell:> Watch out, Dekard, target headed your way."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_watchtarg.ogg
+}
+
+sound oq4_vo_darn_flydown {
+	description	"<Darnell:> Flyer down."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_flydown.ogg
+}
+
+sound oq4_vo_darn_destdown {
+	description	"<Darnell:> Destroyer down."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_destdown.ogg
+}
+
+sound oq4_vo_darn_threemore {
+	description	"<Darnell:> Three more down."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_threemore.ogg
+}
+
+sound oq4_vo_darn_cannonsuseless {
+	description	"<Darnell:> Cannons are useless, I'm switching to missiles."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_cannonsuseless.ogg
+}
+
+sound oq4_vo_darn_illkeepcov {
+	description	"<Darnell:> I'll keep us covered, go Dekard."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_illkeepcov.ogg
+}
+
+sound oq4_vo_darn_rogerthtlt {
+	description	"<Darnell:> Roger that lieutenant."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_rogerthtlt.ogg
+}
+
+sound oq4_vo_darn_shitgunsdead {
+	description	"<Darnell:> Shit, my guns are dead, missiles are dead too."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_shitgunsdead.ogg
+}
+
+sound oq4_vo_darn_sittduck {
+	description	"<Darnell:> Come on Dekard, we're sitting ducks here!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_sittduck.ogg
+}
+
+sound oq4_vo_darn_firingweback {
+	description	"<Darnell:> Firing!  We're back up!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_firingweback.ogg
+}
+
+sound oq4_vo_darn_ishldbrt {
+	description	"<Darnell +use:> I should've brought my shotgun for this shit."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_ishldbrt.ogg
+}
+
+sound oq4_vo_darn_justlikeold {
+	description	"<Darnell +use:> Just like the good old days eh Deckard?"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_justlikeold.ogg
+}
+
+sound oq4_vo_darn_letsgetmov {
+	description	"<Darnell +use:> Let's get movin!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_letsgetmov.ogg
+}
+
+sound oq4_vo_darn_shittrig {
+	description	"<Darnell:> Shit, they triggered the alarm."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_shittrig.ogg
+}
+
+sound oq4_vo_darn_ifoundh {
+	description	"<Darnell:> I found the hatch."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_ifoundh.ogg
+}
+
+sound oq4_vo_darn_overhere3 {
+	description	"<Darnell:> Over here."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_overhere3.ogg
+}
+
+sound oq4_vo_darn_thistunn {
+	description	"<Darnell:> This tunnel is some kind of heat exchanger, your cold cannon should allow you to bypass the high temperature exhaust."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_thistunn.ogg
+}
+
+sound oq4_vo_darn_imonit {
+	description	"<Darnell:> I'm on it.  Cover me."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_imonit.ogg
+}
+
+sound oq4_vo_darn_iseeit {
+	description	"<Darnell:> I see it."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_iseeit.ogg
+}
+
+sound oq4_vo_darn_gettclose {
+	description	"<Darnell:> Getting close."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_gettclose.ogg
+}
+
+sound oq4_vo_darn_almostthr {
+	description	"<Darnell:> Almost there."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_almostthr.ogg
+}
+
+sound oq4_vo_darn_gotitkeep {
+	description	"<Darnell:> Got it.  Keep 'em off me 'til I get back."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_gotitkeep.ogg
+}
+
+sound oq4_vo_darn_lookcondits {
+	description	"<Darnell:> Look at these conditions."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_lookcondits.ogg
+}
+
+sound oq4_vo_darn_anystrauss {
+	description	"<Darnell:> Are any of these Strauss?"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_anystrauss.ogg
+}
+
+sound oq4_vo_darn_falcsqenroute {
+	description	"<Darnell:> This is Falcon squad, en route to your location."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_falcsqenroute.ogg
+}
+
+sound oq4_vo_darn_dekifyouman {
+	description	"<Darnell:> Dekard, If you man that mounted turret, I'll cover Tak up close."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_dekifyouman.ogg
+}
+
+sound oq4_vo_darn_incom3 {
+	description	"<Darnell:> Incoming!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_incom3.ogg
+}
+
+sound oq4_vo_darn_aboveus {
+	description	"<Darnell:> Above us!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_aboveus.ogg
+}
+
+sound oq4_vo_darn_foxsquad {
+	description	"<Darnell:> Fox squad, we've got a live marine at our location in no condition to join us"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_foxsquad.ogg
+}
+
+sound oq4_vo_darn_whatgoon {
+	description	"<Darnell:> What's going on?"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_whatgoon.ogg
+}
+
+sound oq4_vo_darn_wednttime {
+	description	"<Darnell:> We don't have a lot of time, Tak.  Find him."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_wednttime.ogg
+}
+
+sound oq4_vo_darn_lookslikeweatt {
+	description	"<Darnell:> Looks like we've attracted some attention"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_lookslikeweatt.ogg
+}
+
+sound oq4_vo_darn_wherestrss {
+	description	"<Darnell:> Where's Strauss?"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_wherestrss.ogg
+}
+
+sound oq4_vo_darn_whattalk {
+	description	"<Darnell:> What are you talking about?"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_whattalk.ogg
+}
+
+sound oq4_vo_darn_takfndstrs {
+	description	"<Darnell:> Tak, find Strauss."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_takfndstrs.ogg
+}
+
+sound oq4_vo_darn_whathapp {
+	description	"<Darnell:> What happened?  "
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_whathapp.ogg
+}
+
+sound oq4_vo_darn_secdoors {
+	description	"<Darnell:> Secure these doors."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_secdoors.ogg
+}
+
+sound oq4_vo_darn_weholed {
+	description	"<Darnell:> We're holed up in a control room that can track Strauss, but it sounds like we're about to have some serious company."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_weholed.ogg
+}
+
+sound oq4_vo_darn_openfire {
+	description	"<Darnell:> Open fire!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_openfire.ogg
+}
+
+sound oq4_vo_darn_navamarkwhr {
+	description	"<Darnell:> Navajas, Markswell, where are you?"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_navamarkwhr.ogg
+}
+
+sound oq4_vo_darn_howlongwe {
+	description	"<Darnell:> How long do we have?"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_howlongwe.ogg
+}
+
+sound oq4_vo_darn_wegotincom {
+	description	"<Darnell:> We've got incoming!  The Strogg are trying get back in here!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_wegotincom.ogg
+}
+
+sound oq4_vo_darn_foxmeet {
+	description	"<Darnell:> Dekard, Tak needs to stay at the control terminal if he's going to keep tracking Strauss.  Navajas and I will hold this position with him.  I've sent Mitchell and a member of Fox squad to meet up with you."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_foxmeet.ogg
+}
+
+sound oq4_vo_darn_dammitch {
+	description	"<Darnell:> Damn, Mitchell...This was his first tour.  We can't just leave him here.."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_dammitch.ogg
+}
+
+sound oq4_vo_darn_roomclr {
+	description	"<Darnell:> Room clear, Tak, Navajas, move up with Strauss."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_roomclr.ogg
+}
+
+sound oq4_vo_darn_allclr {
+	description	"<Darnell:> All clear."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_allclr.ogg
+}
+
+sound oq4_vo_darn_takmoveup {
+	description	"<Darnell:> Tak, move up."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_takmoveup.ogg
+}
+
+sound oq4_vo_darn_taklift {
+	description	"<Darnell:> Tak, we need you at this lift."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_taklift.ogg
+}
+
+sound oq4_vo_darn_evlift {
+	description	"<Darnell:> Everybody on the lift, let's move"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_evlift.ogg
+}
+
+sound oq4_vo_darn_ahwhthell {
+	description	"<Darnell:> Ah what the hell?"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_ahwhthell.ogg
+}
+
+sound oq4_vo_darn_getout {
+	description	"<Darnell +use:> We need to get hell outta here."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_getout.ogg
+}
+
+sound oq4_vo_darn_workloc {
+	description	"<Darnell +use:> Good work locating Strauss Dekard.  "
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_workloc.ogg
+}
+
+sound oq4_vo_darn_hardbrass {
+	description	"<Darnell +use:> It's going to be hard to keep the brass away from you after this operation."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_hardbrass.ogg
+}
+
+sound oq4_vo_darn_sndtort {
+	description	"<Darnell:> Sounds like they tortured the information out of the marines from what I heard."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_sndtort.ogg
+}
+
+sound oq4_vo_darn_overdef {
+	description	"<Darnell:> Dekard, over here, this defense turret is ready for you!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_overdef.ogg
+}
+
+sound oq4_vo_darn_wasted {
+	description	"<Darnell:> Holy shit, Dekard, I almost wasted you.  Let's get to the speeder hanger!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_wasted.ogg
+}
+
+sound oq4_vo_darn_notime {
+	description	"<Darnell +use:> No time to chat now!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_notime.ogg
+}
+
+sound oq4_vo_darn_getmv {
+	description	"<Darnell +use:> Let's get moving!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_getmv.ogg
+}
+
+sound oq4_vo_darn_comeon5 {
+	description	"<Darnell +use:> Come on!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_comeon5.ogg
+}
+
+sound oq4_vo_darn_reactcrit {
+	description	"<Darnell:> If those reactors go critical; it's gonna blow a crater in this place a half mile wide."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_reactcrit.ogg
+}
+
+sound oq4_vo_darn_ihopeshipt {
+	description	"<Darnell:> I hope everybody got out before the ship went up."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_ihopeshipt.ogg
+}
+
+sound oq4_vo_darn_haulassdeklk {
+	description	"<Darnell:> Haul ass Dekard, the locks are closing!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_haulassdeklk.ogg
+}
+
+sound oq4_vo_darn_gettocryo {
+	description	"<Darnell:> Get to the Cryogenics facility as fast as possible Dekard!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_gettocryo.ogg
+}
+
+sound oq4_vo_darn_sargeem {
+	description	"<Darnell:> Sarge, I've got residual EM interference wrecking havoc with my guidance systems.  Me and the rest of Anchor squad are taking the secondary approach vector."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_sargeem.ogg
+}
+
+sound oq4_vo_darn_shitlock {
+	description	"<Darnell:> Shit, the lock is closed!  Dekard didn't make it!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_shitlock.ogg
+}
+
+sound oq4_vo_darn_harvest {
+	description	"<Darnell:> Harvester!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_harvest.ogg
+}
+
+sound oq4_vo_darn_wealmost {
+	description	"<Darnell:> We're almost to the Cryogenics facility, ETA three minutes."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_wealmost.ogg
+}
+
+sound oq4_vo_darn_lookout2 {
+	description	"<Darnell:> Look out!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_lookout2.ogg
+}
+
+sound oq4_vo_darn_private {
+	description	"<Darnell:> This a private party or is anyone invited?"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_private.ogg
+}
+
+sound oq4_vo_darn_aliveprime {
+	description	"<Darnell:> Alive and Prime-Time, Tak.  It was tough ride, though, we lost a few men en route.  We've already split formation, and my fireteam's already headed your way"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_aliveprime.ogg
+}
+
+sound oq4_vo_darn_whatmattb {
+	description	"<Darnell:> What's the matter, boys?  Things get a little drafty and you come crying to Uncle Darnell.  So, you gonna thank me now, or later."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_whatmattb.ogg
+}
+
+sound oq4_vo_darn_solaterthn {
+	description	"<Darnell:> So... later then."
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_solaterthn.ogg
+}
+
+sound oq4_vo_darn_therecryoc {
+	description	"<Darnell:> There (beat) the cryocene should be clearing.  "
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_therecryoc.ogg
+}
+
+sound oq4_vo_darn_noprobfiretm {
+	description	"<Darnell:> No problem, my fireteam is moving ahead, we should meet up shortly"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_noprobfiretm.ogg
+}
+
+sound oq4_vo_darn_holyshitcold {
+	description	"<Darnell:> Holy shit is it cold in here.  Dekard, I guess it's your turn to save my ass.  Damn, karma's a bitch.  Now, don't go thinking that - What the hell is that?"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_holyshitcold.ogg
+}
+
+sound oq4_vo_darn_die {
+	description	"<Darnell:> Arrrghh!"
+	minDistance 80
+	maxDistance 900
+	volumeDb 0
+	sound/vo_openq4/darnell/darn_die.ogg
+}

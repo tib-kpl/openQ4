@@ -67,6 +67,124 @@ A final diagnostic capture showed CPU P50/P95/P99 of
 on this system. The optimization targets simulation/presentation and setup
 work instead of lowering GPU image quality.
 
+## 2026-11-28 skipping the intro in play
+
+Pressing Esc during the opening fast-forwards the rest of the intro: 186 s of
+scripted scene, 11,624 game frames. They all ran inside one
+`idGameLocal::RunFrame`, so nothing was presented meanwhile and the last
+cinematic frame stayed on screen, frozen and silent, for the whole skip. The
+press seemed to do nothing for 1.3-1.4 s.
+
+The skip now spreads over host frames. `RunFrame` stops fast-forwarding once
+`g_cinematicSkipFrameMsec` (33 ms) of wall time has passed and returns with
+`syncNextGameFrame` set, which makes the session run exactly one game frame per
+host frame, and continues in the next call. The fast-forward never poses its
+intermediate states (`UpdateRenderEntity` and `idAnimator::CreateFrame` return
+early during a skip), so `idGameLocal::Draw` does not render them. It shows
+the picture the skip started from instead, softened and dimmed, with a small
+spinner so the wait reads as loading (`idPlayerView::DrawCinematicSkip`,
+`gamesys/CinematicSkipView.inl`):
+
+- The first slice runs a single game frame, so the first frame Draw sees is
+  still the shot the player was watching. Draw renders it once more without
+  the HUD or subtitles and captures it, adds 13 weighted, offset copies of the
+  capture over black (a disc blur of 0.5% of the screen height) and captures
+  that too. Each later frame draws a wider disc blur (1.1%) of the blurred copy,
+  easing over 180 ms from the sharp capture, at 65% brightness.
+- Each image is written once and read after that write, the order the
+  double-vision effect already uses, so neither renderer samples an image it
+  then overwrites in the same frame. The copies are added (`blend gl_one,
+  gl_one`) because a captured frame's alpha is unreliable, and the stages are
+  `colored`: the 2D pass passes `SetColor` as shader parameters
+  (`idGuiModel`), and a `vertexColor` stage drew every tap at full weight.
+- The spinner is twelve dashes on a ring in the bottom-right corner, sized in
+  pixels so it stays round, the lead dash brightest and turning once a second,
+  in the interface's value colour (`marine.value`, or The Awakening's ice blue
+  when `fs_awakeningActive`). `ui_retainedReducedMotion` holds the ring still
+  and the picture softens without easing.
+- `_cinematicSkipScene` and `_cinematicSkipBlur` are generated in
+  `idMaterial::SetDefaultText`, like `_retainedPauseScene`, and exempt from the
+  non-precached warning, since their images exist only once a skip starts.
+
+Sound stays muted
+until the last slice, and each slice re-asserts the mute in case a focus change
+lifted it. The original single-call skip remains where it is wanted:
+
+- a level load's settle frames (no frame of the map drawn yet), so
+  `g_autoSkipCinematics` at a level start still finishes behind the loading
+  screen;
+- demo playback and timedemos, a VR headset (where a black world is worse than
+  a held frame) and multiplayer;
+- `g_cinematicSkipFrameMsec 0`.
+
+Measured with the existing `g_airdefense1SkipProbe` (it calls the player's ESC
+handler one second into the intro; no input is injected) on hidden,
+input-free clients with the null OpenAL backend, two runs each, alternating:
+
+| Measurement | Single call (`0`) | Spread (`33`) |
+|---|---:|---:|
+| ESC to the player taking control | 1,318 / 1,345 ms | 1,369 / 1,372 ms |
+| Frames presented during the skip | 0 | 40 / 39 |
+| First frame after the press | after the whole skip | within 33 ms |
+| Final frame and game time | 11,688, 187.008 s | 11,688, 187.008 s |
+
+Frames presented are the `syncNextGameFrame requested by game code` lines
+(`com_showFramePacing 2`) between the probe's `intro-end-trigger` and
+`spawn-live` stages. Screenshots taken mid-skip (`g_cinematicSkipFrameMsec 1`
+to stretch the skip, `g_autoScreenshot`, and `g_airdefense1SkipProbeAt 20` to
+skip on a lit shot rather than the opening's starfield) show the softened
+picture and the spinner, identical on OpenGL and Vulkan, with no warnings in
+either log. The view adds nothing measurable: 1,382 ms with 41 frames drawn
+on a quiet run, against 1,369-1,372 ms before it (other sessions' clients made
+most runs that hour noisy, 1.3-5.5 s for both behaviours). With `g_autoSkipCinematics 1` and no probe the
+whole skip still runs in the first settle frame (1,468 ms of a 1,492 ms settle
+phase) and no game frame after the load asks for a resync.
+
+The skip's own cost is unchanged: 0.12 ms a game frame, with no single entity
+above 38 ms across it (`npc_metcalf`, `vehicle_walker_1`).
+
+### Where the skip's time goes
+
+A slowed skip does not help a sampling profiler: with 1 ms slices the client
+idles most of each frame (the VS collector took 11 samples in 10 s). The
+in-tree stall sampler does, on the load-time skip, which runs the same
+fast-forward inside the level load: `g_autoSkipCinematics 1`,
+`com_loadingFrameTrace 2`, `com_loadingStallMsec 5` and
+`com_loadingStallFocus <function>`, which ranks only the samples inside that
+function. Shares of the samples inside `idGameLocal::RunFrame`, one focused run
+each (the sampler stretches the skip to 2-7 s, so only shares are meaningful):
+
+| Inside the fast-forward | Share |
+|---|---:|
+| `rvClientEffect::Think`: effect servicing, particle spawning and particle physics | 17-25% |
+| The loading screen presenting between skipped frames (load-time skip only) | 14-23% |
+| `idEntity::RunPhysics`: articulated figures, movers, projectiles, collision | 14-18% |
+| `idAI::Think` | 8-16% |
+| AI and head animation controllers (look-at, IK, head joints copied from the body) | about 6% + 3% |
+| `idGameLocal::InPlayerConnectedArea` for bound effects | about 3% |
+| `idEvent::ServiceEvents`: scripts | under 2% |
+| `rvAIManager::IsSimpleThink`'s `noSimpleThink` dictionary lookup | about 1.3% |
+
+Only the last was waste. `IsSimpleThink` looked the spawn argument up in the
+actor's dictionary on every think, in every level, not only during skips; the
+actor now reads it at spawn and restore (`idAI::noSimpleThinkArg`, not saved).
+The skip still ends on frame 11,688 at 187.008 s.
+
+The rest is simulation the level depends on afterwards, so it stays:
+
+- Effects can't stop spawning during a skip. Particles carry physics and
+  collisions, spawn impact and timeout effects (decals among them) and start
+  effect sounds, and a looping effect would come out of the skip empty and
+  build up again in front of the player. `InPlayerConnectedArea` feeds the same
+  impact and timeout spawning (`EFLAG_IN_CONNECTED_AREA`), so it can't be held
+  across the skip either.
+- Animation controllers keep state between frames (head focus rate), and the
+  joints they set are read by later thinks.
+
+Cutting the skip further means a cheaper particle runtime for every frame (the
+end-time-ordered particle list, `rvSegment::LinkUsedParticle`, is a quarter of
+effect time), not a shortcut for skips.
+
 ## Advanced screen-space load
 
 With froxel volumetrics, SSR, and SSGI enabled together, real gameplay passed

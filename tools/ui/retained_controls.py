@@ -47,7 +47,7 @@ from retained_controller_test import ROW_LABEL as TEST_LABEL, SHOW as TEST_SHOW,
 from retained_key_glyphs import bound_keys, em
 from retained_mp_menus import (KEYCAP_GAP, KEYCAP_W, PLACEHOLDER, STRIP_EDGE, TAB_FLARE, TAB_PAD, TAB_SHOULDER, TAB_SIZE, any_text,
                                row_face, row_states)
-from retained_settings_rows import (COLUMN_W, CONTENT_W, ROW_PITCH, button_row, choice, cvar_row, cvar_settings, heading, requires,
+from retained_settings_rows import (COLUMN_W, CONTENT_W, ROW_PITCH, button_row, choice, cvar_row, cvar_settings, flag, heading, requires,
                                     row_chrome, rows_value_column, settings_subpage, slider, toggle, value_column)
 
 PREFIX = "controls"
@@ -101,11 +101,11 @@ DEVICES = (
     ("mouse", "#str_231777", (
         (heading("#str_232555"),
          toggle("controls_freelook", "#str_200133", "in_freeLook"),
-         choice("controls_invertmouse", "#str_200139", "m_pitch", "#str_200059", ("0.022", "-0.022")),
+         flag("controls_invertmouse", "#str_200139", "m_pitch", ("0.022", "-0.022")),
          toggle("controls_togglezoom", "#str_41108", "in_toggleZoom"),
          slider("controls_scopesensitivity", "#str_229972", "pm_zoomedSlow", 1, 100, 1),
          heading("#str_229935"),
-         slider("controls_msensitivity", "#str_200141", "sensitivity", 0.01, 30, 0.01, 2),
+         slider("controls_msensitivity", "#str_200141", "sensitivity", 0.1, 30, 0.1, 2),
          slider("controls_mcpi", "#str_229936", "m_cpi", 0, 32000, 50),
          slider("controls_msmooth", "#str_200140", "m_smooth", 1, 8, 1),
          slider("controls_mfilter", "#str_229937", "m_filter", 0, 31, 1)),
@@ -139,7 +139,7 @@ DEVICES = (
          slider("controls_wheeloffset", "#str_230140", "ui_weaponWheelOffset", -40, 40, 1),
          heading("#str_232749"),
          choice("controls_layout", "#str_232742", "in_joystickLayout", "#str_232743", (0, 1, 2, 3, 4)),
-         slider("controls_trigger", "#str_229927", "in_joystickTriggerThreshold", 0, 1, 0.01, 2),
+         slider("controls_trigger", "#str_229927", "in_joystickTriggerThreshold", 0, 1, 0.05, 2),
          toggle("controls_togglecrouch", "#str_232745", "in_toggleCrouch"),
          toggle("controls_alwaysrun", "#str_232746", "in_alwaysRun"),
          toggle("controls_context", "#str_232744", "in_joystickContextActions"),
@@ -151,12 +151,12 @@ DEVICES = (
          toggle("controls_triggerrumble", "#str_232736", "in_joystickTriggerRumble"),
          toggle("controls_adaptivetriggers", "#str_232737", "in_joystickAdaptiveTriggers"),
          toggle("controls_directionalhits", "#str_232738", "in_joystickDirectionalRumble"),
-         slider("controls_batterythreshold", "#str_229970", "in_joystickLowBatteryRumbleThreshold", 0, 100, 1),
+         slider("controls_batterythreshold", "#str_229970", "in_joystickLowBatteryRumbleThreshold", 0, 100, 5),
          slider("controls_batteryscale", "#str_229971", "in_joystickLowBatteryRumbleScale", 0, 2, 0.05, 2),
          heading("#str_232735"),
          toggle("controls_light", "#str_232739", "in_joystickLight"),
          toggle("controls_playerlight", "#str_232740", "in_joystickPlayerLight"),
-         slider("controls_batterynotice", "#str_232741", "in_joystickLowBatteryNotice", 0, 100, 1),
+         slider("controls_batterynotice", "#str_232741", "in_joystickLowBatteryNotice", 0, 100, 5),
          heading("#str_232560"),
          choice("controls_promptstyle", "#str_231526", "in_promptStyle", "#str_231527", (0, 1, 2, 3, 4, 5)),
          choice("controls_swapconfirm", "#str_231528", "in_swapConfirmBack", "#str_231529", (0, 1, 2))),
@@ -164,8 +164,8 @@ DEVICES = (
     ("aim", "#str_232702", (
         (heading("#str_232705"),
          choice("controls_response", "#str_232707", "in_joystickResponse", "#str_232708", (0, 1, 2, 3)),
-         slider("controls_turnspeed", "#str_232709", "in_joystickYawSpeed", 30, 720, 5, 1),
-         slider("controls_pitchspeed", "#str_232710", "in_joystickPitchSpeed", 30, 720, 5, 1),
+         slider("controls_turnspeed", "#str_232709", "in_joystickYawSpeed", 30, 720, 10),
+         slider("controls_pitchspeed", "#str_232710", "in_joystickPitchSpeed", 30, 720, 10),
          slider("controls_lookcurve", "#str_229932", "in_joystickLookCurve", 1, 3, 0.05, 2),
          toggle("controls_invertlook", "#str_229933", "in_joystickInvertLook"),
          slider("controls_turnboost", "#str_232711", "in_joystickTurnBoost", 0, 400, 10),
@@ -190,7 +190,7 @@ DEVICES = (
          button("controls_gyrocalibrate", "#str_232732", "controlsCalibrateGyro"),
          heading("#str_232733"),
          choice("controls_touchpad", "#str_229966", "in_touchpadMode", "#str_229967", (0, 1, 2, 3)),
-         slider("controls_touchpadsensitivity", "#str_229968", "in_touchpadSensitivity", 0, 8, 0.05, 2),
+         slider("controls_touchpadsensitivity", "#str_229968", "in_touchpadSensitivity", 0, 8, 0.1, 1),
          toggle("controls_touchscreen", "#str_229969", "in_touchscreen")),
     )),
 )
@@ -332,7 +332,7 @@ def _heading_ids(tab: str) -> dict:
     return ids
 
 
-def device_fit(doc: Document, first_focus: dict, flow: dict) -> None:
+def device_fit(doc: Document, first_focus: dict, flow: dict, touch_page: bool = False) -> None:
     """`flow` maps each device row's control id to its node in the column's
     flow: a fine slider's row (<id>_row) holds the slider and its number."""
     touch = {"state": "controls.touchLayout"}
@@ -352,13 +352,13 @@ def device_fit(doc: Document, first_focus: dict, flow: dict) -> None:
     tight = {language: int(sum(text_width("marine", any_text(key)[language], TAB_SIZE) + TAB_FLARE + 2 * TAB_PAD + TAB_SHOULDER
                                for key in keys) > room) for language in any_text(TOUCH_TAB_LABEL)}
     relabel = {"op": "&&", "args": [swap, {"op": "<", "args": [per_language(doc, tight), 0.5]}]}
-    for node in ("tab-mouse-label", "tab-mouse-lit"):
+    for node in ("touch-tab-mouse-label",) if touch_page else ("tab-mouse-label", "tab-mouse-lit"):
         doc.bind(f"device.{node}.text", node, "text", {"op": "select", "args": [relabel, TOUCH_TAB_LABEL, "#str_231777"]})
     first_focus["mouse"] = [{"op": "if", "condition": swap, "then": [{"op": "focus", "control": TOUCH_ROWS[0]}],
                              "else": [{"op": "focus", "control": "controls_freelook"}]}]
 
 
-def controls_document() -> dict:
+def controls_document(touch: bool = False) -> dict:
     doc = Document("openq4.controls")
     doc.state["controls.capture"] = {"type": "number", "initial": -1}
     for row, binding in enumerate(BINDINGS):
@@ -410,12 +410,15 @@ def controls_document() -> dict:
             spare = next(item[1] for item in rows if item[1] not in needs)
             first_focus[ident] = [{"op": "if", "condition": needs[rows[0][1]], "then": [{"op": "focus", "control": rows[0][1]}],
                                    "else": [{"op": "focus", "control": spare}]}]
-    device_fit(doc, first_focus, flow)
+    device_fit(doc, first_focus, flow, touch)
     # The west face button clears the focused row, as Delete does.
     doc.events["onSecondary"] = [{"op": "action", "action": "controlsClear"}]
     # The prompt bar (section 13.4): Accept reads CHANGE on a row; while the
     # page waits for a key, Accept is the key itself and leaves the bar.
     prompts = {"verbs": (VERB_CHANGE,), "accept_shown": {"op": "<", "args": [{"state": CAPTURE}, 0]}}
     note = {section: "#str_231545" for section, _heading, _rows in SECTIONS}
-    return settings_subpage(doc, PREFIX, "#str_200083", tabs, note=note, prompts=prompts, overlays=[controller_test_modal(doc)],
+    # The touch variant's own page (retained_touch): the same rows and programs in its simple frame.
+    from retained_touch import touch_subpage
+    frame = touch_subpage if touch else settings_subpage
+    return frame(doc, PREFIX, "#str_200083", tabs, note=note, prompts=prompts, overlays=[controller_test_modal(doc)],
                             first_focus=first_focus)

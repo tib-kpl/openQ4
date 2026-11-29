@@ -8,6 +8,7 @@
 
 #include "Game_local.h"
 #include "gamesys/HudPrimitives.h"
+#include "VRWristDisplay.h"
 
 #include "ai/AI.h"
 #include "ai/AI_Manager.h"
@@ -1472,6 +1473,7 @@ idPlayer::idPlayer() {
 	aimAssistLastAngles.Zero();
 	memset( &usercmd, 0, sizeof( usercmd ) );
 	vrButtonCrouch = false;
+	vrHitPulseTime = 0;
 	vrVehicleDeltaYaw = 0.0f;
 	vrVehicleYaw = 0.0f;
 	vrVehicleYawValid = false;
@@ -1492,6 +1494,11 @@ idPlayer::idPlayer() {
 	vrBodyPosed = false;
 	vrBodyMode = VR_BODY_OFF;
 	vrBodySeated = false;
+	VR_TouchReset( vrTouch );
+	vrTouchHand = -1;
+	vrTouchUI = NULL;
+	vrHoverUI = NULL;
+	vrHoverControl = 0;
 	vrModelYaw = 0.0f;
 	vrModelYawValid = false;
 	unarmedArmsModel = NULL;
@@ -5417,7 +5424,11 @@ void idPlayer::DrawHUD( idUserInterface *_hud ) {
 				// TODO: Find a way to get bracket text from gui to hud
 			}
 		}		
-		DrawHudWithStatusBar( _hud );
+		// openQ4 VR: with the status on the wrists (vr_hudMode 1) the stock HUD
+		// keeps its state but is not drawn; the weapon wheel still is (VR-09)
+		if ( !VRWrist_HudOnWrists() ) {
+			DrawHudWithStatusBar( _hud );
+		}
 		if ( !gameLocal.isMultiplayer ) {
 			DrawWeaponWheel();
 		}
@@ -5962,6 +5973,9 @@ bool idPlayer::GiveItem( idItem *item, bool updateHud ) {
 		hud->SetStateString ( "itemtext", common->GetLocalizedString( langToken ) );
 		hud->SetStateString ( "itemicon", item->spawnArgs.GetString( "inv_icon" ) );
 		hud->HandleNamedEvent ( "itemPickup" );
+		if ( this == gameLocal.GetLocalPlayer() ) {
+			VRWrist_NotePickup( common->GetLocalizedString( langToken ), item->spawnArgs.GetString( "inv_icon" ) );
+		}
 	}
 //RITUAL BEGIN
 	if ( updateHud && gameLocal.mpGame.IsBuyingAllowedInTheCurrentGameMode() )
@@ -7006,6 +7020,9 @@ bool idPlayer::GiveInventoryItem( idDict *item, bool updateHud ) {
 		hud->SetStateString ( "itemtext", itemName );
 		hud->SetStateString ( "itemicon", item->GetString( "inv_icon" ) );
 		hud->HandleNamedEvent ( "itemPickup" );
+		if ( this == gameLocal.GetLocalPlayer() ) {
+			VRWrist_NotePickup( itemName, item->GetString( "inv_icon" ) );
+		}
 	}
 	
 	return true;
@@ -7110,6 +7127,7 @@ void idPlayer::GiveObjective( const char *title, const char *text, const char *s
 	}
 	if ( showNewObjectives ) {
 		ShowObjective( "newObjective" );
+		VRWrist_NoteObjective( info.title.c_str(), false );
 	}
 	if ( objectiveSystem ) {
 		if ( objectiveSystemOpen ) {
@@ -7148,6 +7166,7 @@ void idPlayer::CompleteObjective( const char *title ) {
 		objectiveSystem->SetStateString( "oq4_done_title", title );
 	}
 	ShowObjective( "newObjectiveComplete" );
+	VRWrist_NoteObjective( title, true );
 
 	if ( objectiveSystemOpen ) {
 		objectiveSystemOpen = false;
@@ -8254,6 +8273,14 @@ void idPlayer::Weapon_GUI( void ) {
 
 		idUserInterface *ui = ActiveGui();
 		if ( ui ) {
+			// openQ4 VR (single player): a click on a world screen gives the
+			// pointing hand a firmer tick than its hovers (UpdateVRGuiHover)
+			vrFrameState_t frame;
+			float trackingYaw;
+			if ( !gameLocal.isMultiplayer && ( usercmd.buttons & BUTTON_ATTACK ) != 0 && ui == focusUI && vrSystem != NULL
+					&& GetVRView( frame, trackingYaw ) && cvarSystem->GetCVarBool( "vr_menuHaptics" ) ) {
+				vrSystem->Vibrate( frame.weaponHand == VR_HAND_LEFT ? VR_HAND_LEFT : VR_HAND_RIGHT, 0.5f, 25 );
+			}
  			ev = sys->GenerateMouseButtonEvent( 1, ( usercmd.buttons & BUTTON_ATTACK ) != 0 );
 			command = ui->HandleEvent( &ev, gameLocal.time, &updateVisuals );
 			if ( updateVisuals && focusEnt && ui == focusUI ) {
@@ -8955,6 +8982,15 @@ void idPlayer::UpdateFocus( void ) {
 		}
 	}
 	end = start + viewAngles.ToForward() * 768.0f;
+	// openQ4 VR (single player): a free fingertip near a world screen takes
+	// its focus from the laser, along a short ray through the fingertip that
+	// puts the cursor under it (FindVRTouch); UpdateVRTouchPress clicks it
+	idVec3 touchStart;
+	idVec3 touchEnd;
+	float touchDistance = 0.0f;
+	int touchHand = -1;
+	idEntity *touchScreen = NULL;
+	const bool touching = !gameLocal.isMultiplayer && FindVRTouch( touchStart, touchEnd, touchDistance, touchHand, touchScreen );
 
  	// player identification -> names to the hud
  	if ( gameLocal.isMultiplayer && IsLocalClient() ) {
@@ -9165,8 +9201,18 @@ void idPlayer::UpdateFocus( void ) {
 
 #endif
 
+	if ( touching ) {
+		start = touchStart;
+		end = touchEnd;
+	}
+
 	idBounds bounds( start );
 	bounds.AddPoint( end );
+	if ( touching ) {
+		// the short ray can be thinner than a screen's clip model is found by
+		// (FindVRTouch looks in a box round the fingertip); the traces keep to the ray
+		bounds.ExpandSelf( 4.0f );
+	}
 	
 	listedClipModels = gameLocal.ClipModelsTouchingBounds( this, bounds, -1, clipModelList, MAX_GENTITIES );
 
@@ -9451,7 +9497,8 @@ void idPlayer::UpdateFocus( void ) {
 				ui->SetStateString( "player_armor", va( "%i%%", inventory.armor ) );
 				if ( !gameLocal.isMultiplayer ) {
 					if ( vrSystem != NULL && vrSystem->IsActive() && cvarSystem->GetCVarInteger( "vr_debug" ) > 0 ) {
-						gameLocal.Printf( "VR GUI focus %s at %.2f %.2f\n", ent->GetName(), pt.x, pt.y );
+						const idVec3 hit = start + ( end - start ) * pt.fraction;
+						gameLocal.Printf( "VR GUI focus %s at %.2f %.2f, world %.2f %.2f %.2f\n", ent->GetName(), pt.x, pt.y, hit.x, hit.y, hit.z );
 					}
 				}
 
@@ -9490,6 +9537,17 @@ void idPlayer::UpdateFocus( void ) {
 			SetFocus ( FOCUS_GUI, FOCUS_GUI_TIME, ent, ui );
 			break;
 		}
+	}
+
+	if ( !gameLocal.isMultiplayer ) {
+		// openQ4 VR: the fingertip presses the screen it focused; the hand
+		// pointing at or touching a world screen feels each control it crosses
+		const bool touched = touching && focusType == FOCUS_GUI && focusUI != NULL && focusEnt.GetEntity() == touchScreen;
+		UpdateVRTouchPress( touched, touchDistance, touchHand );
+		vrFrameState_t frame;
+		float trackingYaw;
+		const int pointingHand = GetVRView( frame, trackingYaw ) && frame.weaponHand == VR_HAND_LEFT ? VR_HAND_LEFT : VR_HAND_RIGHT;
+		UpdateVRGuiHover( focusType == FOCUS_GUI ? focusUI : NULL, touched ? touchHand : pointingHand );
 	}
 
 #ifdef _XENON
@@ -9839,6 +9897,17 @@ void idPlayer::CrashLand( const idVec3 &oldOrigin, const idVec3 &oldVelocity ) {
 	} else if ( pfl.softLanding ) {
 		// todo - 2 different landing sounds for variety?
 		StartSound ( "snd_land_soft", SND_CHANNEL_ANY, 0, false, NULL );				 
+	}
+
+	// openQ4 VR: a fall that dips the view and plays its landing sound above
+	// jolts both hands, harder the faster the fall. Landing a jump on level
+	// ground (as fast as it took off) stays still, or every hop would buzz.
+	const float jumpDelta = 2.0f * gravityVector.Length() * pm_jumpheight.GetFloat() * 0.0001f;
+	if ( ( pfl.hardLanding || pfl.softLanding ) && delta > jumpDelta * 1.2f ) {
+		const float floor = Max( noFallDelta, jumpDelta * 1.2f );
+		const float top = hardFallDelta > floor ? hardFallDelta : floor + 1.0f;
+		const float fall = idMath::ClampFloat( 0.0f, 1.0f, ( delta - floor ) / ( top - floor ) );
+		VREventPulse( true, true, 0.3f + 0.7f * fall, 80, "landing" );
 	}
 }
 
@@ -14942,7 +15011,7 @@ float idPlayer::GetVRWeaponScale( void ) const {
 idPlayer::GetVRAimOrigin
 ===============
 */
-bool idPlayer::GetVRAimOrigin( idVec3 &origin ) const {
+bool idPlayer::GetVRAimOrigin( idVec3 &origin, idVec3 *reach ) const {
 	vrFrameState_t frame;
 	float trackingYaw;
 	if ( health <= 0 || !GetVRView( frame, trackingYaw ) || frame.aimMode != VR_AIM_HAND ) {
@@ -14954,17 +15023,61 @@ bool idPlayer::GetVRAimOrigin( idVec3 &origin ) const {
 	}
 	vrPose_t pose = aim;
 	pose.origin += VR_HeadOffsetCorrection( frame );
-	idVec3 eyeOrigin = firstPersonViewOrigin;
-	eyeOrigin.z += VRCrouchLift( frame );
+	idVec3 trackingOrigin = firstPersonViewOrigin;
+	trackingOrigin.z += VRCrouchLift( frame );
 	idVec3 handOrigin;
 	idMat3 handAxis;
-	VR_PoseToWorld( pose, eyeOrigin, trackingYaw, handOrigin, handAxis );
+	VR_PoseToWorld( pose, trackingOrigin, trackingYaw, handOrigin, handAxis );
+	if ( reach != NULL ) {
+		*reach = handOrigin;
+	}
 
 	// a hand reaching through a wall must not fire from behind it
-	trace_t trace;
-	gameLocal.TracePoint( this, trace, eyeOrigin, handOrigin, MASK_SHOT_RENDERMODEL, this );
-	origin = trace.fraction < 1.0f ? eyeOrigin + ( trace.endpos - eyeOrigin ) * 0.9f : handOrigin;
+	origin = handOrigin;
+	ClearVRShot( firstPersonViewOrigin, handOrigin, origin, MASK_SHOT_RENDERMODEL );
 	return true;
+}
+
+/*
+===============
+idPlayer::ClearVRShot
+
+openQ4 VR: single player fires a hand-held shot from the weapon hand, so with
+room scale or an outstretched arm a gun pushed through a wall, door or crate
+would fire from its far side. The shot's way starts at the body's own eye,
+which the player's box keeps clear of the world: the tracked head can lean
+past a wall the body stands against, and the tracking origin is lifted to the
+standing eye while crouched, into a low ceiling. It runs to the hand and on to
+the launch point with what the shot itself stops at (water and other shots
+are not walls: HitScan crosses water itself). Where something is in the way,
+the shot starts just in front of it, so it strikes what the gun went through.
+===============
+*/
+bool idPlayer::ClearVRShot( const idVec3 &eye, const idVec3 &hand, idVec3 &launch, int clipMask,
+	const idClipModel *clip, const idMat3 &clipAxis ) const {
+	const float standoff = 1.0f;
+	clipMask &= ~( MASK_WATER | CONTENTS_PROJECTILE | CONTENTS_TRIGGER );
+	const idVec3 way[ 3 ] = { eye, hand, launch };
+	for ( int leg = 0; leg < 2; leg++ ) {
+		const idVec3 &from = way[ leg ];
+		const idVec3 delta = way[ leg + 1 ] - from;
+		const float length = delta.Length();
+		if ( length < 0.01f ) {
+			continue;
+		}
+		trace_t trace;
+		if ( clip != NULL ) {
+			gameLocal.Translation( this, trace, from, way[ leg + 1 ], clip, clipAxis, clipMask, this );
+		} else {
+			gameLocal.TracePoint( this, trace, from, way[ leg + 1 ], clipMask, this );
+		}
+		if ( trace.fraction < 1.0f ) {
+			// in front of what it met, and never behind where this leg began
+			launch = from + delta * ( Max( 0.0f, length * trace.fraction - standoff ) / length );
+			return true;
+		}
+	}
+	return false;
 }
 
 /*
@@ -14975,7 +15088,8 @@ Where a shot would land this frame. Multiplayer shots leave the eye along
 the weapon hand's aim (the server only knows usercmd angles), so the trace
 does too; a beam still starts at the hand. Single player follows the path
 GetVRAimOrigin gives the weapon, along the tracked aim from the same
-presentation pose the view weapon is drawn at.
+presentation pose the view weapon is drawn at, cleared from the body's eye
+and stopped by what the weapon's own shot stops at (ClearVRShot).
 ===============
 */
 bool idPlayer::GetVRAimMarker( vrAimMarker_t &marker ) const {
@@ -14993,6 +15107,8 @@ bool idPlayer::GetVRAimMarker( vrAimMarker_t &marker ) const {
 		idVec3 eyeOrigin;
 		idMat3 eyeAxis;
 		GetPresentationViewPos( eyeOrigin, eyeAxis );
+		// the shot's way starts at the body's eye; the tracked poses sit on the lifted origin
+		const idVec3 bodyEye = eyeOrigin;
 		eyeOrigin.z += VRCrouchLift( frame );
 		const idVec3 headCorrection = VR_HeadOffsetCorrection( frame );
 
@@ -15026,9 +15142,16 @@ bool idPlayer::GetVRAimMarker( vrAimMarker_t &marker ) const {
 			idMat3 handAxis;
 			VR_PoseToWorld( pose, eyeOrigin, trackingYaw, handOrigin, handAxis );
 
-			gameLocal.TracePoint( this, trace, eyeOrigin, handOrigin, MASK_SHOT_RENDERMODEL, this );
-			const idVec3 start = trace.fraction < 1.0f ? eyeOrigin + ( trace.endpos - eyeOrigin ) * 0.9f : handOrigin;
-			gameLocal.TracePoint( this, trace, start, start + handAxis[0] * VR_AIM_RANGE, MASK_SHOT_RENDERMODEL, this );
+			// the way the shot takes: the hand cleared from the eye as
+			// GetVRAimOrigin clears it, then the rest with what this weapon's
+			// shot stops at (a rocket bursts on a large-shot clip a bullet
+			// crosses), as rvWeapon::Attack and LaunchProjectiles clear it
+			const int shotMask = armed ? weapon->GetVRShotClipMask( zoomed ) : MASK_SHOT_RENDERMODEL;
+			idVec3 start = handOrigin;
+			ClearVRShot( bodyEye, handOrigin, start, MASK_SHOT_RENDERMODEL );
+			ClearVRShot( bodyEye, start, start, shotMask );
+			gameLocal.TracePoint( this, trace, start, start + handAxis[0] * VR_AIM_RANGE,
+				shotMask & ~( MASK_WATER | CONTENTS_PROJECTILE | CONTENTS_TRIGGER ), this );
 			// a beam leaves the drawn weapon's muzzle, or the hand without one
 			if ( !armed || !weapon->GetVRMuzzle( marker.muzzle ) ) {
 				marker.muzzle = handOrigin;
@@ -15451,12 +15574,114 @@ void idPlayer::VRVibrate( bool weaponHand, bool otherHand, float amplitude, int 
 	vrFrameState_t frame;
 	vrSystem->GetFrameState( frame );
 	const int hand = frame.weaponHand == VR_HAND_LEFT ? VR_HAND_LEFT : VR_HAND_RIGHT;
+	const int other = hand == VR_HAND_LEFT ? VR_HAND_RIGHT : VR_HAND_LEFT;
+	// openQ4 VR: a pulse in both hands from one side (a hit, VRHitSide) keeps
+	// the hand on that side whole and quiets the other, as PAD-08 does for a
+	// gamepad's two motors; from straight ahead or behind both stay whole
+	float scale[ VR_NUM_HANDS ] = { 1.0f, 1.0f };
+	if ( weaponHand && otherHand && direction == direction ) {
+		const float side = idMath::ClampFloat( -1.0f, 1.0f, direction );
+		if ( side > 0.0f ) {
+			scale[ VR_HAND_LEFT ] = 1.0f - 0.75f * side;
+		} else {
+			scale[ VR_HAND_RIGHT ] = 1.0f + 0.75f * side;
+		}
+	}
 	if ( weaponHand ) {
-		vrSystem->Vibrate( hand, amplitude, durationMsec );
+		vrSystem->Vibrate( hand, amplitude * scale[ hand ], durationMsec );
 	}
 	if ( otherHand ) {
-		vrSystem->Vibrate( hand == VR_HAND_LEFT ? VR_HAND_RIGHT : VR_HAND_LEFT, amplitude, durationMsec );
+		vrSystem->Vibrate( other, amplitude * scale[ other ], durationMsec );
 	}
+}
+
+/*
+===============
+idPlayer::VREventPulse
+
+openQ4 VR: a pulse for something the player also hears or sees (a blast, a
+reload step, a weapon coming up, a landing). Valve found haptics alone too
+subtle for some players, so none of these stands by itself. They are felt in
+the headset only, where vr_hapticEvents turns them down or off without
+touching the shots, hits, beams and grips; a gamepad's rumble stays as it was.
+===============
+*/
+void idPlayer::VREventPulse( bool weaponHand, bool otherHand, float amplitude, int durationMsec, const char *kind, float direction ) const {
+	if ( vrSystem == NULL || !vrSystem->IsActive() || gameLocal.GetLocalPlayer() != this || !gameLocal.isNewFrame ) {
+		return;
+	}
+	const float events = idMath::ClampFloat( 0.0f, 1.0f, cvarSystem->GetCVarFloat( "vr_hapticEvents" ) );
+	const float strength = idMath::ClampFloat( 0.0f, 1.0f, amplitude ) * events;
+	if ( strength <= 0.0f ) {
+		return;
+	}
+	if ( cvarSystem->GetCVarInteger( "vr_debug" ) > 0 ) {
+		gameLocal.Printf( "VR haptic %s: %s, amplitude %.2f for %d ms\n", kind,
+			weaponHand && otherHand ? "both hands" : ( weaponHand ? "weapon hand" : "off hand" ), strength, durationMsec );
+	}
+	VRVibrate( weaponHand, otherHand, strength, durationMsec, direction );
+}
+
+/*
+===============
+idPlayer::VRBlastPulse
+
+openQ4 VR: an effect's shake segment (a rocket's or a grenade's blast, an
+exploding barrel or vehicle, a Strogg's heavy footfall) reaches the hands as
+well as the eyes, whether or not it hurts. The effect's author already scaled
+the shake by its size and faded it with distance, and the blast is seen and
+heard. Effects run once a rendered frame, never again for prediction, so
+multiplayer feels each blast once. A hit felt just now keeps its side.
+===============
+*/
+void idPlayer::VRBlastPulse( float scale ) const {
+	if ( vrSystem == NULL || !vrSystem->IsActive() || gameLocal.GetLocalPlayer() != this || health <= 0 ) {
+		return;
+	}
+	if ( scale < 0.05f || ( vrHitPulseTime > 0 && gameLocal.time - vrHitPulseTime >= 0 && gameLocal.time - vrHitPulseTime < 250 ) ) {
+		return;
+	}
+	const float events = idMath::ClampFloat( 0.0f, 1.0f, cvarSystem->GetCVarFloat( "vr_hapticEvents" ) );
+	const float strength = Min( 1.0f, 0.2f + 0.6f * scale ) * events;
+	if ( strength <= 0.0f ) {
+		return;
+	}
+	if ( cvarSystem->GetCVarInteger( "vr_debug" ) > 0 ) {
+		gameLocal.Printf( "VR haptic blast: both hands, amplitude %.2f for 150 ms (shake %.2f)\n", strength, scale );
+	}
+	vrSystem->Vibrate( VR_HAND_LEFT, strength, 150 );
+	vrSystem->Vibrate( VR_HAND_RIGHT, strength, 150 );
+}
+
+/*
+===============
+idPlayer::VRHitSide
+
+openQ4 VR: the hands sit about the head, not about the body's view, which
+in a headset only follows the stick. So a hit is placed by the way the
+tracked head faces: dir is the way the damage travelled, and one travelling
+to the head's left came from its right (1).
+===============
+*/
+float idPlayer::VRHitSide( const idVec3 &dir, float bodySide ) const {
+	vrFrameState_t frame;
+	float trackingYaw;
+	if ( !GetVRView( frame, trackingYaw ) || !frame.head.valid ) {
+		return bodySide;
+	}
+	idVec3 headOrigin;
+	idMat3 headAxis;
+	VR_PoseToWorld( frame.head, firstPersonViewOrigin, trackingYaw, headOrigin, headAxis );
+	idVec3 forward = headAxis[ 0 ];
+	forward.z = 0.0f;
+	if ( forward.Normalize() < 0.001f ) {
+		return bodySide;
+	}
+	const idVec3 left( -forward.y, forward.x, 0.0f );
+	const float ahead = dir * forward;
+	const float across = dir * left;
+	const float sideways = idMath::Sqrt( ahead * ahead + across * across );
+	return sideways > 0.001f ? across / sideways : 0.0f;
 }
 
 /*
@@ -15514,6 +15739,384 @@ bool idPlayer::GetVRHandPose( int hand, idVec3 &palm, idMat3 &aimAxis ) const {
 		VR_PoseToWorld( pose, eyeOrigin, trackingYaw, palm, gripAxis );
 	}
 	return true;
+}
+
+/*
+===============
+idPlayer::GetVRFingertip
+
+openQ4 VR (single player): where a free hand's index fingertip is this tic,
+for pressing world screens (VRTouchCore.h). The tic's eye places the
+controller, as GetVRAimOrigin does. Where the body's arms draw the support
+hand free (vr_body 2) the fingertip is the drawn one, carried in the
+controller's own frame; otherwise it is a point ahead of the controller,
+where a finger pointing along it would end.
+===============
+*/
+bool idPlayer::GetVRFingertip( int hand, idVec3 &tip, idVec3 &pointing ) const {
+	vrFrameState_t frame;
+	float trackingYaw;
+	if ( gameLocal.isMultiplayer || health <= 0 || hand < 0 || hand >= VR_NUM_HANDS || !GetVRView( frame, trackingYaw )
+			|| !frame.aim[ hand ].valid || frame.unitsPerMetre <= 0.0f ) {
+		return false;
+	}
+	const int weaponHand = frame.weaponHand == VR_HAND_LEFT ? VR_HAND_LEFT : VR_HAND_RIGHT;
+	if ( hand == weaponHand ) {
+		// the weapon hand holds the gun, unless there is none or the head aims
+		if ( frame.aimMode == VR_AIM_HAND && !IsBodyUnarmed() ) {
+			return false;
+		}
+	} else if ( frame.twoHanded ) {
+		// the off hand holds the foregrip
+		return false;
+	}
+	idVec3 eyeOrigin = firstPersonViewOrigin;
+	eyeOrigin.z += VRCrouchLift( frame );
+	const idVec3 correction = VR_HeadOffsetCorrection( frame );
+	vrPose_t pose = frame.aim[ hand ];
+	pose.origin += correction;
+	idVec3 palm;
+	idMat3 aimAxis;
+	VR_PoseToWorld( pose, eyeOrigin, trackingYaw, palm, aimAxis );
+	if ( frame.grip[ hand ].valid ) {
+		pose = frame.grip[ hand ];
+		pose.origin += correction;
+		idMat3 gripAxis;
+		VR_PoseToWorld( pose, eyeOrigin, trackingYaw, palm, gripAxis );
+	}
+	pointing = aimAxis[ 0 ];
+	idVec3 local;
+	if ( hand != weaponHand && weapon != NULL && weapon->GetVRFingertip( local ) ) {
+		tip = palm + local * aimAxis;
+	} else {
+		tip = palm + aimAxis[ 0 ] * ( VR_FINGERTIP_REACH * frame.unitsPerMetre );
+	}
+	return true;
+}
+
+/*
+===============
+idPlayer::FindVRTouch
+
+openQ4 VR (single player): the world screen nearest a free fingertip, within
+hovering range in front of it or a little through it. A screen is found
+along the way the hand points, or failing that from the head through the
+fingertip; three traces a little apart give its plane, so the distance is
+the fingertip's own from the face, however the finger meets it. start and
+end are then a short ray through the fingertip along the face's normal: the
+focus trace along it puts the cursor right under the fingertip.
+===============
+*/
+bool idPlayer::FindVRTouch( idVec3 &start, idVec3 &end, float &distance, int &hand, idEntity *&screen ) {
+	vrFrameState_t frame;
+	float trackingYaw;
+	if ( gameLocal.isMultiplayer || !GetVRView( frame, trackingYaw ) || frame.unitsPerMetre <= 0.0f || gameRenderWorld == NULL ) {
+		return false;
+	}
+	const float unitsPerMetre = frame.unitsPerMetre;
+	// how far either side of the fingertip a screen is looked for
+	const float reach = ( VR_TOUCH_HOVER + 0.04f ) * unitsPerMetre;
+	idVec3 head;
+	const bool headKnown = GetVRHeadOrigin( head );
+	bool found = false;
+	float nearest = idMath::INFINITY;
+	for ( int h = 0; h < VR_NUM_HANDS; h++ ) {
+		idVec3 tip;
+		idVec3 pointing;
+		if ( !GetVRFingertip( h, tip, pointing ) ) {
+			continue;
+		}
+		// (debug: where each fingertip is, once a second, for tuning on a headset)
+		static int loggedMsec[ VR_NUM_HANDS ] = { 0, 0 };
+		if ( cvarSystem->GetCVarInteger( "vr_debug" ) > 1 && Sys_Milliseconds() - loggedMsec[ h ] > 1000 ) {
+			loggedMsec[ h ] = Sys_Milliseconds();
+			idVec3 local;
+			const bool drawn = weapon != NULL && weapon->GetVRFingertip( local );
+			gameLocal.Printf( "VR fingertip %s hand (%.1f %.1f %.1f)%s\n", h == VR_HAND_LEFT ? "left" : "right", tip.x, tip.y, tip.z,
+				drawn ? va( ", drawn support hand %.1f %.1f %.1f from its controller", local.x, local.y, local.z ) : "" );
+		}
+		idBounds bounds( tip );
+		bounds.ExpandSelf( reach );
+		idClipModel *clipModels[ 64 ];
+		const int count = gameLocal.ClipModelsTouchingBounds( this, bounds, -1, clipModels, 64 );
+		for ( int i = 0; i < count; i++ ) {
+			idEntity *ent = clipModels[ i ]->GetEntity();
+			if ( ent == NULL || ent == this || ent->IsHidden() || ent->GetModelDefHandle() < 0
+					|| !Player_HasInteractiveGui( ent->GetRenderEntity() ) || ent->spawnArgs.GetBool( "inv_item" ) ) {
+				continue;
+			}
+			const qhandle_t handle = ent->GetModelDefHandle();
+			idVec3 directions[ 2 ];
+			int numDirections = 0;
+			directions[ numDirections++ ] = pointing;
+			if ( headKnown ) {
+				idVec3 fromHead = tip - head;
+				if ( fromHead.Normalize() > 0.0f ) {
+					directions[ numDirections++ ] = fromHead;
+				}
+			}
+			for ( int d = 0; d < numDirections; d++ ) {
+				const idVec3 &dir = directions[ d ];
+				const guiPoint_t centre = gameRenderWorld->GuiTrace( handle, tip - dir * reach, tip + dir * reach );
+				if ( centre.x == -1 ) {
+					continue;
+				}
+				const renderEntity_t *renderEntity = ent->GetRenderEntity();
+				idUserInterface *ui = ( renderEntity != NULL && centre.guiId >= 1 && centre.guiId <= MAX_RENDERENTITY_GUI ) ? renderEntity->gui[ centre.guiId - 1 ] : NULL;
+				if ( ui == NULL || !ui->IsInteractive() ) {
+					continue;
+				}
+				// the face's plane from three hits a little apart
+				idVec3 across;
+				idVec3 up;
+				dir.OrthogonalBasis( across, up );
+				const float spread = 0.5f;
+				const guiPoint_t side = gameRenderWorld->GuiTrace( handle, tip + across * spread - dir * reach, tip + across * spread + dir * reach );
+				const guiPoint_t above = gameRenderWorld->GuiTrace( handle, tip + up * spread - dir * reach, tip + up * spread + dir * reach );
+				if ( side.x == -1 || above.x == -1 ) {
+					continue;
+				}
+				const idVec3 hit = tip + dir * ( reach * ( 2.0f * centre.fraction - 1.0f ) );
+				const idVec3 hitSide = tip + across * spread + dir * ( reach * ( 2.0f * side.fraction - 1.0f ) );
+				const idVec3 hitAbove = tip + up * spread + dir * ( reach * ( 2.0f * above.fraction - 1.0f ) );
+				idVec3 normal = ( hitSide - hit ).Cross( hitAbove - hit );
+				if ( normal.Normalize() <= 0.0f ) {
+					continue;
+				}
+				// the normal faces where the fingertip comes from
+				if ( normal * dir > 0.0f ) {
+					normal = -normal;
+				}
+				// a hand sliding along a screen is not pressing it
+				if ( -( normal * dir ) < 0.2f ) {
+					continue;
+				}
+				const float metres = ( ( tip - hit ) * normal ) / unitsPerMetre;
+				if ( !VR_TouchInRange( metres ) ) {
+					continue;
+				}
+				// the cursor goes under the fingertip, where the normal through it meets the face
+				const idVec3 rayStart = tip + normal * reach;
+				const idVec3 rayEnd = tip - normal * reach;
+				const guiPoint_t under = gameRenderWorld->GuiTrace( handle, rayStart, rayEnd );
+				if ( under.x == -1 ) {
+					continue;
+				}
+				if ( idMath::Fabs( metres ) < nearest ) {
+					nearest = idMath::Fabs( metres );
+					found = true;
+					start = rayStart;
+					end = rayEnd;
+					distance = metres;
+					hand = h;
+					screen = ent;
+				}
+				break;
+			}
+		}
+	}
+	return found;
+}
+
+/*
+===============
+idPlayer::UpdateVRTouchPress
+
+openQ4 VR (single player): one poke of a fingertip is one click on the
+screen it touches (VR_TouchStep): the mouse button goes down on contact and
+up as the fingertip draws back, with a firmer tick in the hand than a hover's.
+touching is whether the focus this tic is the fingertip's screen.
+===============
+*/
+void idPlayer::UpdateVRTouchPress( bool touching, float distance, int hand ) {
+	idUserInterface *ui = touching ? focusUI : NULL;
+	if ( ui != vrTouchUI || ( ui != NULL && hand != vrTouchHand ) ) {
+		// another screen, another hand, or none (a screen that goes inactive
+		// once pressed, as a lift call does): a press held on the last one lets
+		// go there if it is still the focus (SetFocus already deactivated it if not)
+		if ( vrTouch.pressed ) {
+			const char *command = NULL;
+			if ( vrTouchUI != NULL && vrTouchUI == focusUI ) {
+				sysEvent_t ev = sys->GenerateMouseButtonEvent( 1, false );
+				command = focusUI->HandleEvent( &ev, gameLocal.time );
+			}
+			if ( cvarSystem->GetCVarInteger( "vr_debug" ) > 0 ) {
+				gameLocal.Printf( "VR GUI touch release, the fingertip left the screen%s%s\n",
+					( command != NULL && command[ 0 ] != '\0' ) ? ": " : "", command != NULL ? command : "" );
+			}
+			if ( command != NULL ) {
+				HandleGuiCommands( focusEnt.GetEntity() != NULL ? focusEnt.GetEntity() : this, command );
+			}
+		}
+		const int releasedMsec = vrTouch.pressed ? Sys_Milliseconds() : vrTouch.releasedMsec;
+		VR_TouchReset( vrTouch );
+		vrTouch.releasedMsec = releasedMsec;
+		vrTouchUI = ui;
+		vrTouchHand = ui != NULL ? hand : -1;
+		if ( ui != NULL && cvarSystem->GetCVarInteger( "vr_debug" ) > 0 && focusEnt.GetEntity() != NULL ) {
+			// which fingertip: the one the arms draw, or the point ahead of the controller
+			vrFrameState_t frame;
+			float trackingYaw;
+			idVec3 local;
+			const bool drawn = GetVRView( frame, trackingYaw ) && hand != ( frame.weaponHand == VR_HAND_LEFT ? VR_HAND_LEFT : VR_HAND_RIGHT )
+				&& weapon != NULL && weapon->GetVRFingertip( local );
+			gameLocal.Printf( "VR GUI touch near %s, %s hand, %s, %.1f mm\n", focusEnt.GetEntity()->GetName(),
+				hand == VR_HAND_LEFT ? "left" : "right", drawn ? "drawn fingertip" : "controller fingertip", distance * 1000.0f );
+		}
+	}
+	if ( ui == NULL ) {
+		return;
+	}
+	// (debug: the hovering distance, each time it changes by 5 mm, so a check
+	// can tell how close a hand rested)
+	static float loggedDistance = -1.0f;
+	if ( cvarSystem->GetCVarInteger( "vr_debug" ) > 0 && idMath::Fabs( distance - loggedDistance ) >= 0.005f ) {
+		loggedDistance = distance;
+		gameLocal.Printf( "VR GUI touch hover %.1f mm\n", distance * 1000.0f );
+	}
+	const int now = Sys_Milliseconds();
+	const vrTouchEvent_t event = VR_TouchStep( vrTouch, true, distance, now );
+	if ( event == VR_TOUCH_NONE ) {
+		return;
+	}
+	idEntity *screen = focusEnt.GetEntity();
+	sysEvent_t ev = sys->GenerateMouseButtonEvent( 1, event == VR_TOUCH_DOWN );
+	bool updateVisuals = false;
+	const char *command = ui->HandleEvent( &ev, gameLocal.time, &updateVisuals );
+	if ( updateVisuals && screen != NULL ) {
+		screen->UpdateVisuals();
+	}
+	if ( cvarSystem->GetCVarInteger( "vr_debug" ) > 0 ) {
+		gameLocal.Printf( "VR GUI touch %s %s at %.2f %.2f, %.1f mm%s%s\n", event == VR_TOUCH_DOWN ? "press" : "release",
+			screen != NULL ? screen->GetName() : "(none)", ui->CursorX() / SCREEN_WIDTH, ui->CursorY() / SCREEN_HEIGHT,
+			distance * 1000.0f, ( command != NULL && command[ 0 ] != '\0' ) ? ": " : "", command != NULL ? command : "" );
+	}
+	if ( event == VR_TOUCH_DOWN && vrSystem != NULL && cvarSystem->GetCVarBool( "vr_menuHaptics" ) ) {
+		vrSystem->Vibrate( hand, 0.5f, 25 );
+	}
+	HandleGuiCommands( screen != NULL ? screen : this, command );
+}
+
+/*
+===============
+idPlayer::UpdateVRGuiHover
+
+openQ4 VR (single player): the hand that points at a world screen, or touches
+it, feels a light tick each time the cursor moves onto another of its
+controls, as the menus' controls tick (vr_menuHaptics). ui is the focused
+world screen this tic, or NULL.
+===============
+*/
+void idPlayer::UpdateVRGuiHover( idUserInterface *ui, int hand ) {
+	vrFrameState_t frame;
+	float trackingYaw;
+	if ( ui == NULL || gameLocal.isMultiplayer || vrSystem == NULL || !GetVRView( frame, trackingYaw ) ) {
+		vrHoverUI = NULL;
+		vrHoverControl = 0;
+		return;
+	}
+	if ( ui != vrHoverUI ) {
+		vrHoverUI = ui;
+		vrHoverControl = 0;
+	}
+	const int control = ui->HoverControl();
+	if ( control == vrHoverControl ) {
+		return;
+	}
+	vrHoverControl = control;
+	if ( control != 0 && cvarSystem->GetCVarBool( "vr_menuHaptics" ) ) {
+		vrSystem->Vibrate( hand, 0.15f, 12 );
+		if ( cvarSystem->GetCVarInteger( "vr_debug" ) > 0 ) {
+			gameLocal.Printf( "VR GUI hover tick, %s hand\n", hand == VR_HAND_LEFT ? "left" : "right" );
+		}
+	}
+}
+
+/*
+===============
+idPlayer::GetVRWristStatus
+
+openQ4 VR-09: what the wrist displays show (VRWristDisplay.h), read where
+the HUD reads it.
+===============
+*/
+void idPlayer::GetVRWristStatus( vrWristStatus_t &status ) {
+	// as the HUD's own gates: the wrists hide where the status bar would
+	const bool arenaPresentation = gameLocal.isMultiplayer && gameLocal.mpGame.ArenaCampaignPresentationActive();
+	status.valid = health > 0 && !spectating && !IsInVehicle() && !gameLocal.GetCamera() && !privateCameraView
+		&& influenceActive == INFLUENCE_NONE && !disableHud && g_showHud.GetBool() && !arenaPresentation
+		&& !gameDebug.IsHudActive( DBGHUD_ANY );
+	status.strogg = hud != NULL && idStr::FindText( hud->Name(), "strogg", false ) >= 0;
+	status.health = Max( 0, health );
+	status.maxHealth = Max( 1, inventory.maxHealth );
+	status.armor = Max( 0, inventory.armor );
+	status.maxArmor = Max( 1, inventory.maxarmor );
+	status.air = idMath::ClampInt( 0, 100, GetAirReadoutPercent() );
+	status.boss = -1.0f;
+	if ( bossEnemy.GetEntity() != NULL && bossEnemy->health > 0 && hud != NULL ) {
+		const int bossMax = hud->State().GetInt( "boss_maxhealth", "0" );
+		if ( bossMax > 0 ) {
+			status.boss = idMath::ClampFloat( 0.0f, 1.0f, static_cast<float>( bossEnemy->health ) / bossMax );
+		}
+	}
+
+	status.hasWeapon = weapon != NULL;
+	status.weaponIndex = currentWeapon;
+	status.weaponIcon = NULL;
+	status.weaponName.Clear();
+	status.infinite = false;
+	status.usesClip = false;
+	status.clip = status.clipSize = status.reserve = status.total = status.maxAmmo = 0;
+	if ( weapon != NULL ) {
+		const char *icon = weapon->GetIcon();
+		status.weaponIcon = icon != NULL && icon[0] ? declManager->FindMaterial( icon, false ) : NULL;
+		const idDeclEntityDef *def = GetWeaponDef( currentWeapon );
+		if ( def != NULL ) {
+			status.weaponName = common->GetLocalizedString( def->dict.GetString( "inv_name" ) );
+		}
+		// as UpdateHudAmmo counts it
+		const int inClip = weapon->AmmoInClip();
+		const int available = weapon->AmmoAvailable();
+		status.infinite = available < 0;
+		status.usesClip = !status.infinite && weapon->ClipSize() > 0 && !gameLocal.isMultiplayer;
+		status.clip = inClip;
+		status.clipSize = weapon->ClipSize();
+		status.reserve = weapon->ClipSize() == 1 ? available : available - inClip;
+		status.total = available;
+		status.maxAmmo = weapon->GetMaxAmmo();
+	}
+
+	status.powerups = 0;
+	status.flag = false;
+	for ( int i = 0; i < POWERUP_MAX; i++ ) {
+		if ( !( inventory.powerups & ( 1 << i ) ) || ( inventory.powerupEndTime[i] <= gameLocal.time && inventory.powerupEndTime[i] != -1 ) ) {
+			continue;
+		}
+		if ( i == POWERUP_CTF_MARINEFLAG || i == POWERUP_CTF_STROGGFLAG || i == POWERUP_CTF_ONEFLAG ) {
+			status.flag = true;
+			continue;
+		}
+		const idDeclEntityDef *def = GetPowerupDef( i );
+		if ( def == NULL || status.powerups >= VR_WRIST_MAX_POWERUPS ) {
+			continue;
+		}
+		status.powerupIcon[status.powerups] = declManager->FindMaterial( def->dict.GetString( "inv_icon" ), false );
+		status.powerupSeconds[status.powerups] = inventory.powerupEndTime[i] == -1 ? -1 :
+			static_cast<int>( MS2SEC( inventory.powerupEndTime[i] - gameLocal.time ) ) + 1;
+		status.powerups++;
+	}
+
+	status.hitTime = hudHitDirTime;
+	status.hitDirection = lastDamageDir;
+}
+
+/*
+===============
+idPlayer::VRObjectivesInFront
+===============
+*/
+bool idPlayer::VRObjectivesInFront( void ) const {
+	return objectiveSystemOpen || pfl.objectiveFailed;
 }
 
 /*
@@ -19750,9 +20353,18 @@ void idPlayer::ClientDamageEffects ( const idDict& damageDef, const idVec3& dir,
 		// gamepad it rumbles more on the side it came from (PAD-08): dir is the
 		// way the damage travelled, so one moving to the player's left came
 		// from the right.
+		// In a headset the hand on the hit's side feels it most, placed by the
+		// tracked head (VRHitSide); one from ahead or behind shakes both alike.
 		const float sideways = idMath::Sqrt( localDir.x * localDir.x + localDir.y * localDir.y );
-		VRVibrate( true, true, Min( 1.0f, 0.3f + static_cast<float>( damage ) / 50.0f ), 90,
-			sideways > 0.001f ? localDir.y / sideways : 0.0f );
+		const float side = VRHitSide( from, sideways > 0.001f ? localDir.y / sideways : 0.0f );
+		const float hitStrength = Min( 1.0f, 0.3f + static_cast<float>( damage ) / 50.0f );
+		VRVibrate( true, true, hitStrength, 90, side );
+		if ( vrSystem != NULL && vrSystem->IsActive() && gameLocal.GetLocalPlayer() == this && gameLocal.isNewFrame ) {
+			vrHitPulseTime = gameLocal.time;
+			if ( cvarSystem->GetCVarInteger( "vr_debug" ) > 0 ) {
+				gameLocal.Printf( "VR haptic hit: both hands, amplitude %.2f for 90 ms, side %.2f\n", hitStrength, side );
+			}
+		}
 	}
 
 	// Visual effects

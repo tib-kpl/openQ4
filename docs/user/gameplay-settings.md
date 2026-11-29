@@ -13,8 +13,8 @@ This guide covers how the game plays, looks and sounds: difficulty and Turbo Mod
 | Crosshair, hit marker, animated crosshair | **Settings → Game Options → HUD** | Game Options, **Crosshair** section (no animated crosshair) |
 | Auto weapon switch, skip cinematics, corpses, enhanced physics, language, console access, pickup and opponent styles | **Settings → Game Options → General** | Game Options, **Gameplay** section |
 | Weapon field of view and position, Show Gun, Gun Position | **Settings → Game Options → View Weapon** (**General** in 0.14.1) | Game Options, **View Weapon** section |
-| View kick, screen and cinematic shake, reduced flashing, opaque menu backing | **Settings → Game Options → Accessibility** (**General** and **HUD** in 0.14.1) | Game Options, **Gameplay** and **HUD** sections |
-| Volume, room reverb, speakers, subtitles | **Settings → Audio** | **Settings → Audio** |
+| View kick, screen and cinematic shake, reduced flashing, opaque menu backing, dialogue subtitles | **Settings → Game Options → Accessibility** (**General** and **HUD** in 0.14.1; subtitles were on **Audio** in 0.15.0) | Game Options, **Gameplay** and **HUD** sections; subtitles on **Settings → Audio** |
+| Volume, room reverb, speakers | **Settings → Audio** | **Settings → Audio** |
 
 The classic Game Options page has a **Section** chooser at the top that jumps between its groups. Settings you change are saved automatically.
 
@@ -174,9 +174,9 @@ The weapon on screen has its own controls on **Settings → Game Options → Vie
 
 ## Dialogue subtitles
 
-Turn on **Settings → Audio → Dialogue Subtitles**, under **Subtitles**. Subtitles work in both interfaces, including The Awakening, and stay visible when dialogue or master volume is muted. Up to two speakers appear at once, and long lines advance in pages as the audio plays. When a line finishes, its last words stay up for half a second more, and a short line stays up for at least a second and a half, so you have time to read it; a line that is cut off clears at once. Pausing, saving and loading keep the caption at the current point in the line. **Subtitle Size**, **Subtitle Background**, **Speaker Names** and **Untranscribed Speech** sit beside it. **Speaker Names** puts the character's name before their line, for example *Medic Anderson: There. He's stabilized for the moment.*, and **Radio** before a radio line whose speaker is unknown. **New in 0.15.0:** in 0.14.1 Speaker Names showed only the radio label, never a character's name. The emotion cues the game's dialogue text carries for its facial animation show as stage directions, for example *(Furrow) Let's not lose focus here.* **New in 0.15.0:** 0.14.1 shows them raw, as `{furrow}`.
+Turn on **Settings → Game Options → Accessibility → Dialogue Subtitles**, under **Subtitles** (**Settings → Audio** in the classic menus, and in 0.15.0). Subtitles work in both interfaces, including The Awakening, and stay visible when dialogue or master volume is muted. Up to two speakers appear at once, and long lines advance in pages as the audio plays. When a line finishes, its last words stay up for half a second more, and a short line stays up for at least a second and a half, so you have time to read it; a line that is cut off clears at once. Pausing, saving and loading keep the caption at the current point in the line. **Subtitle Size**, **Subtitle Background**, **Speaker Names** and **Untranscribed Speech** sit beside it. **Speaker Names** puts the character's name before their line, for example *Medic Anderson: There. He's stabilized for the moment.*, and **Radio** before a radio line whose speaker is unknown. **New in 0.15.0:** in 0.14.1 Speaker Names showed only the radio label, never a character's name. The emotion cues the game's dialogue text carries for its facial animation show as stage directions, for example *(Furrow) Let's not lose focus here.* **New in 0.15.0:** 0.14.1 shows them raw, as `{furrow}`.
 
-The text comes from your installed game. Most lines use its lip-sync transcripts. Radio chatter and the other lines that have none show the line as written in the game's script, which its sound files carry; now and then the actor says a shorter or slightly different take. A marine heard over the helmet radio shows the same text as when you hear them face to face. The installed text is English only (the Steam release installs English, and The Awakening's is written in English), so other menu languages show English captions. Screams, laughter, pain sounds and multiplayer announcers have no words to show. With **Untranscribed Speech** on (the default) such a sound, or any other speech without text, shows **[untranscribed speech]**, after the speaker's name when it is known, so you can tell someone is making it; where that does not fit on one line, as in a narrow window at large text sizes, it shortens to **[speech]**. Turn it off to leave those blank. Stage directions in the script, such as *(pain grunt)*, are never shown as captions. Voice chat and sound effects are not transcribed. In portrait windows, cinematic captions sit below the picture, clear of title cards; at the largest text sizes they show one line at a time there, with a second speaker above the picture. A speaker name too wide for half the line is left out.
+The text comes from your installed game. Most lines use its lip-sync transcripts. Radio chatter and the other lines that have none show the line as written in the game's script, which its sound files carry; now and then the actor says a shorter or slightly different take. A marine heard over the helmet radio shows the same text as when you hear them face to face. The installed text is English only (the Steam release installs English, and The Awakening's is written in English), so other menu languages show English captions. Screams, laughter, pain sounds and multiplayer announcers have no words to show. With **Untranscribed Speech** on (the default) such a sound, or any other speech without text, shows **[untranscribed speech]**, after the speaker's name when it is known, so you can tell someone is making it; where that does not fit on one line, as in a narrow window at large text sizes, it shortens to **[speech]**. Turn it off to leave those blank. Enemies' growls, alerts and taunts are never captioned, not even with a marker, because no one ever wrote down what they say. Enemies that do speak real lines, such as the Valkaryne in The Awakening, keep their captions. **New since 0.15.0:** 0.15.0 showed **[untranscribed speech]** for enemy barks, and for a few of them a developer's note about the sound. Stage directions in the script, such as *(pain grunt)*, are never shown as captions. Voice chat and sound effects are not transcribed. In portrait windows, cinematic captions sit below the picture, clear of title cards; at the largest text sizes they show one line at a time there, with a second speaker above the picture. A speaker name too wide for half the line is left out.
 
 ### Caption packs
 
@@ -197,7 +197,7 @@ To list the lines without a lip-sync transcript of their own, run `python tools/
 
 ### Music and dialogue volume
 
-**Settings → Audio** has **Volume** (everything), **Music Volume** and **Dialogue Volume**. Changes apply at once.
+**Settings → Audio** has **Volume** (everything), **Music Volume** and **Dialogue Volume**. Changes apply at once. **Volume** goes up to 200%, as Quake 4's own slider did: 50% is the default and 100% plays sounds at their recorded level. Above 100% quieter and distant sounds get louder, up to twice as loud, while most sounds still stop at their own full level, as in the original game.
 
 - **Music Volume** (`s_musicVolume`, default `0.5`) changes the music without touching the rest of the mix.
 - **Dialogue Volume** (`s_dialogueVolume`, default `1`) changes spoken dialogue without lowering weapons or music. It covers character speech, radio lines and other voice-over, including the English audio you hear in other text languages, and it is saved for both the original campaign and The Awakening. Multiplayer voice chat has its own settings. A mod that mixes speech and music into one recording cannot separate them with this slider.
@@ -219,10 +219,10 @@ Reverb needs OpenAL Soft, the sound library openQ4 ships on Windows and macOS an
 
 ### Speakers and headphones
 
-openQ4 follows your audio device by default: headphones and stereo speakers get stereo, and a 5.1 or 7.1 system gets all of its channels. When the system reports headphones, 3D headphone audio (HRTF, which makes sounds seem to come from around you) switches on by itself.
+openQ4 follows your audio device by default: headphones and stereo speakers get stereo, and a 5.1 or 7.1 system gets all of its channels. 3D headphone audio (HRTF, which makes sounds seem to come from above, behind and around you) is off unless you turn it on. It helps you place sounds on headphones, but it also changes their tone: sounds in the world lose some bass beside your own weapon and the music. It does not suit speakers. In VR the game turns it on by itself while you wear the headset; see the [VR guide](vr.md#sound).
 
 - **Settings → Audio → Surround Speakers**: **Auto** (default) uses the device's own layout, **Off** always plays stereo, as the original game did by default, and **On** always plays 5.1. On a stereo device 5.1 is downmixed and headphone audio cannot engage, so choose **On** only for a 5.1 system that reports the wrong layout.
-- **Settings → Audio → Headphone HRTF**: **Auto** (default), **Off** or **On**.
+- **Settings → Audio → Headphone HRTF**: **Off** (default), **On**, or **Auto**, which turns it on whenever your system says the output is headphones. Many laptop and front-panel outputs say so whatever is plugged in, which is why Auto is no longer the default. If you played an earlier version with this on Auto, it was moved to Off once; choose **On** or **Auto** to have it back.
 
 These changes apply straight away: sounds keep playing, and a line that is playing moves to or from the centre speaker where it is. Unplugging a headset or switching the default device keeps the sound going, including music and looping ambience, and keeps your choices. Dialogue that was playing picks up where the scene is when audio returns, and a line paused in a menu continues from where it stopped.
 
@@ -232,7 +232,8 @@ These are on by default and rarely need changing. Each takes effect after `s_res
 
 - `s_sourceRadiusScale 0.5`: gives each sound a size, so standing next to a machine or a fire surrounds you instead of jumping from ear to ear as you turn, and your own footsteps and weapons play evenly. `0` makes every positioned sound a point.
 - `s_directStereo 1`: music and other stereo sounds play straight to your speakers or headphones instead of through 3D headphone audio, which narrowed and quietened them.
-- `s_resampler auto`: most Quake 4 sounds are recorded at 22 kHz; `auto` upsamples them with a high-quality filter for cleaner high frequencies. `default` keeps OpenAL's own, and `listResamplers` lists the choices.
+- `s_resampler auto`: most Quake 4 sounds are recorded at 22 kHz and are converted to your sound device's rate as they play. `auto` uses a long filter that keeps their full treble and adds no distortion. `default` uses OpenAL's own short one, and `listResamplers` lists every choice.
+- **Settings → Audio → Original Game Sound** (`s_retailUpsampling`, off by default): turn it on for the original game's sound. The sound restarts for a moment when you change it. Quake 4's own mixer brought its 11 and 22 kHz sounds up to 44.1 kHz by repeating each sample, which keeps a little more treble and adds a bright, gritty edge above it that the recordings themselves do not have. With it on, openQ4 does exactly that, and `s_resampler` then only converts 44.1 kHz to your device's rate. Those sounds take twice the sound memory (four times at 11 kHz): Air Defense holds 213 MiB instead of 139 MiB, of a 256 MiB budget that `s_audioMemoryMB` sets (192 MiB on phones with 4 GiB of memory or less, where a few rarely heard sounds may be left out with it on). 44 kHz sounds and music are unchanged.
 - `s_outputLimiter 1`: loud scenes compress instead of clipping.
 - `s_airAbsorption 1`: distant sounds lose a little treble, as each room's reverb sets.
 
@@ -245,6 +246,8 @@ In the new interface, every option on the **Settings** pages (Game Options, Disp
 ### Cinematics
 
 **Settings → Game Options → General → Auto Skip Cinematics** (`g_autoSkipCinematics 1`) skips every cinematic as soon as it starts, which is handy for replays and speed runs. It is off by default and affects the next cinematic, not one already playing. **Cinematic Shake** (**Settings → Game Options → Accessibility**; **General** in 0.14.1) scales the extra camera movement added to cinematics (`ui_cinematicShake`, `0` none to `1` full); VR always turns it off.
+
+Press **Esc** (or the controller's **Menu** button) to skip the cinematic that is playing. The picture softens and dims at once and a small spinner turns in the bottom-right corner while the game plays out the rest of the scene silently behind it, then you take control. A long scene takes a moment: the three-minute opening of Air Defense 1 takes about a second and a half on a fast PC. With reduced motion (`ui_retainedReducedMotion 1`) the picture softens without easing and the spinner holds still. In VR the last picture holds instead.
 
 ### Camera kick and screen shake
 
@@ -340,6 +343,7 @@ All of these are saved automatically. Type them in the console, or put them in a
 | `ui_autoSwitch` | `2` | Weapon pickups: `0` never switch, `1` always switch (Quake 4), `2` smart. **New in 0.15.0:** Quake 4's switch was `0` or `1`, default `1`. |
 | `g_fov` | `90` | Field of view, measured on a 4:3 screen. |
 | `g_autoSkipCinematics` | `0` | `1` skips cinematics as they start. |
+| `g_cinematicSkipFrameMsec` | `33` | While a skipped cinematic catches up behind its softened picture, how many milliseconds of it run between two frames; `0` catches up in one frame with the last picture frozen, as Quake 4 did. |
 | `ui_cinematicShake` | `1` | Extra cinematic camera movement, `0` to `1`. |
 | `g_viewKick` | `1` | Camera kick and shake when you fire, `0` to `1`; aim is unchanged. |
 | `g_screenShake` | `1` | Screen shake from explosions, machinery and vehicles (single-player), `0` to `1`. |
@@ -360,10 +364,11 @@ All of these are saved automatically. Type them in the console, or put them in a
 | `s_useEAXReverb` | `1` | Room reverb and door muffling. Apply a console change with `s_restart`. |
 | `s_useEAXOcclusion` | `1` | Closed doors muffle sounds behind them while reverb is on. |
 | `s_numberOfSpeakers` | `0` | `0` follow the device, `2` stereo, `6` 5.1. |
-| `s_openALHRTF` | `0` | Headphone HRTF: `0` automatic, `1` off, `2` on. |
+| `s_openALHRTF` | `1` | Headphone HRTF: `0` automatic, `1` off, `2` on. A VR headset uses it regardless unless `vr_hrtf` is `0`. |
 | `s_sourceRadiusScale` | `0.5` | Sound size; `0` makes every sound a point. |
 | `s_directStereo` | `1` | Stereo sounds bypass 3D headphone audio. |
 | `s_resampler` | `auto` | Upsampling filter; `listResamplers` lists the choices. |
+| `s_retailUpsampling` | `0` | `1` repeats samples to bring 11 and 22 kHz sounds up to 44.1 kHz, as the original game's mixer did; takes effect on `s_restart`. |
 | `s_outputLimiter` | `1` | Compresses loud scenes instead of clipping. |
 | `s_airAbsorption` | `1` | Distant sounds lose a little treble. |
 | `ui_subtitles` | `0` | `1` shows dialogue subtitles. |

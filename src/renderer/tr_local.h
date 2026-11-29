@@ -1701,6 +1701,7 @@ extern idCVar r_shadowMapPointFilterMode;	// point-light filter mode
 extern idCVar r_shadowMapDistantFilterScale;	// filter-radius scale for parallel/global projected sources
 extern idCVar r_shadowMapPCSSLightRadius;	// projected PCSS-lite blocker search radius
 extern idCVar r_shadowMapPCSSMaxRadius;	// projected PCSS-lite maximum filter radius
+extern idCVar r_shadowMapSunAngle;	// apparent diameter of sun-like lights for PCSS-lite, degrees
 extern idCVar r_shadowMapNormalOffsetScale;	// normal-offset receiver bias in shadow texels
 extern idCVar r_shadowMapCasterCulling;	// caster face culling: 0 = two-sided, 1 = near shell, 2 = automatic (sealed hulls near shell, open geometry the stencil facing rule), 3 = the stencil facing rule everywhere, 4 = the earlier automatic
 extern idCVar r_shadowMapPointHighPrecision;	// 1 = store point shadow depth as high-precision float color
@@ -1749,7 +1750,8 @@ extern idCVar r_shadowMapTranslucentBleedReduction;	// moment light-bleed reduct
 extern idCVar r_shadowMapGpuSyncTimings;	// 1 = glFinish-bracket shadow-map passes for GPU-synchronized diagnostics
 extern idCVar r_shadowMapGpuTimerQueries;	// 1 = use GL timer queries for shadow-map GPU diagnostics when available
 extern idCVar r_heatHazeDepthReject;	// 1 = heat haze does not refract the view weapon or other geometry in front of it
-extern idCVar r_softParticles;			// 1 = depth-fade eligible BSE particle surfaces against the opaque scene depth
+extern idCVar r_softParticles;			// depth-fade eligible BSE particle surfaces against the opaque scene depth: -1 = by preset tier, 0 = off, 1 = on
+bool R_SoftParticlesEnabled( void );	// r_softParticles resolved: -1 is on from the Performance preset up
 extern idCVar r_softParticleFadeDistance;	// world-unit fade distance for r_softParticles
 extern idCVar r_enhancedMaterials;		// 1 = use enhanced GLSL interaction shading for stock materials when supported
 extern idCVar r_enhancedMaterialNormalScale;	// tangent-space normal XY scale when enhanced material shading is enabled
@@ -1920,6 +1922,9 @@ extern idCVar r_testARBProgram;			// experiment with vertex/fragment programs
 
 extern idCVar r_singleLight;			// suppress all but one light
 extern idCVar r_singleEntity;			// suppress all but one entity
+extern idCVar r_skipEntity;				// suppress listed entities and their shadows
+extern idCVar r_onlyEntities;			// draw only listed entities
+bool R_EntityIndexInList( const idCVar &list, int index );
 extern idCVar r_singleArea;				// only draw the portal area the view is actually in
 extern idCVar r_singleSurface;			// suppress all but one surface on each entity
 extern idCVar r_shadowPolygonOffset;	// bias value added to depth test for stencil shadow drawing

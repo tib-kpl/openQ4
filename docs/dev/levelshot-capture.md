@@ -38,6 +38,18 @@ capture in the same frame. If the first line is `after <time>`, the whole reques
 view's time (the `.pose` time) reaches it, which lands a capture on an exact game time without the
 requester racing the frame loop. The file is deleted once handled; that is the completion signal.
 
+Layered shots (a character cut out from its scene) come from one frozen moment (`g_stopTime 1`)
+and render-entity list cvars (cheats, space-separated `listRenderEntityDefs` indexes, which also
+print each entity's origin), applied to the next probe. `r_skipEntity "<i> <j>"` drops those
+entities and their shadows and keeps everything else, effects included: the background plate.
+`r_onlyEntities "<i> <j>"` draws only those; with `r_bloom 0`, `bse_render 0`, `r_skipParticles 1`
+and `r_clear "0 0 0"` then `r_clear "1 1 1"` it gives a black/white pair whose difference is the
+character's coverage (effects must be off: some write depth and pollute the matte). List every
+piece of the character (head, weapon or shield entities). Hiding the entity from script is no
+substitute: `hide()` also ends the effects bound to it, and `show()` cannot redraw it while time
+is stopped. A spawned AI wanders while time runs, so pin it with `setAngles` just before the
+scripted attack anim and read its yaw back at the freeze.
+
 ## Headless runs
 
 - Launch hidden (`r_hiddenWindow 1`, `in_mouse 0`) with a per-run `fs_savepath`, and never inject
@@ -45,6 +57,11 @@ requester racing the frame loop. The file is deleted once handled; that is the c
   loop in that script (`levelshotProbe lsq/req.txt; wait 1; exec <itself>`) serves requests.
 - Put an empty `config.spec` in the savepath, or first-run machine-spec detection rewrites the
   config (MSAA, anisotropy).
+- `+set com_performancePreset <name>` only records the choice; nothing is applied, and a fresh
+  savepath with an empty `config.spec` renders at engine defaults (stencil shadows, no bloom,
+  SSAO or HDR). For promo-quality stills run `applyPerformancePreset maximum` once the map is
+  up, then turn MSAA (depth readback), motion blur, temporal AA and `r_depthOfField` back off,
+  and `vid_restart`.
 - Pin presentation to retail: `r_ssao 0`, `g_simpleItems 0`, `r_bloom 0`, `r_hdrToneMap 0`. Personal
   settings leak in through a copied config, and `g_simpleItems 3` draws every MP pickup as a flat
   icon colour.

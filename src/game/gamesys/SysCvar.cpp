@@ -316,6 +316,7 @@ idCVar g_forceMarineModel(			"g_forceMarineModel",		"",			CVAR_GAME | CVAR_ARCHI
 idCVar g_fixedHorizFOV(				"r_fixedHorizFOV",			"0",			CVAR_RENDERER | CVAR_BOOL, "vertical stretch for letterboxed cinematics authored for 4:3 aspect" );
 idCVar g_cinematic(					"g_cinematic",				"1",			CVAR_GAME | CVAR_BOOL, "skips updating entities that aren't marked 'cinematic' '1' during cinematics" );
 idCVar g_cinematicMaxSkipTime(		"g_cinematicMaxSkipTime",	"600",			CVAR_GAME | CVAR_FLOAT, "# of seconds to allow game to run when skipping cinematic.  prevents lock-up when cinematic doesn't end.", 0, 3600 );
+idCVar g_cinematicSkipFrameMsec(	"g_cinematicSkipFrameMsec",	"33",			CVAR_GAME | CVAR_INTEGER, "milliseconds of a skipped cinematic to fast-forward per presented frame, with the screen black meanwhile, so a skip answers at once; 0 runs the whole skip in one frame", 0, 1000 );
 idCVar g_autoSkipCinematics(		"g_autoSkipCinematics",		"0",			CVAR_GAME | PC_CVAR_ARCHIVE | CVAR_BOOL, "automatically skips cinematics as soon as they start" );
 idCVar g_objectivesToggle(			"g_objectivesToggle",		"0",			CVAR_GAME | PC_CVAR_ARCHIVE | CVAR_BOOL, "the objectives display: 0 shows it while the scores button is held, 1 opens and closes it with each press" );
 idCVar g_allowAssetlessStartup(		"g_allowAssetlessStartup",	"0",			CVAR_GAME | CVAR_BOOL, "allow renderer validation startup without shipped game decls" );
@@ -454,6 +455,7 @@ idCVar ai_disableCover(				"ai_disableCover",			"0",			CVAR_GAME | CVAR_BOOL, "d
 idCVar ai_useRVMasterMove(			"ai_useRVMasterMove",		"0",			CVAR_GAME | CVAR_BOOL, "changes AI to use new master move function" );
 //jshepard: allow out of date AAS files to be used, for testing
 idCVar ai_medicApproachTimeout(		"ai_medicApproachTimeout",	"15",			CVAR_GAME | CVAR_FLOAT, "seconds a medic or tech may make no progress toward the player it chose to heal before it gives up and resumes its orders; 0 disables the watchdog" );
+idCVar ai_coverMoveTimeout(		"ai_coverMoveTimeout",		"1.5",			CVAR_GAME | CVAR_FLOAT, "seconds a move to cover may make no progress, outside attacks and other actions, before the AI gives that cover point up, skips it for a minute and chooses again; 0 disables the watchdog" );
 idCVar ai_scriptedMoveTimeout(		"ai_scriptedMoveTimeout",	"30",			CVAR_GAME | CVAR_FLOAT, "seconds a scripted move may make no forward progress before it is abandoned so the map script can continue; 0 disables the watchdog" );
 idCVar ai_allowOldAAS(				"ai_allowOldAAS",			"0",			CVAR_GAME | CVAR_BOOL, "allows AI to use most recent AAS file, even if it is not up-to-date. Enable only for testing.");
 // twhitaker: debugging support for eye focus
@@ -1080,6 +1082,12 @@ idCVar bot_profile(						"bot_profile",						"0",			CVAR_GAME | CVAR_INTEGER | C
 
 idModeCVar *idModeCVar::modeCVars = NULL;
 bool idModeCVar::registeredInImage = false;
+bool idModeCVar::clientSessionSeen = false;
+
+// Mode cvars whose value follows the mode until the player sets one. si_pure,
+// whose defaults also differ, is left out: the Create Server page shows its
+// value and sets it, so the server starts with the value the page showed.
+static const char *const modeFollowingCVars[] = { "pm_usecylinder" };
 
 idModeCVar::idModeCVar( const char *name, const char *spValue, int spFlags, const char *mpValue, int mpFlags,
 						const char *description, argCompletion_t valueCompletion ) :
@@ -1088,7 +1096,8 @@ idModeCVar::idModeCVar( const char *name, const char *spValue, int spFlags, cons
 	spFlags( spFlags ),
 	mpValue( mpValue ),
 	mpFlags( mpFlags ),
-	nextModeCVar( modeCVars ) {
+	nextModeCVar( modeCVars ),
+	followingDefault( false ) {
 	modeCVars = this;
 }
 
@@ -1099,7 +1108,8 @@ idModeCVar::idModeCVar( const char *name, const char *spValue, int spFlags, cons
 	spFlags( spFlags ),
 	mpValue( mpValue ),
 	mpFlags( mpFlags ),
-	nextModeCVar( modeCVars ) {
+	nextModeCVar( modeCVars ),
+	followingDefault( false ) {
 	modeCVars = this;
 }
 
@@ -1120,7 +1130,11 @@ cvar system again here, exactly as a fresh load's registration would.
 ================
 */
 void idModeCVar::ApplyModuleMode( bool multiplayer ) {
+	clientSessionSeen = false;
 	for ( idModeCVar *cvar = modeCVars; cvar != NULL; cvar = cvar->nextModeCVar ) {
+		// decided from the value the last load (or the config) left, before
+		// this load's declaration reaches the cvar system
+		cvar->followingDefault = cvar->FollowsMode() && cvar->FollowsDefaultAtLoad();
 		cvar->value = multiplayer ? cvar->mpValue : cvar->spValue;
 		cvar->flags = ( multiplayer ? cvar->mpFlags : cvar->spFlags ) | CVAR_STATIC;
 		if ( registeredInImage ) {
@@ -1147,6 +1161,117 @@ void idModeCVar::ReleaseModuleMode( void ) {
 		return;
 	}
 	for ( idModeCVar *cvar = modeCVars; cvar != NULL; cvar = cvar->nextModeCVar ) {
+		// A client cannot set a network-synced cvar; what changed it was the
+		// server it joined or the demo it played, so it still follows the mode.
+		if ( cvar->followingDefault && clientSessionSeen && ( cvar->GetFlags() & CVAR_NETWORKSYNC ) ) {
+			cvar->ClearModified();
+		}
 		cvar->RemoveFlag( CVAR_STATIC );
 	}
+}
+
+/*
+================
+idModeCVar::FollowsMode
+================
+*/
+bool idModeCVar::FollowsMode( void ) const {
+	for ( int i = 0; i < (int)( sizeof( modeFollowingCVars ) / sizeof( modeFollowingCVars[0] ) ); i++ ) {
+		if ( idStr::Icmp( name, modeFollowingCVars[i] ) == 0 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+================
+idModeCVar::FollowsDefaultAtLoad
+
+Whether the player never set this cvar, judged before this load declares it.
+- Nothing has created it: the declaration's default stands.
+- A previous load in this process declared it (CVAR_GAME): ApplyModeDefaults
+  cleared its modified mark when that load gave it the mode's default, and a
+  set since then (the console, a cfg, a server it hosted) marked it again.
+- The first load of the process, with a value from the config or the command
+  line: network play archives pm_usecylinder, so a config holds whichever
+  default the last network session ended with (the campaign's 0, before this
+  rule existed, since a session started from the menu inherited it). An
+  archived value equal to either mode's default is therefore not a choice;
+  another archived value, or one from the command line or a plain set, is.
+================
+*/
+bool idModeCVar::FollowsDefaultAtLoad( void ) const {
+	const idCVar *existing = cvarSystem->Find( name );
+	if ( existing == NULL ) {
+		return true;
+	}
+	const int existingFlags = existing->GetFlags();
+	if ( existingFlags & CVAR_GAME ) {
+		return !existing->IsModified();
+	}
+	if ( !( existingFlags & CVAR_ARCHIVE ) ) {
+		return false;
+	}
+	const char *current = existing->GetString();
+	return idStr::Cmp( current, spValue ) == 0 || idStr::Cmp( current, mpValue ) == 0;
+}
+
+/*
+================
+idModeCVar::SetModeValue
+================
+*/
+void idModeCVar::SetModeValue( const char *newValue ) {
+	if ( idStr::Cmp( GetString(), newValue ) == 0 ) {
+		return;
+	}
+	common->DPrintf( "%s takes the %s default: %s -> %s\n", name,
+		gameLocal.IsMultiplayerMode() ? "network play" : "campaign", GetString(), newValue );
+	if ( GetFlags() & CVAR_NETWORKSYNC ) {
+		// a connected client refuses a local set of a network-synced cvar; the
+		// mode's default is not the player's value, so set it as the server does
+		idDict values;
+		values.Set( name, newValue );
+		cvarSystem->SetCVarsFromDictByFlags( values, CVAR_NETWORKSYNC );
+	} else {
+		SetString( newValue );
+	}
+}
+
+/*
+================
+idModeCVar::ApplyModeDefaults
+
+Gives every mode cvar the player never set this mode's default, and clears its
+modified mark, so the next load can tell whether anything set it since.
+
+A mode whose declaration does not archive the cvar also drops the archive mark
+an earlier load's declaration left on it, so the campaign does not save the
+box it follows into the config network play reads. A value the player set
+keeps the mark and is saved.
+================
+*/
+void idModeCVar::ApplyModeDefaults( void ) {
+	for ( idModeCVar *cvar = modeCVars; cvar != NULL; cvar = cvar->nextModeCVar ) {
+		if ( !cvar->followingDefault ) {
+			continue;
+		}
+		cvar->SetModeValue( cvar->value );
+		cvar->ClearModified();
+		if ( !( cvar->flags & CVAR_ARCHIVE ) && ( cvar->GetFlags() & CVAR_ARCHIVE ) ) {
+			cvar->RemoveFlag( CVAR_ARCHIVE );
+			// rewrite the config without it
+			cvarSystem->SetModifiedFlags( CVAR_ARCHIVE );
+		}
+	}
+}
+
+/*
+================
+idModeCVar::NoteClientSession
+================
+*/
+void idModeCVar::NoteClientSession( void ) {
+	clientSessionSeen = true;
 }

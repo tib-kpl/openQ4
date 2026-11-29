@@ -3440,3 +3440,588 @@ the lists that go with it: the meshes of section 26, their shadow volumes at
 Balanced, and the light triangles of interactions that are rebuilt. Nothing
 static of any size is copied in this view any more. The ways further down
 are section 26.2's, and skinning on the graphics card.
+
+## 28. A hardening round: what gives way, and one saving (FPS-08), 28 November 2026
+
+Sections 22 to 27 looked for time. This round looked for what gives way: a
+table that fills, an allocation the device refuses, a restart in the middle
+of a capture, a file that is not what its header says. Four reads covered the
+Vulkan device and frame code, the Vulkan executors, the OpenGL back end, and
+the shared front end with its loaders. Each finding was checked against the
+code before anything was changed, and several were dropped there. Most of
+what follows cannot be reached with stock assets on this machine, so
+[28.5](#285-what-was-exercised) says which fixes ran and which were only read.
+
+### 28.1 Vulkan
+
+- **Pipeline sets that stayed full.** The executor keeps one set of pipelines
+  per kind of pass, keyed on the render target's formats and sample count, and
+  nothing evicts. Section 22 gave the stage set a way out
+  (`VK_Exec_PipelineSetFull`: retire every pipeline at the next frame). The
+  special set (interactions, shadows, fog, volumetrics; 96 entries), the post
+  set (every post-process and scene-effect pass; 128) and the temporal-resolve
+  and scene-scale sets (8 each) did not ask for it. A full special set dropped
+  every light for the rest of the session, and each getter still built a
+  pipeline for every draw before finding no room for it. They ask now, and the
+  special getters ask before building. hub2 at Quality holds 12 special and
+  12 post pipelines; a new sample count adds 5 and 4, so the limits are a long
+  session of settings changes away, not a frame. `r_vkPipelineSetTestLimit`
+  makes the special and post sets full at a chosen count, for testing.
+- **Strict pipeline lookups ignored alpha to coverage.** The cache keys on it;
+  the strict lookup the shared whole-view paths use took whichever entry came
+  first.
+- **Upload memos across front-end frames.** The per-frame memo of what was
+  uploaded is keyed by vertex cache headers and index pointers, which the
+  next front-end frame recycles. Two cases were already handled (2D views
+  bypass it, a tiled readback clears it). A recording that stays open across
+  front-end frames for any other reason now clears it too
+  (`VK_GuiExecutor_FrontEndFrame`, on every set-buffer command).
+  `rendererVulkanMemoryInfo` counts it: 3 times in a hub2 launch.
+- **Index lists larger than the frame ring** (2,097,152 indexes) were refused
+  before their resident copy was asked for, without a word. The test is gone;
+  the ring's own allocator refuses and reports what it cannot hold.
+- **The world-depth clear** of the portal-sky mask is clamped to the render
+  area, as the view clear beside it already was.
+- **A depth atlas the device cannot allocate** was asked for again by every
+  view of every frame, with a warning each time. The failed size is
+  remembered for the video generation, and half of it is tried: 16384, 8192,
+  4096, 2048, then stencil volumes.
+- **The sampler cache** held 160 samplers and, when full, answered every new
+  combination with the first sampler made, whatever its filter and address
+  mode. Each LOD-bias step of dynamic resolution, each anisotropy and filter
+  mode adds one per address mode in use. It holds 1,024 now and answers with
+  the closest match (address mode, then filter) when full.
+- **A window with no extent** during start-up's resized swapchain or a mode
+  change counted as a failure, though the device keeps its old swapchain and
+  the frame loop already waits for a size.
+- **The volumetric targets were named through `va()`**, whose ring of buffers
+  is not thread safe, on a path the render thread can run.
+- **A fog light material with no stage** was read through stage 0 (below).
+
+### 28.2 OpenGL
+
+- **Capture buffers survived a device restart.** The save preview and the
+  video capture ring hold pixel-pack buffer names and fences; only the full
+  shutdown released them. After `vid_restart` their names belonged to the new
+  context's objects (a vertex buffer, usually): the next captured frame was
+  read into it, a size change reallocated it, and stopping the recording
+  deleted it. The restart path releases them while the old context is
+  current.
+- **A scratch image that got fewer samples than it asked for** never equalled
+  the next request, so both images of a target were reallocated, with two
+  warnings, on every call. Issue #257 fixed one caller; the image now
+  remembers the sample count it was asked for (`scratchRequestedSamples`),
+  which covers a device limit below the setting as well.
+- **The exposure pyramid stopped at twelve levels.** Above 4096 pixels the
+  last level is two texels wide, and reading texel 0 metered the left half of
+  the screen (a quarter at 8K). Sixteen levels, as Vulkan has.
+- **The colour-mapping program had no failure latch**: a program that would
+  not build was built again, with its warning, at every swap while gamma or
+  brightness was off neutral.
+
+### 28.3 Loaders and the front end
+
+- **MD3.** The shader record is 68 bytes in the file. The loader kept a
+  material pointer in its last field, 8 bytes on a 64-bit build, so it walked
+  the table 72 bytes at a time and wrote each pointer over the 4 bytes after
+  its record: the first index of the first triangle, in the usual layout,
+  after the consistency check had run. The record is the file's again and the
+  model keeps its materials. The model also has a constructor (a failed load
+  left `md3` as heap garbage), every failed load leaves the default model, a
+  reload frees the previous copy, and the frame numbers, which are entity
+  shader parms other entity types use for other things, stay inside the
+  surface's frames.
+- **A `.proc` that failed to load was retained.** The world took its file's
+  timestamp before the header was read. A wrong id or version, or an error
+  part of the way through, left that timestamp on a half-built world, and the
+  same map command again took the "retaining existing map" branch. The
+  timestamp is set when the whole file has parsed.
+- **Prelight shadow indexes** were not checked against their vertices, where
+  the model surfaces and the generated cache's reader both check. **Portals
+  between areas with no node tree** were given a single empty area the
+  portals did not fit.
+- **ASE**: a `*MATERIAL_REF` outside the material list, and a file with no
+  list at all, indexed past it. **LightWave, ASE and Maya**: a converter that
+  gave up after adding its surfaces was ignored, and the surface without
+  geometry dropped the whole map load; the load fails and the model defaults.
+- **MD5**: a joint could name itself or a later joint as its parent, whose
+  matrix was unset stack memory.
+- **Fog lights**: a `fogLight` material with no stage block has no stage 0
+  (the stage array is not allocated). The portal flood and both renderers'
+  fog passes read it; one shared domain already checked.
+- **Stack buffers sized by a mesh.** 22 temporary buffers sized by a vertex
+  or index count (shadow caches, turbo shadows, deforms, overlays, MD5
+  weights, tangent tables, a packed-mesh index batch) use
+  `OPENQ4_ALLOC16_SCRATCH`: the stack below 256 KB, the heap above. The
+  materialised packed-mesh copies in the deforms, overlays and decals were
+  left as they are: they are read after the block that declares them ends,
+  which a scoped heap buffer would not survive.
+- **A view entity of another view** was handed to the model outside a view
+  (traces and decals at tic time). Only animation LOD reads it, and that is
+  off by default.
+
+### 28.4 OpenGL sends soft-particle settings once
+
+Section 22 left this: the soft-particle stage bound its program and uploaded
+nine uniforms for every stage, six of them the same for the whole view. The
+uniform value record that material programs share
+(`r_glslSkipRedundantUniforms`) already skips a write of a value the program
+holds; the built-in stage did not use it. It does now, with no other change.
+
+| Combat scene on `game/airdefense2`, Quality, 600 frames each | Uniform writes a frame |
+| --- | ---: |
+| `r_glslSkipRedundantUniforms 0` | 461 |
+| `r_glslSkipRedundantUniforms 1` | 13 |
+
+Frozen-time pictures with the record on, off and on again are identical, and
+differ from a picture with soft particles off. The time was not measured: at
+this size it is below what the shared machine resolves.
+
+### 28.5 What was exercised
+
+- **Full pipeline sets.** With `r_vkPipelineSetTestLimit 14` in hub2 at
+  Quality, a change of sample count filled the special and post sets: one
+  retirement was logged, and the pictures before, after and with the limit
+  lifted are identical.
+- **Restart during a capture.** `vid_restart` in the middle of `recordVideo`
+  with gamma at 1.3, on both renderers: the video is saved (220 frames), and
+  the pictures before and after the restart are identical with and without
+  the gamma pass.
+- **MD3.** A two-shader, two-frame file written in the file's layout, the
+  same with no shader, a truncated one and a missing one, spawned in hub2 and
+  reloaded on both renderers: drawn, with the out-of-range frame held to the
+  last frame and the bad files as placeholder boxes.
+- **Map loading.** hub2 parsed from source with an empty cache directory and
+  loaded a second time ("retaining existing map"); eight more stock maps
+  across both renderers, with no renderer warning.
+- **Old against new.** Three views in hub2 at Quality and Balanced on both
+  renderers against the build from before the round. One Vulkan view is
+  identical; the others differ by what two launches of the old build differ
+  by (animated lights; up to 6 levels on Vulkan, up to 72 on OpenGL, in the
+  same 0.06 to 1.7% of pixels).
+- **Check modes.** `r_vkStaticGeometry 2` over a view sweep at Balanced and
+  Quality: no difference. `r_glStateQueries 2`: no mismatch.
+- **Tests.** `tools/tests/renderer_hardening_contract.py` holds every fix,
+  and runs the exposure pyramid and the atlas fallback as arithmetic. Three
+  harnesses that compile renderer code against stand-ins gained the new
+  members, and the screen-change one a zero-extent case.
+
+Read and fixed, not triggered: the atlas fallback (needs an allocation to
+fail), the full sampler cache, the zero-extent start, the scratch image
+sample clamp (needs a device limit below the setting), the exposure pyramid
+above 4096 pixels (arithmetic only), the colour-mapping latch, the stale
+upload memo's picture (the counter shows the condition occurs), and every
+malformed-file path except MD3's.
+
+### 28.6 Leads, not changed
+
+None is measured.
+
+- **Shadow map caches were wiped when a second render world drew**, on both
+  renderers. Done the same day: [28.7](#287-the-shadow-caches-keep-each-worlds-maps).
+- **Vulkan binds a vertex and an index buffer for every indexed draw.**
+  Resident streams share one buffer and could be bound once, with the offsets
+  in the draw.
+- **Vulkan rebuilds the light's shadow uniform block for every space**: a
+  512-byte block, the filter settings, four normal offsets and about fifteen
+  cvar reads, where only five rows depend on the space.
+- **Vulkan's ambient stage walk** binds its pipeline and descriptor set for
+  every stage; the depth fill beside it skips a bind of the same value.
+- **Gamma and brightness off neutral cost a full-window copy and a pass every
+  frame** on both renderers (OpenGL copies into an RGBA16F image, and the CRT
+  filter copies again). Brightness alone needs no copy.
+- **OpenGL's copies attach and detach a scratch framebuffer** on every copy,
+  3 to 13 times a frame.
+- **`R_BindARBProgram` scans the program table** (up to 200 records of 440
+  bytes) on every bind; a user program's identifier is its index.
+- **The portal fog test evaluates the fog light's registers on every portal
+  visit**, and deformed surfaces upload their index list every frame though
+  the source's is cached.
+- Robustness, left: three mid-frame readback paths that only warn when the
+  recording cannot resume; a windowless VR frame with no stand-in target; the
+  render graph retrying a refused allocation every frame; and the
+  function-lifetime stack buffers of 28.3.
+
+### 28.7 The shadow caches keep each world's maps
+
+A cached shadow map is keyed by its light's index, and a light index means
+something inside one render world only. Both back ends remembered a single
+world (pointer, map CRC, map name) and emptied the whole cache when a view of
+any other world prepared. That is right for a map change. With two worlds in
+one frame (a GUI's model window, which is an `idRenderWindow` with a world of
+its own, or the level editor's preview beside the game) each view emptied the
+other's maps: every frame began with nothing cached, and a view drew again
+only what its update budget allowed. It was read as a cost; reproduced, it
+also takes shadows away, because the lights past the budget have no map that
+frame.
+
+`ShadowMapCacheWorlds.h` remembers up to sixteen worlds and their identities.
+A view empties only what its own world can no longer vouch for: another map
+in the same world object, or a world not seen before (a freed world's address
+is reused). Vulkan's entries and light history already carried their world;
+OpenGL's did not, so its entries, its history and every lookup by light index
+now do (`g_shadowMapCacheRenderWorld` is the world of the view in progress).
+
+hub2 at Quality, with GUI panels spawned in view whose GUI holds a model
+window (`rr_w3_abc.cfg`), old build against new:
+
+| | Before | After |
+| --- | --- | --- |
+| Vulkan, the game's view: cached maps used | 0 | 11 (1 projected, 10 point) |
+| Vulkan, the game's view: point maps drawn again each frame | 7 (42 cube faces) | 0 |
+| Vulkan, the GUI's view: its one map | drawn every frame | cached |
+| OpenGL, shadow passes timed over 61 frames: map renders / reuses | 26 / 0 | 12 / 47 |
+
+With one world nothing changes: 15 of 15 maps come from the cache on both
+renderers before and after, a map change in the middle of a session still
+starts the new map from nothing, and the three hub2 views match the earlier
+build within launch noise. `tools/tests/renderer_shadow_cache_worlds.py`
+compiles the table and runs its cases (a known world, a map change in the
+same world object, a new world, the least recently used world giving up its
+slot, a wrapped frame counter) and holds both back ends to it.
+
+Who meets this: any model preview drawn while the game's world is drawn too.
+The stock interface's player model window is one, shown over a running
+match; the retained interface draws its model previews through the same
+class (`idRenderWindow`, into a target of its own), so a preview open during
+a match is the same case; so is the level editor's preview.
+
+The figures above were taken with the model windows on world surfaces, which
+is how a second world could be put on screen from a console script. That
+arrangement turned out to be a defect of its own (28.8) and is refused now,
+so the scene no longer reproduces the two-world case; the table's cases and
+the back ends' use of it are held by the test.
+
+### 28.8 A model window in a GUI on a world surface
+
+Seen while testing 28.7: with the same commands, Vulkan drew such a GUI over
+the whole view in one launch and left it out in another, and the game's view
+lost its lighting in some; OpenGL drew the panel but never the model.
+
+A model window asks for its scene from `idRenderWindow::Draw`. For a GUI
+shown full screen that is ordinary 2D time. For a GUI on a world surface it
+is the middle of `R_RenderGuiSurf`, inside the front end of the view that
+shows the GUI, and `idRenderWorldLocal::RenderScene` was never made for that:
+it flushed the GUI's quads drawn so far as a full-screen 2D view, rendered
+the model's world into a rectangle of the screen underneath the view being
+built, and replaced `tr.primaryWorld` and `tr.primaryView`, which the back
+ends read to find the main scene (its render target, its post chain). What
+the frame then showed depended on what the back end did with a primary view
+that was a GUI's. The code is the original engine's; only full-screen GUIs
+ever held a model window in the stock game.
+
+Such a scene is refused now (`tr.guiRecursionLevel > 0`, and not an
+independent view), with one warning; the rest of the GUI draws on its
+surface. Three Vulkan launches and one OpenGL launch of the single-panel
+scene now show the same picture (the panel with the GUI's background, the
+game's view lit), the game's view keeps its 15 cached shadow maps, and the
+four-panel scene that came out dark on Vulkan is lit on both renderers.
+Drawing the model there would need the scene rendered to a target first, as
+the retained interface does for its previews; nothing stock needs it.
+
+## 29. Applying a preset and restarting the renderer (FPS-07), 28 November 2026
+
+The question was the black screen after the system check's Apply (the screen
+that recommends a preset before the main menu when the preset system
+changes), and how long a renderer restart takes in general. Measured with a
+hidden 1280x720 window at the main menu on the reference laptop (RTX 4060),
+warm caches, millisecond console timestamps: the time from the command to the
+main menu's first frame. Nothing is presented in between.
+
+### 29.1 The system check restarted everything, whatever had changed
+
+Apply queued `vid_restart` and `s_restart` for any change. A full video
+restart closes the window and the device, opens them again, loads every image
+and font again and rebuilds every menu document; the sound restart reloads
+the samples. A first launch applies its detected preset through
+`Common_StartupPresetRestartCommands`, which restarts the renderer only for a
+pending renderer module selection or a window that carries the samples itself
+(OpenGL ES, or desktop OpenGL with `r_glWindowMultisample`), and the sound
+device only for the speaker layout or EFX. Everything else in a preset
+reaches the running devices, as the Settings page applies it
+([settings live apply](ui/settings-live-apply.md)). The check now asks the
+same rule, with the values from before the apply.
+
+| Apply on the check, Low to Enhanced (33 settings) | Before | After |
+| --- | ---: | ---: |
+| Vulkan: answer to the main menu's first frame | 3,943 ms | 91 ms |
+| OpenGL | 3,206 ms | 181 ms |
+
+After the change nothing restarts. The log names what followed in the
+background on Vulkan: 2 materials re-parsed for the high-quality hint, and 34
+textures reloaded over 19 frames in 400 ms (at most 24 ms in one frame) while
+the menu was already up. `performancePresetCheck status` afterwards reports
+no setting left to change. Where a restart is needed, the screen is given two
+frames to show that it is working before the window goes away.
+
+### 29.2 What a restart is made of
+
+A plain `vid_restart` at the main menu, Vulkan, 2,723 ms to the first frame:
+
+| Stage | ms |
+| --- | ---: |
+| Shutting the device down | 174 |
+| Device and swapchain | 434 |
+| Images and the console font | 525 |
+| The retained interface's first frame | 1,551 |
+| The frame itself | about 60 |
+
+The last-but-one row was not the fonts the log seemed to name. A CPU sample
+of eight restarts in a row put 22% of the main thread in the JSON reader and
+writer, another 5% in the lexical scans that guard them and 14% in the heap.
+`RefreshResources` saves every loaded document's state, shuts every document
+down, loads each again and restores it, all before anything draws, and ten
+menu documents are loaded at the main menu though one is on screen. A new log
+line gives the phases:
+
+```
+Retained UI resource refresh phases: save=17 shutdown=46 load=1257 restore=231 total=1551 msec, 10 documents, 35218 KB of snapshots
+```
+
+- **Load, 1,257 ms.** Each document was parsed again from its source text,
+  3.5 MB of it on average. The runtime being shut down already holds the
+  parsed model, and models are shared: the refresh keeps it
+  (`Runtime::CopyLoadedDocument`) and loads the document from it. A language
+  change still parses the source.
+- **Restore, 231 ms.** A snapshot carries its document's whole source as its
+  identity, so that a saved game can tell which revision it names. Restoring
+  decoded that copy and compared it with the source for every document. A
+  snapshot the same document wrote begins with the document's own encoded
+  identity byte for byte; compared as bytes it needs no decoding, and only
+  what follows is parsed. Any other snapshot is read in full, as before.
+
+| `vid_restart` at the main menu, to the first frame | Before | After |
+| --- | ---: | ---: |
+| Vulkan | 2,674 to 2,723 ms | 1,644 to 1,739 ms |
+| OpenGL | 2,545 to 2,568 ms | 1,624 to 1,641 ms |
+| of it the interface's refresh | 1,513 to 1,551 ms | 316 to 358 ms |
+| load | 1,208 to 1,257 ms | 185 to 199 ms |
+| restore | 231 to 239 ms | 65 to 81 ms |
+
+At 2560x1440 the restart took 2,979 ms on Vulkan and 2,595 ms on OpenGL
+before; that size was not measured again. In a map with the HUD up there are
+19 documents and 53 MB of snapshots, and the refresh takes 549 ms on OpenGL
+after the change (1,098 ms in one Vulkan run on a loaded machine); it was not
+measured there before.
+
+### 29.3 Checked
+
+- The native interface tests pass with two new snapshot cases: a second
+  `document` member after a recognised identity is refused as the duplicate
+  key it is, and the same snapshot with its identity spelled differently
+  takes the full parse and restores the same instance. Of 329 native tests,
+  324 pass; the five that do not are unrelated to this change (a content
+  file another change moved, a test stand-in missing a new setting, two that
+  fail without it, and one that timed out under load and passes alone).
+- A restart in a map with the HUD shown, on both renderers: the picture
+  after it differs from the picture before it in one HUD element (0.3% of
+  pixels), and the build from before this change shows the same difference
+  in the same place.
+- `performance_preset_check.py` holds the check to the first launch's rule.
+
+### 29.4 What a restart still costs, not changed
+
+- **The device and its images, about a second.** Opening the Vulkan device
+  takes 0.3 s of it, and loading every image again 0.5 s.
+- **The hidden menu documents** are still rebuilt before the first frame
+  (0.2 s for ten). They could wait for the frames after it, but their owners
+  publish state into them while they are hidden, so that needs the restore
+  made on demand for each document.
+- **Nothing is shown during a restart.** The last picture could be kept and
+  drawn first by the new device.
+- Not measured: a slower disk or CPU, a cold cache, 4K, and a restart with
+  the stock interface (which has no documents to rebuild).
+
+## 30. Effects: the portal sky, and the particle hot path (FPS-08), 28 November 2026
+
+A second pass over BSE after section 16, asking what an old or low-end PC
+still pays for effects. `bse_speeds 1` now prints the time spent, which is
+what every number here comes from:
+
+```
+bse_time: service 512 usec in 296 effects with 221 spawned, draw 2957 usec in 70 models with 26598 particles
+```
+
+One line per game tic: the tic's own servicing plus every view drawn since
+the last line. "Particles" are the ones written into effect models, so one
+drawn in two views counts twice.
+
+Two scenes on `game/airdefense1` (Quality, 1280x720, hidden window, 60 Hz
+tic): the combat wave of section 15, and a stress scene of 48 looping stock
+effects in a grid (barrel fire, spot fire, spark showers, light beams, big
+teleports, vehicle dust, hub fog, MP impact bursts) that settles at about
+29,000 live particles and repeats within 2% from launch to launch. Before and
+after are two staged runtimes of the same commit, launched in turn.
+
+### 30.1 Every effect in the map was built for the portal sky
+
+`R_AddEffectSurfaces` runs once per view, and a portal sky is a view. Both of
+its effect culls stood down for that view (`R_IsPortalSkyView()` in
+`R_CullEffectByArea` and `R_CullEffectByFrustum`, in since May with no reason
+recorded). So in a map with a portal sky, every live effect had its particle
+geometry built for the sky camera each frame before the main view built its
+own. `bse_frameCounters 2`, stress scene, per frame:
+
+| View | Effects alive | Built | Culled before building | Built, then dropped | Submitted |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Portal sky, before | 148 | 147 | 0 | 145 | 2 |
+| Main view, before | 148 | 54 | 94 | 0 | 52 |
+| Portal sky, after | 126 | 11 | 114 | 5 | 6 |
+| Main view, after | 126 | 57 | 69 | 4 | 50 |
+
+In the combat wave the sky camera at times faced the battle, and then the
+playfield's effects were not just built but submitted: 170 effects and 470
+surfaces drawn into the sky view behind the sky room's walls. After: 13
+effects and 26 surfaces.
+
+The sky view now culls like any other (`bse_cullPortalSky`, default 1). The
+frustum test is the one that view already applied after building; the area
+test asks whether the effect's areas are among the ones the sky camera sees.
+Effects that live in the sky room pass both.
+
+**The area test needed a cache to pay.** An effect whose origin area is out
+of sight falls back to `BoundsInAreas`, a walk of the area tree with its
+bounds. To a portal sky that is every map effect in front of the camera, and
+for a wide ambient effect the walk visits much of the tree: sampled, the sky
+cull spent about a third of what it saved there (276 samples in
+`BoundsInAreas_r` and `idBounds::PlaneSide`, against 72 before). Each effect
+def now keeps the area of its origin until the origin moves, and the areas of
+a box 48 units larger than its bounds for as long as the bounds stay inside
+that box and within 160 units of it. The cached list can only name more areas
+than the exact bounds, so it never culls what the exact test would keep.
+Afterwards those two functions take 34 samples, and `PointInArea` falls from 0.8% of the samples to 0.05%. A list that fills its 32
+entries is now treated as visible: it may have stopped before reaching the
+area in view.
+
+Measured alone, in one launch (`bse_cullPortalSky` 0 and 1 in 24 alternating
+windows of 60 frames, `profileFrameWork`, paired medians): the combat wave's
+main-thread frame work falls by 0.58 ms of 4.97 on OpenGL (12%) and by
+0.35 ms of 5.32 on Vulkan (7%).
+
+### 30.2 The particle hot path
+
+Sampled in the stress scene (main thread, share of running samples):
+
+| Function | Before | After |
+| --- | ---: | ---: |
+| `sinf` + `cosf` | 16.5% | 0 |
+| `idDeclTable::TableLookup` + `rvEnvParms::Evaluate` | 8.6% | inlined |
+| `rvSegment::LinkUsedParticle` | 6.3% | 1.8% |
+| `lrintf` + `rintf` + `_fdtest` | 3.4% | 0 |
+| Running samples in 22 s | 5,800 | 4,054 |
+
+- **One range reduction for a sine and a cosine** (`bse_fastTrig`,
+  `src/bse/ParticleMath.h`). A rotated sprite called `sinf` and `cosf`; an
+  oriented particle called three of each. The Cephes single-precision kernels
+  give both from one reduction. This is the one change that is not
+  bit-identical: results are within 2 units in the last place of Visual C++'s
+  (70% of pairs identical, no error above 6e-8), which moves a vertex by less
+  than a ten-thousandth of a unit. Angles of 8192 radians and up go to the
+  library. `bse_fastTrig 0` restores the library calls.
+- **Envelopes evaluate in place.** A drawn particle evaluates four to six
+  envelopes (tint, fade, size, rotation, and angle and offset when authored).
+  Each was a call into another file and a virtual `TableLookup` per
+  component. The lookup's arithmetic is now `idDeclTable::TableLookupInline`
+  (the virtual one calls it) and the three evaluators are inline, with the
+  same operations in the same order.
+- **A new particle finds its place from the tail.** A simple segment's list
+  is in end-time order, and section 16 appended a particle that ends last
+  without walking. But when lifetimes vary, most new particles belong a
+  little way in from the tail, behind the few that outlive them, and those
+  still walked from the head past every older particle, each a cache miss.
+  Particles now carry a back link, and the place is found from the tail. The
+  place is the same one: in a list in end-time order the particles ending
+  strictly earlier are its leading run. Constant segments rewrite their end
+  times as they draw, so they keep the walk from the head. A validation build
+  compared the two answers and checked every back link, tail and count after
+  each change to a list, through both scenes, without a mismatch.
+- **Colour bytes without two library calls.** Visual C++ reaches `lrintf`'s
+  conversion through `lrintf` and `rintf`. `RoundToByte` is the instruction
+  itself; it gives the same low byte for every float, tested over 44 million
+  values including the ones a long cannot hold.
+- **Bounds four lanes at a time**, with the comparisons in `AddPoint`'s order,
+  so the bounds are the same bits even for a vertex that is not a number.
+- **Small ones.** `idDrawVert::Clear` before assigning every member it
+  clears; the spawn orientation (two arctangents and a square root) for
+  oriented particles only, the only ones that read it; `bse_frameCounters`
+  and `g_decals` looked up by name once instead of per skipped particle and
+  per decal; no string copy of the effect's name on every play.
+  `rvSegment::Sort`, unused, would have broken the list order and is gone.
+
+`tools/tests/native/BSEParticleMathTest.cpp` holds the sine and cosine, the
+rounding and the bounds to the library and the scalar code;
+`bse_retail_parity.py` pins the list order, the sky cull and the table rule.
+`bse_lifecycle_runtime.py` passes (start, stop, restart, delete, save and
+restore of a stock effect).
+
+### 30.3 Result
+
+Stress scene, per game tic (medians of the quiet windows of four launches
+each, OpenGL; Vulkan the same within noise):
+
+| | Before | After | |
+| --- | ---: | ---: | ---: |
+| Effect models built | 205 | 70 | |
+| Particles written | 55,000 | 27,000 | |
+| Drawing effects | 7.2 ms | 3.0 ms | -58% |
+| per particle written (10th percentile) | 123 ns | 100 ns | -19% |
+| Servicing effects | 1.2 ms | 0.53 ms | -56% |
+| Effects, total | 8.4 ms | 3.5 ms | -58% |
+
+Combat wave, per game tic (six 5 s windows of one launch each; the wave is
+not repeatable, so these are ranges):
+
+| | Before | After |
+| --- | --- | --- |
+| Effect models built | 169-311 | 44-109 |
+| Particles written | 3,300-3,650 | 1,250-1,720 |
+| Drawing effects | 0.74-0.92 ms | 0.21-0.34 ms |
+| Servicing effects | 0.28-0.39 ms | 0.24-0.43 ms |
+
+Servicing in the wave does not move: its lists are short, so the insertion
+walk was never long there. What is left per particle in the stress scene is
+mostly memory: 29,000 particles are 9 MB, read through linked lists.
+
+### 30.4 What a low-end PC still pays for effects
+
+- **CPU.** 0.45 to 0.75 ms a frame in the combat wave on the reference
+  laptop, down from 1.0 to 1.3. A CPU a third as fast pays about 2 ms of a
+  16.7 ms frame where it paid 3 to 4. The portal-sky saving is the larger part, and it applies to exactly
+  the open maps that are heaviest.
+- **`bse_scale` is not the lever.** Raven authored 486 segments with a
+  `detail` level (422 at 0.5) that are dropped when `bse_scale` is below it,
+  and 984 emitters with a count range that it thins. No preset lowers it.
+  Measured in the combat wave: 3,170 live particles at 1, 2,840 at 0.45 and
+  2,530 at 0.25. A fifth fewer particles for visibly thinner weapon and
+  monster effects is not worth changing a preset for; the cvar is archived
+  and stays available.
+- **GPU.** Section 17 and the low-end preset work stand: on an integrated GPU
+  the cost of effects is fill, the soft-particle stage and its depth copy
+  (on the Iris Xe at 1080p, 0.5 ms for soft particles alone and 2.5 ms once
+  nothing else needs the copy, of a Low frame that is now about 9.5 ms).
+  Taken on 29 November: `r_softParticles` defaults to `-1`, on from the
+  Performance preset up and off on Minimum, Low Power and Low. In the combat
+  wave on the Iris Xe at Low the GPU frame falls from 12.4 to 10.4 ms, nearly
+  all of it in the portal-sky view
+  ([performance presets](ui/performance-presets.md#soft-particles-follow-the-tier-29-november-2026)).
+
+### 30.5 GPU particles, again
+
+Section 17 put the most GPU evaluation could remove at 46% of the cost of
+drawing effects, about 1 to 1.3 ms in the combat wave. Most of that was the
+portal-sky building, which is gone. Building particle geometry now takes
+0.21 to 0.34 ms a tic there, and GPU evaluation could remove only the share
+that belongs to sprites, lines and oriented quads without physics or trails,
+not the per-effect work around them: under 0.3 ms on the reference CPU, under
+1 ms on one a third as fast. Against that stand a second vertex path per
+particle type and blend on OpenGL, Vulkan and OpenGL ES, envelope tables as
+textures, spawn uploads, and a classic path that cannot run it. It is not
+worth building. The larger remainder is one any CPU path can take: effect
+geometry is still copied once more on its way to the frame's buffers
+(`memcpy`, 11% of the stress scene's samples).
+
+**Open.** Effect geometry written straight into the frame's buffers. The
+second service each effect gets per frame (the game tic's and the
+renderer's). Particles sized for the cache (an unlocked particle carries its
+effect's 48-byte spawn frame). On the GPU side, the main view's depth copy on
+the bottom presets, which heat haze still asks for.

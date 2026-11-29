@@ -588,6 +588,13 @@ idCVar r_shadowMapPointFilterMode( "r_shadowMapPointFilterMode", "0", CVAR_RENDE
 idCVar r_shadowMapDistantFilterScale( "r_shadowMapDistantFilterScale", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "scale projected PCF and PCSS radii for parallel/global sky lights whose shadow texels cover more world space", 0.0f, 1.0f );
 idCVar r_shadowMapPCSSLightRadius( "r_shadowMapPCSSLightRadius", "4.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "projected PCSS-lite blocker search radius in shadow texels", 0.0f, 16.0f );
 idCVar r_shadowMapPCSSMaxRadius( "r_shadowMapPCSSMaxRadius", "8.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "projected PCSS-lite maximum filter radius in shadow texels", 0.0f, 16.0f );
+// A sun's rays arrive parallel, so the penumbra it leaves is the gap between
+// caster and receiver times its apparent size, wherever the pair sits in the
+// light's box. The point-source rule the other projected lights use divides
+// the gap by the blocker's depth instead, which for a parallel light is its
+// height in the box and for a distant point light thousands of units, so
+// sunlight hardly ever softened (R_ShadowMapProjectedSunPenumbraScales).
+idCVar r_shadowMapSunAngle( "r_shadowMapSunAngle", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "apparent diameter, in degrees, of parallel and distant point lights for PCSS-lite: their shadows soften by the gap between caster and receiver times this angle (the Sun seen from Earth is 0.53); 0 = the point-source rule the other projected lights use", 0.0f, 10.0f );
 idCVar r_shadowMapPointHighPrecision( "r_shadowMapPointHighPrecision", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "store point-light shadow depth in an fp16 color cubemap instead of packed RGBA8 depth. The packed path quantizes finer (1.5e-5 vs 4.9e-4 near the far envelope) at half the memory, and the default hardware-compare path samples the depth cubemap directly, so this only affects the manual fallback. OpenGL only: the Vulkan backend always stores native depth, which quantizes finer than either colour format" );
 idCVar r_shadowMapPointLights( "r_shadowMapPointLights", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "shadow-map point lights when r_useShadowMap is enabled; disabled falls back to stencil shadows for point lights. Point lights are the dominant light class in Quake 4 content, so disabling this makes r_useShadowMap nearly a no-op" );
 idCVar r_shadowMapPointSize( "r_shadowMapPointSize", "512", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "point-light cube face resolution; separate from r_shadowMapSize because a cube costs six faces of color+depth storage per cached light", 128, 2048, idCmdSystem::ArgCompletion_Integer<128,2048> );
@@ -615,7 +622,33 @@ idCVar r_shadowMapTranslucentBleedReduction( "r_shadowMapTranslucentBleedReducti
 idCVar r_shadowMapGpuSyncTimings( "r_shadowMapGpuSyncTimings", "0", CVAR_RENDERER | CVAR_BOOL, "diagnostic-only: glFinish around shadow-map passes to report GPU-synchronized milliseconds" );
 idCVar r_shadowMapGpuTimerQueries( "r_shadowMapGpuTimerQueries", "1", CVAR_RENDERER | CVAR_BOOL, "use non-blocking GL timer queries for shadow-map GPU diagnostics when available" );
 idCVar r_heatHazeDepthReject( "r_heatHazeDepthReject", "1", CVAR_RENDERER | CVAR_BOOL, "keep heat haze from refracting the first-person weapon and other geometry in front of the haze: a refracted sample nearer than the haze reads the undistorted pixel instead" );
-idCVar r_softParticles( "r_softParticles", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "depth-fade eligible BSE particles against opaque scene depth when GLSL is available" );
+idCVar r_softParticles( "r_softParticles", "-1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "depth-fade eligible BSE particles against opaque scene depth: -1 = on from the Performance preset up, off on Minimum, Low Power and Low (com_machineSpec 0), 0 = off, 1 = on", -1, 1 );
+/*
+================
+R_SoftParticlesEnabled
+
+Soft particles sample the scene's depth, which costs a depth copy per view and a
+heavier fragment shader over every particle: 0.5 ms of a frame on an Intel Iris
+Xe at 1080p, and the copy itself (about 2 ms there) when nothing else in the
+view needs it. The three bottom presets are for hardware that cannot spare
+either, so the automatic setting follows the preset tier; the presets own
+com_machineSpec.
+================
+*/
+bool R_SoftParticlesEnabled( void ) {
+	const int mode = r_softParticles.GetInteger();
+	if ( mode >= 0 ) {
+		return mode != 0;
+	}
+	// the framework's cvar: its record outlives this module, so it is found once
+	static idCVar *machineSpec = NULL;
+	if ( machineSpec == NULL && cvarSystem != NULL ) {
+		machineSpec = cvarSystem->Find( "com_machineSpec" );
+	}
+	// an unset tier (-1, before the first detection) keeps them on
+	return machineSpec == NULL || machineSpec->GetInteger() != 0;
+}
+
 idCVar r_softParticleFadeDistance( "r_softParticleFadeDistance", "64", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "world-unit distance over which r_softParticles fades particle intersections", 1.0f, 512.0f );
 idCVar r_enhancedMaterials( "r_enhancedMaterials", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use enhanced GLSL interaction shading for existing materials when supported" );
 idCVar r_enhancedMaterialNormalScale( "r_enhancedMaterialNormalScale", "1.25", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "tangent-space normal XY scale when enhanced material shading is enabled", 0.5f, 2.0f );
@@ -961,6 +994,8 @@ idCVar r_usePortals( "r_usePortals", "1", CVAR_RENDERER | CVAR_BOOL, " 1 = use p
 idCVar r_portalsDistanceCull( "r_portalsDistanceCull", "0", CVAR_RENDERER | CVAR_BOOL, "1 = stop drawing areas behind portals beyond their authored fade distance, as retail Quake 4 did" );
 idCVar r_singleLight( "r_singleLight", "-1", CVAR_RENDERER | CVAR_INTEGER, "suppress all but one light" );
 idCVar r_singleEntity( "r_singleEntity", "-1", CVAR_RENDERER | CVAR_INTEGER, "suppress all but one entity" );
+idCVar r_skipEntity( "r_skipEntity", "", CVAR_RENDERER | CVAR_CHEAT, "suppress these entities and their shadows: listRenderEntityDefs indexes, space separated (capture plates)" );
+idCVar r_onlyEntities( "r_onlyEntities", "", CVAR_RENDERER | CVAR_CHEAT, "draw only these entities: listRenderEntityDefs indexes, space separated (capture mattes)" );
 idCVar r_singleSurface( "r_singleSurface", "-1", CVAR_RENDERER | CVAR_INTEGER, "suppress all but one surface on each entity" );
 idCVar r_singleArea( "r_singleArea", "0", CVAR_RENDERER | CVAR_BOOL, "only draw the portal area the view is actually in" );
 idCVar r_forceLoadImages( "r_forceLoadImages", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "draw all images to screen after registration" );
@@ -5988,6 +6023,15 @@ static void R_ShutdownRenderTargetsBeforeImagePurge( void ) {
 
 static void R_ShutdownDeviceForRestart( void ) {
 	R_RenderThread_Shutdown();
+	// The save preview and the video capture ring hold buffer names and
+	// fences of this device. Kept across the restart, they named whatever
+	// the new device gave the same numbers to (a vertex buffer, usually):
+	// the next captured frame was read into it, and a size change
+	// reallocated it. Release them while the device that made them is
+	// current, as ShutdownOpenGL does; a recording asks for its ring again
+	// with its next frame.
+	tr.CancelSavePreview();
+	tr.EndVideoCapture();
 	R_ShutdownRenderTargetsBeforeImagePurge();
 
 	// Input is tied to the native window/context lifecycle.

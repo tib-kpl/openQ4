@@ -113,6 +113,169 @@ void Awakening_RestoreDialogueKeys( idDict &args ) {
 	}
 }
 
+// on_activate is a Doom 3 key no Quake 4 code reads. The races' riders name
+// their seated pose in it; the race scripts loop that pose on the riders they
+// script, but m07_race1 never does, so its Tak and Darnell stood upright on
+// their speeders. A rider whose own model has the pose holds it once awake
+// (idAI::State_WakeUp), until a script plays something else. Prisoner poses
+// need a different model and are repaired per map (CampaignRepairs.inl).
+void Awakening_RestoreActivationPose( idDict &args ) {
+	if ( !Awakening_ContentRepairsActive() || args.FindKey( "oq4_activatePose" ) != NULL ) {
+		return;
+	}
+	const char *pose = args.GetString( "on_activate" );
+	if ( idStr::Icmp( pose, "speeder_idle" ) != 0 || !args.GetString( "bind" )[ 0 ] ) {
+		return;
+	}
+	const idDeclModelDef *model = static_cast<const idDeclModelDef *>(
+		declManager->FindType( DECL_MODELDEF, args.GetString( "model" ), false ) );
+	if ( model != NULL && model->GetAnim( pose ) ) {
+		args.Set( "oq4_activatePose", pose );
+	}
+}
+
+/*
+===============================================================================
+
+	The Valkaryne's voice
+
+	openQ4's own voice for her (docs/dev/voice-generation-breakdown.md, "The
+	Valkaryne re-voiced"): original audio in content/baseoq4/pak0, declared in
+	sound/openq4_valkaryne.sndshd as oq4_<name> for each of her sounds it
+	replaces, with the original's distances, volume and caption. Her sounds
+	reach the game by a speaker's s_shader, a radio call and her definition's
+	snd_* keys, so each of those asks here. Content without an oq4_ declaration
+	for a sound keeps the alpha's recording.
+
+===============================================================================
+*/
+
+static idCVar g_awakeningValkaryneVoice( "g_awakeningValkaryneVoice", "1", CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL,
+	"The Valkaryne's voice in The Awakening: 1 openQ4's synthesized voice, 0 the alpha's recordings. "
+	"Speakers and her own sounds follow it when a level starts, radio lines at once" );
+
+static const char *Awakening_ValkaryneSound( const char *sound ) {
+	if ( !sound || !sound[ 0 ] || gameLocal.isMultiplayer || !g_awakeningValkaryneVoice.GetBool() || !FS_AwakeningActive() ||
+		( idStr::Icmpn( sound, "vo_valk_", 8 ) != 0 && idStr::Icmpn( sound, "valkaryne_", 10 ) != 0 ) ) {
+		return sound;
+	}
+	const idDecl *decl = declManager->FindType( DECL_SOUND, va( "oq4_%s", sound ), false );
+	if ( decl == NULL || decl->IsImplicit() || decl->GetState() == DS_DEFAULTED ) {
+		return sound;
+	}
+	return decl->GetName();
+}
+
+// A speaker's sound, and her definition's sound keys, set on the map entity:
+// the definition's defaults never override a key the entity already has.
+static void Awakening_SwapValkaryneSounds( idDict &args ) {
+	const idKeyValue *speaker = args.FindKey( "s_shader" );
+	if ( speaker != NULL ) {
+		const char *swapped = Awakening_ValkaryneSound( speaker->GetValue().c_str() );
+		if ( swapped != speaker->GetValue().c_str() ) {
+			args.Set( "s_shader", swapped );
+		}
+	}
+	const char *classname = args.GetString( "classname" );
+	if ( idStr::Icmp( classname, "monster_q4x_valkaryne" ) != 0 ) {
+		return;
+	}
+	const idDeclEntityDef *def = gameLocal.FindEntityDef( classname, false );
+	if ( def == NULL ) {
+		return;
+	}
+	for ( const idKeyValue *kv = def->dict.MatchPrefix( "snd_" ); kv != NULL; kv = def->dict.MatchPrefix( "snd_", kv ) ) {
+		if ( args.FindKey( kv->GetKey() ) != NULL ) {
+			continue;
+		}
+		const char *swapped = Awakening_ValkaryneSound( kv->GetValue().c_str() );
+		if ( swapped != kv->GetValue().c_str() ) {
+			args.Set( kv->GetKey(), swapped );
+		}
+	}
+}
+
+/*
+===============================================================================
+
+	Re-voiced characters
+
+	Characters openQ4 gives a new voice for every line they speak (docs/dev/
+	voice-generation-breakdown.md): Darnell. Each one's audio is in
+	content/baseoq4/pak0, declared in sound/openq4_<character>.sndshd as
+	oq4_<name> for each line it replaces, with the original's distances and
+	volume, and lipsync/openq4_<character>.lipsync gives each oq4_<name> its
+	caption and the original's mouth shapes retimed to the new take. A line
+	reaches the game by a dialogue key the speaker holds (face to face), a
+	speaker's s_shader or a radio call; each asks here. The declaration's file
+	says whose line it is, so each character follows its own setting, and a
+	name without an oq4_ declaration keeps the alpha's recording.
+
+===============================================================================
+*/
+
+static idCVar g_awakeningDarnellVoice( "g_awakeningDarnellVoice", "1", CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL,
+	"Darnell's voice in The Awakening: 1 openQ4's new voice, 0 the alpha's recordings. "
+	"Characters follow it when a level starts, radio lines at once" );
+
+typedef struct awakeningRevoiced_s {
+	const char *file;		// the declarations' file, without its folder
+	idCVar *setting;
+} awakeningRevoiced_t;
+
+static const awakeningRevoiced_t awakeningRevoiced[] = {
+	{ "openq4_darnell.sndshd",	&g_awakeningDarnellVoice },
+};
+
+static const char *Awakening_RevoicedSound( const char *sound ) {
+	if ( !sound || !sound[ 0 ] || gameLocal.isMultiplayer || !FS_AwakeningActive() ||
+		idStr::Icmpn( sound, "oq4_", 4 ) == 0 || idStr::Icmpn( sound, "vo_", 3 ) != 0 ) {
+		return sound;
+	}
+	const idDecl *decl = declManager->FindType( DECL_SOUND, va( "oq4_%s", sound ), false );
+	if ( decl == NULL || decl->IsImplicit() || decl->GetState() == DS_DEFAULTED ) {
+		return sound;
+	}
+	idStr file = decl->GetFileName();
+	file.StripPath();
+	for ( int i = 0; i < (int)( sizeof( awakeningRevoiced ) / sizeof( awakeningRevoiced[ 0 ] ) ); i++ ) {
+		if ( file.Icmp( awakeningRevoiced[ i ].file ) == 0 ) {
+			return awakeningRevoiced[ i ].setting->GetBool() ? decl->GetName() : sound;
+		}
+	}
+	return sound;
+}
+
+// A speaker's dialogue keys and sound, set on the map entity with the new
+// names, so the level's media precache loads them; keys only the definition
+// holds are copied onto the entity, which the definition never overrides.
+static void Awakening_SwapRevoicedSounds( idDict &args ) {
+	for ( int i = 0; i < args.GetNumKeyVals(); i++ ) {
+		const idKeyValue *kv = args.GetKeyVal( i );
+		if ( idStr::Icmpn( kv->GetKey().c_str(), "lipsync_", 8 ) != 0 && idStr::Icmp( kv->GetKey().c_str(), "s_shader" ) != 0 ) {
+			continue;
+		}
+		const char *swapped = Awakening_RevoicedSound( kv->GetValue().c_str() );
+		if ( swapped != kv->GetValue().c_str() ) {
+			args.Set( kv->GetKey(), swapped );
+		}
+	}
+	const char *classname = args.GetString( "classname" );
+	const idDeclEntityDef *def = classname[ 0 ] ? gameLocal.FindEntityDef( classname, false ) : NULL;
+	if ( def == NULL ) {
+		return;
+	}
+	for ( const idKeyValue *kv = def->dict.MatchPrefix( "lipsync_" ); kv != NULL; kv = def->dict.MatchPrefix( "lipsync_", kv ) ) {
+		if ( args.FindKey( kv->GetKey() ) != NULL ) {
+			continue;
+		}
+		const char *swapped = Awakening_RevoicedSound( kv->GetValue().c_str() );
+		if ( swapped != kv->GetValue().c_str() ) {
+			args.Set( kv->GetKey(), swapped );
+		}
+	}
+}
+
 typedef struct awakeningRadioLine_s {
 	const char *stale;		// the sound the mission script names
 	const char *recorded;	// the same line under the name it was recorded as
@@ -136,8 +299,12 @@ static const awakeningRadioLine_t awakeningRadioLines[] = {
 };
 
 const char *Awakening_RecordedLine( const char *sound ) {
+	// her radio lines (Cryofac's monitor) follow the voice setting as they play;
+	// a re-voiced character's follow theirs, after a repair has found the
+	// line's recorded name
+	sound = Awakening_ValkaryneSound( sound );
 	if ( !sound || !sound[ 0 ] || !Awakening_ContentRepairsActive() ) {
-		return sound;
+		return Awakening_RevoicedSound( sound );
 	}
 	for ( int i = 0; i < (int)( sizeof( awakeningRadioLines ) / sizeof( awakeningRadioLines[ 0 ] ) ); i++ ) {
 		const awakeningRadioLine_t &line = awakeningRadioLines[ i ];
@@ -146,12 +313,12 @@ const char *Awakening_RecordedLine( const char *sound ) {
 		}
 		// content that supplies the written name keeps it
 		if ( Awakening_SoundDeclared( line.stale ) || !Awakening_SoundDeclared( line.recorded ) ) {
-			return sound;
+			return Awakening_RevoicedSound( sound );
 		}
 		gameLocal.DPrintf( "Awakening: radio line '%s' plays '%s'\n", line.stale, line.recorded );
-		return line.recorded;
+		return Awakening_RevoicedSound( line.recorded );
 	}
-	return sound;
+	return Awakening_RevoicedSound( sound );
 }
 
 // A radio line a script names but nothing declares, such as Cryofac's
@@ -204,6 +371,8 @@ static const awakeningEntitySound_t awakeningEntitySounds[] = {
 };
 
 void Awakening_CorrectEntitySounds( idDict &args ) {
+	Awakening_SwapValkaryneSounds( args );
+	Awakening_SwapRevoicedSounds( args );
 	if ( !Awakening_ContentRepairsActive() ) {
 		return;
 	}
@@ -281,6 +450,14 @@ static const awakeningSpeech_t awakeningSpeech[] = {
 static signed char awakeningSpeechApplies[ sizeof( awakeningSpeech ) / sizeof( awakeningSpeech[ 0 ] ) ];
 
 bool Awakening_SpeechNames( const char *speech, const char *&lipSync, const char *&sound ) {
+	// a re-voiced character's line that reached the speaker under its old
+	// name (a key a script set): its new take and the mouth shapes retimed to it
+	const char *revoiced = Awakening_RevoicedSound( speech );
+	if ( revoiced != speech && declManager->FindType( DECL_LIPSYNC, revoiced, false ) != NULL ) {
+		lipSync = revoiced;
+		sound = revoiced;
+		return true;
+	}
 	if ( !speech || !speech[ 0 ] || !Awakening_ContentRepairsActive() ) {
 		return false;
 	}
@@ -468,4 +645,40 @@ jointHandle_t Awakening_IntendedEffectJoint( idEntity *ent, const char *name, id
 		return counterpart;
 	}
 	return INVALID_JOINT;
+}
+
+/*
+===============================================================================
+
+	Clips the content exports and never declares
+
+	The Valkaryne's export block lists ranged_wave_attack.ma and
+	plugin_wave_attack.ma, and both md5anims ship, but her model definition
+	has no anim for either. They are a four-second charge and one violent
+	recoil of both gun arms (frame 97 on foot, 96 plugged in). Her
+	"projectile spread" recording is 5.3 seconds, the plugged-in clip 5.5.
+	See riMonsterValkaryne for the attack they belong to.
+
+	idDeclModelDef::Parse adds a listed clip after the definition's own, only
+	when the definition has no anim of that name and the file is there with
+	the mesh's joint count. Added last, they leave the anim numbers that saved
+	games carry where they were.
+
+===============================================================================
+*/
+const awakeningAuthoredAnim_t *Awakening_AuthoredAnims( const char *modelDef, int &count ) {
+	static const awakeningAuthoredAnim_t valkaryne[] = {
+		{ "plugin_wave_attack", "models/monsters/valkaryne/plugin_wave_attack.md5anim",
+		  "frame 1 sound_weapon snd_projectilespread\n"
+		  "frame 96 object_call Frame_BlastWave\n" },
+		{ "ranged_wave_attack", "models/monsters/valkaryne/ranged_wave_attack.md5anim",
+		  "frame 1 sound_weapon snd_projectilespread\n"
+		  "frame 97 object_call Frame_BlastWave\n" },
+	};
+	count = 0;
+	if ( !idStr::Icmp( modelDef, "model_monster_q4x_valkaryne" ) ) {
+		count = sizeof( valkaryne ) / sizeof( valkaryne[0] );
+		return valkaryne;
+	}
+	return NULL;
 }

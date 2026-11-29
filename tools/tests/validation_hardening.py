@@ -966,6 +966,7 @@ def validate_validation_wiring() -> None:
         # Need a staged OpenXR client, the built test runtime and retail assets.
         "openxr_vr_smoke.py",
         "openxr_vr_menu_smoke.py",
+        "openxr_vr_touch_smoke.py",
         "openxr_vr_mp_smoke.py",
         "openxr_objective_markers.py",
         # Imported by the UI harnesses that compile wrap sources; the workflows
@@ -997,12 +998,14 @@ def validate_validation_wiring() -> None:
         "mp_bot_pad_traffic_replay.py",
         # Need a staged OpenXR client, the built test runtime and retail assets.
         "openxr_vr_controller_profiles_smoke.py",
+        "openxr_vr_haptics_smoke.py",
         "openxr_vr_hold_closeup.py",
         "openxr_vr_playspace_smoke.py",
         "openxr_vr_stereo_cost.py",
         "openxr_vr_stereo_share_smoke.py",
         "openxr_vr_temporal_smoke.py",
         "openxr_vr_volumetric_smoke.py",
+        "openxr_vr_wall_clearance_smoke.py",
         # Benchmark and engine-capture drivers need a staged client, a GPU and
         # retail assets.
         "performance_suite.py",
@@ -1014,6 +1017,7 @@ def validate_validation_wiring() -> None:
         "renderer_hdr_stock_fallback.py",
         "renderer_motion_blur_qualification.py",
         "renderer_screen_space_effects_qualification.py",
+        "renderer_volumetric_fog.py",
         "renderer_volumetric_lighting.py",
         "renderer_volumetric_motion.py",
         "renderer_volumetric_tiers.py",

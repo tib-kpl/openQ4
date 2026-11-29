@@ -8,8 +8,10 @@
 
 #include "Game_local.h"
 #include "gamesys/ScriptedDepthOfField.h"
+#include "VRWristDisplay.h"
 #include "gamesys/RetainedViewEffects.inl"
 #include "gamesys/Subtitles.inl"
+#include "gamesys/CinematicSkipView.inl"
 #include "awakening/M01Feedback.inl"
 
 #if defined(_XENON) && (defined(_PROFILE) || defined(_DEBUG))
@@ -792,7 +794,9 @@ void idPlayerView::SingleView( idUserInterface *hud, const renderView_t *view, i
 		// Render the object system
 		// RAVEN BEGIN
 		// twhitaker: always draw objective system
-		if ( player->objectiveSystem ) {
+		// openQ4 VR: with the status on the wrists its notices go there too,
+		// and only the open objectives or a failure draw in front (VR-09)
+		if ( player->objectiveSystem && ( !VRWrist_HudOnWrists() || player->VRObjectivesInFront() ) ) {
 			player->objectiveSystem->Redraw( gameLocal.time );
 		}		
 		// RAVEN END
@@ -1181,8 +1185,20 @@ void idPlayerView::VRView( idUserInterface *hud, const renderView_t *view, const
 
 	// where the shot lands, marked in each eye over its 3D pass
 	vrAimMarker_t aimMarker;
-	const bool drawAimMarker = vrFrame.aimLaser != VR_AIM_LASER_OFF && player->GetVRAimMarker( aimMarker );
-	const idMaterial *aimMaterial = drawAimMarker ? declManager->FindMaterial( "_white" ) : NULL;
+	// with a menu up the weapon hand is its pointer: its beam runs to the menu
+	// instead of the gun's laser (VR-09)
+	const bool drawAimMarker = !vrFrame.menuPointer && vrFrame.aimLaser != VR_AIM_LASER_OFF && player->GetVRAimMarker( aimMarker );
+	const idMaterial *aimMaterial = ( drawAimMarker || vrFrame.menuPointer ) ? declManager->FindMaterial( "_white" ) : NULL;
+	idVec3 pointerHand, pointerForward, pointerEnd;
+	if ( vrFrame.menuPointer ) {
+		const int pointing = vrFrame.weaponHand == VR_HAND_LEFT ? VR_HAND_LEFT : VR_HAND_RIGHT;
+		idMat3 handAxis, endAxis;
+		VR_PoseToWorld( vrFrame.aim[pointing], eyeOrigin, trackingYaw, pointerHand, handAxis );
+		pointerForward = handAxis[0];
+		vrPose_t end = vrFrame.aim[pointing];
+		end.origin = vrFrame.menuPointerEnd;
+		VR_PoseToWorld( end, eyeOrigin, trackingYaw, pointerEnd, endAxis );
+	}
 	// a weapon's zoom magnifies each eye by its own ratio, eased like the flat
 	// screen's field of view; the headset's own field of view cannot narrow
 	const float zoomScale = player->VRZoomScale();
@@ -1192,6 +1208,16 @@ void idPlayerView::VRView( idUserInterface *hud, const renderView_t *view, const
 	// the edges of each eye darken while the stick moves or turns the player
 	// (multiplayer measures the turn on the body yaw)
 	const float vignette = VRComfortVignette( vrFrame, gameLocal.isMultiplayer ? vrFrame.bodyYaw : trackingYaw );
+	// the status on the wrists (vr_hudMode 1, VR-09): health and armor on the
+	// off hand, ammunition on the weapon hand, and the damage direction round
+	// the line of sight, drawn in each eye; a menu takes the hands and the view
+	const bool wrists = VRWrist_Selected();
+	vrWristStatus_t wristStatus;
+	wristStatus.valid = false;
+	if ( wrists ) {
+		player->GetVRWristStatus( wristStatus );
+	}
+	VRWrist_Prepare( wristStatus, vrFrame, eyeOrigin, trackingYaw, wrists && !vrFrame.menuUp, wrists && !vrFrame.menuUp );
 	const idMaterial *vignetteMaterial = vignette > 0.01f ? declManager->FindMaterial( "_white" ) : NULL;
 	// vr_debug 2 logs every frame: where the drawn head stands in the world,
 	// which a room-scale walk must not move, and the vignette over it
@@ -1226,15 +1252,26 @@ void idPlayerView::VRView( idUserInterface *hud, const renderView_t *view, const
 		gameLocal.SelectTemporalHistorySlot( 0 );
 		// the flat wash that stands in for the underwater pass belongs in the eyes
 		LiquidWash();
+		// the wrists stand where the lens shows them, whatever a zoom magnifies
+		VRWrist_DrawEye( lensView );
 		VR_DrawComfortVignette( lensView, headForward, vignette, vignetteMaterial );
 		if ( drawAimMarker ) {
 			VR_DrawAimMarker( eyeView, aimMarker, aimLaser, aimMaterial );
+		}
+		if ( vrFrame.menuPointer ) {
+			VR_DrawPointerBeam( eyeView, pointerHand, pointerForward, pointerEnd, vrFrame.menuPointerHit, aimMaterial );
 		}
 		ScreenFade();
 	}
 	renderSystem->SetVRRenderTarget( -1 );
 
-	SingleView( hud, view, RF_GUI_ONLY );
+	// the HUD shares the screen image with a menu, which shows the world round
+	// its buttons in VR: with a menu up only the menu draws there (VR-09)
+	if ( !vrFrame.menuUp ) {
+		VRWrist_SetGuiPass( wrists );
+		SingleView( hud, view, RF_GUI_ONLY );
+		VRWrist_SetGuiPass( false );
+	}
 }
 
 /*

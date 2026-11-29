@@ -33,6 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "WaveFile.h"
 #include "SoundReverbCore.h"
+#include "SoundMemoryTrim.h"
 
 // Maximum number of voices we can have allocated
 #define MAX_HARDWARE_VOICES 48
@@ -765,13 +766,16 @@ public:
 	bool						needsRestart;
 
 	bool						insideLevelLoad;
-	// samples whose PCM is decoding on a job worker (LoadResourceAsync)
+	// samples whose PCM is decoding on a job worker (LoadResourceAsync), or whose
+	// streamed envelope is (LoadSampleOutsideLevelLoad)
 	idList<idSoundSample*>		decodingSamples;
 	// uploads the samples whose decode has finished, or all of them, waiting
 	void						FinishSampleDecodes( bool all );
+	// loads a sample referenced outside a level load; a streamed envelope joins later
+	void						LoadSampleOutsideLevelLoad( idSoundSample* sample );
 	// frees the audio a low-memory notice may take (SoundMemoryTrim.h); idleSeconds < 0
-	// keeps the current level's samples
-	void						TrimMemory( const char* reason, int idleSeconds );
+	// keeps the current level's samples; osLevel is the notice's Android trim level
+	void						TrimMemory( const char* reason, int idleSeconds, int osLevel = SOUND_TRIM_LEVEL_UNKNOWN );
 
 	//-------------------------
 
@@ -785,5 +789,12 @@ public:
 };
 
 extern	idSoundSystemLocal	soundSystemLocal;
+
+// The HRTF mode to ask the output for (0 auto, 1 off, 2 on): Headphone HRTF
+// (s_openALHRTF), or on while a VR headset session runs and vr_hrtf is set
+// (SoundHrtfPolicy.h). Main thread only.
+int		Sound_RequestedHrtfMode();
+// True when that mode is the headset's doing instead of the player's own choice.
+bool	Sound_HrtfRequestedForHeadset();
 
 #endif /* !__SND_LOCAL_H__ */

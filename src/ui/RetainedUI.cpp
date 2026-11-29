@@ -126,7 +126,8 @@ idCVar ui_interfaceDeviceClass("ui_interfaceDeviceClass", "desk", CVAR_GUI | CVA
 	"the device class the interface resolved: desk, couch, handheld, phone, tablet or headset");
 idCVar ui_interfaceTestDevices("ui_interfaceTestDevices", "", CVAR_GUI | CVAR_NOCHEAT,
 	"interface variant test: the keyboard and mouse the documents see instead of the real ones "
-	"('none', 'keyboard', 'mouse' or 'keyboard mouse'); empty uses the real devices");
+	"('none', 'keyboard', 'mouse' or 'keyboard mouse'), and 'phone' or 'tablet' for that device class; "
+	"empty uses the real devices");
 
 struct InterfaceVariantState {
 	openq4::ui::InterfaceVariantTracker tracker;
@@ -150,6 +151,12 @@ void RefreshInterfaceVariant() {
 		const idStr devices(test);
 		signals.keyboard = devices.Find("keyboard", false) >= 0;
 		signals.mouse = devices.Find("mouse", false) >= 0;
+		// A phone or tablet build's device class, for testing on a desktop.
+		if (devices.Find("phone", false) >= 0 || devices.Find("tablet", false) >= 0) {
+			signals.mobileBuild = true;
+			signals.sdlTablet = devices.Find("tablet", false) >= 0;
+			signals.smallestWidthDp = signals.sdlTablet ? 800.f : 400.f;
+		}
 	}
 	openq4::ui::InterfaceVariantRequest request = openq4::ui::InterfaceVariantRequest::Auto;
 	(void)openq4::ui::ParseInterfaceVariantRequest(ui_interfaceVariant.GetString(), request);
@@ -1866,11 +1873,20 @@ bool RefreshResources() {
 		rootSubmissionPending = false;
 	}
 	resourcesRefreshing = true;
+	// Where a renderer restart's first frame goes: every loaded document is
+	// saved, shut down, loaded again and restored before anything draws.
+	const auto refreshClock = []() { return int(std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count()); };
+	const int refreshStartMsec = refreshClock();
     TouchEditResources();
     for(auto* view:views)view->runtime->AbortPreparedDocument();
-	struct SavedView { retainedUIView_t* view; bool loaded = false, valid = true, reloaded = false; std::string snapshot; };
+	struct SavedView { retainedUIView_t* view; bool loaded = false, valid = true, reloaded = false; std::string snapshot;
+		std::unique_ptr<openq4::ui::Document> document; };
 	std::vector<SavedView> saved;
 	const double savedTime = PresentationTime();
+	// A renderer restart changes no document: each is loaded again from the
+	// parsed model it already has. A language change parses the source again.
+	const bool sameLanguage = languageGeneration == LangDict_GetCodePageGeneration() && loadedLanguageRevision == languageRevision;
 	// Capture every document before any callbacks, shutdown or shared resource
 	// mutation. One failed instance must not prevent healthy peers rebuilding.
 	for (auto* view : views) {
@@ -1880,15 +1896,18 @@ bool RefreshResources() {
 			entry.valid = false;
 			common->Warning("retained UI: cannot preserve %s before renderer/language change: %s",view->path.c_str(),error.c_str());
 		}
+		if (entry.loaded && entry.valid && view->canonical && sameLanguage) entry.document = view->runtime->CopyLoadedDocument();
 		saved.push_back(std::move(entry));
 	}
 	for (const auto& entry : saved) {
 		if (entry.loaded && entry.view->callback) entry.view->callback(entry.view->owner,retainedUIViewEvent_t::BeforeResourceReset);
 	}
+	const int refreshSavedMsec = refreshClock();
 	for (const auto& entry : saved) entry.view->runtime->Shutdown();
 	// All contexts and their RmlUi resource managers are gone before the host
 	// invalidates cached fonts or render targets. Keep Runtime object addresses.
 	host.Reset();
+	const int refreshResetMsec = refreshClock();
 	restartGeneration = renderSystem->GetVideoRestartCount();
 	languageGeneration = LangDict_GetCodePageGeneration();
 	loadedLanguageRevision = languageRevision;
@@ -1896,9 +1915,17 @@ bool RefreshResources() {
 		if (!entry.loaded) continue;
 		auto& view = *entry.view;
 		std::vector<openq4::ui::Diagnostic> diagnostics;
-		entry.reloaded = entry.valid && LoadViewDocument(view,view.source,view.path,view.canonical,diagnostics);
+		if (entry.valid && entry.document) {
+			TouchEdit(view);
+			entry.reloaded = view.runtime->LoadDocument(*entry.document,view.path,diagnostics);
+			if (entry.reloaded) view.failed = false;
+			entry.document.reset();
+		}
+		// from source after a language change, and when the parsed model would not load
+		if (!entry.reloaded) entry.reloaded = entry.valid && LoadViewDocument(view,view.source,view.path,view.canonical,diagnostics);
 		if (!diagnostics.empty()) ReportViewDiagnostics(view.path,diagnostics);
 	}
+	const int refreshLoadedMsec = refreshClock();
 	// Reanchor only after every document has loaded. Slow compilation of a
 	// neighboring view must not consume another view's saved transition time.
 	const double restoredTime = PresentationTime();
@@ -1918,6 +1945,14 @@ bool RefreshResources() {
 		if (view.callback) view.callback(view.owner,restored ? retainedUIViewEvent_t::Restored : retainedUIViewEvent_t::Failed);
 	}
 	resourcesRefreshing = false;
+	{
+		int documents = 0; size_t snapshotBytes = 0;
+		for (const auto& entry : saved) if (entry.loaded) { ++documents; snapshotBytes += entry.snapshot.size(); }
+		const int refreshEndMsec = refreshClock();
+		if (documents > 0) common->Printf("Retained UI resource refresh phases: save=%d shutdown=%d load=%d restore=%d total=%d msec, %d documents, %u KB of snapshots\n",
+			refreshSavedMsec-refreshStartMsec,refreshResetMsec-refreshSavedMsec,refreshLoadedMsec-refreshResetMsec,
+			refreshEndMsec-refreshLoadedMsec,refreshEndMsec-refreshStartMsec,documents,unsigned(snapshotBytes/1024));
+	}
 	return true;
 }
 bool Preview(const idCmdArgs& args) {
@@ -2230,6 +2265,13 @@ openq4::ui::InterfaceDeviceClass RetainedUI_InterfaceDeviceClass() {
 	return interfaceVariantState.tracker.DeviceClass();
 }
 bool RetainedUI_InterfaceKeyboard() { RefreshInterfaceVariant(); return interfaceVariantState.signals.keyboard; }
+float RetainedUI_DeviceTextDefault() {
+	switch (RetainedUI_InterfaceDeviceClass()) {
+	case openq4::ui::InterfaceDeviceClass::Phone: return 1.5f;
+	case openq4::ui::InterfaceDeviceClass::Tablet: case openq4::ui::InterfaceDeviceClass::Handheld: return 1.25f;
+	default: return 1.f;
+	}
+}
 bool RetainedUI_InterfaceMouse() { RefreshInterfaceVariant(); return interfaceVariantState.signals.mouse; }
 double RetainedUI_PresentationTime() { return PresentationTime(); }
 void RetainedUI_FrameSubmitted() { rootSubmissionPending = false; ++submittedFrames; }
@@ -2592,6 +2634,7 @@ bool RetainedUI_DefaultViewport(openq4::ui::Viewport&) { return false; }
 openq4::ui::InterfaceVariant RetainedUI_InterfaceVariant() { return openq4::ui::InterfaceVariant::Desktop; }
 openq4::ui::InterfaceDeviceClass RetainedUI_InterfaceDeviceClass() { return openq4::ui::InterfaceDeviceClass::Desk; }
 bool RetainedUI_InterfaceKeyboard() { return true; }
+float RetainedUI_DeviceTextDefault() { return 1.f; }
 bool RetainedUI_InterfaceMouse() { return true; }
 double RetainedUI_PresentationTime() { return 0; }
 void RetainedUI_FrameSubmitted() {}

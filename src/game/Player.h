@@ -8,6 +8,7 @@
 
 #include "PlayerAirReadout.h"
 #include "mp/WeaponOrder.h"
+#include "../framework/VRTouchCore.h"
 
 /*
 ===============================================================================
@@ -302,6 +303,8 @@ enum {
 	PRESENTATION_ALT_VIEW_DEATH
 };
 
+struct vrWristStatus_t;
+
 class idPlayer : public idActor {
 public:
 
@@ -488,6 +491,9 @@ public:
 	idVec3					firstPersonViewOrigin;
 	idMat3					firstPersonViewAxis;
 	int						presentationViewTime;
+	// openQ4 VR: when the last hit pulsed both hands; a blast's pulse in the
+	// same moment would only blur which side it came from
+	int						vrHitPulseTime;
 	// openQ4 VR: in a vehicle seat, where the tracking space faces (the seat's
 	// own deltaViewAngles yaw, which binding to the vehicle disturbs), and the
 	// vehicle's yaw last frame, while its turns carry the view
@@ -527,6 +533,14 @@ public:
 	bool					vrBodyViewArm[ VR_NUM_HANDS ];	// the view weapon draws this arm's forearm and hand
 	idVec3					vrBodyElbow[ VR_NUM_HANDS ];	// in the body's own space
 	idVec3					vrBodyWrist[ VR_NUM_HANDS ];
+	// openQ4 VR (single player): a free fingertip pressing a world screen
+	// (VRTouchCore.h), and the hover ticks a world screen's controls give the
+	// hand that points at or touches them. Transient: never saved or sent.
+	vrTouch_t				vrTouch;
+	int						vrTouchHand;		// the hand the fingertip belongs to, -1 none
+	idUserInterface *		vrTouchUI;			// the screen it hovers (compared, never followed)
+	idUserInterface *		vrHoverUI;			// the world screen the hover ticks follow
+	int						vrHoverControl;		// its HoverControl as last ticked
 	// in an exposed seat the body is the seat's own animation, its neck under
 	// the head: the arms stay on the controls
 	bool					vrBodySeated;
@@ -749,8 +763,15 @@ bool					AimAssistRedirect( const idVec3 &origin, idMat3 &axis );
 	// size for a flat screen. The axis GetVRWeaponTransform returns stays
 	// unscaled; rvWeapon::ForeshortenAxis applies this.
 	float					GetVRWeaponScale( void ) const;
-	// Where shots leave the weapon hand, pulled back out of solid geometry.
-	bool					GetVRAimOrigin( idVec3 &origin ) const;
+	// Where shots leave the weapon hand, pulled back out of solid geometry
+	// along the way from the body's eye; reach, if given, is the tracked hand.
+	bool					GetVRAimOrigin( idVec3 &origin, idVec3 *reach = NULL ) const;
+	// Single player: a shot held in the hand starts no further than the body
+	// can reach. Follows eye -> hand -> launch with the shot's clip mask (and
+	// a projectile's clip model) and moves launch just in front of whatever
+	// is in the way. True when it moved.
+	bool					ClearVRShot( const idVec3 &eye, const idVec3 &hand, idVec3 &launch, int clipMask,
+										const idClipModel *clip = NULL, const idMat3 &clipAxis = mat3_identity ) const;
 	// Where this frame's shot from the weapon hand lands, for the aim
 	// marker. False when nothing is aimed by hand.
 	// Where this frame's shot lands, for the weapon hand's aim marker. False
@@ -774,6 +795,16 @@ bool					AimAssistRedirect( const idVec3 &origin, idMat3 &axis );
 	// A pulse in the local player's weapon hand, other hand, or both; without
 	// a headset, a gamepad rumble (weapon hand high motor, other hand low).
 	void					VRVibrate( bool weaponHand, bool otherHand, float amplitude, int durationMsec, float direction = 0.0f ) const;
+	// openQ4 VR: the event pulses (explosions, reload steps, draws, landings),
+	// in the headset only and scaled by vr_hapticEvents; kind names the pulse
+	// for vr_debug. Desktop play keeps its rumble as it was.
+	void					VREventPulse( bool weaponHand, bool otherHand, float amplitude, int durationMsec, const char *kind, float direction = 0.0f ) const;
+	// openQ4 VR: an effect's screen shake (a blast, a heavy footfall) at this
+	// strength, distance and size already in it; see idGameLocal::StartViewEffect.
+	void					VRBlastPulse( float scale ) const;
+	// openQ4 VR: which side of the tracked head a hit travelling along dir came
+	// from, -1 left to 1 right; bodySide (the same from the body's view) without one.
+	float					VRHitSide( const idVec3 &dir, float bodySide ) const;
 	void					UpdateControllerState( void ) const;	// openQ4 (PAD-08): the controller's light and trigger feel
 	void					UpdateAimAssist( void );				// openQ4 (PAD-03): aim assistance for controller sticks
 	bool					AimAssistTargets( idEntity *ent ) const;
@@ -798,8 +829,29 @@ bool					AimAssistRedirect( const idVec3 &origin, idMat3 &axis );
 	// A controller in the world as this draw shows it: the palm, and the axes
 	// it aims along. False when it is not tracked.
 	bool					GetVRHandPose( int hand, idVec3 &palm, idMat3 &aimAxis ) const;
+	// The status the wrist displays show this frame (VR-09, VRWristDisplay.h).
+	void					GetVRWristStatus( vrWristStatus_t &status );
+	// The objectives draw in front of the eyes while the status is on the
+	// wrists: open, or a failure that ends the mission.
+	bool					VRObjectivesInFront( void ) const;
 	// The tracked head in the world this tic. False outside a headset view.
 	bool					GetVRHeadOrigin( idVec3 &origin ) const;
+	// openQ4 VR (single player): a free hand's index fingertip in the world
+	// this tic, and the way the hand points. The drawn support hand's
+	// fingertip where the arms show it free (vr_body 2), otherwise a point
+	// ahead of the controller (VR_FINGERTIP_REACH). The off hand is free
+	// unless it holds the foregrip; the weapon hand only without a weapon.
+	bool					GetVRFingertip( int hand, idVec3 &tip, idVec3 &pointing ) const;
+	// The world screen a free fingertip hovers (VRTouchCore.h): the short ray
+	// through the fingertip along the screen's normal, which focuses it with
+	// the cursor under the fingertip, and how far in front of it the
+	// fingertip is, in metres. False when no fingertip is near one.
+	bool					FindVRTouch( idVec3 &start, idVec3 &end, float &distance, int &hand, idEntity *&screen );
+	// The fingertip's press: a mouse button on the focused screen.
+	void					UpdateVRTouchPress( bool touching, float distance, int hand );
+	// A light tick in a hand as a world screen's cursor moves onto another
+	// control, as the menus give (vr_menuHaptics).
+	void					UpdateVRGuiHover( idUserInterface *ui, int hand );
 	// Room scale: report a new tic's predicted progress to the tracking space.
 	void					ReportVRRoomScaleWalk( void );
 	idVec3					VRRoomScaleLag( float fraction ) const;

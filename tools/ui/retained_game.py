@@ -4,7 +4,7 @@ sections 7, 9 and 13.7; UI-01): the stock page's rows
 (retained_settings_rows), in eleven sections on five tabs of at most two
 columns: GENERAL (gameplay | interface, items and players, video capture),
 HUD (HUD | crosshair), VIEW WEAPON (its place | its view), ACCESSIBILITY
-(motion | visibility) and VIRTUAL REALITY (its rows | the rest of them,
+(motion | visibility, subtitles) and VIRTUAL REALITY (its rows | the rest of them,
 stereoscopic 3D). In VR (retained_vr) the page opens on VIRTUAL REALITY,
 whose Comfort Setup row opens the VR SETUP dialog and Look for Headset asks
 the runtime (vr_detect), and the desktop-only rows (the gun's flat place and
@@ -17,7 +17,7 @@ The stock page grouped its rows by where they were added; the tabs group
 them by what they change (the settings tree audit of 20 November 2026). The
 comfort settings that were spread over three sections (view kick, screen and
 cinematic shake, reduced flashing, the opaque menu backing) share
-ACCESSIBILITY; Show Gun and Gun Position join the view weapon's offsets and
+ACCESSIBILITY, as do the dialogue subtitles, which were the AUDIO page's; Show Gun and Gun Position join the view weapon's offsets and
 field of view; Language, Console Access and Screenshot Format leave the
 gameplay rows for INTERFACE.
 
@@ -101,9 +101,9 @@ SECTIONS = (
     ("viewweapon", "#str_229952", (
         toggle("game_showgun", "#str_200138", "ui_showGun"),
         verb_choice("game_gunposition", "#str_223007", "gameGunPosition", "#str_223008", 3),
-        slider("game_gunx", "#str_229956", "cl_gun_x", -5, 5, 0.05, 2),
-        slider("game_guny", "#str_229957", "cl_gun_y", -5, 5, 0.05, 2),
-        slider("game_gunz", "#str_229958", "cl_gun_z", -5, 5, 0.05, 2),
+        slider("game_gunx", "#str_229956", "cl_gun_x", -5, 5, 0.1, 1),
+        slider("game_guny", "#str_229957", "cl_gun_y", -5, 5, 0.1, 1),
+        slider("game_gunz", "#str_229958", "cl_gun_z", -5, 5, 0.1, 1),
         slider("game_gunfov", "#str_229953", "cl_gunfov", 0, 179, 1),
         choice("game_gunfovadjust", "#str_229954", "cl_gunfov_adjust", "#str_229955", (0, 1)),
         toggle("game_weaponkick", "#str_229982", "g_weaponMuzzleKick"),
@@ -118,10 +118,21 @@ SECTIONS = (
         toggle("game_opaquebacking", "#str_231592", "ui_retainedOpaqueBacking"),
         toggle("game_tooltips", "#str_233000", "ui_tooltips"),
     )),
+    # Dialogue subtitles (AUD-07, ui_subtitle*), drawn by the game over any
+    # page: an aid to hearing, so beside the other comfort settings rather
+    # than among the sound levels.
+    ("subtitles", "#str_232554", (
+        toggle("game_subtitles", "#str_231308", "ui_subtitles"),
+        slider("game_subtitlesize", "#str_231309", "ui_subtitleScale", 1, 2, 0.1, 1),
+        slider("game_subtitlebackground", "#str_231310", "ui_subtitleBackground", 0, 1, 0.1, 1),
+        toggle("game_subtitlespeakers", "#str_231311", "ui_subtitleSpeakers"),
+        toggle("game_subtitleuntranscribed", "#str_231313", "ui_subtitleUntranscribed"),
+    )),
     # On and off settings are toggles here as everywhere else; the stock
     # page listed them as Disabled and Enabled.
     # VR Mode is Off, On or Automatic (VR-08); the two buttons under it open
-    # VR SETUP and look for a headset whatever the mode.
+    # VR SETUP and look for a headset whatever the mode. Status Display puts
+    # health, armor and ammunition on the wrists or the whole HUD in front.
     ("vr", "#str_230120", (
         choice("game_vr", "#str_230121", "vr_enable", "#str_233505", (0, 1, 2)),
         ("opener", "game_vrsetup", "#str_233506", VR_SETUP_SHOW, None),
@@ -139,6 +150,10 @@ SECTIONS = (
         toggle("game_vrcrouch", "#str_230139", "vr_physicalCrouch"),
         choice("game_vrplayspace", "#str_231760", "vr_playSpace", "#str_231761", (0, 1, 2)),
         choice("game_vrbody", "#str_232514", "vr_body", "#str_232515", (0, 1, 2)),
+        # Status Display (VR-09): on the wrists (vr_hudMode 1) or the whole HUD in front
+        choice("game_vrhud", "#str_233560", "vr_hudMode", "#str_233561", (1, 0)),
+        # Headset 3D Audio: a headset session asks for HRTF by itself (vr_hrtf), or follows Headphone HRTF
+        toggle("game_vrhrtf", "#str_233570", "vr_hrtf"),
     )),
     # Stereoscopic 3D without a headset (r_stereo3D, docs/user/stereoscopic-3d.md),
     # under the VR rows on VIRTUAL REALITY's second column.
@@ -178,8 +193,8 @@ TABS = (
     ("general", "#str_231542", (("gameplay",), ("interface", "players", "video"))),
     ("hud", "#str_231235", (("hud",), ("crosshair",))),
     ("viewweapon", "#str_229952", (("viewweapon", 0, VIEW_PLACE), ("viewweapon", VIEW_PLACE, None))),
-    ("accessibility", "#str_232542", (("motion",), ("visibility",))),
-    ("vr", "#str_230120", (("vr", 0, 8), (("vr", 8, None), "stereo"))),
+    ("accessibility", "#str_232542", (("motion",), ("visibility", "subtitles"))),
+    ("vr", "#str_230120", (("vr", 0, 9), (("vr", 9, None), "stereo"))),
 )
 
 
@@ -207,7 +222,9 @@ def dependencies() -> dict:
       session), Snap Turn Angle with smooth turning, and the Aim Laser and
       Two-Handed Grip with head aim;
     - Record Sound while the video format is GIF, which has no sound;
-    - the stereo depth, convergence and eye swap with Stereoscopic 3D off.
+    - the stereo depth, convergence and eye swap with Stereoscopic 3D off;
+    - the subtitle options with Dialogue Subtitles off (the game draws no
+      subtitle, Subtitles.inl).
     The gun's offsets, position and kick stay: they still move the hidden
     weapon, whose barrel some weapons fire from."""
     layout = _cvar("ui_hudLayout")
@@ -228,6 +245,8 @@ def dependencies() -> dict:
         "game_videoaudio": {"op": "!=", "args": [_cvar("com_videoFormat"), "gif"]},
         **{ident: {"op": "!=", "args": [_cvar("r_stereo3D"), 0]}
            for ident in ("game_stereodepth", "game_stereoconvergence", "game_stereoswap")},
+        **{ident: _cvar("ui_subtitles") for ident in ("game_subtitlesize", "game_subtitlebackground", "game_subtitlespeakers",
+                                                      "game_subtitleuntranscribed")},
     }
 
 
@@ -237,7 +256,8 @@ def dependencies() -> dict:
 # second column: its rows, then the section's heading at that place).
 DESKTOP_ONLY = ("game_gunposition", "game_gunx", "game_guny", "game_gunz", "game_gunfov", "game_gunfovadjust",
                 "game_stereo3d", "game_stereodepth", "game_stereoconvergence", "game_stereoswap")
-STEREO_HEADING = "game-vr-head-1-8"
+# (its id counts the rows before it in that column: a VR row added moves it)
+STEREO_HEADING = "game-vr-head-1-9"
 
 
 def crosshair_row(doc: Document, ident: str, label: str, verb: str, value_x: float) -> dict:
@@ -279,7 +299,7 @@ def game_row(doc: Document, row: tuple, value_x: float) -> dict:
     return cvar_row(doc, row, value_x)
 
 
-def game_document() -> dict:
+def game_document(touch: bool = False) -> dict:
     doc = Document("openq4.game")
     doc.state.update({
         "game.gunPosition": {"type": "number", "initial": -1}, "game.forceModel": {"type": "boolean", "initial": False},
@@ -331,4 +351,7 @@ def game_document() -> dict:
                                "else": [{"op": "if", "condition": vr_state(doc),
                                          "then": [*show_tab(doc, "game", tabs, vr_tab), {"op": "focus", "control": "game_vr"}],
                                          "else": focus}]}]
-    return settings_subpage(doc, PREFIX, "#str_200084", tabs, activate=activate, overlays=[setup_modal(doc)])
+    # The touch variant's own page (retained_touch): the same rows and programs in its simple frame.
+    from retained_touch import touch_subpage
+    frame = touch_subpage if touch else settings_subpage
+    return frame(doc, PREFIX, "#str_200084", tabs, activate=activate, overlays=[setup_modal(doc)])

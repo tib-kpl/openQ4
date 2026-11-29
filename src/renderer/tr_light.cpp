@@ -145,6 +145,15 @@ idCVar bse_frustumCullExpand(
 	"32",
 	CVAR_RENDERER | CVAR_FLOAT,
 	"world units added to BSE effect bounds before frustum culling");
+// A portal sky is one more view of the same world from the sky room, and it used to
+// skip both effect culls: every live effect in the map had its particle geometry
+// built for the sky camera each frame, and the ones that camera happened to face
+// were drawn into the sky behind its walls.
+idCVar bse_cullPortalSky(
+	"bse_cullPortalSky",
+	"1",
+	CVAR_RENDERER | CVAR_BOOL,
+	"if 1, portal-sky views cull BSE effects by frustum and portal area like any other view; 0 builds every effect for them");
 
 #if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
 static void R_CreateVertexProgramShadowCacheFromSilTraceVerts( shadowCache_t *temp, const rvSilTraceVertT *silTraceVerts, int numVerts ) {
@@ -448,7 +457,7 @@ bool R_CreateLightingCache( const idRenderEntityLocal *ent, const idRenderLightL
 
 #else
 
-	bool *used = (bool *)_alloca16( tri->ambientSurface->numVerts * sizeof( used[0] ) );
+	OPENQ4_ALLOC16_SCRATCH( bool, used, tri->ambientSurface->numVerts );
 	memset( used, 0, tri->ambientSurface->numVerts * sizeof( used[0] ) );
 
 	// because the interaction may be a very small subset of the full surface,
@@ -509,7 +518,7 @@ void R_CreateVertexProgramShadowCache( srfTriangles_t *tri ) {
 		return;
 	}
 
-	shadowCache_t *temp = (shadowCache_t *)_alloca16( tri->numVerts * 2 * sizeof( shadowCache_t ) );
+	OPENQ4_ALLOC16_SCRATCH( shadowCache_t, temp, tri->numVerts * 2 );
 
 #if 1
 	if ( tri->verts != NULL ) {
@@ -792,7 +801,7 @@ static void R_SpecularTexGen( drawSurf_t *surf, const idVec3 &globalLightOrigin,
 
 #else
 
-	bool *used = (bool *)_alloca16( tri->numVerts * sizeof( used[0] ) );
+	OPENQ4_ALLOC16_SCRATCH( bool, used, tri->numVerts );
 	memset( used, 0, tri->numVerts * sizeof( used[0] ) );
 
 	// because the interaction may be a very small subset of the full surface,
@@ -1064,6 +1073,11 @@ void idRenderWorldLocal::CreateLightDefInteractions( idRenderLightLocal *ldef ) 
 		// check all the models in this area
 		for ( eref = area->entityRefs.areaNext ; eref != &area->entityRefs ; eref = eref->areaNext ) {
 			edef = eref->entity;
+
+			// a capture plate drops this entity's shadows along with its surfaces
+			if ( R_EntityIndexInList( r_skipEntity, edef->index ) ) {
+				continue;
+			}
 
 			// if the entity doesn't have any light-interacting surfaces, we could skip this,
 			// but we don't want to instantiate dynamic models yet, so we can't check that on
@@ -3091,7 +3105,11 @@ idRenderModel *R_EntityDefDynamicModel( idRenderEntityLocal *def, bool collision
 		common->Error( "R_EntityDefDynamicModel: NULL model" );
 	}
 
-	model->SetViewEntity( def->viewEntity );
+	// def->viewEntity is frame memory of the view that last drew the entity.
+	// A call from outside a view (a trace or a decal at tic time), or for an
+	// entity this view has not added, handed the model a pointer into a frame
+	// that is gone; animation LOD reads its distance and coverage.
+	model->SetViewEntity( def->viewCount == tr.viewCount ? def->viewEntity : NULL );
 
 	if ( model->IsDynamicModel() == DM_STATIC ) {
 		def->dynamicModel = NULL;
@@ -3627,6 +3645,27 @@ static bool R_EffectPointAreaVisible( const idRenderWorldLocal *world, const idV
 	return world->portalAreas[ areaNum ].viewCount == tr.viewCount;
 }
 
+// The area holding an effect's origin. Looked up again only when the origin moves:
+// two or more views a frame ask, and most effects stay where they are.
+static bool R_EffectOriginAreaVisible( const idRenderWorldLocal *world, rvRenderEffectLocal *def ) {
+	if ( world == NULL || tr.viewDef == NULL || !r_usePortals.GetBool() ) {
+		return true;
+	}
+
+	if ( !def->cullOriginValid || def->cullOrigin != def->parms.origin ) {
+		def->cullOrigin = def->parms.origin;
+		def->cullOriginArea = world->PointInArea( def->parms.origin );
+		def->cullOriginValid = true;
+	}
+
+	const int areaNum = def->cullOriginArea;
+	if ( areaNum < 0 || areaNum >= world->NumAreas() ) {
+		return true;
+	}
+
+	return world->portalAreas[ areaNum ].viewCount == tr.viewCount;
+}
+
 static bool R_EffectLocalBoundsUsable( const idBounds &bounds ) {
 	if ( bounds.IsCleared() ) {
 		return false;
@@ -3698,7 +3737,12 @@ static bool R_EffectBuildCullBounds( const rvRenderEffectLocal *def, idBounds &b
 	return !bounds.IsCleared();
 }
 
-static bool R_EffectBoundsAreaVisible( const idRenderWorldLocal *world, const rvRenderEffectLocal *def, bool requireCachedRenderBounds ) {
+// How far the box an effect's areas were looked up for reaches past the bounds it
+// was built from, and how loose it may get before it is built again.
+static const float EFFECT_AREA_BOX_MARGIN = 48.0f;
+static const float EFFECT_AREA_BOX_SLACK = 160.0f;
+
+static bool R_EffectBoundsAreaVisible( const idRenderWorldLocal *world, rvRenderEffectLocal *def, bool requireCachedRenderBounds ) {
 	if ( world == NULL || def == NULL || !r_usePortals.GetBool() ) {
 		return true;
 	}
@@ -3726,14 +3770,38 @@ static bool R_EffectBoundsAreaVisible( const idRenderWorldLocal *world, const rv
 		}
 	}
 
-	int areas[32];
-	const int numAreas = world->BoundsInAreas( worldBounds, areas, sizeof( areas ) / sizeof( areas[0] ) );
-	if ( numAreas <= 0 ) {
+	// Walking the area tree for a wide box visits a large part of it, and an effect
+	// whose origin is out of sight (every map effect, to a portal sky) asked for
+	// that walk in every view of every frame. The list is kept for a box a little
+	// larger than the bounds and serves any bounds inside it, so it is conservative:
+	// it can name an area the exact bounds miss, never the reverse. It is built
+	// again once the bounds leave the box or shrink well inside it.
+	bool rebuild = !def->cullAreasValid;
+	if ( !rebuild ) {
+		for ( int axis = 0; axis < 3; ++axis ) {
+			const float slackMin = worldBounds[0][axis] - def->cullAreaBounds[0][axis];
+			const float slackMax = def->cullAreaBounds[1][axis] - worldBounds[1][axis];
+			if ( !( slackMin >= 0.0f && slackMin <= EFFECT_AREA_BOX_SLACK && slackMax >= 0.0f && slackMax <= EFFECT_AREA_BOX_SLACK ) ) {
+				rebuild = true;
+				break;
+			}
+		}
+	}
+	if ( rebuild ) {
+		def->cullAreaBounds = worldBounds;
+		def->cullAreaBounds.ExpandSelf( EFFECT_AREA_BOX_MARGIN );
+		def->cullAreaCount = world->BoundsInAreas( def->cullAreaBounds, def->cullAreas, rvRenderEffectLocal::MAX_CULL_AREAS );
+		def->cullAreasValid = true;
+	}
+
+	const int numAreas = def->cullAreaCount;
+	// A full list may have stopped short of the area that is in view.
+	if ( numAreas <= 0 || numAreas >= rvRenderEffectLocal::MAX_CULL_AREAS ) {
 		return true;
 	}
 
 	for ( int areaIndex = 0; areaIndex < numAreas; ++areaIndex ) {
-		const int areaNum = areas[areaIndex];
+		const int areaNum = def->cullAreas[areaIndex];
 		if ( areaNum >= 0 && areaNum < world->NumAreas() && world->portalAreas[areaNum].viewCount == tr.viewCount ) {
 			return true;
 		}
@@ -3742,12 +3810,12 @@ static bool R_EffectBoundsAreaVisible( const idRenderWorldLocal *world, const rv
 	return false;
 }
 
-static bool R_CullEffectByArea( const idRenderWorldLocal *world, const rvRenderEffectLocal *def, bool requireCachedRenderBounds = false ) {
-	if ( !bse_useAreaCull.GetBool() || R_EffectUsesViewModelDepth( def ) || R_IsPortalSkyView() ) {
+static bool R_CullEffectByArea( const idRenderWorldLocal *world, rvRenderEffectLocal *def, bool requireCachedRenderBounds = false ) {
+	if ( !bse_useAreaCull.GetBool() || R_EffectUsesViewModelDepth( def ) || ( R_IsPortalSkyView() && !bse_cullPortalSky.GetBool() ) ) {
 		return false;
 	}
 
-	if ( R_EffectPointAreaVisible( world, def->parms.origin ) ) {
+	if ( R_EffectOriginAreaVisible( world, def ) ) {
 		return false;
 	}
 
@@ -3759,7 +3827,8 @@ static bool R_CullEffectByArea( const idRenderWorldLocal *world, const rvRenderE
 }
 
 static bool R_CullEffectByFrustum( const rvRenderEffectLocal *def, bool requireCachedRenderBounds = false ) {
-	if ( !bse_useFrustumCull.GetBool() || R_EffectUsesViewModelDepth( def ) || R_ShouldDisableEntityCullingForLevelshot() || R_IsPortalSkyView() ) {
+	if ( !bse_useFrustumCull.GetBool() || R_EffectUsesViewModelDepth( def ) || R_ShouldDisableEntityCullingForLevelshot()
+		|| ( R_IsPortalSkyView() && !bse_cullPortalSky.GetBool() ) ) {
 		return false;
 	}
 
@@ -4263,6 +4332,12 @@ static bool R_ThroughWorldOutlineEntityAllowed( const idRenderEntityLocal *def )
 		return false;
 	}
 	if ( r_singleEntity.GetInteger() >= 0 && r_singleEntity.GetInteger() != def->index ) {
+		return false;
+	}
+	if ( R_EntityIndexInList( r_skipEntity, def->index ) ) {
+		return false;
+	}
+	if ( r_onlyEntities.GetString()[0] != '\0' && !R_EntityIndexInList( r_onlyEntities, def->index ) ) {
 		return false;
 	}
 	// The same view-id suppression the portal walk honours. Without it a player
