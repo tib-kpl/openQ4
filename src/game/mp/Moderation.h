@@ -796,8 +796,9 @@ inline void MPModFormatUtc( mpModTime_t unixSeconds, char out[ MP_MOD_UTC_TEXT_B
 	const int day = doy - ( 153 * mp + 2 ) / 5 + 1;
 	const int month = mp < 10 ? mp + 3 : mp - 9;
 	const mpModTime_t year = static_cast<mpModTime_t>( yoe ) + era * 400 + ( month <= 2 ? 1 : 0 );
-	MPModPrintf( out, MP_MOD_UTC_TEXT_BYTES, "%04lld-%02d-%02dT%02d:%02d:%02dZ", year, month, day,
-		daySeconds / 3600, ( daySeconds % 3600 ) / 60, daySeconds % 60 );
+	MPModPrintf( out, MP_MOD_UTC_TEXT_BYTES, "%04u-%02u-%02uT%02u:%02u:%02uZ", static_cast<unsigned>( year % 10000 ), static_cast<unsigned>( month ) % 100u,
+		static_cast<unsigned>( day ) % 100u, static_cast<unsigned>( daySeconds / 3600 ) % 100u,
+		static_cast<unsigned>( ( daySeconds % 3600 ) / 60 ) % 100u, static_cast<unsigned>( daySeconds % 60 ) % 100u );
 }
 
 //----------------------------------------------------------------
