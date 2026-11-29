@@ -63,6 +63,65 @@ public final class AssetManager {
         };
     }
 }''',
+            "android/hardware/input/InputManager.java": r'''
+package android.hardware.input;
+public class InputManager {
+    public interface InputDeviceListener { void onInputDeviceAdded(int id); void onInputDeviceRemoved(int id); void onInputDeviceChanged(int id); }
+    public void registerInputDeviceListener(InputDeviceListener listener, Object handler) {}
+}
+''',
+            "android/view/InputDevice.java": r'''
+package android.view;
+public final class InputDevice {
+    public static final int SOURCE_GAMEPAD = 0x401, SOURCE_JOYSTICK = 0x1000010;
+    public static int[] getDeviceIds() { return new int[0]; }
+    public static InputDevice getDevice(int id) { return null; }
+    public boolean isVirtual() { return false; }
+    public int getSources() { return 0; }
+}
+''',
+            "android/view/Gravity.java": r'''
+package android.view;
+public final class Gravity { public static final int CENTER = 17, TOP = 48, END = 8388613; }
+''',
+            "android/view/Window.java": r'''
+package android.view;
+public class Window {
+    public void setDecorFitsSystemWindows(boolean fits) {}
+    public WindowInsetsController getInsetsController() { return null; }
+    public View getDecorView() { return new View(); }
+}
+''',
+            "android/view/WindowInsetsController.java": r'''
+package android.view;
+public interface WindowInsetsController {
+    int BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE = 2;
+    void hide(int types);
+    void setSystemBarsBehavior(int behavior);
+}
+''',
+            "android/util/DisplayMetrics.java": r'''
+package android.util;
+public class DisplayMetrics { public float density = 1; }
+''',
+            "android/widget/TextView.java": r'''
+package android.widget;
+public class TextView extends android.view.View {
+    public TextView(Object context) {}
+    public void setText(CharSequence text) {}
+    public void setTextSize(float size) {}
+    public void setTextColor(int color) {}
+    public void setGravity(int gravity) {}
+}
+''',
+            "android/widget/FrameLayout.java": r'''
+package android.widget;
+public class FrameLayout extends android.view.ViewGroup {
+    public static class LayoutParams extends android.view.ViewGroup.LayoutParams {
+        public LayoutParams(int width, int height, int gravity) { super(width, height); }
+    }
+}
+''',
             "android/system/ErrnoException.java": r'''
 package android.system;
 public final class ErrnoException extends Exception {
@@ -85,7 +144,11 @@ public final class Os {
 }''',
             "android/view/KeyEvent.java": r'''
 package android.view;
-public final class KeyEvent { public static final int KEYCODE_BACK = 4; }
+public final class KeyEvent {
+    public static final int KEYCODE_BACK = 4, KEYCODE_BUTTON_START = 108, KEYCODE_BUTTON_SELECT = 109, ACTION_DOWN = 0;
+    public int getKeyCode() { return 0; }
+    public int getAction() { return 0; }
+}
 ''',
             "android/annotation/TargetApi.java": r'''
 package android.annotation;
@@ -101,7 +164,7 @@ public final class Build { public static final class VERSION { public static int
 ''',
             "android/graphics/Color.java": r'''
 package android.graphics;
-public final class Color { public static final int BLACK = 0xff000000; }
+public final class Color { public static final int BLACK = 0xff000000, WHITE = 0xffffffff; }
 ''',
             "android/graphics/Insets.java": r'''
 package android.graphics;
@@ -130,7 +193,7 @@ public final class WindowInsets {
     public WindowInsets inset(Insets by) {
         return new WindowInsets(subtract(cutout,by),subtract(bars,by),subtract(ime,by));
     }
-    public static final class Type { public static int displayCutout() { return 128; } }
+    public static final class Type { public static int displayCutout() { return 128; } public static int statusBars() { return 1; } public static int navigationBars() { return 2; } }
 }
 ''',
             "android/view/View.java": r'''
@@ -143,11 +206,26 @@ public class View {
     public void setBackgroundColor(int value) { background=value; }
     public void setOnApplyWindowInsetsListener(OnApplyWindowInsetsListener value) { listener=value; }
     public void requestApplyInsets() { ++insetRequests; }
+    public static final int GONE = 8, VISIBLE = 0;
+    public static final int SYSTEM_UI_FLAG_LAYOUT_STABLE = 256, SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION = 512,
+        SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN = 1024, SYSTEM_UI_FLAG_HIDE_NAVIGATION = 2, SYSTEM_UI_FLAG_FULLSCREEN = 4,
+        SYSTEM_UI_FLAG_IMMERSIVE_STICKY = 4096;
+    public interface OnClickListener { void onClick(View view); }
+    public void setDefaultFocusHighlightEnabled(boolean enabled) {}
+    public void setSystemUiVisibility(int flags) {}
+    public void setVisibility(int visibility) {}
+    public void setAlpha(float alpha) {}
+    public void setContentDescription(CharSequence text) {}
+    public void setOnClickListener(OnClickListener listener) {}
 }
 ''',
             "android/view/ViewGroup.java": r'''
 package android.view;
-public class ViewGroup extends View {}
+public class ViewGroup extends View {
+    public static class LayoutParams { public LayoutParams(int width, int height) {} }
+    public int getChildCount() { return 0; }
+    public View getChildAt(int index) { return null; }
+}
 ''',
             "org/libsdl/app/SDLActivity.java": r'''
 package org.libsdl.app;
@@ -186,6 +264,13 @@ public class SDLActivity {
     // SDL's user-message entry point and Activity/Context members.
     public static final int COMMAND_USER = 0x8000;
     public static final int MODE_PRIVATE = 0;
+    public static final String INPUT_SERVICE = "input";
+    public android.view.Window getWindow() { return new android.view.Window(); }
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) { return false; }
+    public void onWindowFocusChanged(boolean hasFocus) {}
+    public Object getSystemService(String name) { return new android.hardware.input.InputManager(); }
+    public void addContentView(android.view.View view, android.view.ViewGroup.LayoutParams params) {}
+    public String getString(int id) { return "string"; }
     public static final java.util.List<android.content.Intent> started = new java.util.ArrayList<>();
     public static boolean startFailure;
     protected boolean onUnhandledMessage(int command, Object param) { return false; }
@@ -226,6 +311,7 @@ public class Intent {
     public String getStringExtra(String key) { return org.libsdl.app.SDLActivity.language; }
     public final java.util.Map<String, String> extras = new java.util.HashMap<>();
     public Intent putExtra(String key, String value) { extras.put(key, value); return this; }
+    public Intent putExtra(String key, boolean value) { extras.put(key, String.valueOf(value)); return this; }
 }''',
             "android/content/ActivityNotFoundException.java": r'''
 package android.content;
@@ -247,6 +333,7 @@ package android.content.res;
 public final class Resources {
     public final Configuration configuration = new Configuration();
     public Configuration getConfiguration() { return configuration; }
+    public android.util.DisplayMetrics getDisplayMetrics() { return new android.util.DisplayMetrics(); }
 }
 ''',
             "android/util/Log.java": r'''
@@ -271,12 +358,12 @@ public final class Toast {
 ''',
             "com/darkmatter/openq4/R.java": r'''
 package com.darkmatter.openq4;
-final class R { static final class string { static final int setup_open_failed = 0x7f010001; } }
+final class R { static final class string { static final int setup_open_failed = 0x7f010001, setup_open_menu = 0x7f010002; } }
 ''',
             "com/darkmatter/openq4/LauncherActivity.java": r'''
 package com.darkmatter.openq4;
 public final class LauncherActivity {
-    static final String EXTRA_PAGE = "setup_page", PAGE_TOUCH_LAYOUT = "touch_layout";
+    static final String EXTRA_PAGE = "setup_page", PAGE_TOUCH_LAYOUT = "touch_layout", EXTRA_SHOW_MENU = "show_menu";
     static String applied;
     static void languageApplied(String tag) { applied = tag; }
 }

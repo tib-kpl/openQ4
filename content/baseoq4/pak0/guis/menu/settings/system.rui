@@ -193,6 +193,7 @@
   "settings.msaa.status": {"type": "string", "initial": "#str_231772"},
   "settings.display.available": {"type": "boolean", "initial": false},
   "settings.display.spanAvailable": {"type": "boolean", "initial": false},
+  "settings.display.windowSizeEditable": {"type": "boolean", "initial": true},
   "settings.display.catalog": {"type": "string", "initial": ""},
   "settings.display.count": {"type": "number", "initial": 0},
   "settings.display.optionCount": {"type": "number", "initial": 1},
@@ -9424,14 +9425,20 @@
            {
             "op": "&&",
             "args": [
-             {"op": "&&", "args": [{"state": "settings.open"}, {"op": "==", "args": [{"state": "settings.phase"}, 1]}]},
-             {"op": "!", "args": [{"state": "settings.busy"}]}
+             {
+              "op": "&&",
+              "args": [
+               {"op": "&&", "args": [{"state": "settings.open"}, {"op": "==", "args": [{"state": "settings.phase"}, 1]}]},
+               {"op": "!", "args": [{"state": "settings.busy"}]}
+              ]
+             },
+             {"op": "!", "args": [{"state": "settings.confirmationVisible"}]}
             ]
            },
-           {"op": "!", "args": [{"state": "settings.confirmationVisible"}]}
+           {"op": "!", "args": [{"state": "page.discardVisible"}]}
           ]
          },
-         {"op": "!", "args": [{"state": "page.discardVisible"}]}
+         {"state": "settings.display.windowSizeEditable"}
         ]
        },
        {
@@ -9456,8 +9463,14 @@
      {
       "op": "&&",
       "args": [
-       {"op": "!", "args": [{"state": "settings.draft.r_fullscreen"}]},
-       {"op": "!", "args": [{"state": "settings.draft.r_borderless"}]}
+       {
+        "op": "&&",
+        "args": [
+         {"op": "!", "args": [{"state": "settings.draft.r_fullscreen"}]},
+         {"op": "!", "args": [{"state": "settings.draft.r_borderless"}]}
+        ]
+       },
+       {"state": "settings.display.windowSizeEditable"}
       ]
      },
      1,
@@ -9485,14 +9498,20 @@
            {
             "op": "&&",
             "args": [
-             {"op": "&&", "args": [{"state": "settings.open"}, {"op": "==", "args": [{"state": "settings.phase"}, 1]}]},
-             {"op": "!", "args": [{"state": "settings.busy"}]}
+             {
+              "op": "&&",
+              "args": [
+               {"op": "&&", "args": [{"state": "settings.open"}, {"op": "==", "args": [{"state": "settings.phase"}, 1]}]},
+               {"op": "!", "args": [{"state": "settings.busy"}]}
+              ]
+             },
+             {"op": "!", "args": [{"state": "settings.confirmationVisible"}]}
             ]
            },
-           {"op": "!", "args": [{"state": "settings.confirmationVisible"}]}
+           {"op": "!", "args": [{"state": "page.discardVisible"}]}
           ]
          },
-         {"op": "!", "args": [{"state": "page.discardVisible"}]}
+         {"state": "settings.display.windowSizeEditable"}
         ]
        },
        {
@@ -9517,8 +9536,14 @@
      {
       "op": "&&",
       "args": [
-       {"op": "!", "args": [{"state": "settings.draft.r_fullscreen"}]},
-       {"op": "!", "args": [{"state": "settings.draft.r_borderless"}]}
+       {
+        "op": "&&",
+        "args": [
+         {"op": "!", "args": [{"state": "settings.draft.r_fullscreen"}]},
+         {"op": "!", "args": [{"state": "settings.draft.r_borderless"}]}
+        ]
+       },
+       {"state": "settings.display.windowSizeEditable"}
       ]
      },
      1,
@@ -9546,14 +9571,20 @@
            {
             "op": "&&",
             "args": [
-             {"op": "&&", "args": [{"state": "settings.open"}, {"op": "==", "args": [{"state": "settings.phase"}, 1]}]},
-             {"op": "!", "args": [{"state": "settings.busy"}]}
+             {
+              "op": "&&",
+              "args": [
+               {"op": "&&", "args": [{"state": "settings.open"}, {"op": "==", "args": [{"state": "settings.phase"}, 1]}]},
+               {"op": "!", "args": [{"state": "settings.busy"}]}
+              ]
+             },
+             {"op": "!", "args": [{"state": "settings.confirmationVisible"}]}
             ]
            },
-           {"op": "!", "args": [{"state": "settings.confirmationVisible"}]}
+           {"op": "!", "args": [{"state": "page.discardVisible"}]}
           ]
          },
-         {"op": "!", "args": [{"state": "page.discardVisible"}]}
+         {"state": "settings.display.windowSizeEditable"}
         ]
        },
        {
@@ -9578,8 +9609,14 @@
      {
       "op": "&&",
       "args": [
-       {"state": "settings.draft.r_fullscreen"},
-       {"op": "!", "args": [{"state": "settings.draft.r_fullscreenDesktop"}]}
+       {
+        "op": "&&",
+        "args": [
+         {"state": "settings.draft.r_fullscreen"},
+         {"op": "!", "args": [{"state": "settings.draft.r_fullscreenDesktop"}]}
+        ]
+       },
+       {"state": "settings.display.windowSizeEditable"}
       ]
      },
      1,
@@ -9607,14 +9644,20 @@
            {
             "op": "&&",
             "args": [
-             {"op": "&&", "args": [{"state": "settings.open"}, {"op": "==", "args": [{"state": "settings.phase"}, 1]}]},
-             {"op": "!", "args": [{"state": "settings.busy"}]}
+             {
+              "op": "&&",
+              "args": [
+               {"op": "&&", "args": [{"state": "settings.open"}, {"op": "==", "args": [{"state": "settings.phase"}, 1]}]},
+               {"op": "!", "args": [{"state": "settings.busy"}]}
+              ]
+             },
+             {"op": "!", "args": [{"state": "settings.confirmationVisible"}]}
             ]
            },
-           {"op": "!", "args": [{"state": "settings.confirmationVisible"}]}
+           {"op": "!", "args": [{"state": "page.discardVisible"}]}
           ]
          },
-         {"op": "!", "args": [{"state": "page.discardVisible"}]}
+         {"state": "settings.display.windowSizeEditable"}
         ]
        },
        {
@@ -9639,8 +9682,14 @@
      {
       "op": "&&",
       "args": [
-       {"state": "settings.draft.r_fullscreen"},
-       {"op": "!", "args": [{"state": "settings.draft.r_fullscreenDesktop"}]}
+       {
+        "op": "&&",
+        "args": [
+         {"state": "settings.draft.r_fullscreen"},
+         {"op": "!", "args": [{"state": "settings.draft.r_fullscreenDesktop"}]}
+        ]
+       },
+       {"state": "settings.display.windowSizeEditable"}
       ]
      },
      1,
