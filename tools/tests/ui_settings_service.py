@@ -326,6 +326,8 @@ struct Speeds {bool value=false;bool GetBool()const{return value;}} com_speeds;
 static int com_editors=0;
 static bool Sys_IsWindowVisible(){return true;}
 static void Sys_GrabMouseCursor(bool){Check(false,"input path forbidden in test");}
+static void VideoCapture_BeforePresent(){}
+static void VideoCapture_AfterPresent(){}
 static void RetainedUI_FrameSubmitted(){++completedFrames;}
 static double LoadingPresentation_Now(){return 0.0;}
 static void LoadingPresentation_Presented(double,double){}
@@ -383,8 +385,8 @@ static void Validation() {
           schema.at("settings.display.7.label")==2 && !schema.contains("settings.display.8.label") && schema.at("settings.display.mode.39.label")==2 &&
           !schema.contains("settings.display.mode.40.label") && schema.at("settings.display.refresh.selected")==0 &&
           schema.at("settings.display.refresh.15.label")==2 && !schema.contains("settings.display.refresh.16.label"),"display list schema types");
-    // 22 status keys, 73 display list keys and the draft and baseline of 11 fixture settings.
-    Check(schema.size()==117 && schema.at("settings.lightGrid.pending")==1 && schema.at("settings.lightGrid.mapLoaded")==1 && schema.at("settings.msaaAvailable")==1 && schema.at("settings.message")==2 && schema.at("settings.open")==1 &&
+    // 22 status keys, 74 display list keys and the draft and baseline of 11 fixture settings.
+    Check(schema.size()==118 && schema.at("settings.lightGrid.pending")==1 && schema.at("settings.lightGrid.mapLoaded")==1 && schema.at("settings.msaaAvailable")==1 && schema.at("settings.message")==2 && schema.at("settings.open")==1 &&
           schema.at("settings.renderer.available")==1 && schema.at("settings.renderer.fallback")==1 &&
           schema.at("settings.msaa.clamped")==1 && schema.at("settings.msaa.status")==2 &&
           schema.at("settings.phase")==0,"service status schema types");

@@ -138,6 +138,7 @@ struct Manager {
 } *uiManager=nullptr;
 static bool preview=false;
 static bool RetainedUI_IsOpen(){return preview;}
+static void Session_UpdateVR(){}
 static void RetainedUI_Close(){preview=false;}
 static void RetainedUI_FrameInput(){CHECK(false);}
 static bool UI_RetainedSettingsDocument(idUserInterface* gui){CHECK(gui && !gui->active);return gui->valid;}

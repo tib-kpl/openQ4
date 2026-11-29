@@ -60,6 +60,8 @@ def main():
     # HUDs openQ4 ships itself are audited from the repository, every run.
     for root in own:
         path = ROOT/'content/baseoq4/pak0'/root
+        if not path.is_file():
+            path = ROOT/'content/baseoq4/pak3'/root  # Awakening HUDs ship in pak3
         assert path.is_file(), path
         audit(path)
     for assets, family in ((args.assets, registry['roots']), (args.awakening, registry['expansionRoots'])):

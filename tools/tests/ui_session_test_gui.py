@@ -140,6 +140,7 @@ struct UserCommands {
     bool inhibited=false;
     void InhibitUsercmd(int reason,bool value) { assert(reason==INHIBIT_SESSION); inhibited=value; }
 } userCommands,*usercmdGen=&userCommands;
+static void Session_UpdateVR() {}
 static bool RetainedUI_IsOpen() { return false; }
 static void RetainedUI_FrameInput() { assert(false); }
 static void ClearMenuControllerRepeatState() {}

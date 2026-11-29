@@ -61,6 +61,7 @@ def main():
    body+=function_body(sys,'sysEventTransfer_t Sys_PeekEventDispositionTag(')+function_body(loop,'sysEventTransfer_t idEventLoop::PeekEventDispositionTag(')
    body+=read('tools/tests/native/NativeInputDriverSupport.inc')
    body+=function_body(read('src/framework/KeyInput.cpp'),'static bool Key_IsValidKeyNum(')+'\n'
+   body+=function_body(read('src/framework/KeyInput.cpp'),'static bool Key_IsMouseKey(')+'\n'
    body+=function_body(read('src/framework/KeyInput.cpp'),'void idKeyInput::PreliminaryKeyEvent(')+'\n'
    body+=function_body(read('src/framework/Session.cpp'),'bool idSessionLocal::ProcessEvent(')+'\n'
    body+=function_body(read('src/framework/Session_menu.cpp'),'void idSessionLocal::MenuEvent(')+'\n'
