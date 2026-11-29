@@ -287,7 +287,7 @@ static void Query() {
     std::puts("strict SDL query: actual flags/display/mode/density, viewport parity, no publication and atomic failure passed");
 }
 static void Preflight() {
-    for(int which=0;which<15;++which) {
+    for(int which=0;which<14;++which) {
         Reset();auto request=Request();
         switch(which) {
             case 0:request.parms.width=319;break;case 1:request.parms.height=16385;break;
@@ -300,9 +300,9 @@ static void Preflight() {
             case 9:request.parms.borderless=request.spanDisplays=true;displayBounds.erase(202);break;
             case 10:failure="bounds";break;case 11:failure="size-query";break;
             case 12:request.displayIndex=-2;break;
-            case 13:request.restorePlacement=true;wayland=true;break;
+            // A saved placement is ignored where the platform has no absolute positioning (Wayland, Android).
             // Auto aims at the desktop rate, so an exclusive request needs it.
-            case 14:request.parms.fullScreen=true;request.parms.width=1280;request.parms.height=720;noDesktopMode=true;break;
+            case 13:request.parms.fullScreen=true;request.parms.width=1280;request.parms.height=720;noDesktopMode=true;break;
         }
         Failed(request,true);
     }
