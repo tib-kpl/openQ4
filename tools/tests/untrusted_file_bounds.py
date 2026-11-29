@@ -138,7 +138,7 @@ def validate_images() -> None:
     assert body.count("if (pic && *pic) {") == 5 and "if (pic) {" not in body, "image operations skip a failed inner program"
 
     # A NaN index failed both range tests of a clamped table.
-    table = function_body(read("src/framework/DeclTable.cpp"), "float idDeclTable::TableLookup(", "table lookup")
+    table = function_body(read("src/framework/declTable.h"), "float idDeclTable::TableLookupInline(", "table lookup")
     require(table, "} else if ( !( index > 0 ) ) {", "clamped table lookup with a NaN index")
 
 
