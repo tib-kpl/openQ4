@@ -163,6 +163,8 @@ public:
 
 	idPlayer() { weaponWorldModel.spawnId = 9; }
 
+	void	VREventPulse( bool, bool, float, int, const char *, float = 0.0f ) const {}
+
 	void	SetWeapon( int index ) {
 		if ( weapon && index == currentWeapon ) {
 			return;

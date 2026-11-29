@@ -123,6 +123,7 @@ struct idEntity {
     bool IsHidden()const{return hidden;}
     const char* GetName()const{return name.c_str();}
     void UpdateVisuals(){}
+    idEntity* GetBindMaster()const{return nullptr;}
     template<class... T> void DamageFeedback(T...){}
     template<class... T> void StartSound(T...){}
     template<class... T> void PostEventMS(T...){}
