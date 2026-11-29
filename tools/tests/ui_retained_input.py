@@ -125,7 +125,7 @@ double now=0;
 double PresentationTime() { return now; }
 std::vector<openq4::ui::ControlAction> applicationRequests;
 struct { int uiViewportWidth=1280,uiViewportHeight=720; } engineWindowState;
-struct Common { void Warning(const char*) { assert(false); } } commonObject;
+struct Common { void Warning(const char*) { assert(false); } void Printf(const char*, ...) {} } commonObject;
 Common* common=&commonObject;
 void Close() { ++closes;retainedOpen=false; }
 // Only model the coordinator's readiness and ownership-change boundary here;
@@ -446,8 +446,8 @@ def main():
         (sdl,'static void SDL3_QueueRetainedFocus('),
         (sdl,'static void SDL3_QueueRetainedCancel('),
         (sdl,'static void SDL3_SetJoystickHat('),
-        (sdl,'static void SDL3_ReleaseGamepadState('),
-        (sdl,'static void SDL3_ReleaseJoystickState('),
+        (sdl,'static void SDL3_ReleaseGamepadState(int eventTime) {'),
+        (sdl,'static void SDL3_ReleaseJoystickState(int eventTime) {'),
         *[(usercmd,signature) for signature in [
             'bool idUsercmdGenLocal::NativeKeyBlocked(', 'bool idUsercmdGenLocal::Inhibited(', 'void idUsercmdGenLocal::Clear(',
             'void idUsercmdGenLocal::Key(', 'void idUsercmdGenLocal::SetButtonAction(',

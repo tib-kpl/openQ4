@@ -338,6 +338,7 @@ public final class StorageTest {
         write(assets.resolve("baseoq4/pak0.pk4"), "first pack");
         write(assets.resolve("baseoq4/pak1.pk4"), "second pack");
         write(assets.resolve("baseoq4/pak2.pk4"), "third pack");
+        write(assets.resolve("baseoq4/pak3.pk4"), "fourth pack");
         write(assets.resolve("baseoq4/mod.json"), "{\"version\":1}");
         write(assets.resolve("baseoq4/nested/data.txt"), "nested content");
         String first = manifest(assets);
@@ -735,7 +736,7 @@ public final class StoragePackageProbe {
             assets = scratch / "full-package/assets"
             base = assets / "baseoq4"
             base.mkdir(parents=True)
-            for name in ("pak0.pk4", "pak1.pk4", "pak2.pk4", "mod.json"):
+            for name in ("pak0.pk4", "pak1.pk4", "pak2.pk4", "pak3.pk4", "mod.json"):
                 shutil.copyfile(args.package_source.resolve() / name, base / name)
             manifest = package_manifest(base)
             (assets / "openq4-package-manifest.txt").write_bytes(manifest)
