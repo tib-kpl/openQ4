@@ -66,6 +66,8 @@ int com_ticNumber=500;
 int com_editors=0;
 bool Sys_IsWindowVisible(){return true;}
 void Sys_GrabMouseCursor(bool){}
+void VideoCapture_BeforePresent(){}
+void VideoCapture_AfterPresent(){}
 void RetainedUI_FrameSubmitted(){}
 struct UI_SettingsRenderFrame {void Submitting(){} void Presented(){}};
 struct {void BeginFrame(){} void DrawMenuPointer(){} void EndFrame(){}} vrSystemValue,*vrSystem=&vrSystemValue;
