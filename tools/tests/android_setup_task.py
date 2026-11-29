@@ -27,6 +27,7 @@ public final class SetupTaskTest {
         final Class<?> target;final Map<String,String> extras=new HashMap<>();
         Intent(Object owner,Class<?> target){this.target=target;}
         Intent putExtra(String key,String value){extras.put(key,value);return this;}
+        Intent putExtra(String key,boolean value){return this;}
         String getStringExtra(String key){return extras.get(key);}
     }
     static class ApplicationInfo {static final int FLAG_DEBUGGABLE=2;}
@@ -47,7 +48,7 @@ public final class SetupTaskTest {
         require(diagnosticHold(hold,ApplicationInfo.FLAG_DEBUGGABLE) && !diagnosticHold(hold,1) && diagnosticLaunch(hold,ApplicationInfo.FLAG_DEBUGGABLE)==null,
                 "hold must keep the screen on in debuggable builds only, and never launch");
     }
-    static class LauncherActivity {static final String EXTRA_PAGE="setup_page",PAGE_TOUCH_LAYOUT="touch_layout";}
+    static class LauncherActivity {static final String EXTRA_PAGE="setup_page",PAGE_TOUCH_LAYOUT="touch_layout",EXTRA_SHOW_MENU="show_menu";}
     static class R {static class string {static final int setup_open_failed=1;}}
     static class Log {static void i(String tag,String text){}static void e(String tag,String text,Throwable error){}}
     static class Toast {
@@ -72,6 +73,7 @@ public final class SetupTaskTest {
         // Production onResume() reapplies the saved orientation (AND-04); the
         // orientation policy itself is covered by android_interface_setup.py.
         private void applyScreenOrientation(){++orientations;}
+        private void hideSystemBars(){}
         // PRODUCTION_SETUP_REENTRY
     }
     static void reentry() throws Exception {
@@ -246,7 +248,7 @@ def main() -> None:
         source = scratch/'SetupTaskTest.java'
         activity = (ROOT/'mobile/android/app/src/main/java/com/darkmatter/openq4/OpenQ4Activity.java').read_text()
         methods = '\n'.join(function_body(activity, signature) for signature in (
-            'protected boolean onUnhandledMessage(', 'protected void onResume('))
+            'protected boolean onUnhandledMessage(', 'private void openSetup(', 'protected void onResume('))
         launcher = (ROOT/'mobile/android/app/src/main/java/com/darkmatter/openq4/LauncherActivity.java').read_text(encoding='utf-8')
         gate = function_body(launcher, 'static Boolean diagnosticLaunch(') + '\n' + function_body(launcher, 'static boolean diagnosticHold(')
         changed = function_body(launcher, 'public void changed(')
