@@ -825,7 +825,7 @@ def check_wrists(view_module: str) -> None:
     # the stereo heading's id counts the VR rows before it; a stale one fails the page's load
     heading = re.search(r'STEREO_HEADING = "([^"]+)"', read("tools/ui/retained_game.py")).group(1)
     for page in ("game", "game_awakening"):
-        require(read(f"content/baseoq4/pak0/guis/menu/settings/{page}.rui"), f'"id": "{heading}"',
+        require(read(f"content/baseoq4/{'pak3' if page.endswith('_awakening') else 'pak0'}/guis/menu/settings/{page}.rui"), f'"id": "{heading}"',
                 f"the {page} page holds the stereo heading the VR variant hides")
 
 

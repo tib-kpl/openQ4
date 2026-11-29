@@ -1014,6 +1014,7 @@ def run_python_tests(args: argparse.Namespace, root: Path, env: dict[str, str]) 
         (root / "tools" / "tests" / 'renderer_image_content.py', ['--mutations']),
         (root / "tools" / "tests" / 'renderer_display_services.py', []),
         (root / "tools" / "tests" / 'renderer_settings_reports.py', []),
+        (root / "tools" / "tests" / 'video_capture_contract.py', []),
         (root / "tools" / "tests" / 'openxr_vr_contract.py', []),
         (root / "tools" / "tests" / 'renderer_display_presentation.py', []),
         (root / "tools" / "tests" / 'renderer_debug_readback.py', []),
