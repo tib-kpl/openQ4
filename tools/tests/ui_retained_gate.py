@@ -682,7 +682,7 @@ public:
     void PublishRetainedLoadSave(idUserInterface*, const char*); void HandleRetainedLoadRequest(idUserInterface*, const char*);
     // The Save Game page, which shares the list. SaveGame saves under a name,
     // the newest save, or refuses while saveRefuses is set.
-    idUserInterface* guiRetainedSave = nullptr; idStr retainedSaveTarget;
+    idUserInterface* guiRetainedSave = nullptr; idStr retainedSaveTarget; idStr AutoSaveName() const { return idStr(); } // the production name carries the date and level; the page checks below start from an empty one
     bool RetainedPageActive() const; void PublishRetainedSavePage(idUserInterface*, int); void PublishRetainedSaveSelection(idUserInterface*, bool);
     void HandleRetainedSaveRequest(idUserInterface*, const char*); bool RetainedSaveGame(idUserInterface*, const char*);
     std::vector<std::string> savedGames; bool saveRefuses = false, objectiveFailed = false;
