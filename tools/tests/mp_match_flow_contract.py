@@ -67,8 +67,10 @@ struct mpSessionView {
         mpMatchViewParticipantSummary_t participantSummaries[32];
     } publicState;
 };
+enum { AS_MATCH_MERCY_RULE = 1 };
 struct idMultiplayerGame {
     enum { CPARM_TEAM };
+    void AnnounceTo( int clientNum, int sound ) { (void)clientNum; (void)sound; }
     struct Score { int fragCount = 0; } playerState[32];
     int teamScores[2] = {}, winner = -1, messages = 0;
     bool clockExpired = false;
