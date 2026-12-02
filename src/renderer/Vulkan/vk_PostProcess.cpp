@@ -260,6 +260,7 @@ typedef struct vkPostSceneState_s {
 	bool				moduleFailed[ VK_POST_SCENE_MODULE_COUNT ];
 
 	idImage *			sceneCopy;			// the scene each pass reads, RGBA16F
+	idImage *			hdrOutputScene;		// the tone-mapped main view, for HDR display output
 	idImage *			finalDepth;			// depth after the post-fog passes
 	int					finalDepthFrame;
 	int					finalDepthView;
@@ -393,6 +394,22 @@ void R_RendererVulkanHDRInfo_f( const idCmdArgs &args ) {
 	common->Printf( "Vulkan HDR domain changes: %u (each resumes that domain's exposure and invalidates temporal history)\n",
 		vkHDRDomainChanges );
 	VK_HDRScene_PrintInfo();
+	VK_Device_PrintHDROutputInfo();
+	VK_HDROutput_PrintInfo();
+}
+
+// rendererVulkanHDROutputCapture screenshots/<name>.pfm: the next presented
+// image, decoded from its HDR10 or scRGB encoding to linear Rec. 709 nits.
+// A diagnostic, not a screenshot format: screenshots stay SDR.
+void R_RendererVulkanHDROutputCapture_f( const idCmdArgs &args ) {
+	if ( args.Argc() != 2 ) {
+		common->Printf( "usage: rendererVulkanHDROutputCapture screenshots/<name>.pfm\n" );
+		return;
+	}
+	R_RenderThread_Sync( "readback" );
+	if ( VK_HDROutput_QueueCapture( args.Argv( 1 ) ) ) {
+		common->Printf( "rendererVulkanHDROutputCapture: %s follows the next presented frame\n", args.Argv( 1 ) );
+	}
 }
 // why the last scene pass gave up, for the one-time warning
 static const char *vkPostFailReason = NULL;
@@ -1142,6 +1159,24 @@ static idImage *VK_Post_CaptureScene( const viewDef_t *viewDef ) {
 	return image;
 }
 
+// HDR display output (VK-08): the main view as the tone map left it. The output
+// pass compares the finished frame with it, and expands the highlights of the
+// pixels that still show the scene above SDR white. Only a view that is the
+// whole picture qualifies: the pass maps the copy onto the whole window.
+static void VK_Post_CaptureHDROutputReference( const viewDef_t *viewDef ) {
+	if ( !VK_Post_IsMainSceneView( viewDef ) || viewDef->viewport.x1 != 0 || viewDef->viewport.y1 != 0
+			|| VK_Post_ViewWidth( viewDef ) != VK_Exec_ActiveFramebufferWidth()
+			|| VK_Post_ViewHeight( viewDef ) != VK_Exec_ActiveFramebufferHeight() ) {
+		return;
+	}
+	idImage *image = VK_Post_EnsureImage( vkPostScene.hdrOutputScene, "_vkHDROutputScene", VK_Post_FloatColorImage );
+	if ( image == NULL || !VK_Exec_CopyRender( image, 0, 0, VK_Post_ViewWidth( viewDef ),
+			VK_Post_ViewHeight( viewDef ), 0, false ) ) {
+		return;
+	}
+	VK_HDROutput_SetSceneReference( image );
+}
+
 static idImage *VK_Post_CaptureLinearScene( const viewDef_t *viewDef ) {
 	idImage *image = VK_Post_EnsureImage( vkLinearCapture.image, "_vkLinearScene", VK_Post_FloatColorImage );
 	if ( image == NULL || !VK_Exec_CopyRender( image, viewDef->viewport.x1, viewDef->viewport.y1,
@@ -1455,10 +1490,19 @@ covers but some samples do not. Translucent surfaces, alpha-tested holes and
 models leave far depth, so the backdrop still draws behind them. The capture
 is the SSAO world depth for the main view, which then takes no snapshot in its
 prepass. r_vkPortalSkyMask 0 restores the full backdrop and the snapshot.
+
+The mask pays for itself only through that reuse. Without SSAO the early world
+depth and its capture are extra work that the masked backdrop does not win
+back: 0.13 to 0.20 ms of GPU frame lost on an RTX 4060 Laptop at Balanced and
+Performance (1440p), and 2.4 ms on an Intel Iris Xe at Low (1080p), where the
+capture alone is two thirds of the backdrop view. With SSAO it is neutral
+without multisampling and at 2x, and saves 0.3 ms at 4x and 1.0 ms at 8x.
+The automatic setting (-1) therefore masks only a backdrop whose main view
+asks for SSAO (FPS-10).
 ====================
 */
-static idCVar r_vkPortalSkyMask( "r_vkPortalSkyMask", "1", CVAR_RENDERER | CVAR_BOOL,
-	"draw the portal-sky backdrop only where its main view's world leaves far depth" );
+static idCVar r_vkPortalSkyMask( "r_vkPortalSkyMask", "-1", CVAR_RENDERER | CVAR_INTEGER,
+	"draw the portal-sky backdrop only where its main view's world leaves far depth: -1 = when the main view's SSAO reuses the mask's depth capture, 0 = off, 1 = on", -1, 1 );
 
 static const int VK_PORTAL_SKY_MASK_MAX = 8;
 typedef struct vkPortalSkyPair_s {
@@ -1475,7 +1519,7 @@ static bool vkPortalSkyMaskPlanned = false;
 // with the mask switched off too.
 void VK_PostProcess_PlanPortalSkyMask( const emptyCommand_t *cmds ) {
 	vkPortalSkyPairCount = 0;
-	vkPortalSkyMaskPlanned = r_vkPortalSkyMask.GetBool() && !r_skipPostProcess.GetBool();
+	vkPortalSkyMaskPlanned = r_vkPortalSkyMask.GetInteger() != 0 && !r_skipPostProcess.GetBool();
 	const idRenderTexture *target = NULL;
 	for ( const emptyCommand_t *cmd = cmds; cmd != NULL; cmd = (const emptyCommand_t *)cmd->next ) {
 		if ( cmd->commandId == RC_SET_RENDERTEXTURE ) {
@@ -1601,7 +1645,14 @@ const viewDef_t *VK_PostProcess_PortalSkyMainView( const viewDef_t *portal ) {
 
 bool VK_PostProcess_PortalSkyMask( const viewDef_t *portal ) {
 	const viewDef_t *mainView = vkPortalSkyMaskPlanned ? VK_PostProcess_PortalSkyMainView( portal ) : NULL;
-	if ( mainView == NULL || !mainView->viewport.Equals( portal->viewport ) || !VK_Post_EnsureModules() ) {
+	if ( mainView == NULL || !mainView->viewport.Equals( portal->viewport ) ) {
+		return false;
+	}
+	// automatic: only where the capture stands in for the SSAO snapshot
+	if ( r_vkPortalSkyMask.GetInteger() < 0 && !VK_Post_SSAORequested( mainView ) ) {
+		return false;
+	}
+	if ( !VK_Post_EnsureModules() ) {
 		return false;
 	}
 	idRenderTexture *sceneTarget = VK_Exec_ActiveRenderTexture();
@@ -4012,11 +4063,13 @@ static bool VK_Post_DrawSceneEffectsInView( const viewDef_t *viewDef ) {
 		VK_Post_WarnOnce( motionBlurWarned, "r_motionBlur" );
 		return drew;
 	}
+	bool toneMapped = false;
 	if ( bloomPass ) {
 		const bool linearScene = R_ModernGLExecutor_PBRLinearSceneActive();
 		const bool outputSubmitted = VK_Post_DrawBloom( viewDef, sceneTarget, linearScene );
 		if ( linearScene ) { VK_HDRScene_FinishOutput( outputSubmitted ); }
 		if ( outputSubmitted ) {
+			toneMapped = r_hdrToneMap.GetBool() && r_hdrDebugView.GetInteger() == 0;
 			drew = true;
 			VK_Post_LogFirstDraw( bloomLogged, "bloom/tone map", "" );
 		} else {
@@ -4033,6 +4086,12 @@ static bool VK_Post_DrawSceneEffectsInView( const viewDef_t *viewDef ) {
 		} else if ( vkPostScene.celWorldDepthFrame == backEnd.frameCount ) {
 			VK_Post_WarnOnce( celWarned, "r_celShadingWorld outline" );
 		}
+	}
+	// HDR display output: only a tone-mapped view has a shoulder to expand; any
+	// other frame presents at SDR levels.
+	if ( toneMapped && VK_HDROutput_Active()
+			&& ( VK_Exec_ActiveRenderTexture() == sceneTarget || VK_Exec_SetRenderTarget( sceneTarget, sceneCubeFace ) ) ) {
+		VK_Post_CaptureHDROutputReference( viewDef );
 	}
 	return drew;
 }

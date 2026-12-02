@@ -75,6 +75,8 @@ extern const int				buyCatalogCount;
 
 const buyCatalogItem_t *	MP_FindBuyCatalogItem( const char *item );
 const buyCatalogItem_t *	MP_FindBuyCatalogItemForImpulse( int impulse );
+// #str_ of why the player cannot buy the item now; "" where they can
+const char *				MP_BuyReason( const buyCatalogItem_t &entry, class idPlayer *player, int status );
 
 // the three-way choice from the two server settings, and back
 int			MP_BuyingModeFromServerInfo( const idDict &serverInfo );
@@ -100,6 +102,11 @@ private:
 public:
 	riBuyingManager();
 	~riBuyingManager();
+
+	// Forgets the cached constants decls and the kill-award latch. Where the
+	// game module stays mapped across a reload (Apple builds) this object is not
+	// rebuilt, and its decl pointers would outlive the decl manager's purge.
+	void					ForgetConstants( void );
 
 	// the rules the server sells by
 	int						GetRules( void ) const;

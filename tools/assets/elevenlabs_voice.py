@@ -15,12 +15,16 @@ nothing is installed: a chosen take is integrated by hand.
   python tools/assets/elevenlabs_voice.py process --voice valkaryne [--input DIR] [--only ID ...] [--all-takes]
   python tools/assets/elevenlabs_voice.py install --voice valkaryne [--awakening DIR]
 
-install encodes the processed takes into content/baseoq4/pak3/ as Ogg Vorbis
-(needs the soundfile package; run without python -I if it is installed for the
-user only) and writes their declarations (sound/openq4_<voice>.sndshd); the game swaps them in. A profile
-with "visemes" speaks face to face: speak asks for word timings with each take,
-and install writes a lip-sync declaration per line whose mouth shapes are the
-original line's, retimed to the new take's words.
+install encodes the processed takes as Ogg Vorbis (needs the soundfile package;
+run without python -I if it is installed for the user only) and lays them out as
+retail Quake 4 does its voice: the declarations (sound/openq4_<voice>.sndshd, in
+pak3) name sound/vo/..., and the takes go to the English language pack,
+zpak_english_awakening.pk4, under sound/vo_english/..., which the engine finds
+from the player's language, then English. The lip sync (lipsync/openq4_<voice>.
+lipsync: English captions and mouth shapes) goes to the language pack too. A
+profile with "visemes" speaks face to face: speak asks for word timings with each
+take, and install writes a lip-sync declaration per line whose mouth shapes are
+the original line's, retimed to the new take's words.
 
 voice records a voice id the user supplies and refuses one the account lists as
 cloned: openQ4 voices are designed.
@@ -302,7 +306,9 @@ def cmd_speak(args) -> None:
             if path.exists() and not args.force:
                 continue
             body = {"text": l["text"], "model_id": args.model or profile.get("tts_model", "eleven_v3"),
-                    "voice_settings": profile.get("voice_settings", {}), "seed": args.seed + take}
+                    # a line may loosen or tighten the profile's settings (Navajas's rage: lower stability)
+                    "voice_settings": {**profile.get("voice_settings", {}), **l.get("voice_settings", {})},
+                    "seed": args.seed + take}
             if profile.get("visemes"):
                 # word timings for the lip sync: character times in the returned audio
                 result = request("POST", f"/v1/text-to-speech/{voice_id}/with-timestamps", body,
@@ -471,23 +477,189 @@ def trim(x: np.ndarray, threshold: float = 0.003, pad: float = 0.05) -> np.ndarr
     return x[trim_start(x, threshold, pad):loud[-1] + p]
 
 
-def process(x: np.ndarray, preset: str, hive: bool) -> np.ndarray:
+# ---- retail Quake 4's radio ------------------------------------------------------
+#
+# Measured on 29 November 2026 from 60 of retail's 643 squad lines that ship
+# twice, dry and as a helmet/ radio copy (zpak_english.pk4): the copy's transfer
+# magnitude against its dry line (median over the pairs, 1/6 octave, relative
+# to its peak), a soft drive that brings the speech's crest factor from about
+# 14 to 12 dB, a key-up and a key-down at either end (two clicks ringing in the
+# radio's band over a faint hiss, the same on almost every line), and speech
+# about 2 dB hotter than the dry line's. Nothing of retail's audio is copied:
+# the clicks and hiss are synthesised and shaped by the measured curve.
+RADIO_CURVE = (
+    (62, -37.0), (70, -37.3), (79, -38.7), (88, -39.7), (99, -40.9), (111, -41.8), (125, -42.6), (140, -42.4),
+    (158, -42.1), (177, -41.5), (198, -40.6), (223, -39.3), (250, -37.7), (281, -35.3), (315, -32.9),
+    (354, -30.8), (397, -29.1), (445, -28.5), (500, -29.1), (561, -30.7), (630, -30.3), (707, -24.2),
+    (794, -15.4), (891, -9.2), (1000, -4.4), (1122, -2.5), (1260, -3.3), (1414, -7.1), (1587, -9.1),
+    (1782, -9.2), (2000, -8.4), (2245, -10.8), (2520, -17.8), (2828, -23.9), (3175, -27.4), (3564, -28.2),
+    (4000, -26.1), (4490, -24.2), (5040, -22.8), (5657, -25.7), (6350, -27.3), (7127, -32.1), (8000, -36.4),
+    (8980, -42.9), (10079, -46.1))
+# After the drive: a correction fitted by processing retail's own dry lines and
+# matching their helmet copies band by band (1/3 octave): the drive's harmonics
+# and the curve's noisy low end, which the transfer measurement cannot see.
+RADIO_POST = (
+    (62, -16.8), (79, -12.7), (99, -17.0), (125, -12.3), (157, -12.3), (198, -3.2), (250, -6.3), (315, -6.5),
+    (397, -3.1), (500, -4.2), (630, -9.1), (794, -1.4), (1000, -2.0), (1260, -1.9), (1587, -3.2), (2000, 0.0),
+    (2520, -0.5), (3175, -8.1), (4000, -12.3), (5040, -7.0), (6350, -2.2), (8000, 0.0), (10079, -2.1))
+RADIO_DRIVE = 1.8
+RADIO_FILTERS: dict = {}
+
+
+def radio_filter(curve=None, edge: float = -12.0) -> np.ndarray:
+    """A (Hz, dB) curve as a minimum-phase FIR: the radio rings after a click, never
+    before. Homomorphic minimum phase halves the magnitude in dB, so the design
+    squares it. The measured curve by default."""
+    curve = RADIO_CURVE if curve is None else curve
+    key = tuple(curve)
+    if key not in RADIO_FILTERS:
+        freq = [0.0] + [f for f, _ in curve] + [12000.0, GAME_RATE / 2]
+        gain = [curve[0][1] + edge] + [d for _, d in curve] + [curve[-1][1] + 2 * edge, curve[-1][1] + 4 * edge]
+        linear = signal.firwin2(2047, freq, 10 ** (2 * np.array(gain) / 20), fs=GAME_RATE)
+        RADIO_FILTERS[key] = signal.minimum_phase(linear, method="homomorphic")
+    return RADIO_FILTERS[key]
+
+
+def radio_chain(x: np.ndarray) -> np.ndarray:
+    """Curve, normalise, drive, correction: speech or keys as the set colours them."""
+    y = signal.fftconvolve(x, radio_filter())[:len(x)]
+    y /= np.max(np.abs(y)) + 1e-12
+    y = np.tanh(RADIO_DRIVE * y) / np.tanh(RADIO_DRIVE)
+    return signal.fftconvolve(y, radio_filter(RADIO_POST, 0.0))[:len(y)]
+
+
+# The keys' hiss, as retail's measure in 10 ms frames: (from s, to s, dB at the
+# start, dB at the end) against clicks that peak at full scale.
+KEY_UP = {"seconds": 0.085, "clicks": (0.010, 0.041), "hiss": ((0.004, 0.041, -22, -20), (0.041, 0.080, -31, -34))}
+KEY_DOWN = {"seconds": 0.115, "clicks": (0.052, 0.102), "hiss": ((0.000, 0.040, -52, -50), (0.040, 0.052, -46, -44),
+                                                                 (0.052, 0.102, -19, -38), (0.102, 0.115, -22, -26))}
+
+
+def radio_key(down: bool) -> np.ndarray:
+    """A key-up (or key-down): two clicks ringing in the radio's band over a hiss,
+    and the gate closing. Fixed seeds, so every line keys the same way, as retail's do."""
+    shape = KEY_DOWN if down else KEY_UP
+    rng = np.random.default_rng(29 if down else 11)
+    n = int(shape["seconds"] * GAME_RATE)
+    taps = radio_filter()
+    hiss = signal.fftconvolve(rng.standard_normal(n + len(taps)), taps)[len(taps):len(taps) + n]
+    hiss /= np.sqrt(np.mean(hiss ** 2)) + 1e-12
+    envelope = np.zeros(n)
+    for a, b, da, db in shape["hiss"]:
+        i, j = int(a * GAME_RATE), min(n, int(b * GAME_RATE))
+        envelope[i:j] = 10 ** (np.linspace(da, db, j - i) / 20) * 1.413
+    clicks = np.zeros(n)
+    width = int(0.0015 * GAME_RATE)
+    for at in shape["clicks"]:
+        k = int(at * GAME_RATE)
+        clicks[k:k + width] += (rng.standard_normal(width) * np.hanning(width))[:n - k]
+    clicks = signal.fftconvolve(clicks, taps)[:n]
+    clicks /= np.max(np.abs(clicks)) + 1e-12
+    y = np.tanh(RADIO_DRIVE * (2.0 * clicks + hiss * envelope)) / np.tanh(RADIO_DRIVE)
+    y = signal.fftconvolve(y, radio_filter(RADIO_POST, 0.0))[:n]
+    fade = int(0.001 * GAME_RATE)
+    y[-fade:] *= np.linspace(1, 0, fade)       # the gate closes
+    if not down:
+        y = np.concatenate([y, np.zeros(int(0.005 * GAME_RATE))])
+    return y
+
+
+def radio_static(x: np.ndarray, spans: list[tuple[float, float]]) -> np.ndarray:
+    """The signal breaks up: each (start, seconds) span of speech becomes crackle."""
+    rng = np.random.default_rng(7)
+    y = x.copy()
+    peak = np.max(np.abs(x)) + 1e-12
+    for start, seconds in spans:
+        a, b = int(max(0.0, start) * GAME_RATE), int(min(len(x) / GAME_RATE, start + seconds) * GAME_RATE)
+        if b <= a:
+            continue
+        noise = rng.standard_normal(b - a)
+        # crackle: noise gated in random 4-25 ms grains, with a few dropouts
+        gate = np.zeros(b - a)
+        i = 0
+        while i < len(gate):
+            grain = int(rng.uniform(0.004, 0.025) * GAME_RATE)
+            gate[i:i + grain] = rng.choice([0.0, 0.35, 0.7, 1.0], p=[0.15, 0.25, 0.3, 0.3])
+            i += grain
+        gate = signal.medfilt(gate, 31)
+        burst = noise * gate * 0.5 * peak
+        fade = min(int(0.005 * GAME_RATE), (b - a) // 2)
+        ramp = np.ones(b - a)
+        ramp[:fade], ramp[-fade:] = np.linspace(0, 1, fade), np.linspace(1, 0, fade)
+        y[a:b] = y[a:b] * (1 - ramp) + burst * ramp
+    return y
+
+
+def radio(x: np.ndarray, static: list[tuple[float, float]] | None = None) -> np.ndarray:
+    """A trimmed, normalised voice as retail Quake 4's radio plays it."""
+    y = signal.sosfilt(butter("highpass", 70, order=2), x)
+    if static:
+        y = radio_static(y, static)
+    y = radio_chain(y)
+    y = np.concatenate([radio_key(False), y, radio_key(True)])
+    return radio_level(y)
+
+
+def radio_level(x: np.ndarray, active_db: float = -9.3, ceiling_db: float = -0.5) -> np.ndarray:
+    """Retail's radio loudness (its helmet copies speak at about -10.4 dBFS, 2 dB
+    over their dry lines) under a lookahead peak limiter: the gain rides down
+    before each peak and recovers over 50 ms, instead of rounding peaks off, so
+    it adds no harmonics of its own (level()'s tanh would, at this crest factor)."""
+    from scipy.ndimage import minimum_filter1d
+    frames = x[:len(x) // 1024 * 1024].reshape(-1, 1024)
+    rms = np.sqrt(np.mean(frames ** 2, axis=1))
+    active = rms[rms > rms.max() * 0.1] if len(rms) else np.array([1e-3])
+    y = x * 10 ** (active_db / 20) / (np.sqrt(np.mean(active ** 2)) + 1e-12)
+    ceiling = 10 ** (ceiling_db / 20)
+    need = np.minimum(1.0, ceiling / (np.abs(y) + 1e-12))
+    held = minimum_filter1d(need, 2 * int(0.003 * GAME_RATE) + 1)      # 3 ms either side
+    release = float(np.exp(-1.0 / (0.050 * GAME_RATE)))
+    gain = np.empty_like(held)
+    g = 1.0
+    for i, h in enumerate(held):
+        g = h if h < g else release * g + (1.0 - release) * h
+        gain[i] = g
+    return np.clip(y * gain, -ceiling, ceiling)
+
+
+def static_spans(line: dict, take: Path, offset: float) -> list[tuple[float, float]]:
+    """A line's static points, (word index, seconds), as times in the trimmed take:
+    the word's start (a fraction of the way into it for a fractional index)."""
+    if not line.get("static"):
+        return []
+    tts = take.with_suffix(".json")
+    if not tts.exists():
+        sys.exit(f"{tts}: {line['id']} breaks into static, which needs the take's word timings")
+    words = local_align(take, json.loads(tts.read_text())["alignment"])["words"]
+    spans = []
+    for index, seconds in line["static"]:
+        word = words[min(int(index), len(words) - 1)]
+        start = word["start"] + (index - int(index)) * (word["end"] - word["start"])
+        spans.append((start - offset, seconds))
+    return spans
+
+
+def process(x: np.ndarray, preset: str, hive: bool, static: list[tuple[float, float]] | None = None) -> np.ndarray:
     x = trim(x)
     x = x / (np.max(np.abs(x)) + 1e-12)
-    if preset in ("human", "helmet", "tube"):
+    if preset == "radio":
+        return radio(x, static)
+    if preset == "announcer":
+        # the multiplayer announcer: a dry, close voice played everywhere at once
+        # (a global sound), as loud as retail's announcer clips, which are
+        # mastered hot: the rumble goes, nothing else is coloured
+        y = signal.sosfilt(butter("highpass", 60, order=2), x)
+        return level(y, active_db=-11.2)
+    if preset in ("human", "tube"):
         # a human voice, dry: only the rumble goes. The game places it in the room.
         y = signal.sosfilt(butter("highpass", 70, order=2), x)
         if preset == "human":
             return level(y, active_db=-11.2)
-        if preset == "helmet":
-            # the m07 races' helmet radio, as its originals measure: the low end
-            # cut (under 250 Hz some 25 dB down), the top kept, a little drive
-            y = signal.sosfilt(butter("highpass", 320, order=4), y)
-            y = signal.sosfilt(butter("lowpass", 7000, order=2), y)
-            y = np.tanh(2.0 * y / (np.max(np.abs(y)) + 1e-12))
-            return level(y, active_db=-11.2)
-        # heard through a sealed transport tube: dull, hollow and quieter
-        y = signal.sosfilt(butter("lowpass", 900, order=4), y)
+        # heard through a sealed transport tube: dull, hollow and quieter. The
+        # alpha's two tube takes measure 250 Hz-2 kHz, most of it at 600-900 Hz,
+        # with nothing of the chest below 250 Hz.
+        y = signal.sosfilt(butter("highpass", 250, order=4), y)
+        y = signal.sosfilt(butter("lowpass", 1500, order=4), y)
         y = comb(y, 2.6, 0.35)
         return level(space(y, 0.25, 0.2, 2500), active_db=-15.0)
     if preset == "creature":
@@ -615,20 +787,40 @@ def cmd_process(args) -> None:
         if found is None:
             continue
         raw = read_wav(found)
-        audio = process(raw, l.get("preset", "nexus"), bool(l.get("hive")))
+        offset = trim_start(raw) / GAME_RATE
+        preset = l.get("preset", "nexus")
+        static = static_spans(l, found, offset) if preset == "radio" else []
+        audio = process(raw, preset, bool(l.get("hive")), static)
         path = target / f"{l['id']}.wav"
         write_wav(path, audio)
         # what install needs to retime the lip sync: the take and the trimmed lead
+        # (a radio line's words start after its key-up)
+        lead = len(radio_key(False)) / GAME_RATE if preset == "radio" else 0.0
         path.with_suffix(".json").write_text(json.dumps({
-            "take": found.name, "offset": trim_start(raw) / GAME_RATE, "seconds": len(audio) / GAME_RATE}))
+            "take": found.name, "offset": offset - lead, "seconds": len(audio) / GAME_RATE}))
+        if l.get("radio_copy"):
+            # spoken face to face and played by radio: a radio copy for the radio
+            write_wav(target / f"{l['id']}.radio.wav", process(raw, "radio", False, static_spans(l, found, offset)))
         done += 1
         print(f"  {found.name} -> {path.relative_to(ROOT)} ({len(audio) / GAME_RATE:.2f} s)")
     print(f"{done} processed into {target.relative_to(ROOT)}"
           + ("" if done else f" (no takes in {source}; picks.json maps an id to its chosen take)"))
 
 
-# openQ4's Awakening voices ship in the Awakening's own pack (tools/build/content_packs.json).
+# openQ4's Awakening voices (tools/build/content_packs.json): the declarations in the
+# Awakening's pack, the English takes and lip sync in its English language pack, laid
+# out as retail's zpak_english.pk4 is (sound/vo/... is found under sound/vo_english/...).
 PACK = ROOT / "content" / "baseoq4" / "pak3"
+VOICE_PACK = ROOT / "content" / "baseoq4" / "zpak_english_awakening"
+VOICE_LANGUAGE = "english"
+
+
+def pack_path(target: str) -> Path:
+    """Where a declared sample installs: a sound/vo/ take in the language pack's
+    sound/vo_<language>/ tree, anything else (the Valkaryne's creature sounds) in pak3."""
+    if target.startswith("sound/vo/"):
+        return VOICE_PACK / f"sound/vo_{VOICE_LANGUAGE}" / target[len("sound/vo/"):]
+    return PACK / target
 # Installed voice is Ogg Vorbis, as retail Quake 4's voice is: at 44.1 kHz mono,
 # quality 0.6 is about 112 kbps on speech, a sixth of the WAV (measured
 # 28 November 2026 on Darnell's 165 lines: 34.3 MB to 5.5 MB).
@@ -645,7 +837,18 @@ def encode_ogg(source: Path, target: Path, quality: float) -> None:
     audio, rate = soundfile.read(str(source), dtype="float64")
     if rate != GAME_RATE or audio.ndim != 1:
         sys.exit(f"{source}: expected {GAME_RATE} Hz mono")
-    soundfile.write(str(target), audio, rate, format="OGG", subtype="VORBIS", compression_level=1.0 - quality)
+    # in blocks: handed a long take in one write, libvorbis overflows the stack on
+    # Windows (Tak's 10 s explanations did, 29 November 2026)
+    with soundfile.SoundFile(str(target), "w", rate, 1, format="OGG", subtype="VORBIS",
+                             compression_level=1.0 - quality) as out:
+        for start in range(0, len(audio), 16384):
+            out.write(audio[start:start + 16384])
+
+
+def radio_target(line: dict) -> str:
+    """Where a line's radio copy installs: beside its take, as <name>_radio."""
+    target = Path(line["target"])
+    return target.with_name(f"{target.stem}_radio{target.suffix}").as_posix()
 
 
 def original_shaders(awakening: Path) -> dict[str, str]:
@@ -772,10 +975,61 @@ def retime_visemes(original: str, alignment: dict, offset: float, seconds: float
     return " ".join(out) + " "
 
 
+# The multiplayer announcer (profile "install": "announcer"): its own declarations
+# and takes in pak0, the core pack every client and server loads, beside retail's
+# announcer (sound/mp.sndshd, sound/vo/mp/), which stays as the stock announcer.
+ANNOUNCER_PACK = ROOT / "content" / "baseoq4" / "pak0"
+# retail's announcer declarations: heard everywhere at full volume
+ANNOUNCER_BODY = ("minDistance", "40"), ("maxDistance", "400"), ("volumeDb", "0"), ("global", None)
+
+
+def announcer_path(target: str) -> Path:
+    """A take named sound/vo/... installs in pak0's English tree, as retail's do in
+    zpak_english.pk4: the engine looks under sound/vo_<language>/, then English."""
+    if not target.startswith("sound/vo/"):
+        sys.exit(f"{target}: announcer takes are named sound/vo/...")
+    return ANNOUNCER_PACK / f"sound/vo_{VOICE_LANGUAGE}" / target[len("sound/vo/"):]
+
+
+def cmd_install_announcer(args, profile: dict, lines: list[dict]) -> None:
+    """Install the announcer: one oq4_<shader> declaration per line, which the game
+    plays in place of <shader> (or for an event retail never voiced) while the
+    openQ4 announcer is chosen."""
+    processed = out_dir(args.voice) / "processed"
+    declarations = []
+    for line in lines:
+        if not line.get("install", True):
+            continue
+        source = processed / f"{line['id']}.wav"
+        if not source.exists():
+            sys.exit(f"{source}: run process first")
+        out_path = announcer_path(line["target"])
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        if not out_path.exists() or out_path.stat().st_mtime < source.stat().st_mtime:
+            encode_ogg(source, out_path, profile.get("ogg_quality", OGG_QUALITY))
+        text = line["text"].encode("ascii", "ignore").decode("ascii").replace('"', "'")
+        body = [f"sound oq4_{line['shader']} {{", f'\tdescription\t"<Announcer:> {text}"']
+        body += [f"\t{key} {value}" if value else f"\t{key}" for key, value in ANNOUNCER_BODY]
+        body += [f"\t{line['target']}", "}"]
+        declarations.append("\n".join(body))
+    header = ("// The openQ4 multiplayer announcer: original audio generated with ElevenLabs\n"
+              "// from the profile in docs/dev/voice-generation-lines.json and processed by\n"
+              "// tools/assets/elevenlabs_voice.py, which writes this file (install).\n"
+              f"// Each oq4_<name> plays in place of retail's <name> while {profile['cvar']} is 1;\n"
+              "// names retail never had are events only this announcer voices.\n")
+    out = ANNOUNCER_PACK / "sound" / f"openq4_{args.voice}.sndshd"
+    out.write_text(header + "\n" + "\n\n".join(declarations) + "\n", encoding="ascii", newline="\n")
+    print(f"{len(declarations)} declarations in {out.relative_to(ROOT)}, takes in "
+          f"{announcer_path('sound/vo/mp_openq4/x').parent.relative_to(ROOT)}")
+
+
 def cmd_install(args) -> None:
     """Copy the processed takes into pak0 and declare them as oq4_<shader>."""
     import re
     profile, lines = load(args.voice)
+    if profile.get("install") == "announcer":
+        cmd_install_announcer(args, profile, lines)
+        return
     awakening = Path(args.awakening) if args.awakening else ROOT / ".home" / "q4xbase"
     shaders = original_shaders(awakening)
     if not shaders:
@@ -788,18 +1042,39 @@ def cmd_install(args) -> None:
     declarations = []
     for shader, members in groups.items():
         body = shaders.get(shader.lower())
+        like = members[0].get("like")
+        if body is None and like:
+            # an openQ4 original line, which the content never declared: the
+            # distances and volume of the line it sits beside, and its own caption
+            body = shaders.get(like.lower())
+            if body is None:
+                sys.exit(f"{shader}: the line it is like, {like}, is not declared")
+            caption_text = members[0].get("caption", "").replace('"', "'")
+            speaker_tag = profile.get("character", args.voice.capitalize())
+            body = re.sub(r'description\s+"[^"]*"', "", body) + f'\n description "<{speaker_tag}:> {caption_text}"\n'
         if body is None:
             sys.exit(f"{shader}: the installed content does not declare it")
         for line in members:
             source = processed / f"{line['id']}.wav"
             if not source.exists():
                 sys.exit(f"{source}: run process first")
-            target = PACK / line["target"]
+            target = pack_path(line["target"])
             target.parent.mkdir(parents=True, exist_ok=True)
-            if target.suffix.lower() == ".ogg":
-                encode_ogg(source, target, profile.get("ogg_quality", OGG_QUALITY))
-            else:
-                target.write_bytes(source.read_bytes())
+            copies = [(source, target)]
+            if line.get("radio_copy"):
+                copies.append((processed / f"{line['id']}.radio.wav", pack_path(radio_target(line))))
+            for wav, out_path in copies:
+                if not wav.exists():
+                    sys.exit(f"{wav}: run process first")
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                # an unchanged take keeps its file: each Vorbis encode draws a new
+                # stream serial, so re-encoding the same audio churns every byte
+                if out_path.exists() and out_path.stat().st_mtime >= wav.stat().st_mtime:
+                    continue
+                if out_path.suffix.lower() == ".ogg":
+                    encode_ogg(wav, out_path, profile.get("ogg_quality", OGG_QUALITY))
+                else:
+                    out_path.write_bytes(wav.read_bytes())
         # keep the original's distances, volume and flags; replace its samples
         kept = []
         for raw in body.splitlines():
@@ -818,6 +1093,12 @@ def cmd_install(args) -> None:
         lines_out += [f"\t{line['target']}" for line in members]
         lines_out.append("}")
         declarations.append("\n".join(lines_out))
+        # the radio copy of a line spoken both ways: the radio prefers oq4_<name>_radio
+        for line in members:
+            if line.get("radio_copy"):
+                radio_out = [f"sound oq4_{shader}_radio {{"] + lines_out[1:-1 - len(members)]
+                radio_out += [f"\t{radio_target(line)}", "}"]
+                declarations.append("\n".join(radio_out))
     character = profile.get("character", f"The {args.voice.capitalize()}")
     cvar = profile.get("cvar", "g_awakeningValkaryneVoice")
     header = (f"// {character}'s openQ4 voice: original audio generated with ElevenLabs\n"
@@ -842,10 +1123,16 @@ def cmd_install(args) -> None:
     captions = []
     for shader, members in groups.items():
         said = lipsyncs.get(shader.lower())
+        if said is None and len(members) == 1 and members[0].get("caption"):
+            # the content declares no lip sync for it (Dekard's m06 lines): the line's own caption,
+            # and mouth shapes from its words' letters
+            said = members[0]["caption"]
         if said is None or len(members) != 1:
             continue
         said = said.translate({0x2026: "...", 0x2018: "'", 0x2019: "'", 0x201C: "'", 0x201D: "'",
                                0x2013: "-", 0x2014: "-"}).encode("ascii", "ignore").decode("ascii")
+        if members[0].get("radio_copy"):
+            captions.append(f'lipSync subtitle/oq4_{shader}_radio\n{{\n\ttext\t"{said}"\n}}')
         if not profile.get("visemes"):
             captions.append(f'lipSync subtitle/oq4_{shader}\n{{\n\ttext\t"{said}"\n}}')
             continue
@@ -859,14 +1146,14 @@ def cmd_install(args) -> None:
         shapes = retime_visemes(visemes.get(shader.lower(), ""), json.loads(aligned.read_text()),
                                 timing["offset"], timing["seconds"])
         captions.append(f'lipSync oq4_{shader}\n{{\n\ttext\t\t"{said}"\n\tvisemes\t"english"\t"{shapes}"\n}}')
-    caption_file = PACK / "lipsync" / f"openq4_{args.voice}.lipsync"
+    caption_file = VOICE_PACK / "lipsync" / f"openq4_{args.voice}.lipsync"
     caption_file.parent.mkdir(parents=True, exist_ok=True)
     caption_file.write_text("// Captions for sound/openq4_" + args.voice + ".sndshd: the original lines' text,\n"
                             "// written by tools/assets/elevenlabs_voice.py (install).\n\n"
                             + "\n\n".join(captions) + "\n", encoding="ascii", newline="\n")
     files = sum(len(m) for m in groups.values())
     folders = sorted({str(Path(l["target"]).parent) for m in groups.values() for l in m})
-    print(f"{files} files into {PACK.relative_to(ROOT)} ({', '.join(folders)}), "
+    print(f"{files} files into {VOICE_PACK.relative_to(ROOT)} ({', '.join(folders)}), "
           f"{len(groups)} declarations in {out.relative_to(ROOT)}, {len(captions)} captions in "
           f"{caption_file.relative_to(ROOT)}")
 

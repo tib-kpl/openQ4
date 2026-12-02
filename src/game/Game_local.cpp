@@ -1271,6 +1271,10 @@ void idGameLocal::Shutdown( void ) {
 	// free memory allocated by class objects
 	Clear();
 
+	// openQ4: module statics holding pooled strings or decl pointers; an Apple
+	// build keeps the module mapped across a game reload, so they outlive it
+	rvAnimatedCrosshair::ReleaseModuleState();
+
 	// animationLib remains live until ShutdownAfterDecls() because model decl
 	// idAnim destructors still decrement idMD5Anim references.
 
@@ -2312,6 +2316,13 @@ void idGameLocal::LoadMap( const char *mapName, int randseed ) {
 	}
 // RAVEN END
 
+	// openQ4 MP-26: a Horde server builds the monster navigation a multiplayer
+	// map never shipped, once, before the map's collision loads (aasEnsure
+	// skips the tactical pass, so it leaves the collision manager untouched)
+	if ( isMultiplayer && !isClient && MPGameTypeHasAny( gameType, GTF_HORDE ) ) {
+		rvHordeGameState::EnsureNavigation( mapFileName.c_str() );
+	}
+
 	// load the collision map
 	networkSystem->SetLoadingText( common->GetLocalizedString( "#str_107668" ) );
 	phaseStartMsec = Sys_Milliseconds();
@@ -2545,6 +2556,7 @@ void idGameLocal::LocalMapRestart( int instance ) {
 	// openQ4: every item of the restarted instance is back (rvItemTimers::OnMapRestart)
 	if ( isMultiplayer && !isClient ) {
 		mpGame.itemTimers.OnMapRestart( instance );
+		botManager.OnMapRestart( instance );
 	}
 
 	// once the map is populated, set the spawnCount back to where it was so we don't risk any collision
@@ -2790,6 +2802,14 @@ idGameLocal::NextMap_f
 ===================
 */
 void idGameLocal::NextMap_f( const idCmdArgs &args ) {
+	// openQ4 MP-12 (match commands): typed on a client, a logged-in admin asks
+	// the server for the next map. (A game command named nextmap would shadow
+	// the engine's nextMap, which a server runs for its own map changes:
+	// command lookup ignores case.)
+	if ( gameLocal.isMultiplayer && gameLocal.isClient ) {
+		idMultiplayerGame::MatchOperator_f( args );
+		return;
+	}
 	if ( gameLocal.mpGame.RejectManagedLegacyMutation( "server next map" ) ) {
 		return;
 	}
@@ -3064,6 +3084,11 @@ void idGameLocal::InitFromNewMap( const char *mapName, idRenderWorld *renderWorl
 	}
 
 	mpGame.Precache();
+	// openQ4 MP-26: Horde's monsters arrive mid-match on the server and in the
+	// snapshot on clients; load their media with the map instead
+	if ( isMultiplayer && MPGameTypeHasAny( gameType, GTF_HORDE ) ) {
+		rvHordeGameState::PrecacheRoster();
+	}
 	EndMapMediaPrecache();
 	mpPrecacheMsec = Sys_Milliseconds() - phaseStartMsec;
 	phaseStartMsec = Sys_Milliseconds();
@@ -3672,6 +3697,24 @@ void idGameLocal::InstanceClear( void ) {
 
 /*
 ===========
+idGameLocal::ReleaseSoundWorldHooks
+
+The sound world keeps the liquid test across maps and render demos. It points
+into this module, which a mode switch or a campaign remount unloads.
+============
+*/
+void idGameLocal::ReleaseSoundWorldHooks( void ) {
+	if ( soundSystem == NULL ) {
+		return;
+	}
+	idSoundWorld *gameSoundWorld = soundSystem->GetSoundWorldFromId( SOUNDWORLD_GAME );
+	if ( gameSoundWorld != NULL ) {
+		gameSoundWorld->SetLiquidTest( NULL );
+	}
+}
+
+/*
+===========
 idGameLocal::MapShutdown
 ============
 */
@@ -3694,6 +3737,8 @@ void idGameLocal::MapShutdown( void ) {
 	}
 	gamestate = GAMESTATE_SHUTDOWN;
 	idRestoreGame::PrepareMapShutdown();
+
+	ReleaseSoundWorldHooks();
 
 	// The navmesh describes the map that is going away.
 	if ( IsMultiplayerMode() ) {
@@ -5397,7 +5442,8 @@ TIME_THIS_SCOPE("idGameLocal::RunFrame - gameDebug.BeginFrame()");
 		}
 
 		// nmckenzie: Let AI System stuff update itself.
-		if ( !isMultiplayer ) {
+		// openQ4 MP-26: a multiplayer server too, for Horde's monsters
+		if ( !isMultiplayer || !isClient ) {
 #ifndef _MPBETA
 			if ( profileFrameSections ) {
 				probeSectionStartMs = Sys_Milliseconds();
@@ -8539,6 +8585,12 @@ void idGameLocal::RadiusDamage( const idVec3 &origin, idEntity *inflictor, idEnt
 		radius = 1;
 	}
 
+	// openQ4: Awakening's grenade launcher upgrade (wpmod_grenade_concussion_blast) swaps in
+	// this splash, whose 800-unit radius is meant for the enemies it throws about. The
+	// expansion's own game DLL hurts the attacker with it only inside a third of that radius,
+	// close to a stock grenade's 250, and not at all beyond; read from its RadiusDamage.
+	// Without the rule a grenade going off far away still cost the player health.
+	const bool attackerConcussionRadius = !idStr::Icmp( damageDefName, "damage_grenadeSplashConcussion" );
 
 // ddynerman: multiple clip worlds
 	numListedClipModels = ClipModelsTouchingBounds( inflictor, idBounds(origin).Expand(radius), MASK_ALL, clipModelList, MAX_GENTITIES );
@@ -8618,7 +8670,12 @@ void idGameLocal::RadiusDamage( const idVec3 &origin, idEntity *inflictor, idEnt
 			dir[2] += 24;
  
  			// get the damage scale
-			damageScale = dmgPower * ( 1.0f - dist / radius );
+			if ( ent == attacker && attackerConcussionRadius ) {
+				const float attackerRadius = radius / 3.0f;
+				damageScale = ( dist < attackerRadius ) ? dmgPower * ( 1.0f - dist / attackerRadius ) : 0.0f;
+			} else {
+				damageScale = dmgPower * ( 1.0f - dist / radius );
+			}
 			
 			if ( ent == attacker ) {
 				damageScale *= attackerDamageScale;

@@ -553,6 +553,10 @@ public:
 	bool				OnScreenKeyboardEvent( const sysEvent_t *event );
 	void				HandleOnScreenKeyboardRequest( const char *request, int key );
 	void				DrawOnScreenKeyboard( int presentationTime );
+	// and over the pull-down console, typing into its edit line
+	bool				UpdateConsoleKeyboard( int mode, int time );
+	void				HandleConsoleKeyboardRequest( const char *request, int key );
+	void				ReleaseConsoleKeyboard( int time );
 	void				HandleRetainedNoticeAction( idUserInterface *gui, int slot );
 	// The stock browser's server tooltip, kept for the hovered row while the
 	// classic main menu runs (idServerScan::GUIUpdateHover).
@@ -582,6 +586,10 @@ public:
 	// The menu GUI that ProcessEvent actually delivers input to (a retained
 	// screen covering guiActive receives it instead of guiActive).
 	idUserInterface *	MenuInputGUI() const;
+	// One pointer across menu screens: a screen that takes menu input starts
+	// where the last one's cursor stood, and a hand-over still moves it.
+	void				CarryMenuPointer();
+	void				MoveBlockedMenuPointer( idUserInterface *gui, const sysEvent_t *event );
 	void				UpdateRetainedMultiplayer();
 	void				RetainedMultiplayerFrameEvent();
 	void				RetireRetainedMultiplayer( bool release );
@@ -648,6 +656,20 @@ public:
 	int					WarmFirstGameFrame();
 	void				CompleteWipe();
 	void				ClearWipe();
+
+	// A game started from the menus fades the screen to black and hands it to
+	// the start-up view at once, which presents through a game-module reload
+	// and the old level's unload until the loading screen takes over, instead
+	// of a held black screen. FadeToStartView fades and hands over (false
+	// where the view cannot present: ui_retained 0, no renderer, a dedicated
+	// server); `reveal` waits out the view's fade in from black, for a caller
+	// whose next step presents nothing (a module reload). The view ends when
+	// the loading screen begins, a GUI opens, or no map change follows.
+	bool				CanPresentStartView() const;
+	bool				FadeToStartView( bool reveal );
+	void				BeginStartView( bool reveal );
+	void				EndStartView();
+	bool				StartViewActive() const;
 
 	void				ShowLoadingGui();
 
@@ -804,6 +826,9 @@ public:
 	idStr                   retainedDetailCampaign;
 	bool                    wipeToBlack = false;
 	int                     wipeFadeStarted = 0, wipeFadeDuration = 0;
+	// StartMenuServer's black: held into the map change, and released if the
+	// menu comes back instead (a server that failed to start)
+	bool                    menuStartWipeHeld = false;
 	retainedSubpage_t	retainedSubpageKind;	// the sub-page the change goes to or comes back from
 	bool				retainedHomeReturning;
 	// WarmRetainedPages: the page on screen and its focused control when they
@@ -897,6 +922,11 @@ public:
 	// Retained documents that fell back to their stock screens this session.
 	idStrList			retainedStock;
 	int					retainedHandoffUntil;
+	// The GUI that last took menu input (identity only, never dereferenced)
+	// and where its cursor stood (CarryMenuPointer).
+	const idUserInterface *	menuPointerGui;
+	float				menuPointerX;
+	float				menuPointerY;
 	// The retained loading screen's phase line and prompt device, published
 	// only while that screen presents the load (-1: not published yet).
 	float				retainedPointerX;		// the home screen's last published pointer
@@ -983,6 +1013,7 @@ public:
 	int					oskLayer;					// its layer (OnScreenKeyboard.h)
 	bool				oskShift;					// capitals until the next letter
 	bool				oskEnding;					// DONE committed the field: its edit ends once the commit settles
+	bool				oskConsole;					// it types into the pull-down console instead of a field
 	idUserInterface *	retainedControlsParent;		// the screen it returns to, and that screen's handler
 	HandleGuiCommand_t	retainedControlsParentHandle;
 	int					retainedControlsCapture;	// the row waiting for a key, or -1

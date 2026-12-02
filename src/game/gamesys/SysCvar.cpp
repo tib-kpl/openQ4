@@ -141,6 +141,13 @@ idCVar si_warmupScoring(			"si_warmupScoring",			"0",			CVAR_GAME | CVAR_SERVERI
 idCVar si_autoShuffle(				"si_autoShuffle",			"0",			CVAR_GAME | CVAR_SERVERINFO | PC_CVAR_ARCHIVE | CVAR_BOOL, "shuffle teams automatically during warmup when they are lopsided" );
 idCVar si_shuffleDelay(				"si_shuffleDelay",			"5",			CVAR_GAME | CVAR_SERVERINFO | PC_CVAR_ARCHIVE | CVAR_INTEGER, "countdown before an automatic team shuffle runs, in seconds", 1, 60 );
 
+// Horde (openQ4 MP-26)
+idCVar si_hordeWaves(				"si_hordeWaves",			"12",			CVAR_GAME | CVAR_SERVERINFO | PC_CVAR_ARCHIVE | CVAR_INTEGER, "Horde: waves in a run, 0 for an endless run", 0, 99 );
+idCVar si_hordeDifficulty(			"si_hordeDifficulty",		"1",			CVAR_GAME | CVAR_SERVERINFO | PC_CVAR_ARCHIVE | CVAR_INTEGER, "Horde: monster difficulty, 0 Easy, 1 Normal, 2 Hard, 3 Nightmare (health, damage and wave size)", 0, 3 );
+idCVar si_hordeStartWave(			"si_hordeStartWave",		"1",			CVAR_GAME | CVAR_SERVERINFO | PC_CVAR_ARCHIVE | CVAR_INTEGER, "Horde: the wave a run begins at", 1, 99 );
+idCVar si_hordeLives(				"si_hordeLives",			"1",			CVAR_GAME | CVAR_SERVERINFO | PC_CVAR_ARCHIVE | CVAR_INTEGER, "Horde: lives each fighter has per wave", 1, 9 );
+idCVar si_hordeAwakening(			"si_hordeAwakening",		"0",			CVAR_GAME | CVAR_SERVERINFO | PC_CVAR_ARCHIVE | CVAR_BOOL, "Horde: run over The Awakening and add its Strogg and bosses; needs it installed on the server and on every client" );
+
 // Freeze Tag
 idCVar si_freezeThawTime(			"si_freezeThawTime",		"2",			CVAR_GAME | CVAR_SERVERINFO | PC_CVAR_ARCHIVE | CVAR_INTEGER, "seconds a team mate must stand by a frozen player to thaw them", 1, 30 );
 idCVar si_freezeThawRadius(			"si_freezeThawRadius",		"96",			CVAR_GAME | CVAR_SERVERINFO | PC_CVAR_ARCHIVE | CVAR_INTEGER, "how close a team mate must be to thaw a frozen player, in world units", 16, 512 );
@@ -191,9 +198,9 @@ idCVar si_autobalance(				"si_autobalance",			"1",			CVAR_GAME | CVAR_SERVERINFO
 // RAVEN BEGIN
 // jscott: added entity filtering
 idCVar si_entityFilter(				"si_entityFilter",			"",				CVAR_GAME | CVAR_SERVERINFO, "filter to use when spawning entities" );
-idCVar si_countDown(				"si_countDown",				"10",			CVAR_GAME | CVAR_SERVERINFO | CVAR_INTEGER, "pregame countdown in seconds", 4, 3600 );
+idCVar si_countDown(				"si_countDown",				"10",			CVAR_GAME | CVAR_SERVERINFO | PC_CVAR_ARCHIVE | CVAR_INTEGER, "pregame countdown in seconds", 4, 3600 );
 // MCG: added "weapon stay" option
-idCVar si_weaponStay(				"si_weaponStay",			"0",			CVAR_GAME | CVAR_SERVERINFO | CVAR_BOOL, "cannot pick up weapons you already have (get no ammo from them)" );
+idCVar si_weaponStay(				"si_weaponStay",			"0",			CVAR_GAME | CVAR_SERVERINFO | PC_CVAR_ARCHIVE | CVAR_BOOL, "cannot pick up weapons you already have (get no ammo from them)" );
 // openQ4: Classic ruleset (mp/ClassicRules.h). Latched at map load; a server-info rescan that changes it
 // (serverMapRestart, a vote) reloads the map fully, and a plain set waits for the next load.
 idCVar si_ruleset(					"si_ruleset",				"0",			CVAR_GAME | CVAR_SERVERINFO | PC_CVAR_ARCHIVE | CVAR_INTEGER, "multiplayer ruleset: 0 Quake 4, 1 Classic (Quake 2 inspired: tiered armour, blaster start, double jump, Threewave CTF scoring and grappling hook)", 0, 1 );
@@ -256,6 +263,7 @@ idCVar ui_handicap(					"ui_handicap",				"100",			CVAR_GAME | CVAR_USERINFO | C
 idCVar s_voiceChatSend(				"s_voiceChatSend",			"1",			CVAR_GAME | CVAR_USERINFO | CVAR_ARCHIVE | CVAR_BOOL, "allow sending voice chat" );
 idCVar s_voiceChatReceive(			"s_voiceChatReceive",		"1",			CVAR_GAME | CVAR_USERINFO | CVAR_ARCHIVE | CVAR_BOOL, "allow receiving voice chat" );
 idCVar s_voiceChatEcho(				"s_voiceChatEcho",			"0",			CVAR_GAME | CVAR_USERINFO | CVAR_ARCHIVE | CVAR_BOOL, "echo microphone back to speakers" );
+idCVar g_announcer(					"g_announcer",				"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_INTEGER, "multiplayer announcer: 0 Quake 4's, 1 openQ4's, which also calls rounds, overtime, match results, DeadZone, One Flag CTF and Horde", 0, 1 );
 idCVar s_voiceVolume(				"s_voiceVolume",			"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_FLOAT, "voice chat receive volume", 0.0f, 1.0f );
 idCVar s_micInputLevel(				"s_micInputLevel",			"5",			CVAR_GAME | CVAR_ARCHIVE | CVAR_FLOAT, "microphone input level", 0.0f, 10.0f );
 
@@ -295,6 +303,9 @@ idCVar hud_crosshairHitFlash(		"hud_crosshairHitFlash",	"0",			CVAR_GAME | CVAR_
 // cycles and stand down while it reloads, and hit feedback docks into the design.
 // Retained interface only: the stock interface keeps the still picture.
 idCVar hud_crosshairAnimated(		"hud_crosshairAnimated",	"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "animated crosshair: the weapon's crosshair drawn live, answering shots, charge, reload and hits; needs ui_retained 1" );
+// openQ4: a vehicle with a cockpit (the Strogg walker) projects its animated
+// crosshair onto the canopy glass instead of laying it flat on the screen.
+idCVar hud_crosshairCockpit(		"hud_crosshairCockpit",		"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "a vehicle with a cockpit (the Strogg walker) projects its animated crosshair onto the canopy glass, with a heading tape; needs hud_crosshairAnimated 1" );
 // openQ4 (MP-15): competitive HUD options. Multiplayer only, like the hit feedback above.
 idCVar hud_hitSound(				"hud_hitSound",				"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_INTEGER, "sound on hits you land: 0 off, 1 Quake 4, 2 four tones falling with the damage dealt, 3 four tones rising with it; the tones need a server that reports amounts (g_hitFeedback 2)", 0, 3 );
 idCVar hud_crosshairAmmo(			"hud_crosshairAmmo",		"0",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "show the ammunition of the weapon in hand beside the crosshair" );
@@ -320,8 +331,8 @@ idCVar g_cinematicSkipFrameMsec(	"g_cinematicSkipFrameMsec",	"33",			CVAR_GAME |
 idCVar g_autoSkipCinematics(		"g_autoSkipCinematics",		"0",			CVAR_GAME | PC_CVAR_ARCHIVE | CVAR_BOOL, "automatically skips cinematics as soon as they start" );
 idCVar g_objectivesToggle(			"g_objectivesToggle",		"0",			CVAR_GAME | PC_CVAR_ARCHIVE | CVAR_BOOL, "the objectives display: 0 shows it while the scores button is held, 1 opens and closes it with each press" );
 idCVar g_allowAssetlessStartup(		"g_allowAssetlessStartup",	"0",			CVAR_GAME | CVAR_BOOL, "allow renderer validation startup without shipped game decls" );
-idCVar g_corpseRemoveDelaySP(		"g_corpseRemoveDelaySP",	"0",			CVAR_GAME | PC_CVAR_ARCHIVE | CVAR_FLOAT, "seconds before single-player corpses begin disappearing (0 = stock timing, -1 = never)", -1, 6000 );
-idCVar g_corpseRemoveDelayMP(		"g_corpseRemoveDelayMP",	"0",			CVAR_GAME | PC_CVAR_ARCHIVE | CVAR_FLOAT, "seconds before multiplayer corpses begin disappearing (0 = stock timing, -1 = never)", -1, 6000 );
+idCVar g_corpseRemoveDelaySP(		"g_corpseRemoveDelaySP",	"0",			CVAR_GAME | PC_CVAR_ARCHIVE | CVAR_FLOAT, "seconds before single-player corpses begin disappearing (0 = default, twice the stock timing; -1 = never)", -1, 6000 );
+idCVar g_corpseRemoveDelayMP(		"g_corpseRemoveDelayMP",	"0",			CVAR_GAME | PC_CVAR_ARCHIVE | CVAR_FLOAT, "seconds before multiplayer corpses begin disappearing (0 = default, twice the stock timing; -1 = never)", -1, 6000 );
 idCVar g_corpseSink(				"g_corpseSink",				"0",			CVAR_GAME | PC_CVAR_ARCHIVE | CVAR_INTEGER, "corpse sink mode (0 = off, 1 = ragdoll sink, 2 = no-ragdoll sink)", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 
 idCVar g_muzzleFlash(				"g_muzzleFlash",			"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "show muzzle flashes" );
@@ -549,7 +560,8 @@ idCVar rb_enhancedSleepSpeed(		"rb_enhancedSleepSpeed",	"1.5",			CVAR_GAME | CVA
 idCVar rb_enhancedSleepAngularSpeed("rb_enhancedSleepAngularSpeed","0.15",		CVAR_GAME | CVAR_FLOAT | CVAR_CHEAT, "enhanced physics: angular speed below which a supported body counts as quiet" );
 idCVar rb_enhancedSleepFrames(		"rb_enhancedSleepFrames",	"10",			CVAR_GAME | CVAR_INTEGER | CVAR_CHEAT, "enhanced physics: quiet steps before a rigid body sleeps", 1, 600 );
 idCVar rb_enhancedRestTest(		"rb_enhancedRestTest",		"1",			CVAR_GAME | CVAR_BOOL | CVAR_CHEAT, "enhanced physics: a rigid body that has not moved since it was created comes to rest by the original test (three contacts around its centre of mass, almost no motion), as a placed body does on its first step" );
-idCVar rb_enhancedDebug(			"rb_enhancedDebug",			"",				CVAR_GAME | CVAR_CHEAT, "enhanced physics: name of a rigid body whose steps are printed" );
+idCVar rb_enhancedIslandRestFrames(	"rb_enhancedIslandRestFrames","3",		CVAR_GAME | CVAR_INTEGER | CVAR_CHEAT, "enhanced physics: quiet steps after which a rigid body rests early when it passes the original rest test and every moving body it touches is asleep or as quiet (0 = wait for rb_enhancedSleepFrames)", 0, 600 );
+idCVar rb_enhancedDebug(			"rb_enhancedDebug",			"",				CVAR_GAME | CVAR_CHEAT, "enhanced physics: name of a rigid body whose steps are printed, or a name prefix ending in *" );
 idCVar af_enhancedIterations(		"af_enhancedIterations",	"12",			CVAR_GAME | CVAR_INTEGER | CVAR_CHEAT, "enhanced physics: Gauss-Seidel iterations over an articulated figure's auxiliary rows", 1, 200 );
 idCVar af_enhancedTolerance(		"af_enhancedTolerance",		"0.0001",		CVAR_GAME | CVAR_FLOAT | CVAR_CHEAT, "enhanced physics: relative change that ends the articulated-figure iterations early" );
 idCVar af_enhancedEmbeddedSweep(	"af_enhancedEmbeddedSweep",	"1",			CVAR_GAME | CVAR_INTEGER | CVAR_CHEAT, "enhanced physics: a body of a figure that is inside static geometry when the figure wakes is 1 = not pushed out of it, 2 = also swept every step as the original simulation sweeps every body (0 = treated like any other)", 0, 2 );
@@ -569,15 +581,16 @@ idCVar af_enhancedRecoverySweep(	"af_enhancedRecoverySweep",	"0.1",			CVAR_GAME 
 idCVar af_enhancedImpactFrictionScale(	"af_enhancedImpactFrictionScale","0",	CVAR_GAME | CVAR_FLOAT | CVAR_CHEAT, "enhanced physics: share of the resting load that bounds the friction of a fast new touch (0 = frictionless impacts, as legacy)" );
 idCVar af_enhancedRotationSweep(	"af_enhancedRotationSweep",	"2",			CVAR_GAME | CVAR_FLOAT | CVAR_CHEAT, "enhanced physics: a body that turns its extent by more than this in a step is swept" );
 idCVar af_enhancedPersistFrames(	"af_enhancedPersistFrames",	"8",			CVAR_GAME | CVAR_INTEGER | CVAR_CHEAT, "enhanced physics: steps a static contact stays in a figure's manifold without being swept again", 0, 64 );
-idCVar af_enhancedSleepSpeed(		"af_enhancedSleepSpeed",	"4",			CVAR_GAME | CVAR_FLOAT | CVAR_CHEAT, "enhanced physics: linear speed below which every body of a figure counts as quiet" );
-idCVar af_enhancedSleepAngularSpeed("af_enhancedSleepAngularSpeed","0.2",		CVAR_GAME | CVAR_FLOAT | CVAR_CHEAT, "enhanced physics: angular speed below which every body of a figure counts as quiet" );
+idCVar af_enhancedSleepSpeed(		"af_enhancedSleepSpeed",	"8",			CVAR_GAME | CVAR_FLOAT | CVAR_CHEAT, "enhanced physics: a figure is quiet while no body of it travels faster than this, measured between poses ten steps apart" );
+idCVar af_enhancedSleepAngularSpeed("af_enhancedSleepAngularSpeed","0.4",		CVAR_GAME | CVAR_FLOAT | CVAR_CHEAT, "enhanced physics: a figure is quiet while no body of it turns faster than this, measured between poses ten steps apart" );
 idCVar af_enhancedSleepFrames(		"af_enhancedSleepFrames",	"30",			CVAR_GAME | CVAR_INTEGER | CVAR_CHEAT, "enhanced physics: quiet steps before a figure that may rest goes to sleep", 1, 600 );
+idCVar af_enhancedExactFrames(		"af_enhancedExactFrames",	"0",			CVAR_GAME | CVAR_INTEGER | CVAR_CHEAT, "enhanced physics: steps after an impulse on a figure during which its auxiliary rows are solved exactly instead of iteratively (0 = never, the default: it brought a bumped corpse's early speed down and left more limbs in walls after a splash)", 0, 600 );
 idCVar af_enhancedImpulseGuard(		"af_enhancedImpulseGuard",	"300",			CVAR_GAME | CVAR_FLOAT | CVAR_CHEAT, "enhanced physics: largest velocity change one hit gives the struck body before the rest of its momentum is spread over the figure" );
 idCVar af_enhancedImpactFriction(	"af_enhancedImpactFriction",	"1",			CVAR_GAME | CVAR_BOOL | CVAR_CHEAT, "enhanced physics: bound the friction of a fast new touch by a share of the body's resting load instead of by the impact force (legacy resolves impacts without friction)" );
 idCVar af_enhancedBounce(			"af_enhancedBounce",		"0",			CVAR_GAME | CVAR_BOOL | CVAR_CHEAT, "enhanced physics: let a fast new touch bounce an articulated figure by its bouncyness (legacy figures never bounce)" );
 idCVar af_enhancedInheritTime(		"af_enhancedInheritTime",	"32",			CVAR_GAME | CVAR_INTEGER | CVAR_CHEAT, "enhanced physics: ms of animation a new ragdoll takes its joint velocities from (when its def sets no velocityTime)", 0, 500 );
 idCVar af_enhancedMaxInheritSpeed(	"af_enhancedMaxInheritSpeed","400",			CVAR_GAME | CVAR_FLOAT | CVAR_CHEAT, "enhanced physics: cap on the speed a new ragdoll body inherits" );
-idCVar af_enhancedDebug(			"af_enhancedDebug",			"0",			CVAR_GAME | CVAR_INTEGER | CVAR_CHEAT, "enhanced physics: articulated-figure diagnostics (1 print the energy guard, 2 also disable it, 4 print exact-solver fallbacks, 8 print every contact after the solve)" );
+idCVar af_enhancedDebug(			"af_enhancedDebug",			"0",			CVAR_GAME | CVAR_INTEGER | CVAR_CHEAT, "enhanced physics: articulated-figure diagnostics (1 print the energy guard, 2 also disable it, 4 print exact-solver fallbacks, 8 print every contact after the solve, 16 print bodies found inside geometry, 32 print each wake and rest, 64 print each step's fastest body and each quiet-test window, 128 print sweeps that hit and kept contacts that were lost)" );
 idCVar si_enhancedPhysics(			"si_enhancedPhysics",		"0",			CVAR_GAME | CVAR_SERVERINFO | CVAR_ROM | CVAR_BOOL, "physics mode the server committed for the current map; clients and demo playback follow it" );
 
 idCVar rb_showTimings(				"rb_showTimings",			"0",			CVAR_GAME | CVAR_BOOL, "show rigid body cpu usage" );

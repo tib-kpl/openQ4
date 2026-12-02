@@ -10,6 +10,7 @@
 #include "ai/AI_Manager.h"
 #include "Trigger.h"
 #include "awakening/SquadPatches.h"
+#include "awakening/ContentRepairs.h"
 // RAVEN END
 
 static void CorrectAwakeningMissionWaypoint( idEntity *ent ) {
@@ -583,9 +584,13 @@ void idEntity::Spawn( void ) {
 	}
 
 	// Persona is a set of keys that augment an entity giving it its own custom persona
+	Awakening_RepairPersona( spawnArgs );
 	const idDict* dict;
 	dict = gameLocal.FindEntityDefDict ( spawnArgs.GetString ( "def_persona", "" ), false );
+	idDict editedPersona;
 	if ( dict ) {
+		// openQ4: Darnell's and Markswell's personas speak in their own voices (ContentRepairs.inl)
+		dict = Awakening_PersonaArgs( spawnArgs, *dict, editedPersona );
 		// Persona defs are entityDef-based, so preserve the spawned entity
 		// classname (campaign; the multiplayer library let the persona's replace it).
 		idStr originalClassname = spawnArgs.GetString( "classname", "" );

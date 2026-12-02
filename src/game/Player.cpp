@@ -135,7 +135,8 @@ static int Player_GetCorpseRemoveDelayMS( void ) {
 		return SEC2MS( overrideDelay );
 	}
 
-	return 1000;
+	// Corpse Time's default (0): twice the stock one second before the death skin starts.
+	return 2000;
 }
 
 static int Player_GetCorpseSinkMode( void ) {
@@ -1497,6 +1498,7 @@ idPlayer::idPlayer() {
 	VR_TouchReset( vrTouch );
 	vrTouchHand = -1;
 	vrTouchUI = NULL;
+	screenTap = openq4::screentouch::Tap();
 	vrHoverUI = NULL;
 	vrHoverControl = 0;
 	vrModelYaw = 0.0f;
@@ -1543,6 +1545,7 @@ idPlayer::idPlayer() {
 	oldFlags				= 0;
 
 	lastHitTime				= 0;
+	lastWeaponFireTime		= 0;
 	lastHitFrame			= 0;
 	lastHitArmor			= false;
 	hitFeedbackCount		= 0;
@@ -4408,7 +4411,18 @@ bool idPlayer::UserInfoChanged( void ) {
  		// back (idMultiplayerGame::DisconnectPauseAdmits).
  		const bool joiningPlay = !spec && ( wantSpectate == true || arriving );
  		const bool heldOpen = livePlay && gameLocal.mpGame.DisconnectPauseAdmits( userInfo->GetString( "ui_team" ) );
- 		if ( ( liveState == SUDDENDEATH || ( livePlay && spectatorLock >= 1 ) ) && joiningPlay && !heldOpen ) {
+ 		// openQ4 MP-12 (match commands): a locked team takes nobody new, in any phase
+ 		const int requestedTeam = idStr::Icmp( userInfo->GetString( "ui_team" ), "Strogg" ) == 0 ? TEAM_STROGG : TEAM_MARINE;
+ 		const bool teamLocked = joiningPlay && gameLocal.IsTeamGame() && !heldOpen &&
+ 			gameLocal.mpGame.CasualTeamLockHolds( this, requestedTeam );
+ 		if ( teamLocked ) {
+ 			userInfo->Set( "ui_spectate", "Spectate" );
+ 			modifiedInfo |= true;
+ 			wantSpectate = true;
+ 			if ( gameLocal.isServer ) {
+ 				gameLocal.ServerSendChatMessage( entityNumber, "server", requestedTeam == TEAM_STROGG ? "#str_233701" : "#str_233700" );
+ 			}
+ 		} else if ( ( liveState == SUDDENDEATH || ( livePlay && spectatorLock >= 1 ) ) && joiningPlay && !heldOpen ) {
  			userInfo->Set( "ui_spectate", "Spectate" );
  			modifiedInfo |= true;
  			wantSpectate = true;
@@ -4452,6 +4466,12 @@ bool idPlayer::UserInfoChanged( void ) {
 	}
 
 	int newTeam = ( idStr::Icmp( userInfo->GetString( "ui_team" ), "Strogg" ) == 0 );
+	// openQ4 MP-26: every Horde fighter is a Marine; the Strogg are the monsters
+	if ( MPGameTypeHasAny( gameLocal.gameType, GTF_HORDE ) ) {
+		newTeam = TEAM_MARINE;
+		team = TEAM_MARINE;
+		latchedTeam = TEAM_MARINE;
+	}
 
 	if( hud && gameLocal.IsTeamGame() ) {
 		hud->HandleNamedEvent( (team ? "setTeam_strogg" : "setTeam_marine") );
@@ -4462,7 +4482,16 @@ bool idPlayer::UserInfoChanged( void ) {
 	if ( gameLocal.IsTeamGame() && newTeam != latchedTeam ) {
 		team = newTeam;
 
-		if ( gameLocal.isServer ) {
+		if ( gameLocal.isServer && !wantSpectate && gameLocal.mpGame.CasualTeamLockHolds( this, newTeam ) ) {
+			// openQ4 MP-12 (match commands): a player in the game stays off a locked team
+			userInfo->Set( "ui_team", gameLocal.mpGame.teamNames[ latchedTeam ] );
+			if ( IsLocalClient() ) {
+				cvarSystem->SetCVarString( "ui_team", gameLocal.mpGame.teamNames[ latchedTeam ] );
+			}
+			modifiedInfo = true;
+			gameLocal.ServerSendChatMessage( entityNumber, "server", newTeam == TEAM_STROGG ? "#str_233701" : "#str_233700" );
+			team = latchedTeam;
+		} else if ( gameLocal.isServer ) {
 			int verifyTeam = gameLocal.mpGame.VerifyTeamSwitch( newTeam, this );
 			if( verifyTeam != newTeam ) {
 				if( verifyTeam == TEAM_MARINE || verifyTeam == TEAM_STROGG ) {
@@ -4827,11 +4856,11 @@ void idPlayer::UpdateHudPowerUps( idUserInterface *_hud ) {
 				_hud->SetStateInt( "powerup_flag_visible", 1 );
 				flag = true;
 			} else if ( index < 5 ) {
-				_hud->SetStateString ( va("powerup%d_icon", index ), GetPowerupDef(i)->dict.GetString ( "inv_icon" ) );
+				_hud->SetStateString ( va("powerup%d_icon", index ), GetPowerupIcon( i ) );
 				_hud->SetStateString ( va("powerup%d_time", index ), inventory.powerupEndTime[i] == -1 ? "" : va( "%d" , (int)MS2SEC(inventory.powerupEndTime[i] - gameLocal.time) + 1 ) );
 				_hud->SetStateInt ( va( "powerup%d_visible", index ), 1 );
 				// openQ4: the Remastered countdown ring's remaining share, in 60ths
-				const int duration = SEC2MS( GetPowerupDef(i)->dict.GetFloat( "time", "30" ) );
+				const int duration = GetPowerupDuration( i );
 				_hud->SetStateFloat( va( "oq4_powerup%d_left", index ), inventory.powerupEndTime[i] == -1 || duration <= 0 ? 1.0f :
 					idMath::ClampFloat( 0.0f, 1.0f, ceilf( 60.0f * (float)( inventory.powerupEndTime[i] - gameLocal.time ) / (float)duration ) / 60.0f ) );
 				index++;
@@ -5618,6 +5647,8 @@ void idPlayer::WeaponFireFeedback( const idDict *weaponDef ) {
 	// force a blink
 	blink_time = 0;
 
+	lastWeaponFireTime = gameLocal.time;
+
 	// play the fire animation
 	pfl.weaponFired = true;
 
@@ -5983,6 +6014,34 @@ bool idPlayer::GiveItem( idItem *item, bool updateHud ) {
 //RITUAL END
 
 	return gave;
+}
+
+/*
+===============
+idPlayer::HiddenFromMonsters
+
+openQ4 MP-26: invisibility hides a fighter from Horde's monsters as it does a
+player from Quake 2's (rerelease): they cannot see an invisible fighter at
+all, except when it bumps into one, and for a second after it fires it only
+flickers into their sight (a 35% chance each time one looks, as the
+rerelease's fading alpha gives).
+===============
+*/
+bool idPlayer::HiddenFromMonsters( const idVec3 &viewer ) const {
+	if ( !PowerUpActive( POWERUP_INVISIBILITY ) ) {
+		return false;
+	}
+	// bumping into it: close side by side (viewer is a monster's eyes)
+	idVec3 offset = GetPhysics()->GetOrigin() - viewer;
+	const float rise = idMath::Fabs( offset.z );
+	offset.z = 0.0f;
+	if ( offset.LengthSqr() <= Square( 96.0f ) && rise <= 128.0f ) {
+		return false;
+	}
+	if ( lastWeaponFireTime && gameLocal.time - lastWeaponFireTime < 1000 ) {
+		return gameLocal.random.RandomFloat() >= 0.35f;
+	}
+	return true;
 }
 
 /*
@@ -6433,17 +6492,32 @@ bool idPlayer::GivePowerUp( int powerup, int time, bool team ) {
 			nextHealthPulse = gameLocal.time + HEALTH_PULSE;
 			inventory.maxHealth = 200;
 			inventory.maxarmor = 200;
+			// openQ4: the CTF power-ups were never announced; the openQ4 announcer names them
+			if ( gameLocal.GetLocalPlayer() == this ) {
+				gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_GUARD, gameLocal.time, gameLocal.gameType == GAME_TOURNEY ? GetInstance() : -1 );
+			}
 
 			break;
 		}
 		case POWERUP_SCOUT: {
 			inventory.armor = 0;
+			if ( gameLocal.GetLocalPlayer() == this ) {
+				gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_SCOUT, gameLocal.time, gameLocal.gameType == GAME_TOURNEY ? GetInstance() : -1 );
+			}
 
+			break;
+		}
+		case POWERUP_DOUBLER: {
+			if ( gameLocal.GetLocalPlayer() == this ) {
+				gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_DOUBLER, gameLocal.time, gameLocal.gameType == GAME_TOURNEY ? GetInstance() : -1 );
+			}
 			break;
 		}
 		case POWERUP_AMMOREGEN: {
 			if ( team && gameLocal.GetLocalPlayer() == this ) {
 				gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_TEAM_AMMOREGEN, gameLocal.time, gameLocal.gameType == GAME_TOURNEY ? GetInstance() : -1 );
+			} else if ( gameLocal.GetLocalPlayer() == this ) {
+				gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_AMMOREGEN, gameLocal.time, gameLocal.gameType == GAME_TOURNEY ? GetInstance() : -1 );
 			}
 			break;
 		}
@@ -6461,12 +6535,16 @@ bool idPlayer::GivePowerUp( int powerup, int time, bool team ) {
 				adrenalineHealthDrain = ADRENALINE_HEALTH_BOOST / Max( 1, time / 1000 );
 				health += ADRENALINE_HEALTH_BOOST - adrenalineHealthDrain;
 			}
+			if ( gameLocal.GetLocalPlayer() == this ) {
+				gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_ADRENALINE, gameLocal.time, gameLocal.gameType == GAME_TOURNEY ? GetInstance() : -1 );
+			}
 			break;
 		}
 		case POWERUP_FC_ARMOR_REGEN: {
 			nextArmorPulse = gameLocal.time + FC_ARMOR_REGEN_PULSE;
 			if ( gameLocal.GetLocalPlayer() == this ) {
-				gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_REGENERATION, gameLocal.time, gameLocal.gameType == GAME_TOURNEY ? GetInstance() : -1 );
+				// openQ4: its own line (Quake 4's announcer still says "Regeneration")
+				gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_ARMOR_REGEN, gameLocal.time, gameLocal.gameType == GAME_TOURNEY ? GetInstance() : -1 );
 			}
 			break;
 		}
@@ -6477,6 +6555,7 @@ bool idPlayer::GivePowerUp( int powerup, int time, bool team ) {
 					mphud->SetStateString( "main_notice_text", common->GetLocalizedString( "#str_122000" ) ); // Squirrel@Ritual - Localized for 1.2 Patch
 					mphud->HandleNamedEvent( "main_notice" );
 				}
+				gameLocal.mpGame.ScheduleAnnouncerSound( AS_DZ_GET_TO_ZONE, gameLocal.time, gameLocal.gameType == GAME_TOURNEY ? GetInstance() : -1 );
 			}
 			break;
 		}
@@ -6626,7 +6705,7 @@ void idPlayer::UpdatePowerUps( void ) {
 				if( i == POWERUP_CTF_MARINEFLAG || i == POWERUP_CTF_STROGGFLAG || i == POWERUP_CTF_ONEFLAG ) {
 					hud->SetStateInt( "powerup_flag_visible", 1 );
 				} else {
-					hud->SetStateString ( va("powerup%d_icon", index ), GetPowerupDef(i)->dict.GetString ( "inv_icon" ) );
+					hud->SetStateString ( va("powerup%d_icon", index ), GetPowerupIcon( i ) );
 					hud->SetStateString ( va("powerup%d_time", index ), inventory.powerupEndTime[i] == -1 ? "" : va( "%d" , (int)MS2SEC(inventory.powerupEndTime[i] - gameLocal.time) + 1 ) );
 					hud->SetStateInt ( va( "powerup%d_visible", index ), 1 );
 					index++;
@@ -6793,8 +6872,11 @@ void idPlayer::UpdatePowerUps( void ) {
 
 	// Tick armor down if greater than max armor. FC Armor Regen builds it up
 	// instead, FC_ARMOR_REGEN_STEP a pulse, to FC_ARMOR_REGEN_OVER_MAX past max.
+	// openQ4: on the team's flag carrier only. The Awakening's buy menu sold it
+	// as "Flag Carrier Armor Regen", at a fifth of what its whole-team specials
+	// cost; the whole team holds it, and whoever carries the flag regenerates.
 	if ( !gameLocal.isClient && gameLocal.time > nextArmorPulse ) {
-		if ( PowerUpActive( POWERUP_FC_ARMOR_REGEN ) ) {
+		if ( PowerUpActive( POWERUP_FC_ARMOR_REGEN ) && IsFlagCarrier() ) {
 			const int armorCap = Min( inventory.maxarmor + FC_ARMOR_REGEN_OVER_MAX, FC_ARMOR_REGEN_WIRE_MAX );
 			if ( inventory.armor < armorCap ) {
 				inventory.armor = Min( inventory.armor + FC_ARMOR_REGEN_STEP, armorCap );
@@ -8991,6 +9073,12 @@ void idPlayer::UpdateFocus( void ) {
 	int touchHand = -1;
 	idEntity *touchScreen = NULL;
 	const bool touching = !gameLocal.isMultiplayer && FindVRTouch( touchStart, touchEnd, touchDistance, touchHand, touchScreen );
+	// openQ4 (single player): a tap on a touch screen's free area focuses
+	// through the tapped point instead of the crosshair, and its press clicks
+	// the world screen it finds (UpdateScreenTapPress); a VR fingertip comes first
+	const bool screenTapping = !touching && !gameLocal.isMultiplayer && AimScreenTap( start, end );
+	// a GUI focus that outlives its ray (FOCUS_GUI_TIME) is not the tap's
+	bool focusedGuiThisTic = false;
 
  	// player identification -> names to the hud
  	if ( gameLocal.isMultiplayer && IsLocalClient() ) {
@@ -9535,8 +9623,13 @@ void idPlayer::UpdateFocus( void ) {
 
 			focusGuiPoint = start + ( end - start ) * pt.fraction;
 			SetFocus ( FOCUS_GUI, FOCUS_GUI_TIME, ent, ui );
+			focusedGuiThisTic = true;
 			break;
 		}
+	}
+
+	if ( !gameLocal.isMultiplayer ) {
+		UpdateScreenTapPress( screenTapping && focusedGuiThisTic && focusType == FOCUS_GUI && focusUI != NULL );
 	}
 
 	if ( !gameLocal.isMultiplayer ) {
@@ -11162,6 +11255,10 @@ itemBuyStatus_t idPlayer::ItemBuyStatus( const char* itemName )
 		if ( itemNameStr == "fc_armor_regen" )
 			return IBS_NOT_ALLOWED;
 	}
+	// openQ4: FC Armor Regen works on a flag carrier; Team DM and DeadZone have
+	// no flag, so it bought nothing there.
+	if ( itemNameStr == "fc_armor_regen" && gameLocal.gameType != GAME_CTF )
+		return IBS_NOT_ALLOWED;
 
 	if ( CanSelectWeapon(itemName) != -1 )
 		return IBS_ALREADY_HAVE;
@@ -11298,7 +11395,11 @@ bool idPlayer::AttemptToBuyItem( const char* itemName )
 	idStr itemNameStr = itemName;
 
 	if ( itemNameStr == "ammo_regen" || itemNameStr == "health_regen" || itemNameStr == "damage_boost" || itemNameStr == "fc_armor_regen" ) {
-		return AttemptToBuyTeamPowerup(itemName);
+		const bool bought = AttemptToBuyTeamPowerup(itemName);
+		// openQ4: the credits changed here too; a listen server's own menu
+		// otherwise kept the old balance until something else redrew it
+		gameLocal.mpGame.RedrawLocalBuyMenu();
+		return bought;
 	}
 
 	GiveStuffToPlayer( this, itemName, NULL );
@@ -12363,7 +12464,7 @@ void idPlayer::UpdateAimAssist( void ) {
 	// pm_showAimAssist 1: what was considered, once a second
 	int considered = 0, inReach = 0;
 	const char *blockedBy = "";
-	if ( level.range > 0.0f && !spectating && health > 0 ) {
+	if ( level.range > 0.0f && !spectating && health > 0 && !IsInVehicle() ) {
 		const idVec3 eye = GetEyePosition();
 		const idVec3 forward = viewAngles.ToForward();
 		idEntity *best = NULL;
@@ -12812,6 +12913,7 @@ void idPlayer::Think( void ) {
 			}
 		}
 
+		UpdateAimAssist();
 		return;
 	}
 
@@ -13792,8 +13894,9 @@ void idPlayer::CalcDamagePoints( idEntity *inflictor, idEntity *attacker, const 
 		armorSave = 0;
 	}
 
- 	// check for team damage
- 	if ( gameLocal.IsTeamGame()
+ 	// check for team damage.  openQ4 MP-26: Horde's fighters share one side
+ 	// without being a team game, so they are spared each other's fire the same way
+ 	if ( ( gameLocal.IsTeamGame() || MPGameTypeHasAny( gameLocal.gameType, GTF_HORDE ) )
  		&& !gameLocal.serverInfo.GetBool( "si_teamDamage" )
  		&& !damageDef->GetBool( "noTeam" )
  		&& player
@@ -13998,6 +14101,17 @@ void idPlayer::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &di
 	if ( g_debugDamage.GetInteger() ) {
 		gameLocal.Printf( "client:%i health:%i damage:%i armor:%i\n", 
 			entityNumber, health, damage, armorSave );
+	}
+
+	// openQ4 MP-26: Horde counts the hits its monsters land
+	if ( gameLocal.isMultiplayer && !gameLocal.isClient && attacker != NULL && attacker->IsType( idAI::GetClassType() ) ) {
+		gameLocal.mpGame.MonsterHurtPlayer( static_cast< idAI * >( attacker ), this, damage + armorSave );
+		// a benchmark's test target counts the hit and takes none of it
+		if ( gameLocal.mpGame.HordeTestTargetActive() ) {
+			inventory.armor += armorSave;
+			armorSave = 0;
+			damage = 0;
+		}
 	}
 
 	// move the world direction vector to local coordinates
@@ -14229,7 +14343,8 @@ idPlayer::AddDamageEffect
 */
 void idPlayer::AddDamageEffect( const trace_t &collision, const idVec3 &velocity, const char *damageDefName, idEntity* inflictor ) {
 	if( gameLocal.isMultiplayer ) {
-		if( ! cvarSystem->GetCVarBool("si_teamDamage") && inflictor && inflictor->IsType( idPlayer::GetClassType() ) && gameLocal.IsTeamGame() && ((idPlayer*)inflictor)->team == team ) {
+		if( ! cvarSystem->GetCVarBool("si_teamDamage") && inflictor && inflictor->IsType( idPlayer::GetClassType() ) &&
+			( gameLocal.IsTeamGame() || MPGameTypeHasAny( gameLocal.gameType, GTF_HORDE ) ) && ((idPlayer*)inflictor)->team == team ) {
 			return;
 		}
 	}
@@ -15999,6 +16114,75 @@ void idPlayer::UpdateVRTouchPress( bool touching, float distance, int hand ) {
 
 /*
 ===============
+idPlayer::AimScreenTap
+
+openQ4 (single player): takes a tap the engine published (in_touchTap*,
+Sys_SetTouchScreenTap) and, while it aims, points the focus ray from start
+through the tapped point of the view. The centre of the screen gives the
+crosshair's own ray. From openQ4-ios.
+===============
+*/
+bool idPlayer::AimScreenTap( const idVec3 &start, idVec3 &end ) {
+	openq4::screentouch::Take( screenTap, cvarSystem->GetCVarInteger( "in_touchTapSeq" ),
+		cvarSystem->GetCVarFloat( "in_touchTapX" ), cvarSystem->GetCVarFloat( "in_touchTapY" ) );
+	if ( !screenTap.aiming ) {
+		return false;
+	}
+	idVec3 forward;
+	idVec3 right;
+	idVec3 up;
+	viewAngles.ToVectors( &forward, &right, &up );
+	float fovX = 90.0f;
+	float fovY = 90.0f;
+	gameLocal.CalcFov( CalcFov( true ), fovX, fovY );
+	idVec3 dir;
+	openq4::screentouch::RayDirection( forward.ToFloatPtr(), right.ToFloatPtr(), up.ToFloatPtr(), fovX, fovY,
+		screenTap.ndcX, screenTap.ndcY, dir.ToFloatPtr() );
+	end = start + dir * 768.0f;
+	return true;
+}
+
+/*
+===============
+idPlayer::UpdateScreenTapPress
+
+openQ4 (single player): the click a screen tap makes on the world screen its
+ray focused, button down on the tic the focus lands and up on the next. A tap
+asserts no button, so one that finds no screen does nothing; it can never fire
+the weapon. focused is whether the focus this tic is a screen along the tap's ray.
+===============
+*/
+void idPlayer::UpdateScreenTapPress( bool focused ) {
+	if ( screenTap.down && !focused ) {
+		// the screen went away mid-press (SetFocus let go of it already)
+		openq4::screentouch::Cancel( screenTap );
+		return;
+	}
+	const bool aimed = screenTap.aiming;
+	const openq4::screentouch::Step step = openq4::screentouch::Advance( screenTap, focused );
+	if ( aimed && !screenTap.aiming && step == openq4::screentouch::STEP_NONE && cvarSystem->GetCVarBool( "developer" ) ) {
+		gameLocal.Printf( "screen tap at %.2f %.2f: no world screen in reach\n", screenTap.ndcX, screenTap.ndcY );
+	}
+	if ( step == openq4::screentouch::STEP_NONE || focusUI == NULL ) {
+		return;
+	}
+	idEntity *screen = focusEnt.GetEntity();
+	sysEvent_t ev = sys->GenerateMouseButtonEvent( 1, step == openq4::screentouch::STEP_DOWN );
+	bool updateVisuals = false;
+	const char *command = focusUI->HandleEvent( &ev, gameLocal.time, &updateVisuals );
+	if ( updateVisuals && screen != NULL ) {
+		screen->UpdateVisuals();
+	}
+	if ( cvarSystem->GetCVarBool( "developer" ) ) {
+		gameLocal.Printf( "screen tap %s %s at %.2f %.2f%s%s\n", step == openq4::screentouch::STEP_DOWN ? "press" : "release",
+			screen != NULL ? screen->GetName() : "(none)", focusUI->CursorX() / SCREEN_WIDTH, focusUI->CursorY() / SCREEN_HEIGHT,
+			( command != NULL && command[ 0 ] != '\0' ) ? ": " : "", command != NULL ? command : "" );
+	}
+	HandleGuiCommands( screen != NULL ? screen : this, command );
+}
+
+/*
+===============
 idPlayer::UpdateVRGuiHover
 
 openQ4 VR (single player): the hand that points at a world screen, or touches
@@ -16096,11 +16280,11 @@ void idPlayer::GetVRWristStatus( vrWristStatus_t &status ) {
 			status.flag = true;
 			continue;
 		}
-		const idDeclEntityDef *def = GetPowerupDef( i );
-		if ( def == NULL || status.powerups >= VR_WRIST_MAX_POWERUPS ) {
+		const char *icon = GetPowerupIcon( i );
+		if ( icon[0] == '\0' || status.powerups >= VR_WRIST_MAX_POWERUPS ) {
 			continue;
 		}
-		status.powerupIcon[status.powerups] = declManager->FindMaterial( def->dict.GetString( "inv_icon" ), false );
+		status.powerupIcon[status.powerups] = declManager->FindMaterial( icon, false );
 		status.powerupSeconds[status.powerups] = inventory.powerupEndTime[i] == -1 ? -1 :
 			static_cast<int>( MS2SEC( inventory.powerupEndTime[i] - gameLocal.time ) ) + 1;
 		status.powerups++;
@@ -20041,12 +20225,15 @@ const idDeclEntityDef* idPlayer::GetPowerupDef ( int powerupIndex ) {
 		return cachedPowerupDefs[powerupIndex];
 	}
 
-	// multiplayer: the def named for the type, whatever number the content gives it
+	// multiplayer: the def named for the type, whatever number the content gives it.
+	// openQ4: multiplayer always runs on the stock content, which has no def for
+	// the Awakening's two powerups (Adrenaline, FC Armor Regen). Its numbers mean
+	// other powerups there, or none: falling back to them asked for type 17 and
+	// ended the match with an error whenever a buying server's team bought FC
+	// Armor Regen. Callers take NULL as "no def"; GetPowerupIcon covers the HUD.
 	if ( gameLocal.isMultiplayer ) {
 		cachedPowerupDefs[powerupIndex] = gameLocal.FindEntityDef( GetPowerupDefName( powerupIndex ), false );
-		if ( cachedPowerupDefs[powerupIndex] ) {
-			return cachedPowerupDefs[powerupIndex];
-		}
+		return cachedPowerupDefs[powerupIndex];
 	}
 	
 	types = gameLocal.FindEntityDefDict( "powerup_types", false );
@@ -20070,6 +20257,40 @@ const idDeclEntityDef* idPlayer::GetPowerupDef ( int powerupIndex ) {
 	gameLocal.Error( "Could not find powerup definition '%d'", powerupIndex );
 	
 	return NULL;
+}
+
+/*
+==============
+idPlayer::GetPowerupIcon
+
+The HUD icon for a powerup: its def's, or for a powerup the content does not
+define (the Awakening's two, on the stock content multiplayer runs on) the
+stock icon nearest to what it does.
+==============
+*/
+const char* idPlayer::GetPowerupIcon( int powerupIndex ) {
+	const idDeclEntityDef *def = GetPowerupDef( powerupIndex );
+	if ( def != NULL ) {
+		return def->dict.GetString( "inv_icon" );
+	}
+	switch ( powerupIndex ) {
+		case POWERUP_FC_ARMOR_REGEN:	return "gfx/guis/hud/icons/item_guard.tga";
+		case POWERUP_ADRENALINE:		return "gfx/guis/hud/icons/item_regen.tga";
+		default:						return "";
+	}
+}
+
+/*
+==============
+idPlayer::GetPowerupDuration
+
+The powerup's full time in milliseconds, from its def; 30 seconds, the team
+powerups' time, for one the content does not define.
+==============
+*/
+int idPlayer::GetPowerupDuration( int powerupIndex ) {
+	const idDeclEntityDef *def = GetPowerupDef( powerupIndex );
+	return SEC2MS( def != NULL ? def->dict.GetFloat( "time", "30" ) : 30.0f );
 }
 
 /*
@@ -20603,11 +20824,16 @@ idPlayer::SaveMessage
 */
 void idPlayer::SaveMessage( void ) {
 #ifndef _XENON
-	if ( GetHud( ) ) {
+	// openQ4: one notice. The objective system is always drawn, and in retail
+	// its quicksave_msg covered the HUD's exactly; openQ4's hud.gui anchors its
+	// copy to the top middle of the wide view, so firing both showed two "Game
+	// Saved" notices side by side. The HUD's while it is drawn, the objective
+	// system's while that is open (the HUD is hidden then). From openQ4-ios.
+	if ( objectiveSystemOpen && objectiveSystem ) {
+		objectiveSystem->HandleNamedEvent( "saveMessage" );
+	} else if ( GetHud( ) ) {
 		GetHud()->HandleNamedEvent( "saveMessage" );
-	}
-
-	if ( objectiveSystem ) {
+	} else if ( objectiveSystem ) {
 		objectiveSystem->HandleNamedEvent( "saveMessage" );
 	}
 #endif

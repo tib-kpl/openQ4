@@ -127,9 +127,36 @@ Each design also has its own behaviour:
 | Napalm launcher | The shot throws the splatter ring wide and a quarter turn round; it draws back in as the next charge comes up. |
 | Gauntlet | Three teeth turn round the disc while the blade spins. |
 
+**The Awakening's weapons** borrow other weapons' crosshairs in the expansion itself: the Freeze Gun the blaster's, the Napalm Launcher the rocket launcher's, the Core Cannon the grenade launcher's and its gauntlet the shotgun's. With Animated Crosshair on, each gets a design of its own:
+
+| Crosshair | What it shows |
+| --- | --- |
+| Freeze Gun | An ice crystal inside a ring of six cells, which are the self-charging battery. Holding the trigger pushes the crystal's arms out as the spray spreads and sends frost drifting off it. The cells go dark one by one as the spray drains the battery, frost over again in order as it recharges, flash when it is full and blink when it runs low. A flat battery shatters the crystal; it knits back together as the charge returns. |
+| Napalm Launcher | A gear broken into five segments, three teeth to each: the Quake 4 patch's napalm crosshair, its splashes turned into teeth. The teeth are the fuel: they go out one by one as the clip drains and light again in turn as you reload. Each shot clicks the gear round a segment and spits burning drops out of the gaps, and the teeth flash when the next charge is ready. With the flamethrower mod, aiming draws the gear in and turns the teeth into flames, and holding the trigger runs it round like a motor. An empty launcher's segments drift apart. |
+| Core Cannon | The loaded spike, poised over the aim point between two harpoon barbs, with drop marks underneath. The shot sends the spike down through the aim point and throws the barbs apart; the next spike slides into place as the cannon cycles, and flashes when it is ready. The scope stretches the barbs into marked hairlines and the drop marks into a ladder. With no spikes left, only a ghost of one remains and the barbs hang. |
+| Gauntlet | The gauntlet's own design, as above. |
+
 **Hits.** With the [hit marker](#hit-marker) on, its marks dock into the clear space of the design in hand, and the design keeps your crosshair colour with only a light cast of the hit's colour. With the marker off, the design takes the whole tint instead. A hit that lands while the design is folded away still draws its marks at full strength round the aim point.
 
-**Vehicles** get the same treatment for your seat's gun. A cannon that recharges between shots shows the recharge as a sweep, a gun with a target closes four corners on its crosshair, and hits you land from a vehicle show on its crosshair too.
+**Vehicles** wear crosshairs of their own. In stock Quake 4 most vehicle guns borrow an infantry weapon's crosshair, three of them the machinegun's; with Animated Crosshair on, each vehicle's gun gets its own design, drawn and animated the same way, and hits you land from a vehicle dock on it too:
+
+| Vehicle and gun | What it shows |
+| --- | --- |
+| Strogg walker, chainguns | Two rails either side of a diamond. The rail of the barrel that fired jumps out, so the twin guns read in turn, and a long burst walks both rails out as the spread opens. |
+| Strogg walker, rocket pod | A ring of six segments, one per rocket. Each goes dark as its rocket leaves and they relight in order as the pod reloads. A lock turns the ring, draws it tight, closes two brackets on it and turns it yellow, then red when it holds. |
+| Hover tank, cannon | An artillery sight. The two long bars light from their outer ends as the cannon recharges, the chevron under the aim point drops with the shot and climbs back, and the range ladder below opens out while you zoom. |
+| Hover tank, machinegun | Three prongs round a dot that turn as the gun keeps firing and open out with its spread. |
+| Tram gun | Two fanged jaws round the aim. The fangs bite in and chatter while it fires, and a long burst forces the jaws apart. |
+| Flatbed gun | A diamond broken at its points, which opens out with the gun's spread. |
+| Speeder bike, machineguns | Two chevrons pointing in at the aim over a short horizon. Each shot snaps them in; a long burst opens them out and draws a fainter pair behind, like a wake. |
+| Speeder bike, cannon | A ring between the bike's chevrons that the shot empties and that draws itself back round as the next shell comes up. |
+| Chaingun turret | Three barrel arcs that spin up with the gun, over a heat gauge that turns amber, then red. An overheated gun throws its arcs apart and blinks the gauge until it has cooled. |
+| Cockpit pulse cannon (The Awakening) | Four corners round a ring, with a heat ladder either side and the two barrels' ticks lighting in turn. A friend under the crosshair turns it red and crosses the ring out; a target out of reach opens the corners and rings them with dashes. |
+| Cockpit missile launcher (The Awakening) | A lock box whose corners blink yellow while the lock builds and snap tight in green round a diamond once it holds, with the magazine as pips underneath that go dark as missiles leave and relight as they load. |
+
+**The walker's cockpit glass (preview).** The Strogg walker has a canopy, so its crosshair is projected onto the glass rather than laid flat on your screen. It sits in a pane that fills the windscreen between the canopy struts, raked back like real glass, drawn as light with a faint second reflection, and in the green of the walker's own dash display unless you have picked a crosshair colour. A heading tape along the top of the pane turns as the walker does. The pane powers up with a scan line as you climb in, jolts when the walker is hit, and fades to a flicker while the walker's electrics are stalled, booting again when they come back. The aim point never moves from the centre of the screen. It is on by default; `hud_crosshairCockpit 0` in the console lays the walker's crosshair flat again. There is no menu option for it yet.
+
+Guns without a design of their own keep their own crosshair, animated as above: a cannon that recharges between shots shows the recharge as a sweep, and a gun with a target closes four corners on its crosshair. The air defence cannon keeps its full-screen scope.
 
 Good to know:
 
@@ -137,7 +164,7 @@ Good to know:
 - It follows your crosshair size and colour. Black outlines stay black at every colour, as in the original art.
 - With **Custom** chosen, that design is the one animated on every weapon. The ten simple marks of the custom set animate as one piece.
 - **Reduced Flashing** softens the hit tint and drops the flashes. Reduced motion (`ui_retainedReducedMotion 1`) fades the design in place instead of flying it in, and stops the turning and trembling.
-- The Awakening's space cannon keeps its own lock-on reticule, which already changes with the lock.
+- With Animated Crosshair off, every vehicle shows its stock crosshair again.
 
 ### Multiplayer objective markers
 
@@ -176,7 +203,7 @@ The weapon on screen has its own controls on **Settings → Game Options → Vie
 
 Turn on **Settings → Game Options → Accessibility → Dialogue Subtitles**, under **Subtitles** (**Settings → Audio** in the classic menus, and in 0.15.0). Subtitles work in both interfaces, including The Awakening, and stay visible when dialogue or master volume is muted. Up to two speakers appear at once, and long lines advance in pages as the audio plays. When a line finishes, its last words stay up for half a second more, and a short line stays up for at least a second and a half, so you have time to read it; a line that is cut off clears at once. Pausing, saving and loading keep the caption at the current point in the line. **Subtitle Size**, **Subtitle Background**, **Speaker Names** and **Untranscribed Speech** sit beside it. **Speaker Names** puts the character's name before their line, for example *Medic Anderson: There. He's stabilized for the moment.*, and **Radio** before a radio line whose speaker is unknown. **New in 0.15.0:** in 0.14.1 Speaker Names showed only the radio label, never a character's name. The emotion cues the game's dialogue text carries for its facial animation show as stage directions, for example *(Furrow) Let's not lose focus here.* **New in 0.15.0:** 0.14.1 shows them raw, as `{furrow}`.
 
-The text comes from your installed game. Most lines use its lip-sync transcripts. Radio chatter and the other lines that have none show the line as written in the game's script, which its sound files carry; now and then the actor says a shorter or slightly different take. A marine heard over the helmet radio shows the same text as when you hear them face to face. The installed text is English only (the Steam release installs English, and The Awakening's is written in English), so other menu languages show English captions. Screams, laughter, pain sounds and multiplayer announcers have no words to show. With **Untranscribed Speech** on (the default) such a sound, or any other speech without text, shows **[untranscribed speech]**, after the speaker's name when it is known, so you can tell someone is making it; where that does not fit on one line, as in a narrow window at large text sizes, it shortens to **[speech]**. Turn it off to leave those blank. Enemies' growls, alerts and taunts are never captioned, not even with a marker, because no one ever wrote down what they say. Enemies that do speak real lines, such as the Valkaryne in The Awakening, keep their captions. **New since 0.15.0:** 0.15.0 showed **[untranscribed speech]** for enemy barks, and for a few of them a developer's note about the sound. Stage directions in the script, such as *(pain grunt)*, are never shown as captions. Voice chat and sound effects are not transcribed. In portrait windows, cinematic captions sit below the picture, clear of title cards; at the largest text sizes they show one line at a time there, with a second speaker above the picture. A speaker name too wide for half the line is left out.
+The text comes from your installed game. Most lines use its lip-sync transcripts. Radio chatter and the other lines that have none show the line as written in the game's script, which its sound files carry; now and then the actor says a shorter or slightly different take. A marine heard over the helmet radio shows the same text as when you hear them face to face. The installed text is English only (the Steam release installs English, and The Awakening's is written in English), so other menu languages show English captions. Screams, laughter and pain sounds have no words to show. With **Untranscribed Speech** on (the default) such a sound, or any other speech without text, shows **[untranscribed speech]**, after the speaker's name when it is known, so you can tell someone is making it; where that does not fit on one line, as in a narrow window at large text sizes, it shortens to **[speech]**. Turn it off to leave those blank. Enemies' growls, alerts and taunts are never captioned, not even with a marker, because no one ever wrote down what they say. Enemies that do speak real lines, such as the Valkaryne in The Awakening, keep their captions. The multiplayer announcer is never captioned either, not even with a marker, whichever announcer voice you choose. **New since 0.15.0:** 0.15.0 showed **[untranscribed speech]** for enemy barks, and for a few of them a developer's note about the sound. Stage directions in the script, such as *(pain grunt)*, are never shown as captions. Voice chat and sound effects are not transcribed. In portrait windows, cinematic captions sit below the picture, clear of title cards; at the largest text sizes they show one line at a time there, with a second speaker above the picture. A speaker name too wide for half the line is left out.
 
 ### Caption packs
 
@@ -271,7 +298,7 @@ Profiles from earlier versions that still had Quake 4's default (`1`) move to Sm
 
 **Settings → Game Options → General** has **Corpse Time** (how long bodies stay) and **Corpse Sink** (how they leave). From the console:
 
-- `g_corpseRemoveDelaySP` (single-player) and `g_corpseRemoveDelayMP` (multiplayer): `0` uses the stock timing, `-1` never removes corpses, and a number above `0` is the delay in seconds before removal starts.
+- `g_corpseRemoveDelaySP` (single-player) and `g_corpseRemoveDelayMP` (multiplayer): `0` keeps bodies twice as long as the original game, `-1` never removes corpses, and a number above `0` is the delay in seconds before removal starts.
 - `g_corpseSink`: `0` uses the normal dissolve or burn-away; `1` sinks corpses into the floor, Quake 3 style, while they stay ragdolls; `2` stops the ragdoll first, then sinks.
 
 The corpse delay still decides when sinking starts, so with a delay of `-1` corpses never sink. These settings change only when bodies disappear, not health, gibbing or damage, and a new value applies best to bodies created after the change.
@@ -284,7 +311,7 @@ seta g_corpseRemoveDelayMP -1
 
 ### Enhanced physics
 
-**Settings → Game Options → General → Enhanced Physics** (`g_enhancedPhysics 1`) switches corpses, crates, barrels, debris and other loose objects to a newer simulation. Stacks settle and stay put, ragdolls fall on from the motion they had instead of dropping dead on the spot, and limbs no longer stay stretched after a blast. Hits push bodies with the same force as before, and a blast throws corpses, crates and barrels about as far as with the option off. On a slope a loose crate or barrel comes to rest sooner, where the original keeps it sliding. It costs about the same processor time as the original in most scenes and much less where piles of objects used to keep each other awake. In a few scenes it costs somewhat more than the original, most of all on Linux when several ragdolls come to rest at once. The option is off by default until that is settled and it has been reviewed in play.
+**Settings → Game Options → General → Enhanced Physics** (`g_enhancedPhysics 1`) switches corpses, crates, barrels, debris and other loose objects to a newer simulation. Stacks settle and stay put, ragdolls fall on from the motion they had instead of dropping dead on the spot, and limbs no longer stay stretched after a blast. Hits push bodies with the same force as before, and a blast throws corpses, crates and barrels about as far as with the option off; thrown crates and barrels tumble instead of sliding upright. On a slope a loose crate or barrel comes to rest sooner, where the original keeps it sliding, and a stack that is bumped there may fall over where the original leaves it standing. On Windows and Linux it costs no more processor time than the original in the measured scenes and about half as much where piles of objects used to keep each other awake. The option is off by default while its last checks are finished and until it has been reviewed in play.
 
 It is off by default; off runs the original physics exactly. A change takes effect from the next map or loaded save. In multiplayer the server's setting applies to everyone, and a demo plays back with the setting it was recorded with.
 
@@ -347,8 +374,8 @@ All of these are saved automatically. Type them in the console, or put them in a
 | `ui_cinematicShake` | `1` | Extra cinematic camera movement, `0` to `1`. |
 | `g_viewKick` | `1` | Camera kick and shake when you fire, `0` to `1`; aim is unchanged. |
 | `g_screenShake` | `1` | Screen shake from explosions, machinery and vehicles (single-player), `0` to `1`. |
-| `g_corpseRemoveDelaySP` | `0` | Single-player corpse delay in seconds; `0` stock, `-1` never. |
-| `g_corpseRemoveDelayMP` | `0` | Multiplayer corpse delay in seconds; `0` stock, `-1` never. |
+| `g_corpseRemoveDelaySP` | `0` | Single-player corpse delay in seconds; `0` twice the original timing, `-1` never. |
+| `g_corpseRemoveDelayMP` | `0` | Multiplayer corpse delay in seconds; `0` twice the original timing, `-1` never. |
 | `g_corpseSink` | `0` | `0` dissolve, `1` sink as a ragdoll, `2` sink without ragdoll. |
 | `g_enhancedPhysics` | `0` | `1` uses the enhanced ragdoll and object physics from the next map; multiplayer follows the server. |
 | `g_classicDynamicLights` | `1` | Dynamic lights on muzzle flashes, bright projectiles and explosions. |

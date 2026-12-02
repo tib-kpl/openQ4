@@ -61,6 +61,7 @@ idAI::idAI ( void ) {
 	freezeOverlay			= NULL;
 	retchBuffOverlay		= NULL;
 	statusBaseOverlay		= NULL;
+	InitNetworkState();
 	retchDamageDealt		= 1.0f;
 	retchDamageTaken		= 1.0f;
 
@@ -502,6 +503,11 @@ void idAI::Restore( idRestoreGame *savefile ) {
 	savefile->ReadInt( chatterTime );
 //	savefile->ReadInt( chatterRateCombat );		// Don't save
 //	savefile->ReadInt( chatterRateIdle );		// Don't save
+	// openQ4: not saved, so restore them from the spawn arguments as Spawn
+	// reads them; a loaded game otherwise chattered at whatever rate the new
+	// object's memory held
+	chatterRateIdle	  = SEC2MS ( spawnArgs.GetFloat ( "chatter_rate_idle", "0" ) );
+	chatterRateCombat = SEC2MS ( spawnArgs.GetFloat ( "chatter_rate_combat", "0" ) );
 	savefile->ReadInt( i );
 	talkState = static_cast<talkState_t>( i );
 	talkTarget.Restore( savefile );
@@ -788,10 +794,23 @@ void idAI::Spawn( void ) {
 	jointHandle_t		joint;
 	idVec3				local_dir;
 
+	// openQ4 MP-26: a client's monster is a replica of the server's; it thinks
+	// nothing and needs none of the AI set up below
+	if ( gameLocal.isClient ) {
+		SpawnNetworkReplica();
+		return;
+	}
+
 	// Are all monsters disabled?
 	if ( !g_monsters.GetBool() ) {
 		PostEventMS( &EV_Remove, 0 );
 		return;
+	}
+
+	// openQ4 MP-26: a multiplayer server's monsters reach its clients through
+	// the snapshot (ai/AI_Network.cpp)
+	if ( gameLocal.isMultiplayer ) {
+		fl.networkSync = true;
 	}
 
 	// Initialize the non saved spawn args
@@ -2219,6 +2238,12 @@ void idAI::Killed( idEntity *inflictor, idEntity *attacker, int damage, const id
 
 	aifl.dead = true;
 
+	// openQ4 MP-26: a multiplayer server's monster belongs to Horde, which
+	// scores, counts and rewards the kill
+	if ( gameLocal.isMultiplayer && !gameLocal.isClient ) {
+		gameLocal.mpGame.MonsterKilled( this, attacker );
+	}
+
 	// turn off my flashlight, if I had one
 	ProcessEvent( &AI_Flashlight, false );
 
@@ -2698,7 +2723,10 @@ void idAI::UpdateEnemy ( void ) {
 		if ( !gameLocal.isMultiplayer && g_skill.GetInteger() >= MAX_SKILL_LEVELS - 1 ) {
 			aggressiveRange *= 1.5f;
 		}
-		combat.aggressiveScale = (g_skill.GetFloat() / ( MAX_SKILL_LEVELS - 1 ));
+		// openQ4 MP-26: multiplayer monsters fight at the campaign's normal skill
+		// (g_skill keeps whatever the campaign last left and cannot be changed there)
+		const float skill = gameLocal.isMultiplayer ? 1.0f : g_skill.GetFloat();
+		combat.aggressiveScale = ( skill / ( MAX_SKILL_LEVELS - 1 ) );
 		combat.aggressiveScale *= 1.0f - idMath::ClampFloat ( 0.0f, 1.0f, enemy.range / aggressiveRange );
 		combat.aggressiveScale += 1.0f;
 	}
@@ -3408,7 +3436,7 @@ bool idAI::AttackMelee ( const char *attackName, const idDict* meleeDict ) {
 	// check for the "saving throw" automatic melee miss on lethal blow
 	// stupid place for this.
 	bool forceMiss = false;
-	if ( enemyEnt->IsType( idPlayer::GetClassType() ) && g_skill.GetInteger() < 2 ) {
+	if ( enemyEnt->IsType( idPlayer::GetClassType() ) && ( gameLocal.isMultiplayer ? 1 : g_skill.GetInteger() ) < 2 ) {
 		int	damage, armor;
 		idPlayer *player = static_cast<idPlayer*>( enemyEnt );
 		player->CalcDamagePoints( this, this, meleeDict, 1.0f, INVALID_JOINT, &damage, &armor );
@@ -3671,6 +3699,13 @@ void idAI::UpdateChatter ( void ) {
 
 	// Start chattering, but not if he's already speaking.  And he might already be speaking because he was scripted to do so.
 	if ( chatterTime > 0 && !IsSpeaking() ) {
+		// openQ4: the Awakening's m01 squad waits for squadmates and the radio,
+		// and has its own calls for the beach turrets
+		chatter = Awakening_SquadChatter( this, chatter );
+		if ( !chatter ) {
+			chatterTime = gameLocal.time + 2000 + gameLocal.random.RandomInt( 2000 );
+			return;
+		}
 		Speak ( chatter, true );
 	}
 
@@ -4898,6 +4933,11 @@ bool idAI::CheckForEnemy ( bool useFov, bool force ) {
 		return false;
 	}
 
+	// openQ4 MP-26: Horde picks this monster's target; it keeps the one it has
+	if ( hordeTargeting && enemy.ent ) {
+		return true;
+	}
+
 	// If we already have an enemy and arent being forced to find a new on then just return now
 	if ( enemy.ent && !force ) {
 		return true;
@@ -5161,7 +5201,10 @@ bool idAI::Speak( const char *lipsync, bool random ){
 	} else {
 		lipsync = spawnArgs.GetString ( lipsync );
 	}
-	
+	// openQ4: a value naming another of the speaker's keys (the Awakening's
+	// m01 talk replies) speaks that key's line
+	lipsync = Awakening_DialogueValue( spawnArgs, lipsync );
+
 	if ( !lipsync || !*lipsync ) {
 		return false;
 	}
@@ -5579,6 +5622,15 @@ idAI::ReactToPain
 ============
 */
 void idAI::ReactToPain ( idEntity* attacker, int damage ) {
+	// openQ4 MP-26: a Horde monster notes who hit it; Horde weighs that when it
+	// next chooses the monster's target
+	if ( hordeTargeting && enemy.ent ) {
+		if ( attacker != NULL && attacker != this && attacker->IsType( idPlayer::GetClassType() ) ) {
+			hordeLastAttacker = attacker;
+			hordeLastAttackTime = gameLocal.time;
+		}
+		return;
+	}
 	CheckForReplaceEnemy ( attacker );
 }
 	

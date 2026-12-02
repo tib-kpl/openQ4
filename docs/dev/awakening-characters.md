@@ -216,6 +216,9 @@ Two long lines sit at 166 Hz and run fast (5.2 words per second).
 authority without a bark. Keep him quieter than Markswell and warmer than
 Navajas, so the player's own voice never upstages the squad.
 
+**Voice.** Re-voiced on 29 November 2026 with a voice the user designed from
+this brief; see [Dekard re-voiced](voice-generation-breakdown.md#dekard-re-voiced).
+
 ### Lieutenant Markswell
 
 **Identity.** Second Lieutenant Markswell (`persona_q4x_markswell_lt`, head
@@ -271,6 +274,11 @@ than Navajas, steadier than Darnell.
 crash, radio orders), of which `vo_4_2_11` to `vo_4_2_13` are placed in the
 battle. `vo_4_2_12` has no recording of his, which is decision 2 of the
 breakdown.
+
+**Voice.** Re-voiced on 29 November 2026 with a voice the user designed from
+this brief; his radio lines go through retail Quake 4's radio. The prompt and
+the pipeline are in
+[Markswell re-voiced](voice-generation-breakdown.md#markswell-re-voiced).
 
 ### Tak
 
@@ -337,6 +345,11 @@ long technical sentences without sounding like an announcer. Much of m03-m05
 is on the radio.
 
 **Open lines.** Eighteen in the m01 draft (charges, the uplink, callouts).
+
+**Voice.** Re-voiced on 29 November 2026 with a voice the user designed from
+this brief; his radio lines go through retail Quake 4's radio, measured. The
+prompt and the pipeline are in
+[Tak re-voiced](voice-generation-breakdown.md#tak-re-voiced).
 
 ### Darnell
 
@@ -444,6 +457,10 @@ by understatement, not volume. His m08-m09 rage is the first time he loses
 control, so the voice must be able to crack. Steady generation for most of his
 lines, looser for the rage.
 
+**Voice.** Re-voiced on 29 November 2026 with a voice the user designed from
+this brief, generated steady with his rage looser, as above; see
+[Navajas re-voiced](voice-generation-breakdown.md#navajas-re-voiced).
+
 ### Mitchell
 
 **Identity.** Private Mitchell (`persona_q4x_mitchell_pvt`, head
@@ -480,6 +497,9 @@ climb from calm to alarm in the squad.
 **Voice direction.** The youngest-sounding marine: lighter, softer, sincere,
 with nervous energy that speeds him up when he is afraid. He must still hold a
 clinical calm for his patient report.
+
+**Voice.** Re-voiced on 29 November 2026 with a voice the user designed from
+this brief; see [Mitchell re-voiced](voice-generation-breakdown.md#mitchell-re-voiced).
 
 ### Vansen
 
@@ -568,8 +588,9 @@ retail actor beside it.
 an over-pronounced, slightly theatrical melody; cool rather than loud.
 **Caution:** players know Strauss from retail Quake 4, so a designed voice
 changes a known character; listen to retail's Strauss before designing one.
-His re-voice is on hold: the voice first supplied was a clone
-([Strauss: on hold](voice-generation-breakdown.md#strauss-on-hold)).
+Re-voiced on 29 November in a designed voice (the first one supplied was a
+clone and was refused); his retail barks stay
+([Strauss re-voiced](voice-generation-breakdown.md#strauss-re-voiced)).
 
 ### The Valkaryne
 
@@ -623,12 +644,14 @@ higher and more strained than Falcon's men.
 
 One of three squads clearing the Strogg prisons, beside the medlabs.
 
-- **Lieutenant Rose** (`fox marine 1`, 11 recorded, exposition 197 Hz): calls
-  for any marines with a tech, coordinates the cell-block extraction, thanks
-  Falcon and sends them on. Terse, urgent, grateful.
+- **Lieutenant Rose** (`fox marine 1`, 11 recorded, a man, heard only by
+  radio): calls for any marines with a tech, coordinates the cell-block
+  extraction, thanks Falcon and sends them on. Terse, urgent, grateful. See
+  [Lieutenant Rose](#lieutenant-rose).
 - **Private Meakim** (`fox marine 2`, 7, conversation 129 Hz): introduces
   himself and Pappas with a crack about the prison as a resort
   (`vo_fox2_meakimpap`); lost their tech three hours earlier. Low and wry.
+  [His brief](#private-meakim) is below.
 - **Private Pappas** (`fox marine 3`, 5, conversation 122 Hz): hands Dekard
   the Strogg incendiary weapon and admits the medlabs next door make him
   nervous (`vo_fox3_makesnerv`).
@@ -638,6 +661,96 @@ One of three squads clearing the Strogg prisons, beside the medlabs.
   (`vo_fox5_whatmatt`, `vo_fox5_saidshutp`), and his conversation voice is the
   lowest measured in the expansion, 112 Hz. Contemptuous, flat, tough.
 - **Private Hoff** (`insane marine 1`): a prisoner who only mumbles.
+
+#### Lieutenant Rose
+
+**Who.** Fox squad's commanding officer. He is never placed in m04: Meakim
+(`sq2_marine_2`) and Pappas (`sq2_marine_3`) are his men at the conveyors,
+Fox marine 4 is his runner at cell block 1, and Rose himself is only a voice
+on `$prison1_radiochatter`. His squad has been inside for hours and lost its
+tech three hours before Falcon arrives (`vo_fox2_welosttech`). Nothing in the
+content gives his sex; the alpha recorded a man (below), and openQ4 keeps him
+one.
+
+**Arc.** His open call for any marines with a tech brings Falcon to the
+prison's Fox squad (`vo_fox1_thisisrose`); he answers Darnell that Fox is
+split in two and both halves need help (`vo_fox1_rogfalcsplit`). When Meakim
+reports the conveyors stopped, Rose sends Falcon on to his cell block
+(`vo_fox1_pointdir`). Fox marine 4 tells him Falcon's tech is on the cells and
+he moves his extraction team in (`vo_fox1_copymovein`). When the last cell
+opens he reports the extraction done, thanks Falcon and sends them back to
+their own objective (`vo_fox1_extractcomp`, `vo_fox1_thanksfalc`). Later he
+agrees to recover the marine Falcon finds in no state to fight
+(`vo_fox1_roggetout`, answering `vo_darn_foxsquad`). Four lines the alpha
+plays nowhere: two calls for Falcon to hurry (`vo_fox1_whereareyou`,
+`vo_fox1_falcdouble`) and two shouts for cover under attack
+(`vo_fox1_keepsquiboffa`, `vo_fox1_damcover`). openQ4 places them, with six
+lines of its own in his voice
+([M04: Lieutenant Rose's radio](awakening-missions.md#m04-lieutenant-roses-radio--30-november-2026)).
+
+**Personality and speech.** Radio procedure, compressed: call sign, situation,
+request, out. No small talk and no jokes; impatience when Falcon is slow, and
+the one warm moment is a short, plain thanks before he hands Falcon back to its
+mission. He calls the Strogg "squibs" like the rest of the marines.
+
+**Voice.** In the alpha, a man: his calm, clipped lines sit at 136-181 Hz
+(`vo_fox1_roggetout`, `vo_fox1_pointdir`, `vo_fox1_copymovein`), his calls for
+help are raised to 233-240 Hz, and his shouts reach 316-329 Hz
+(`vo_fox1_damcover`, `vo_fox1_keepsquiboffa`, `vo_fox1_extractcomp`), at 4-5
+words a second. His third formant (about 2.45-2.6 kHz) matches Meakim's and
+Pappas's, not Vansen's (2.8-3 kHz). He is the second lieutenant on Falcon's
+radio, so he must not sound like Markswell: where Markswell is a warm, even
+baritone who briefs in complete sentences, Rose is a hoarse, strained tenor,
+pushed up by hours under fire, fast and clipped. Higher and rougher than Meakim
+(129 Hz, wry) and nothing like Darnell's swagger. Decided and shipped
+(30 November 2026): openQ4's designed voice on all 11 lines and six openQ4
+originals, every one through the `radio` preset; profile, settings and
+placement in [Rose re-voiced](voice-generation-breakdown.md#rose-re-voiced).
+
+#### Private Meakim
+
+**Identity.** Private Meakim of Fox squad: map entity `sq2_marine_2` in m04
+(`char_marine_prison1`, which inherits `char_q4x_marine` and the shared
+`char_marine_prison1_dialog`), `npc_name` "PVT Meakim". No persona and the
+default marine head; retail's `char_marine` gives him no voice set of his own,
+so he has no pain, death or combat calls in the alpha.
+
+**Scene.** Fox reached the prison block through the ceiling crawlspaces
+(`vo_fox2_okviacrawl`) and have sat without their tech for three hours
+(`vo_fox2_welosttech`, `vo_fox2_roughrider`). He greets Falcon with relief
+and gets straight to the job (`vo_fox2_youshutdwn`), approves when Tak stops
+the conveyors (`vo_fox2_excellent`), reports to Lieutenant Rose on his wrist
+com (`vo_fox2_ltrosedone`) and points Falcon on. He is scripted from his
+crouched wait until Pappas locks the door behind Falcon and both are removed.
+
+**Personality.** A rank-and-file marine making the best of a bad few hours:
+the prison is a "sweet little resort" (`vo_fox2_meakimpap`), and the jokes
+are how he copes. Practical underneath: his first words to Falcon are the
+plan. He uses "Sarge" and "Falcon", and, as Fox's marines do, "Squibs".
+
+**How he talks.** Quick, casual, conversational: 4.3-4.9 words per second,
+the fastest of Fox, in plain working sentences. Dry rather than loud.
+
+**The alpha's take.** Conversation at 129 Hz (122-151 across his lines),
+exposition 151 Hz; level and unhurried in feeling despite the pace.
+
+**Voice direction.** Low, husky, quiet and quick; deadpan gallows humour with
+a smile in it, never panicked and never shouting unless hurt. Apart from
+Darnell (loud, chesty swagger), Navajas (formal, flat) and Razor 16's Garrett
+(warm, slow, Southern) by being low-key, mumbled and fast. Generated at 0.5
+stability for the wry lines.
+
+**What the game asks of him.** Beyond his seven recorded lines: his talk
+replies are reached as busy replies (his class says `talks 0`, and a
+scripted marine answers as busy anyway), friendly fire (`lipsync_checkfire`)
+and pain from the player's splash damage (`lipsync_pain`, spoken by the pain
+animations). openQ4 adds a fourth busy reply, three friendly-fire calls and
+three pain sounds in his voice (`vo_fox2_enjoyview`, `vo_fox2_watchfire`,
+`vo_fox2_lookasquib`, `vo_fox2_threehours`, `vo_fox2_pain1`-`3`). He never
+fights or dies, so the rest of a combat set would be heard by nobody.
+
+**Voice.** Re-voiced on 30 November 2026 with a voice the user designed from
+this brief; see [Meakim re-voiced](voice-generation-breakdown.md#meakim-re-voiced).
 
 ### Viper squad (m05)
 

@@ -32,6 +32,84 @@
 
 #include "EnhancedContacts.h"
 
+// Steps between the poses a figure's quiet test compares (see EvaluateEnhanced).
+static const int ENHANCED_AF_QUIET_WINDOW = 10;
+
+// A contact kept from an earlier step may be this far from where a sweep last
+// reported it before it is dropped (see EvaluateContactsEnhanced).
+static const float AF_ENHANCED_KEPT_CONTACT_REACH = 3.0f;
+
+/*
+================
+EnhancedFigureIsFinite
+================
+*/
+static bool EnhancedFigureIsFinite( const idVec3 &v ) {
+	return OpenQ4Physics::IsFinite( v.x ) && OpenQ4Physics::IsFinite( v.y ) && OpenQ4Physics::IsFinite( v.z );
+}
+
+/*
+================
+idPhysics_AF::EnhancedContactFrame
+
+  The frame a kept contact follows: where the clip model it is with is linked,
+  when that clip model belongs to another entity that can move (another
+  figure, a moveable, a mover). Returns false for the world, for static
+  entities and for the figure's own bodies, whose contacts are kept in world
+  space or not at all, and for a clip model that is gone or not solid.
+================
+*/
+bool idPhysics_AF::EnhancedContactFrame( int entityNum, int id, idVec3 &origin, idMat3 &axis ) const {
+	if ( entityNum < 0 || entityNum >= ENTITYNUM_WORLD || ( self && entityNum == self->entityNumber ) ) {
+		return false;
+	}
+	const idEntity *other = gameLocal.entities[entityNum];
+	const idPhysics *physics = other ? other->GetPhysics() : NULL;
+	if ( !physics || physics->IsType( idPhysics_Static::Type ) || physics->IsType( idPhysics_StaticMulti::Type ) ||
+		 id < 0 || id >= Max( 1, physics->GetNumClipModels() ) || physics->GetContents( id ) == 0 ) {
+		return false;
+	}
+	origin = physics->GetOrigin( id );
+	axis = physics->GetAxis( id );
+	return true;
+}
+
+/*
+================
+EnhancedTraceFeature
+
+  The body feature of a contact a trace reported, in the form
+  EnhancedRenewContact measures a kept contact on, or -1.
+================
+*/
+static int EnhancedTraceFeature( const contactInfo_t &info ) {
+	switch ( info.type ) {
+		case CONTACT_TRMVERTEX:
+		case CONTACT_MODELVERTEX:
+			return info.trmFeature >= 0 ? info.trmFeature : -1;
+		case CONTACT_EDGE:
+			return info.trmFeature != 0 ? abs( info.trmFeature ) : -1;
+		default:
+			return -1;
+	}
+}
+
+/*
+================
+EnhancedStoreContactFrame
+
+  Keeps a contact in the frame of the clip model it is with, so that its plane
+  follows that clip model.
+================
+*/
+static void EnhancedStoreContactFrame( OpenQ4Physics::cachedContact_t &cached, const idVec3 &origin, const idMat3 &axis ) {
+	const idMat3 inverse = axis.Transpose();
+	const idVec3 point = ( idVec3( cached.point.x, cached.point.y, cached.point.z ) - origin ) * inverse;
+	const idVec3 normal = idVec3( cached.normal.x, cached.normal.y, cached.normal.z ) * inverse;
+	cached.localPoint = OpenQ4Physics::Vec3( point.ToFloatPtr() );
+	cached.localNormal = OpenQ4Physics::Vec3( normal.ToFloatPtr() );
+}
+
 /*
 ================
 idPhysics_AF::EnhancedKineticEnergy
@@ -123,6 +201,7 @@ bool idPhysics_AF::EvaluateContactsEnhanced( float timeStep ) {
 	enhancedContactAge.SetNum( 0, false );
 	enhancedContactType.SetNum( 0, false );
 	enhancedContactFeature.SetNum( 0, false );
+	enhancedContactAnchor.SetNum( 0, false );
 	enhancedReach.SetNum( bodies.Num(), false );
 
 	if ( !enableCollision ) {
@@ -192,29 +271,63 @@ bool idPhysics_AF::EvaluateContactsEnhanced( float timeStep ) {
 				contactBodies.Append( i );
 				enhancedSeparation.Append( separation );
 				enhancedContactAge.Append( 0 );
+				enhancedContactAnchor.Append( info.point );
 				enhancedContactType.Append( feature >= 0 ? (int)contactInfo[j].type : 0 );
 				enhancedContactFeature.Append( feature );
 			}
 		}
 
-		// persistent manifold for this body: static surfaces the sweep did not report
+		// Persistent manifold for this body: static surfaces the sweep did not
+		// report. A kept contact that carried load in the last step does not
+		// expire: a sweep cannot report a surface the body starts a hair inside,
+		// which is where a resting limb sits (anywhere within the slop), and
+		// until 29 November 2026 such a contact was dropped after
+		// af_enhancedPersistFrames steps like any other. The limb then sank until
+		// a sweep or the audit found the surface again, every nine steps, and
+		// the figure took that much longer to rest. A kept contact may not
+		// wander from where a sweep last reported it, though: its plane has no
+		// edges, and a limb pushed over a ledge would otherwise lie on it in the
+		// air.
 		for ( int c = 0; c < enhancedCache.Num(); c++ ) {
 			const OpenQ4Physics::cachedContact_t &cached = enhancedCache[c];
-			if ( cached.body != i || cached.age >= af_enhancedPersistFrames.GetInteger() || cached.entityNum == self->entityNumber ) {
+			const bool loaded = cached.impulse[0] > 0.0f;
+			if ( cached.body != i || ( cached.age >= af_enhancedPersistFrames.GetInteger() && !loaded ) || cached.entityNum == self->entityNumber ||
+				 cached.entityNum < 0 || cached.entityNum >= MAX_GENTITIES ) {
 				continue;
 			}
 			idEntity *other = gameLocal.entities[cached.entityNum];
-			if ( !other ) {
-				continue;
+			if ( !other || gameLocal.spawnIds[cached.entityNum] != cached.serial ) {
+				continue;		// removed, or another entity in its slot
 			}
+			idVec3 cachedPoint( cached.point.x, cached.point.y, cached.point.z );
+			idVec3 cachedNormal( cached.normal.x, cached.normal.y, cached.normal.z );
+			idVec3 anchor( cached.anchor.x, cached.anchor.y, cached.anchor.z );
 			if ( other != gameLocal.world ) {
 				const idPhysics *otherPhysics = other->GetPhysics();
-				if ( !otherPhysics || !otherPhysics->IsAtRest() ) {
-					continue;
+				if ( !otherPhysics || cached.id < 0 || cached.id >= Max( 1, otherPhysics->GetNumClipModels() ) || otherPhysics->GetContents( cached.id ) == 0 ) {
+					continue;		// hidden or no longer solid: nothing is there to lie on
+				}
+				// A contact with another entity that can move is kept in the frame of
+				// the clip model it is with, and follows it. Until 29 November 2026 it
+				// was dropped as soon as that entity was not at rest. A limb that a
+				// sweep stopped against a corpse lying on it then had no row to take
+				// its velocity on the next step: the stop wakes the corpse on top,
+				// and the contact query sweeps along the limb's own travel and does
+				// not see what the figure's turn swings it into. The limb was stopped
+				// by the same surface on every step while the figure moved on, and
+				// its joint pulled apart (a corpse with a lower leg under another,
+				// bumped: stopped 27 steps running, the knee 12 units apart for half
+				// a second).
+				idVec3 frameOrigin;
+				idMat3 frameAxis;
+				if ( EnhancedContactFrame( cached.entityNum, cached.id, frameOrigin, frameAxis ) ) {
+					cachedPoint = frameOrigin + idVec3( cached.localPoint.x, cached.localPoint.y, cached.localPoint.z ) * frameAxis;
+					cachedNormal = idVec3( cached.localNormal.x, cached.localNormal.y, cached.localNormal.z ) * frameAxis;
+					anchor = frameOrigin + anchor * frameAxis;
+				} else if ( !otherPhysics->IsAtRest() ) {
+					continue;		// a static entity that is being moved: nothing is there to lie on
 				}
 			}
-			const idVec3 cachedPoint( cached.point.x, cached.point.y, cached.point.z );
-			const idVec3 cachedNormal( cached.normal.x, cached.normal.y, cached.normal.z );
 			bool reported = false;
 			for ( int k2 = firstForBody; k2 < contacts.Num() && !reported; k2++ ) {
 				reported = contacts[k2].entityNum == cached.entityNum && contacts[k2].normal * cachedNormal > 0.9f &&
@@ -226,6 +339,15 @@ bool idPhysics_AF::EvaluateContactsEnhanced( float timeStep ) {
 			idVec3 point;
 			float separation;
 			if ( !EnhancedRenewContact( shape, cached.type, cached.feature, cachedPoint, cachedNormal, margin, 8.0f, point, separation ) ) {
+				if ( af_enhancedDebug.GetInteger() & 128 ) {
+					float height = 0.0f;
+					OpenQ4Physics::LowestVertex( shape.vertices, shape.numVertices, OpenQ4Physics::Vec3( cachedNormal.ToFloatPtr() ), OpenQ4Physics::Vec3( cachedPoint.ToFloatPtr() ), height );
+					gameLocal.Printf( "AF_KEPT_LOST %s f=%d body=%s age=%d loaded=%d feature=%d lowest=%.2f n=(%.2f %.2f %.2f)\n", self ? self->name.c_str() : "?", gameLocal.framenum,
+						body->GetName().c_str(), cached.age, loaded ? 1 : 0, cached.feature, height, cachedNormal.x, cachedNormal.y, cachedNormal.z );
+				}
+				continue;
+			}
+			if ( ( point - anchor ).LengthSqr() > Square( AF_ENHANCED_KEPT_CONTACT_REACH ) ) {
 				continue;
 			}
 			contactInfo_t info;
@@ -239,7 +361,8 @@ bool idPhysics_AF::EvaluateContactsEnhanced( float timeStep ) {
 			contacts.Append( info );
 			contactBodies.Append( i );
 			enhancedSeparation.Append( separation );
-			enhancedContactAge.Append( cached.age + 1 );
+			enhancedContactAge.Append( loaded ? 1 : cached.age + 1 );
+			enhancedContactAnchor.Append( idVec3( cached.anchor.x, cached.anchor.y, cached.anchor.z ) );		// as cached: in the frame it is kept in
 			enhancedContactType.Append( cached.type );
 			enhancedContactFeature.Append( cached.feature );
 		}
@@ -270,6 +393,8 @@ void idPhysics_AF::SetupContactConstraintsEnhanced( float timeStep ) {
 	const float bounceThreshold = Max( 2.0f * SUSPEND_LINEAR_VELOCITY, 2.0f * gravityVector.Length() * timeStep );
 
 	enhancedImpact.SetNum( contactConstraints.Num(), false );
+	bool *taken = (bool *) _alloca16( Max( 1, enhancedCache.Num() ) * sizeof( bool ) );
+	memset( taken, 0, Max( 1, enhancedCache.Num() ) * sizeof( bool ) );
 	for ( int i = 0; i < contactConstraints.Num(); i++ ) {
 		idAFConstraint_Contact *cc = contactConstraints[i];
 		idAFConstraint *c = cc;
@@ -291,7 +416,8 @@ void idPhysics_AF::SetupContactConstraintsEnhanced( float timeStep ) {
 			key.id = cc->GetContact().id;
 			key.body = contactBodies[i];
 			const int match = enhancedCache.Num() ? OpenQ4Physics::MatchCachedContact( key, enhancedCache.Ptr(), enhancedCache.Num(), 2.0f ) : -1;
-			if ( match >= 0 ) {
+			if ( match >= 0 && !taken[match] ) {
+				taken[match] = true;
 				matched = true;
 				c->lm.SetSize( c->J1.GetNumRows() );
 				c->lm[0] = enhancedCache[match].impulse[0];
@@ -551,8 +677,15 @@ void idPhysics_AF::AuxiliaryForcesEnhanced( float timeStep ) {
 		}
 		const float error = OpenQ4Physics::BoxedLCPError( jmk.ToFloatPtr(), jmk.GetNumColumns(), lm.ToFloatPtr(), rhs.ToFloatPtr(),
 										lo.ToFloatPtr(), hi.ToFloatPtr(), boxIndex, numAuxConstraints );
-		if ( error > af_enhancedFallbackError.GetFloat() * scale ) {
-			// an ill-conditioned set the iterations could not settle: solve it exactly
+		// af_enhancedExactFrames (0, off) solves a figure exactly for that many
+		// steps after it is struck. A hit's momentum spreads through the figure by
+		// its limit and friction rows, which the iterations only approach: six
+		// steps after a weak bump on a resting corpse its fastest body moves at
+		// 70 units/s where the exact solve leaves 56 and legacy 31. It is off
+		// because figures thrown by a splash then end with more limbs in walls.
+		const bool struck = gameLocal.framenum - enhancedStruckFrame < af_enhancedExactFrames.GetInteger();
+		if ( struck || error > af_enhancedFallbackError.GetFloat() * scale ) {
+			// struck, or an ill-conditioned set the iterations could not settle: solve it exactly
 			OpenQ4Physics::Telemetry &telemetry = OpenQ4Physics::GetTelemetry();
 			telemetry.NoteCounter( OpenQ4Physics::COUNTER_SOLVER_FALLBACKS );
 			const bool timed = telemetry.IsRecording();
@@ -560,8 +693,13 @@ void idPhysics_AF::AuxiliaryForcesEnhanced( float timeStep ) {
 			if ( timed ) {
 				started = std::chrono::steady_clock::now();
 			}
+			// The exact solver fails on some of the very sets the iterations could
+			// not settle. Its failure leaves the multipliers undefined; the
+			// iterative result, inaccurate as it is, still carries the figure.
+			float *iterative = (float *) _alloca16( numAuxConstraints * sizeof( float ) );
+			memcpy( iterative, lm.ToFloatPtr(), numAuxConstraints * sizeof( float ) );
 			if ( !lcp->Solve( jmk, lm, rhs, lo, hi, boxIndex ) ) {
-				lm.Zero();
+				memcpy( lm.ToFloatPtr(), iterative, numAuxConstraints * sizeof( float ) );
 			}
 			if ( timed ) {
 				const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - started;
@@ -571,6 +709,14 @@ void idPhysics_AF::AuxiliaryForcesEnhanced( float timeStep ) {
 				gameLocal.Printf( "AF_FALLBACK %s f=%d rows=%d contacts=%d error=%.4f scale=%.1f\n", self ? self->name.c_str() : "?",
 					gameLocal.framenum, numAuxConstraints, contactConstraints.Num(), error, scale );
 			}
+		}
+	}
+
+	// a multiplier that is not finite must not reach the bodies or next step's warm start
+	for ( k = 0; k < numAuxConstraints; k++ ) {
+		if ( !OpenQ4Physics::IsFinite( lm[k] ) ) {
+			lm.Zero();
+			break;
 		}
 	}
 
@@ -805,7 +951,7 @@ void idPhysics_AF::EvolveEnhanced( float timeStep, float energyBefore ) {
 	{
 		const float energyAfter = EnhancedKineticEnergy( true );
 		const float allowed = energyBefore + work + 1e-3f * ( energyBefore + 1.0f );
-		if ( energyAfter > allowed ) {
+		if ( energyBefore >= 0.0f && energyAfter > allowed ) {
 			float totalMass = 0.0f;
 			idVec3 momentum = vec3_origin;
 			for ( int i = 0; i < bodies.Num(); i++ ) {
@@ -981,6 +1127,11 @@ void idPhysics_AF::CheckForCollisionsEnhanced( float timeStep ) {
 					act = hit && collision.fraction > 1e-4f && past > slop;
 				}
 				verified = !hit || act || ( audit && collision.fraction <= 1e-4f );		// (a fast sweep is always one or the other)
+				if ( hit && ( af_enhancedDebug.GetInteger() & 128 ) ) {
+					gameLocal.Printf( "AF_STOP %s f=%d body=%s audit=%d act=%d fraction=%.4f n=(%.2f %.2f %.2f) ent=%d id=%d own=%d moved=%.2f\n", self ? self->name.c_str() : "?", gameLocal.framenum,
+						body->GetName().c_str(), audit ? 1 : 0, act ? 1 : 0, collision.fraction, collision.c.normal.x, collision.c.normal.y, collision.c.normal.z,
+						collision.c.entityNum, collision.c.id, collision.c.entityNum == self->entityNumber ? 1 : 0, ( body->next->worldOrigin - from ).Length() );
+				}
 				if ( act ) {
 					stopped = true;
 					body->next->worldOrigin = collision.endpos;
@@ -1004,10 +1155,48 @@ void idPhysics_AF::CheckForCollisionsEnhanced( float timeStep ) {
 						cached.normal = OpenQ4Physics::Vec3( collision.c.normal.ToFloatPtr() );
 						cached.localPoint = cached.point;
 						cached.localNormal = cached.normal;
+						cached.anchor = cached.point;
 						cached.entityNum = collision.c.entityNum;
+						cached.serial = ( cached.entityNum >= 0 && cached.entityNum < MAX_GENTITIES ) ? gameLocal.spawnIds[cached.entityNum] : 0;
 						cached.id = collision.c.id;
 						cached.body = i;
 						cached.feature = -1;
+						idVec3 frameOrigin;
+						idMat3 frameAxis;
+						if ( EnhancedContactFrame( cached.entityNum, cached.id, frameOrigin, frameAxis ) ) {
+							// Against another entity that can move, the contact is kept in
+							// that body's frame and on the features the sweep says met, so
+							// that it is measured again on the edge that caught: the vertex
+							// of the limb nearest the other body's surface is often nowhere
+							// near that edge, and the knee of the bumped corpse stayed 9
+							// units apart for 8 frames without it. A row on an edge holds
+							// one point of it, though, and a limb can turn about that point
+							// into the surface that stopped it (measured on the map's own
+							// geometry, where the sweep's features are therefore not kept:
+							// 200 units/s and stopped on 354 steps running). So a body that
+							// is stopped again on the step after a stop has its contacts
+							// with that clip model put back on the nearest vertex.
+							EnhancedStoreContactFrame( cached, frameOrigin, frameAxis );
+							cached.anchor = cached.localPoint;
+							if ( enhancedStopFrame.Num() != bodies.Num() ) {
+								enhancedStopFrame.SetNum( bodies.Num(), false );
+								for ( int b = 0; b < enhancedStopFrame.Num(); b++ ) {
+									enhancedStopFrame[b] = -1000000;
+								}
+							}
+							const bool repeated = gameLocal.framenum - enhancedStopFrame[i] <= 1;
+							enhancedStopFrame[i] = gameLocal.framenum;
+							if ( !repeated ) {
+								cached.type = collision.c.type;
+								cached.feature = EnhancedTraceFeature( collision.c );
+							} else {
+								for ( int kept = 0; kept < enhancedCache.Num(); kept++ ) {
+									if ( enhancedCache[kept].body == i && enhancedCache[kept].entityNum == cached.entityNum && enhancedCache[kept].id == cached.id ) {
+										enhancedCache[kept].feature = -1;
+									}
+								}
+							}
+						}
 						enhancedCache.Append( cached );
 					}
 				}
@@ -1058,6 +1247,17 @@ void idPhysics_AF::CacheEnhancedContacts( void ) {
 		cached.age = i < enhancedContactAge.Num() ? enhancedContactAge[i] : 0;
 		cached.type = i < enhancedContactType.Num() ? enhancedContactType[i] : 0;
 		cached.feature = i < enhancedContactFeature.Num() ? enhancedContactFeature[i] : -1;
+		// a contact with another entity that can move is kept in that body's frame
+		idVec3 frameOrigin;
+		idMat3 frameAxis;
+		const bool follows = EnhancedContactFrame( cached.entityNum, cached.id, frameOrigin, frameAxis );
+		if ( follows ) {
+			EnhancedStoreContactFrame( cached, frameOrigin, frameAxis );
+		}
+		// kept, not reported: it stays anchored where a sweep last saw it
+		cached.anchor = ( cached.age > 0 && i < enhancedContactAnchor.Num() ) ? OpenQ4Physics::Vec3( enhancedContactAnchor[i].ToFloatPtr() ) :
+						( follows ? cached.localPoint : cached.point );
+		cached.serial = ( cached.entityNum >= 0 && cached.entityNum < MAX_GENTITIES ) ? gameLocal.spawnIds[cached.entityNum] : 0;
 		cached.impulse[0] = c->lm.GetSize() > 0 ? c->lm[0] : 0.0f;
 		idAFConstraint_ContactFriction *fc = cc->GetFrictionConstraint();
 		if ( fc ) {
@@ -1102,11 +1302,13 @@ bool idPhysics_AF::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) {
 		linearTime = af_useLinearTime.GetBool();
 	}
 
+	bool masterMoved = false;
 	if ( masterBody ) {
 		idVec3 masterOrigin;
 		idMat3 masterAxis;
 		self->GetMasterPosition( masterOrigin, masterAxis );
-		if ( current.atRest >= 0 && ( masterBody->current->worldOrigin != masterOrigin || masterBody->current->worldAxis != masterAxis ) ) {
+		masterMoved = masterBody->current->worldOrigin != masterOrigin || masterBody->current->worldAxis != masterAxis;
+		if ( current.atRest >= 0 && masterMoved ) {
 			Activate();
 		}
 		masterBody->current->worldOrigin = masterOrigin;
@@ -1119,6 +1321,7 @@ bool idPhysics_AF::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) {
 		enhancedEmbedded.SetNum( 0, false );
 		enhancedVerifiedOrigin.SetNum( 0, false );
 		enhancedVerifiedAxis.SetNum( 0, false );
+		enhancedQuietOrigin.SetNum( 0, false );
 		DebugDraw();
 		return false;
 	}
@@ -1232,6 +1435,7 @@ bool idPhysics_AF::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) {
 	}
 
 	AddFrameConstraints();
+	const int traceFrameRows = frameConstraints.Num();
 	PrimaryFactor();
 	for ( int i = 0; i < bodies.Num(); i++ ) {
 		bodies[i]->enhancedPseudoVelocity.Zero();
@@ -1241,12 +1445,41 @@ bool idPhysics_AF::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) {
 	}
 	PrimaryForces( timeStep );
 	AuxiliaryForcesEnhanced( timeStep );
-	EvolveEnhanced( timeStep, energyBefore );
+	// A master that moves carries the figure through its anchors, which is work
+	// the energy guard has no measure of: on such a step the guard would take
+	// the motion the master gave back out, and the figure would be left behind.
+	EvolveEnhanced( timeStep, masterMoved ? -1.0f : energyBefore );
+
+	// A state that is not finite never reaches the clip world: the figure stays
+	// where the step found it and rests there.
+	bool finite = true;
+	for ( int i = 0; i < bodies.Num() && finite; i++ ) {
+		const AFBodyPState_t *next = bodies[i]->next;
+		finite = EnhancedFigureIsFinite( next->worldOrigin ) && EnhancedFigureIsFinite( next->worldAxis[0] ) && EnhancedFigureIsFinite( next->worldAxis[1] ) &&
+					EnhancedFigureIsFinite( next->worldAxis[2] ) && EnhancedFigureIsFinite( next->spatialVelocity.SubVec3( 0 ) ) &&
+					EnhancedFigureIsFinite( next->spatialVelocity.SubVec3( 1 ) );
+	}
+	if ( !finite ) {
+		gameLocal.Warning( "enhanced articulated figure step was not finite for entity '%s' type '%s'; put to rest",
+					self->name.c_str(), self->GetType()->classname );
+		for ( int i = 0; i < bodies.Num(); i++ ) {
+			bodies[i]->next->worldOrigin = bodies[i]->current->worldOrigin;
+			bodies[i]->next->worldAxis = bodies[i]->current->worldAxis;
+			bodies[i]->next->spatialVelocity.Zero();
+			bodies[i]->enhancedPseudoVelocity.Zero();
+		}
+		for ( int i = 0; i < constraints.Num(); i++ ) {
+			constraints[i]->enhancedSolvedFrame = 0;		// no warm start from this step
+		}
+	}
 
 	DebugDraw();
 	ClearExternalForce();
 	ApplyContactForces();
 	CacheEnhancedContacts();
+	if ( !finite ) {
+		enhancedCache.SetNum( 0, false );
+	}
 	RemoveFrameConstraints();
 
 	CheckForCollisionsEnhanced( timeStep );
@@ -1261,21 +1494,99 @@ bool idPhysics_AF::EvaluateEnhanced( int timeStepMSec, int endTimeMSec ) {
 		comeToRest = true;
 	}
 
-	// quiet figures sleep (legacy's test also still applies)
-	bool quiet = true;
+	// Quiet figures sleep (legacy's test also still applies).
+	//
+	// A figure is quiet when no body of it has gone anywhere: each body's pose is
+	// compared with its pose a few steps earlier, and the figure sleeps once it
+	// has stayed within the quiet speeds' reach for af_enhancedSleepFrames steps.
+	// Until 29 November 2026 quiet was every body's velocity on every single
+	// step. A limb that lies against a joint limit never passes that: gravity
+	// turns it into the limit and the position-only recovery turns it back out,
+	// a fifth of a unit to and fro every few steps for as long as the figure is
+	// awake, at several units a second each way and going nowhere. Such a figure
+	// stayed awake until legacy's slower test let it go: one corpse of three
+	// took 268 steps to rest where the other two took about a hundred.
+	bool moving = false;		// by velocity, this step: a moving figure wakes what it touches
 	{
 		const float linear = af_enhancedSleepSpeed.GetFloat();
 		const float angular = af_enhancedSleepAngularSpeed.GetFloat();
-		for ( int i = 0; i < bodies.Num() && quiet; i++ ) {
-			quiet = bodies[i]->current->spatialVelocity.SubVec3( 0 ).LengthSqr() <= Square( linear ) &&
-					bodies[i]->current->spatialVelocity.SubVec3( 1 ).LengthSqr() <= Square( angular );
+		for ( int i = 0; i < bodies.Num() && !moving; i++ ) {
+			moving = bodies[i]->current->spatialVelocity.SubVec3( 0 ).LengthSqr() > Square( linear ) ||
+					 bodies[i]->current->spatialVelocity.SubVec3( 1 ).LengthSqr() > Square( angular );
 		}
-		enhancedQuietFrames = quiet ? enhancedQuietFrames + 1 : 0;
+		if ( enhancedQuietOrigin.Num() != bodies.Num() ) {
+			// just woken: the window starts from here
+			enhancedQuietOrigin.SetNum( bodies.Num(), false );
+			enhancedQuietAxis.SetNum( bodies.Num(), false );
+			for ( int i = 0; i < bodies.Num(); i++ ) {
+				enhancedQuietOrigin[i] = bodies[i]->current->worldOrigin;
+				enhancedQuietAxis[i] = bodies[i]->current->worldAxis;
+			}
+			enhancedQuietSteps = 0;
+			enhancedQuietElapsed = 0.0f;
+			enhancedQuietFrames = 0;
+		} else {
+			enhancedQuietSteps++;
+			enhancedQuietElapsed += timeStep;
+			if ( enhancedQuietSteps >= ENHANCED_AF_QUIET_WINDOW ) {
+				bool still = true;
+				float traceMoved = 0.0f, traceTurned = 0.0f;
+				const bool trace = ( af_enhancedDebug.GetInteger() & 64 ) != 0;
+				for ( int i = 0; i < bodies.Num(); i++ ) {
+					const AFBodyPState_t *now = bodies[i]->current;
+					const float movedSqr = ( now->worldOrigin - enhancedQuietOrigin[i] ).LengthSqr();
+					// for a small turn each row of the axis moves by the angle times its distance from the turn's axis
+					const float turnedSqr = 0.5f * ( ( now->worldAxis[0] - enhancedQuietAxis[i][0] ).LengthSqr() +
+													( now->worldAxis[1] - enhancedQuietAxis[i][1] ).LengthSqr() +
+													( now->worldAxis[2] - enhancedQuietAxis[i][2] ).LengthSqr() );
+					still = still && movedSqr <= Square( linear * enhancedQuietElapsed ) && turnedSqr <= Square( angular * enhancedQuietElapsed );
+					traceMoved = Max( traceMoved, movedSqr );
+					traceTurned = Max( traceTurned, turnedSqr );
+					enhancedQuietOrigin[i] = now->worldOrigin;
+					enhancedQuietAxis[i] = now->worldAxis;
+					if ( !still && !trace ) {
+						// the rest of the bodies only need their poses recorded
+						for ( int j = i + 1; j < bodies.Num(); j++ ) {
+							enhancedQuietOrigin[j] = bodies[j]->current->worldOrigin;
+							enhancedQuietAxis[j] = bodies[j]->current->worldAxis;
+						}
+						break;
+					}
+				}
+				enhancedQuietFrames = still ? enhancedQuietFrames + enhancedQuietSteps : 0;
+				if ( trace ) {
+					gameLocal.Printf( "AF_WINDOW %s t=%d still=%d quiet=%d moved=%.2f turned=%.3f\n", self ? self->name.c_str() : "?", gameLocal.time, still ? 1 : 0,
+						enhancedQuietFrames, idMath::Sqrt( traceMoved ) / enhancedQuietElapsed, idMath::Sqrt( traceTurned ) / enhancedQuietElapsed );
+				}
+				enhancedQuietSteps = 0;
+				enhancedQuietElapsed = 0.0f;
+			}
+		}
+	}
+	if ( af_enhancedDebug.GetInteger() & 64 ) {
+		// the fastest body, the fastest turn and the largest position-only motion of the step
+		float fastest = 0.0f, turning = 0.0f, pseudo = 0.0f;
+		int fastestBody = 0, turningBody = 0;
+		for ( int i = 0; i < bodies.Num(); i++ ) {
+			const float linear = bodies[i]->current->spatialVelocity.SubVec3( 0 ).Length();
+			const float angular = bodies[i]->current->spatialVelocity.SubVec3( 1 ).Length();
+			if ( linear > fastest ) { fastest = linear; fastestBody = i; }
+			if ( angular > turning ) { turning = angular; turningBody = i; }
+			pseudo = Max( pseudo, bodies[i]->enhancedPseudoVelocity.SubVec3( 0 ).Length() );
+		}
+		gameLocal.Printf( "AF_QUIET %s t=%d quiet=%d v=%.2f (%s) w=%.3f (%s) pseudo=%.2f contacts=%d limits=%d stretch=%.2f excess=%d\n", self ? self->name.c_str() : "?", gameLocal.time,
+			enhancedQuietFrames, fastest, bodies.Num() ? bodies[fastestBody]->GetName().c_str() : "", turning, bodies.Num() ? bodies[turningBody]->GetName().c_str() : "",
+			pseudo, contacts.Num(), traceFrameRows, MaxJointStretch(), anyJointExcess ? 1 : 0 );
 	}
 	const bool longQuiet = enhancedQuietFrames >= af_enhancedSleepFrames.GetInteger();
-	if ( comeToRest && ( TestIfAtRest( timeStep ) || longQuiet ) ) {
+	if ( !finite ) {
 		Rest();
-	} else if ( !quiet ) {
+	} else if ( comeToRest && ( TestIfAtRest( timeStep ) || longQuiet ) ) {
+		if ( af_enhancedDebug.GetInteger() & 32 ) {
+			gameLocal.Printf( "AF_REST %s t=%d quiet=%d window=%d\n", self ? self->name.c_str() : "?", gameLocal.time, enhancedQuietFrames, longQuiet ? 1 : 0 );
+		}
+		Rest();
+	} else if ( moving ) {
 		ActivateContactEntities();
 	}
 
@@ -1315,7 +1626,20 @@ void idPhysics_AF::ApplyImpulseEnhanced( const int id, const idVec3 &point, cons
 	}
 	idAFBody *struck = bodies[id];
 	const float magnitude = impulse.Length();
-	const OpenQ4Physics::impulseSplit_t split = OpenQ4Physics::SplitImpulse( magnitude, struck->mass, totalMass, af_enhancedImpulseGuard.GetFloat() );
+	// The guard bounds what a body gains over a frame, not per impulse: several
+	// pellets or a splash and a death push in one frame are one hit to the eye.
+	if ( enhancedGuardFrame != gameLocal.framenum || enhancedGuardDeltaV.Num() != bodies.Num() ) {
+		enhancedGuardFrame = gameLocal.framenum;
+		enhancedGuardDeltaV.SetNum( bodies.Num(), false );
+		for ( int i = 0; i < bodies.Num(); i++ ) {
+			enhancedGuardDeltaV[i] = 0.0f;
+		}
+	}
+	enhancedStruckFrame = gameLocal.framenum;
+	const float guard = af_enhancedImpulseGuard.GetFloat();
+	const float remaining = guard > 0.0f ? Max( guard - enhancedGuardDeltaV[id], 1e-3f ) : 0.0f;
+	const OpenQ4Physics::impulseSplit_t split = OpenQ4Physics::SplitImpulse( magnitude, struck->mass, totalMass, remaining );
+	enhancedGuardDeltaV[id] += split.struckDeltaV;
 
 	const idVec3 atPoint = split.struckFraction * impulse;
 	const idMat3 invWorldInertiaTensor = struck->current->worldAxis.Transpose() * struck->inverseInertiaTensor * struck->current->worldAxis;

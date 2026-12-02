@@ -297,6 +297,18 @@ if get_option('build_native_tests')
     files('tools/tests/native/ObjectiveMarkerLayoutTest.cpp'),
     include_directories: root_include_dir, install: false)
   test('openq4-objective-marker-layout', objective_marker_layout_test, timeout: 30)
+  horde_director_test = executable('openq4-horde-director-test',
+    files('tools/tests/native/HordeDirectorTest.cpp'),
+    include_directories: root_include_dir, install: false)
+  test('openq4-horde-director', horde_director_test, timeout: 60)
+  screen_touch_core_test = executable('openq4-screen-touch-core-test',
+    files('tools/tests/native/ScreenTouchCoreTest.cpp'),
+    include_directories: root_include_dir, install: false)
+  test('openq4-screen-touch-core', screen_touch_core_test, timeout: 30)
+  os_listing_cache_test = executable('openq4-os-listing-cache-test',
+    files('tools/tests/native/OSListingCacheTest.cpp'),
+    include_directories: root_include_dir, dependencies: dependency('threads'), install: false)
+  test('openq4-os-listing-cache', os_listing_cache_test, timeout: 60)
   test('openq4-vulkan-material-sources', py,
     args: [files('tools/build/vulkan_material_sources.py'), '--check'], timeout: 30)
   test('openq4-vulkan-qualification-report', py,
@@ -701,6 +713,18 @@ if get_option('build_native_tests')
     cpp_args: ['-UNDEBUG'], install: false,
   )
   test('openq4-restore-identity-' + game_mode, restore_identity_test, timeout: 30)
+  restore_unnumbered_build_source = custom_target(
+    'openq4-restore-unnumbered-build-' + game_mode + '-source',
+    input: files('src' / game_mode / 'gamesys' / 'SaveGame.cpp', 'src' / game_mode / 'gamesys' / 'SaveGame.h',
+                 'src/framework/SaveGameReleases.h', 'src/framework/Session.cpp',
+                 'tools/tests/filesystem_case_segments.py'),
+    output: 'RestoreUnnumberedBuild-' + game_mode + '.cpp',
+    command: [py, files('tools/tests/savegame_unnumbered_build.py'), '--generate-native', game_mode, '@OUTPUT@'],
+  )
+  restore_unnumbered_build_test = executable(
+    'openq4-restore-unnumbered-build-' + game_mode, restore_unnumbered_build_source, install: false,
+  )
+  test('openq4-restore-unnumbered-build-' + game_mode, restore_unnumbered_build_test, timeout: 30)
   client_registration_source = custom_target(
     'openq4-client-registration-' + game_mode + '-source',
     input: files('src' / game_mode / 'Game_local.cpp'),
@@ -1292,6 +1316,18 @@ if get_option('build_native_tests')
     timeout: 30,
   )
 
+  openq4_console_presentation_test = executable(
+    'openq4-console-presentation-test',
+    files('tools/tests/native/ConsolePresentationTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test(
+    'openq4-console-presentation',
+    openq4_console_presentation_test,
+    timeout: 30,
+  )
+
   openq4_arb_color_zero_floor_test = executable(
     'openq4-arb-color-zero-floor-test',
     files('tools/tests/native/ARBColorZeroFloorTest.cpp'),
@@ -1812,6 +1848,9 @@ if build_engine or get_option('build_native_tests')
     # The on-screen keyboard (PAD-05).
     test('openq4-ui-on-screen-keyboard', openq4_ui_retained_screens_test,
       args: ['--keyboard', meson.project_source_root() / 'content/baseoq4/pak0/guis/menu/keyboard.rui'], timeout: 120)
+    # The pull-down console's retained panel.
+    test('openq4-ui-console', openq4_ui_retained_screens_test,
+      args: ['--console', meson.project_source_root() / 'content/baseoq4/pak0/guis/console.rui'], timeout: 120)
     # The retained GAME OPTIONS settings page (UI-01).
     test('openq4-ui-retained-game', openq4_ui_retained_screens_test,
       args: ['--game', meson.project_source_root() / 'content/baseoq4/pak0/guis/menu/settings/game.rui'], timeout: 120)
@@ -3849,6 +3888,9 @@ if build_renderer_vk and build_engine
       'tools/tests/native/VulkanDeviceSelectionTest.cpp',
       dependencies: vk_device_selection_dep, install: false)
     test('openq4-vulkan-device-selection', vk_device_selection_test, timeout: 30)
+    vk_window_reconcile_test = executable('openq4-vulkan-window-reconcile-test',
+      'tools/tests/native/VulkanWindowReconcileTest.cpp', install: false)
+    test('openq4-vulkan-window-reconcile', vk_window_reconcile_test, timeout: 30)
   endif
 
   # Compile authored material shaders in process. The pinned, static compiler

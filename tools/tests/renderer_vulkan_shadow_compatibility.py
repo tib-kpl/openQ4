@@ -1786,7 +1786,11 @@ def validate_shadow_descriptor_abi() -> None:
             "for ( int momentBinding = 3; momentBinding < 6; momentBinding++ ) {",
             "shadowBindings[ momentBinding ].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;",
             "dslci.bindingCount = 6;",
-            "VK_MAX_DESCRIPTOR_SETS + 5 * shadowSetBudget + retiredSetBudget;",
+            # five samplers a shadow set, plus the HDR output pass's
+            # one-sampler composition set of each frame slot (5579220b5)
+            "VK_MAX_DESCRIPTOR_SETS + 5 * shadowSetBudget + retiredSetBudget + VK_FRAMES_IN_FLIGHT;",
+            "poolSizes[ 1 ].descriptorCount = VK_FRAMES_IN_FLIGHT + shadowSetBudget;",
+            "dpci.maxSets = VK_MAX_DESCRIPTOR_SETS + 3 * VK_FRAMES_IN_FLIGHT + shadowSetBudget + retiredSetBudget;",
             "interactionSetLayouts[ 7 ] = vkExec.shadowSetLayout;",
             "bufferInfo.range = VK_SHADOW_UNIFORM_SLICE_BYTES;",
             "write.dstBinding = 1;",
@@ -11275,7 +11279,7 @@ def validate_layered_point_cube_contract() -> None:
     require(read("src/renderer/RenderSystem_init.cpp"),
             'idCVar r_shadowMapCascadeFarCache( "r_shadowMapCascadeFarCache", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "OpenGL: keep',
             "the cascade cache switch is described as an OpenGL one")
-    roadmap = read("docs/dev/roadmap.md")
+    roadmap = read("docs/dev/roadmap/vulkan.md")
     for token in ("`r_shadowMapPointLayered`", "`r_shadowMapCascadeFarCache`", "VK_EXT_shader_viewport_index_layer"):
         require(roadmap, token, "VK-06 records what landed and what was measured and left out")
 

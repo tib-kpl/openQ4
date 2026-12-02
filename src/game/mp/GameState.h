@@ -39,7 +39,8 @@ typedef enum {
 	GS_REDROVER,
 	GS_ATTACKDEFEND,
 	GS_OBELISK,
-	GS_DOMINATION
+	GS_DOMINATION,
+	GS_HORDE
 } gameStateType_t;
 
 class rvGameState {
@@ -278,6 +279,9 @@ public:
 	virtual	bool	IsType( gameStateType_t type ) const;
 	static gameStateType_t GetClassType( void );
 private:
+	// openQ4: One Flag CTF's neutral flag, voiced (GameState.cpp)
+	void			AnnounceNeutralFlag( idPlayer *player, flagState_t previous );
+
 	flagStatus_t	flagStatus[ MAX_CTF_FLAGS ];
 	apState_t		apState[ MAX_AP ];
 

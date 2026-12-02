@@ -32,6 +32,23 @@ bool Awakening_SpeechNames( const char *speech, const char *&lipSync, const char
 // The recorded line a stale radio sound name refers to, or the name itself.
 const char *Awakening_RecordedLine( const char *sound );
 
+// What a dialogue key's value speaks: the line itself, or, when the value names
+// another of the speaker's dialogue keys (m01's talk replies), that key's line.
+const char *Awakening_DialogueValue( const idDict &args, const char *value );
+
+// The chatter key family an m01 squad member speaks (ContentRepairs.inl, "The
+// m01 squad's combat barks"), or NULL while it should wait because a squadmate
+// within earshot or the radio is speaking. Every other speaker keeps its chatter.
+class idAI;
+const char *Awakening_SquadChatter( const idAI *speaker, const char *chatter );
+
+// The persona keys to copy over an entity's spawn arguments: the persona's
+// own, or, for Darnell's and Markswell's while their new voices speak, edited
+// holds the speaker's own combat barks in place of retail marine 2's (and
+// keeps his own busy replies).
+// Call before idEntity::Spawn copies def_persona's keys.
+const idDict *Awakening_PersonaArgs( const idDict &args, const idDict &persona, idDict &edited );
+
 // True for a radio line named by a script but declared nowhere. The radio then
 // stays silent instead of sounding the engine's missing-sample tone.
 bool Awakening_UnwrittenLine( const char *sound );

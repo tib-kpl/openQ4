@@ -67,6 +67,7 @@ OUTPUTS = {
     "mp_buy": PAK0 / "guis" / "menu" / "mp_buy.rui",
     "arena_pause": PAK0 / "guis" / "menu" / "arena_pause.rui",
     "keyboard": PAK0 / "guis" / "menu" / "keyboard.rui",
+    "console": PAK0 / "guis" / "console.rui",
 }
 
 U = 1.5            # dp per stock source unit at the 720 dp canvas
@@ -5529,6 +5530,7 @@ def main() -> int:
     from retained_game import game_document
     from retained_controls import controls_document
     from retained_keyboard import keyboard_document
+    from retained_console import console_document
     from retained_settings_page import settings_page_document
     from retained_system import system_document
     documents = {"title": title_document(), "pause": pause_document(), "pause_strogg": pause_document(strogg=True),
@@ -5549,7 +5551,7 @@ def main() -> int:
                  "createserver": create_server_document(),
                  "joingame": join_game_document(),
                  "mp_escape": escape_document(), "mp_welcome": welcome_document(), "mp_summary": summary_document(),
-                 "mp_buy": buy_document(), "keyboard": keyboard_document(),
+                 "mp_buy": buy_document(), "keyboard": keyboard_document(), "console": console_document(),
                  "arena_pause": arena_pause_document(), "audio": audio_document(),
                  "game": game_document(), "controls": controls_document(), "system": system_document(),
                  "settings": settings_page_document()}
@@ -5582,6 +5584,7 @@ def main() -> int:
         safe_frame(document)
         check_text_bindings(document)
     stale = []
+    max_source_bytes = 16 * 1024 * 1024
     for name, document in documents.items():
         output = OUTPUTS[name]
         rendered = render(document)
@@ -5593,8 +5596,14 @@ def main() -> int:
                 stale.append(str(output.relative_to(ROOT)))
             continue
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_bytes(rendered.replace(chr(13) + chr(10), chr(10)).encode("utf-8"))
-        print(f"wrote {output.relative_to(ROOT)} ({len(rendered)} bytes)")
+        payload = rendered.encode("utf-8")
+        keep_lf = output.exists() and b"\r\n" not in output.read_bytes()
+        if keep_lf or len(payload) > max_source_bytes:
+            payload = rendered.replace("\r\n", "\n").encode("utf-8")
+        if len(payload) > max_source_bytes:
+            raise SystemExit(f"{output.relative_to(ROOT)}: {len(payload)} bytes exceeds the {max_source_bytes}-byte source limit")
+        output.write_bytes(payload)
+        print(f"wrote {output.relative_to(ROOT)} ({len(payload)} bytes)")
     if stale:
         print("stale generated documents: " + ", ".join(stale), file=sys.stderr)
         return 1

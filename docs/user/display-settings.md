@@ -10,14 +10,15 @@ This guide covers how openQ4 looks and how smoothly it runs: performance presets
 - **Fullscreen or window.** Press `Alt+Enter` to switch at any time, or set it on **Settings → Display → Screen**.
 - **Changes apply straight away.** You don't need to restart the game; only a new renderer or graphics card needs **Restart Renderer**. Resolution, window, fullscreen, monitor and MSAA changes ask you to keep or revert them; if you don't answer, your previous display comes back.
 
-The Display page has four tabs (in 0.14.1, three: MSAA was on **Screen**, and the lighting and effects rows were on **Image Quality**):
+The Display page has four tabs, and after 0.15.0 a fifth, **Experimental** (in 0.14.1, three: MSAA was on **Screen**, and the lighting and effects rows were on **Image Quality**):
 
 | Tab | What it holds |
 |---|---|
 | **Graphics** | Performance Preset, Auto-Detect, Rendering Backend, Rendering Device, Restart Renderer, UI Scale, Text Size, UI Aspect |
-| **Screen** | Display Device, Expand Across Displays, Window Mode, V-Sync, Frame Rate Cap, window size, Display Resolution, custom fullscreen size, Refresh Rate |
+| **Screen** | Display Device, Expand Across Displays, Window Mode, V-Sync, Frame Rate Cap, HDR Output and its levels, window size, Display Resolution, custom fullscreen size, Refresh Rate |
 | **Image Quality** | Brightness, Resolution Scale, MSAA, Post AA Mode, Anisotropic Filtering, specular, bump maps, detailed sky, ambient light |
 | **Effects** | Lighting: Shadows, character self-shadows, Irradiance Volumes, Preload Light Grids. Post-processing: Bloom, Ambient Occlusion, HDR Tonemap, Motion Blur, Depth of Field, CRT Emulation |
+| **Experimental** | After 0.15.0. Advanced lighting: Volumetric Lighting, Volumetric Detail, Screen-Space Reflections, Screen-Space Bounce Light. Performance: Dynamic Resolution, Lowest Resolution, GPU Skinning. See [Experimental features](#experimental-features) |
 
 **Frame Rate Cap**, **Anisotropic Filtering**, **Shadow Maps** and **Motion Blur** are not in 0.14.1, where only the presets and the console set them. Choosing a preset still sets all four; change one afterwards and the rest of the preset stays as it was.
 
@@ -43,7 +44,7 @@ No preset, and not Auto-Detect, ever changes your resolution or your resolution 
 
 What the effects are:
 
-- **Shadow maps** give soft, detailed shadows; see [Shadow mapping](shadow-mapping.md). Low, Performance and Balanced keep the original game's sharp-edged shadows. Minimum and Low Power draw no shadows at all, which on integrated graphics saves about as much as halving the number of pixels drawn.
+- **Shadow maps** give soft, detailed shadows; see [Shadow mapping](shadow-mapping.md). Performance and Balanced keep the original game's sharp-edged shadows. Minimum, Low Power and Low draw no shadows at all, which on integrated graphics saves about as much as halving the number of pixels drawn.
 - **Light grids** add openQ4's bounced light to maps that ship one. **New in 0.15.0:** Minimum and Low Power turn them off and use the original game's lighting. If you lower **Resolution Scale** yourself, their 30 FPS cap stretches the smaller scene instead of rebuilding it with [temporal upscaling](temporal-presentation.md#automatic-upscaling-default).
 - **Depth of Field** lets the game focus like a camera: the weapon wheel keeps your weapon and everything close by sharp while the distance softens, an in-world screen you are using stays crisp while the room behind it softens, and cutscenes that use it pull focus between characters. Enhanced and the presets above turn it on; see [Depth of field](#depth-of-field).
 - **Bloom** adds a glow around bright lights. **SSAO** (ambient occlusion) adds soft shading in corners and creases. **Tone mapping** balances very bright and dark areas. Presets below Enhanced leave these off.
@@ -121,12 +122,12 @@ From the console, `applyPerformancePreset <name>` applies a preset by its name f
 Typical results:
 
 - **Minimum:** software rendering, graphics too limited for the original materials, 2 GB of RAM or less, or a graphics card with 512 MB of memory or less.
-- **Low:** a PC at the minimum requirements, with 4 GB of RAM or less, or a graphics card with 1 GB of memory or less.
+- **Low:** a PC at the minimum requirements, with 4 GB of RAM or less, or a graphics card with 1 GB of memory or less. Also (not in 0.15.0) a PC whose only graphics are integrated (Intel or AMD graphics built into the processor, and Windows on ARM): Low holds 60 FPS at 1080p on an Intel Iris Xe, and the shadows of the presets above it do not. openQ4 cannot tell a faster integrated chip from a slower one, so if yours has room to spare, choose Performance or Balanced yourself.
 - **Low Power:** a Raspberry Pi, or when you set the environment variable `OPENQ4_LOWPOWER=1` or `OPENQ4_RASPBERRYPI=1`.
 - **Performance:** a Steam Deck, or a graphics driver that doesn't report its memory. Fewer than four CPU threads also limit any recommendation to Performance.
 - **ARM boards (New in 0.15.0):** at most Performance on any ARM64 Linux board without a separate graphics card, such as Rockchip, Orange Pi, Radxa or NVIDIA Jetson boards, because openQ4 cannot tell how fast their graphics are. A Raspberry Pi still gets Low Power. Apple Silicon, including Asahi Linux, and Windows on ARM are not limited this way.
 - **Phones and tablets:** at most Performance. Phones with about 12 GB of RAM or more render a 1080p-class scene, smaller ones a 720p-class scene, and those with 4 GB or less get Low Power.
-- **Integrated graphics, including Apple Silicon:** up to Balanced at 1080p-class resolutions with enough memory. On Apple's older OpenGL 2.1 mode, Auto-Detect leaves SMAA off because it cannot run there.
+- **Apple Silicon:** up to Balanced at 1080p-class resolutions with enough memory. On Apple's older OpenGL 2.1 mode, Auto-Detect leaves SMAA off because it cannot run there. In 0.15.0 every integrated graphics chip got this recommendation.
 - **Graphics cards with their own memory:** by memory and resolution, when the system has 16 GB of RAM and the renderer can run the modern effects:
 
   | Graphics memory | Up to 1440p | Up to 4K | Above 4K |
@@ -141,7 +142,7 @@ Typical results:
 Auto-Detect also:
 
 - **Caps the frame rate at your display's refresh rate**, rounded to whole hertz (a 59.94 Hz display caps at 60), so a fresh installation doesn't draw frames the display can't show. If the rate is unknown or outside 30 to 1000 Hz, the preset's own cap applies. Phones, the Steam Deck, a Raspberry Pi, other ARM boards (not in 0.14.1) and low-power requests never go above their preset's cap. Choosing a preset by name always uses the table cap.
-- **Picks a lighter preset on large displays** rather than lowering the resolution: for example, integrated graphics above 1080p get Performance. Your resolution and resolution scale are never changed. VR has its own [headset scale](vr.md).
+- **Picks a lighter preset on large displays** rather than lowering the resolution: for example, Apple Silicon above 1080p gets Performance. Your resolution and resolution scale are never changed. VR has its own [headset scale](vr.md).
 
 On a fresh installation openQ4 starts with a small profile, detects your hardware once the renderer is running and applies the recommendation before you play. The console's `Quality profile:` line reports the result, including the video memory it found. A preset you name at launch takes precedence, and existing settings are kept.
 
@@ -238,6 +239,37 @@ Each preset sets a **frame-rate cap**. Change it on **Settings → Display → S
 On a Steam Deck, openQ4 applies a Deck-friendly cap while `com_maxfps` is still at its default of 240; any other value you set is kept. See the [Steam Deck guide](steam-deck.md#performance).
 
 `com_showFramePacing 1` shows frame times, the display's refresh rate and what is limiting the frame rate on screen; `2` also logs them.
+
+## HDR displays
+
+This is in development builds after 0.15.0, on the **Vulkan** renderer only, and off by default. It has been checked by measuring the picture openQ4 sends, not yet on a physical HDR display, so treat it as a preview.
+
+**Settings → Display → Screen → HDR Output** shows the game in HDR when your display is in HDR mode (on Windows: **Settings → System → Display → Use HDR**). Unlike the rest of this page, the HDR rows take effect as soon as you change them, with no **Apply Changes**.
+
+- Menus, the HUD, subtitles and cinematics keep the brightness they have on an ordinary display. Only bright parts of the 3D scene get brighter, and only with **HDR Tonemap** on (Settings → Display → Effects; on from the Enhanced preset up, or set it yourself). With HDR Tonemap off the picture is the normal one.
+- **HDR Peak Brightness** is the brightest your display can show. **Automatic** uses what the display reports.
+- **HDR Paper White** is how bright white is in menus and ordinary scenes. **Automatic** uses your operating system's SDR brightness (on Windows, the **SDR content brightness** slider).
+- **HDR Calibration Pattern** draws a test strip across the top of the screen while the page is open. On the left, a box at your peak setting sits in a field at the brightest signal there is: pick the lowest **HDR Peak Brightness** at which the box disappears. On the right is white at your paper-white level with a mid-grey box, to judge **HDR Paper White** by eye.
+
+Turning HDR on or off in the operating system, or moving the window to another monitor, is followed without a restart. If HDR Output is on but the picture is not HDR, `gfxInfo` in the console says why on its `Vulkan HDR output` line: the display is not in HDR mode, the graphics driver offers no HDR format for the window, VR is running, or the renderer is OpenGL.
+
+Screenshots, save-game previews, level shots and recorded video are ordinary (SDR) pictures of the same frame, whether HDR Output is on or off.
+
+## Experimental features
+
+This is in development builds after 0.15.0. **Settings → Display → Experimental** turns on openQ4's newer rendering techniques, the kind of effects later id Tech games introduced, which used to need the console. They are all off by default and no preset turns them on. Like the HDR rows, they take effect as soon as you change them, with no **Apply Changes**, and **Auto-Detect** and the presets leave them as they are. They can lower your frame rate, and how they work may change in later versions.
+
+| Row | What it does | Console setting |
+|---|---|---|
+| **Volumetric Lighting** | Lamps, spotlights and sunlight light up a thin haze, and their beams stop where something casts a shadow (under shadow-mapped lights: a **Soft** level of [Shadows](#shadows)). | `r_rendererFroxelVolumetrics` |
+| **Volumetric Detail** | **Half Resolution** draws the haze at half resolution and smooths it up; **Full Resolution** is sharper and slower. Waits for Volumetric Lighting. | `r_volumetricResolution` (`2` or `1`) |
+| **Screen-Space Reflections** | Surfaces reflect what is on screen. | `r_rendererSSR` |
+| **Screen-Space Bounce Light** | A little light bounces off nearby surfaces onto their surroundings. | `r_rendererSSGI` |
+| **Dynamic Resolution** | Lowers the 3D scene's resolution while your graphics card falls behind and raises it again when it catches up, with [temporal AA](temporal-presentation.md) rebuilding a sharp picture. The HUD and menus stay at full resolution. | `r_rendererDynamicResolution` |
+| **Lowest Resolution** | The lowest scene resolution Dynamic Resolution may use: 50% to 85% of your screen's. Waits for Dynamic Resolution. | `r_dynamicResolutionMinScale` |
+| **GPU Skinning** | Animates characters on the graphics card instead of the processor. The picture is the same; Quake 4's own characters are light enough that it rarely helps, but heavily animated mods can gain. | `r_gpuSkinning` |
+
+The three lighting rows wait while **Rendering Backend** is OpenGL ES, which can't draw them. [Advanced screen-space lighting](advanced-screen-space-lighting.md) explains the lighting effects and their finer console settings, and [Temporal AA and dynamic resolution](temporal-presentation.md) the scaling. The Vulkan render thread stays a console setting: see [Experimental: Vulkan render thread](#experimental-vulkan-render-thread).
 
 ### Smooth motion between game ticks
 
@@ -521,6 +553,12 @@ Settings ("console variables") can be typed in the console or added to your conf
 
 | Setting or command | Default | What it does |
 |---|---:|---|
+| `r_hdrOutput` | `0` | HDR display output on Vulkan: `0` off, `1` when the display is in HDR mode, `2` whenever the graphics driver offers an HDR format, whatever the display reports. Development builds after 0.15.0. |
+| `r_hdrOutputPeak` | `0` | The display's peak brightness in nits; `0` uses what the display reports, or 1000. |
+| `r_hdrOutputPaperWhite` | `0` | Brightness of white in menus and ordinary scenes, in nits; `0` uses the operating system's SDR brightness, or 200. |
+| `r_hdrOutputFormat` | `0` | `0` automatic (HDR10 first), `1` HDR10, `2` scRGB. |
+| `r_hdrOutputSDRCurve` | `0` | How the ordinary picture is placed in HDR: `0` as an SDR monitor shows it (gamma 2.2), `1` as the Windows desktop shows SDR applications in HDR mode (sRGB). |
+| `r_hdrOutputCalibration` | `0` | Shows the calibration strip; not saved, and closing a menu turns it off. |
 | `r_fullscreen` | `1` | `1` fullscreen, `0` windowed. |
 | `r_fullscreenDesktop` | `1` | `1` desktop fullscreen (recommended); `0` exclusive fullscreen at the size from `r_mode` or `r_customWidth`/`r_customHeight`. |
 | `r_borderless` | `1` on Windows, `0` elsewhere | Borderless window when `r_fullscreen 0`. |

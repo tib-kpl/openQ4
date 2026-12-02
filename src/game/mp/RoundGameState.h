@@ -73,6 +73,8 @@ protected:
 
 	// a round has just gone live
 	virtual void	RoundBegin( void );
+	// the number the first round of a match takes (Horde can start later)
+	virtual int		FirstRoundNumber( void ) const { return 1; }
 	// last chance to normalize mode-specific state before the next respawn
 	virtual void	PrepareNextRound( void );
 	// the round is over; winningTeam is TEAM_NONE for a draw
@@ -89,6 +91,8 @@ protected:
 	virtual bool	PlayerIsAlive( idPlayer* player ) const;
 	// true when death removes a player from the round
 	virtual bool	IsEliminationMode( void ) const;
+	// seconds a round may run before ResolveRoundTimeout decides it; 0 for none
+	virtual int		RoundTimeLimitSeconds( void ) const;
 
 	// ---- shared helpers ----
 
@@ -97,7 +101,7 @@ protected:
 	// team with players left when the other side is wiped, or TEAM_NONE
 	int				LastTeamStanding( void ) const;
 	// announces the round result and scores it
-	void			AwardRound( int winningTeam );
+	virtual void	AwardRound( int winningTeam );
 
 	bool			SetRoundState( roundState_t newState );
 	// forces a respawn for anyone dead but not eliminated, so a round never
@@ -108,7 +112,7 @@ protected:
 	// a player who connects or joins mid-round waits for the next one
 	void			SealRound( void );
 	// wipes the arena and puts everyone back on their feet
-	void			ResetRound( void );
+	virtual void	ResetRound( void );
 	bool			ScheduleNextRound( void );
 
 	bool			IsEliminated( int clientNum ) const;

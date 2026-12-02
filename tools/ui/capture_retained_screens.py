@@ -54,6 +54,9 @@ def prompt_style(style: int) -> list[str]:
     return [f'set in_promptStyle {style}', f'testPromptDevice {"controller" if style else "desktop"}']
 
 
+# The CVars the DISPLAY page's EXPERIMENTAL rows set, read back.
+EXPERIMENTAL_SETTINGS = ['r_rendererFroxelVolumetrics', 'r_volumetricResolution', 'r_rendererSSR', 'r_rendererSSGI',
+                         'r_rendererDynamicResolution', 'r_dynamicResolutionMinScale', 'r_gpuSkinning']
 # The video capture CVars the GAME OPTIONS page's VIDEO CAPTURE rows set, read back.
 VIDEO_SETTINGS = ['com_videoFormat', 'com_videoQuality', 'com_videoFPS', 'com_videoHeight', 'com_videoAudio', 'com_videoTiming']
 
@@ -233,6 +236,17 @@ SCENARIOS = {
         'waitMsec 1050', 'ui_retainedStatus', 'openq4_retainedGui report', 'screenshot "screenshots/campaignskill-chapters.tga"',
         'openq4_retainedGui focus chapter_back', 'openq4_retainedGui menu accept 1', 'openq4_retainedGui menu accept 0',
         'waitMsec 1200', 'ui_retainedStatus', 'openq4_retainedGui report', 'screenshot "screenshots/campaignskill-chapters-back.tga"',
+    ]),
+    # START on the campaign's difficulty page starts the campaign: the title
+    # fades to black and the start-up view takes over at once, presenting
+    # until the loading screen (ui_retainedCaptureLoadFade captures each step).
+    'campaignstart': (None, [
+        'waitMsec 4000', 'campaignMenu', 'waitMsec 1200',
+        'openq4_retainedGui focus campaign', 'openq4_retainedGui menu accept 1', 'openq4_retainedGui menu accept 0',
+        'waitMsec 1200', 'openq4_retainedGui focus quake4', 'openq4_retainedGui menu accept 1', 'openq4_retainedGui menu accept 0',
+        'waitMsec 400', 'openq4_retainedGui focus newgame', 'openq4_retainedGui menu accept 1', 'openq4_retainedGui menu accept 0',
+        'waitMsec 1200', 'openq4_retainedGui focus start', 'openq4_retainedGui menu accept 1', 'openq4_retainedGui menu accept 0',
+        AFTER_MAP, 'ui_retainedStatus', 'screenshot "screenshots/campaignstart-level.tga"',
     ]),
     'pause': ('game/airdefense1', [
         'openq4_assertMenuActivation 10000', 'waitMsec 1200', 'ui_retainedStatus', 'screenshot "screenshots/pause.tga"',
@@ -607,6 +621,25 @@ SCENARIOS = {
         'openq4_guiAction set_b_system', 'waitMsec 3000', 'openq4_system report', 'ui_retainedStatus',
         'screenshot "screenshots/system-mp-game.tga"', 'openq4_system back', 'waitMsec 1500', 'openq4_system report',
         'openq4_guiGet desktop::active', 'openq4_guiGet desktop::curr', 'screenshot "screenshots/system-mp-game-back.tga"',
+    ]),
+    # In a level, the Display page's EXPERIMENTAL tab: every preview starts
+    # off; each row sets its CVar at once (read back after the steps), the
+    # detail and minimum lists unfold once their switches are on, and the
+    # Menu button returns to the pause menu, whose game view behind it draws
+    # the effects (rendererVolumetricStatus reports them effective).
+    'system-experimental-map': ('game/airdefense1', [
+        'openq4_assertMenuActivation 10000', 'waitMsec 1500', 'GuiEvent fromMp_toSystem', 'waitMsec 2500', 'openq4_system report',
+        'openq4_retainedGui event tab_experimental', 'waitMsec 600', 'openq4_retainedGui report', *EXPERIMENTAL_SETTINGS,
+        'screenshot "screenshots/system-experimental.tga"',
+        'openq4_retainedGui focus settings_volumetric_detail', 'openq4_retainedGui report',
+        *[step for ident in ('settings_volumetrics', 'settings_ssr', 'settings_ssgi', 'settings_dynamic_resolution',
+                             'settings_gpu_skinning') for step in (f'openq4_retainedGui focus {ident}', *menu_step('accept'))],
+        'openq4_retainedGui focus settings_volumetric_detail', *menu_step('accept'), *menu_step('down'), *menu_step('accept'),
+        'openq4_retainedGui focus settings_dynamic_minimum', *menu_step('accept'), *menu_step('down'), *menu_step('accept'),
+        'waitMsec 600', *EXPERIMENTAL_SETTINGS, 'openq4_retainedGui focus settings_ssr', 'waitMsec 1200',
+        'screenshot "screenshots/system-experimental-on.tga"',
+        'openq4_retainedGui event onMenuButton', 'waitMsec 2500', 'ui_retainedStatus', 'rendererVolumetricStatus', 'gfxInfo',
+        'screenshot "screenshots/system-experimental-game.tga"',
     ]),
     # Opted into, a SYSTEM page that cannot load: the multiplayer route opens the stock page.
     'fallback-system-mp': (None, [
@@ -1444,6 +1477,33 @@ SCENARIOS = {
         'set ui_tooltips 0', 'openq4_retainedGui pointer 470 135', 'waitMsec 900', 'openq4_retainedGui report',
         'openq4_retainedGui inspect tooltip', 'set ui_tooltips 1',
     ]),
+    # Show and hide transitions (docs/dev/ui/transitions.md) on GAME OPTIONS,
+    # each caught mid-flight and at rest: a tooltip's 80 ms exit (`inspect
+    # tooltip` reports its opacity while it stays shown, then none), a tab's
+    # 220 ms slide both ways (the arriving page part way in, the one leaving
+    # part way out), and a list's 100 ms entrance and 80 ms exit.
+    'menu-transitions': (None, [
+        'waitMsec 9500', 'openq4_retainedGui focus nav_settings', *menu_step('accept'), 'waitMsec 1200',
+        'openq4_retainedGui focus game', *menu_step('accept'), 'waitMsec 1500',
+        'openq4_retainedGui pointer 150 170', 'waitMsec 600', 'openq4_retainedGui inspect tooltip',
+        'openq4_retainedGui pointer 320 6', 'waitMsec 30', 'openq4_retainedGui inspect tooltip',
+        'screenshot "screenshots/transition-tooltip-leaving.tga"',
+        'waitMsec 300', 'openq4_retainedGui inspect tooltip',
+        'openq4_retainedGui event tab_hud', 'waitMsec 40',
+        'openq4_retainedGui inspect "game-page-hud"', 'openq4_retainedGui inspect "game-page-general"',
+        'screenshot "screenshots/transition-tab-forward.tga"', 'waitMsec 500',
+        'openq4_retainedGui inspect "game-page-hud"', 'openq4_retainedGui inspect "game-page-general"',
+        'screenshot "screenshots/transition-tab-rest.tga"',
+        'openq4_retainedGui event tab_general', 'waitMsec 40',
+        'openq4_retainedGui inspect "game-page-general"', 'openq4_retainedGui inspect "game-page-hud"',
+        'screenshot "screenshots/transition-tab-back.tga"', 'waitMsec 500',
+        'openq4_retainedGui focus game_screenshotformat', 'waitMsec 100', 'openq4_retainedGui choice open game_screenshotformat',
+        'waitMsec 20', 'screenshot "screenshots/transition-list-opening.tga"', 'waitMsec 400',
+        'screenshot "screenshots/transition-list-open.tga"',
+        'openq4_retainedGui menu back 1', 'openq4_retainedGui menu back 0', 'waitMsec 20',
+        'screenshot "screenshots/transition-list-closing.tga"', 'waitMsec 400', 'openq4_retainedGui report',
+        'screenshot "screenshots/transition-list-closed.tga"',
+    ]),
     'settings-system': (None, [
         'waitMsec 14000', 'openq4_retainedGui focus nav_settings', *menu_step('accept'), 'waitMsec 1200',
         'openq4_retainedGui focus display', 'openq4_retainedGui menu accept 1', 'openq4_retainedGui menu accept 0',
@@ -1745,6 +1805,19 @@ SCENARIOS = {
     ]),
     # Left and right step Create Server's Gametype with its list closed, and
     # wrap at either end.
+    # The Create Server audit (30 November 2026): every tab's sections, from its
+    # top and scrolled to its last row (the row's tooltip shows after 500 ms).
+    'createserver-sections': (None, [
+        'waitMsec 4000',
+        'openq4_retainedGui focus nav_multiplayer', 'openq4_retainedGui menu accept 1', 'openq4_retainedGui menu accept 0',
+        'waitMsec 1500', 'openq4_retainedGui focus create', 'openq4_retainedGui menu accept 1', 'openq4_retainedGui menu accept 0',
+        'waitMsec 2000', 'openq4_retainedGui focus "create-announce"', 'waitMsec 900', 'screenshot "screenshots/sections-match-end.tga"',
+        'openq4_retainedGui event tab_rules', 'waitMsec 500', 'openq4_retainedGui focus "create-ruleset"', 'waitMsec 900',
+        'screenshot "screenshots/sections-rules.tga"',
+        'openq4_retainedGui focus "create-forcedmodels"', 'waitMsec 900', 'screenshot "screenshots/sections-rules-end.tga"',
+        'openq4_retainedGui event tab_server', 'waitMsec 500', 'openq4_retainedGui focus "create-matchlog"', 'waitMsec 900',
+        'screenshot "screenshots/sections-server-end.tga"', 'openq4_retainedGui report',
+    ]),
     'createserver-stepping': (None, [
         'waitMsec 4000',
         'openq4_retainedGui focus nav_multiplayer', 'openq4_retainedGui menu accept 1', 'openq4_retainedGui menu accept 0',

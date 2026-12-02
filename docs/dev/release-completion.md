@@ -12,6 +12,820 @@ does not restore the withdrawn release. See
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Bio-Processing no longer crashes after the storage room's second wave (#266), 1 December 2026
+
+- **Crash fixed.** In The Awakening's Bio-Processing level the game could
+  crash a second after the storage room's second wave fell, as the Gladiator
+  dropped in. It happened when the last Strogg killed in that wave was blown
+  apart or burned away during that second.
+- **Cause.** The map's relays pass on the entity that set them off, and the
+  one that ends wave 2 waits a second first. A relay keeps that entity only as
+  a weak reference, so when it is gone by then the relay fires with none, and
+  the next relay's script call read the name of a missing entity. A script
+  call with a missing entity argument now receives the world instead, as the
+  death callbacks already did for a missing killer (#230). Scripts that ignore
+  the argument, as this one does, run exactly as authored. The fix is in the
+  shared script-call path, so it covers every trigger, spawner and mover that
+  passes an entity to a script.
+- Evidence: the reporter's minidump (dev build 2673) symbolized against a
+  local build of the same code shows `idEntity::GetName` reading a null entity
+  for `relay_alamo_wave_3`'s script call. A headless m05_bio probe that
+  activates `relay_alamo_wave_2_end` with a spawned entity and removes the
+  entity before the delay runs out crashed the 29 November build with the
+  same null read. With the fix the level plays on and the relay's
+  `gladiatorOut` thread runs. `awakening_gameplay_contract.py` pins the fix.
+
+## The goob gun's burning globs stick to enemies, 1 December 2026
+
+- **Napalm sticks to what it hits.** In The Awakening, a goob gun shot that hit
+  an enemy left its six smaller burning globs hanging in the air in front of
+  it, where they stayed once the enemy moved on or died. The globs now cling
+  to the enemy where the shot struck and move with it, a ragdoll included,
+  while the enemy burns. If the body is blown apart they drop to the floor
+  beneath it and burn out there. On walls and floors the globs burn on the
+  surface the shot hit, where they used to float about ten units off it.
+- **Cause.** The burst's globs were launched without the setup every other
+  projectile gets, so their collision had no owner: the six globs, spawned on
+  top of each other, collided with one another and burst in a pile ten units
+  off the hit point (one sometimes escaped and popped in mid-air), and could
+  stop on the shooter. The alpha's own game code did the same. Every burst
+  glob is now created like any other projectile, in multiplayer too, where the
+  Quake 4 napalm's single dropped glob simply no longer collides with the
+  player who fired it. In single player a glob that would burst on what its
+  parent struck bursts there at once. On anything that can move it binds to
+  the joint or body that was hit and shows its own glob model, carrying its
+  residual burn: the burst's lump effect spawns its glob once, in the world,
+  so it would hang behind a moving enemy. On static surfaces it plays that
+  lump effect where it lies, and a glob that falls off a gibbed body plays it
+  where it lands. Damage is unchanged: each glob still deals its splash on
+  bursting, and burns still merge on the enemy.
+- Evidence: headless probes on m01 part 2 (`fs_game q4xbase`,
+  `g_debugDamage 1`, the goob gun fired with `openq4_testInput` at a
+  `monster_strogg_marine`). Before the fix, four of six globs burst against
+  their siblings 10 units off an enemy hit, and five of six 10 units above the
+  floor. After it, all six cling to the enemy at the hit point; moved 160 units,
+  their residual burns tick at its new position; a corpse thrown about 330
+  units by the death push carries them along; `damage tgt2 1 damage_gib` drops
+  them to the floor below, where they rest; and floor hits leave all six on
+  the floor. Hidden-window OpenGL screenshots show the glob on the marine's
+  chest, still on it after the move with nothing left in the air, the lumps
+  burning on the floor after the gib, and a floor hit's lumps burning on the
+  floor. `awakening_gameplay_contract.py` pins the burst's `Create`, the cling
+  and the gib drop.
+- Not covered: multiplayer play with the Quake 4 napalm was not run.
+
+## Menus that move with you, 1 December 2026
+
+- **Brief, quiet transitions in the new interface's menus.** Things that
+  appear and disappear now do so with a short motion instead of popping:
+  - **Tooltips** fade out over 80 ms instead of vanishing; moving straight to
+    the next option still swaps them at once.
+  - **Drop-down lists** fade in over 100 ms and out over 80 ms. A click goes
+    straight through a closing list, and your choice shows in the row at once.
+  - **Tabs** on the Settings pages and the in-game multiplayer menu slide the
+    new page in from the side its tab lies on, settled within a fifth of a
+    second; the old page clears first, so the two never print over each
+    other. Create Server's tabs fade their new rows in.
+  Nothing waits for an animation: every control works the moment it appears,
+  and a page at rest costs what it did before. **Reduced Motion** keeps only
+  short fades. The classic menus are unchanged.
+- Evidence: `RetainedUiTest` (`CheckTooltip`: the exit keeps the text while
+  it fades, then restores the card; a replacement mid-exit shows at once),
+  `UiDocumentTest` (`CheckTooltipSchema`: the exit must name its own
+  timeline) and `UiValueRuntimeTest` (`WidgetsAtRest`: a closed list stays
+  placed without taking the pointer while it fades, then hides and the page
+  rests). The hidden-window OpenGL capture `capture_retained_screens.py
+  --scenario menu-transitions` caught each transition mid-flight on GAME
+  OPTIONS. Details and the one deviation from section 8 (the tab switch is
+  sequenced, because a literal `page.leave` overlapped the pages' text) are
+  in [transitions.md](ui/transitions.md).
+
+## The Awakening's weapons get crosshairs of their own, 1 December 2026
+
+- **Unique crosshairs.** The Awakening's new weapons used other weapons'
+  crosshairs: the Freeze Gun the blaster's, the Napalm Launcher the rocket
+  launcher's, the Core Cannon the grenade launcher's. Its gauntlet used the
+  shotgun's. With Animated Crosshair on, each now has its own animated design:
+  - **Freeze Gun:** an ice crystal inside six cells that show its
+    self-charging battery. The cells drain one by one as you spray, frost over
+    again as the battery recharges and flash when it is full. A flat battery
+    shatters the crystal.
+  - **Napalm Launcher:** the Quake 4 patch's napalm crosshair rebuilt as a
+    gear in five segments, its teeth the fuel left in the clip. Each shot
+    clicks it round and spits burning drops; the flamethrower turns the teeth
+    into flames and runs the gear like a motor.
+  - **Core Cannon:** the loaded spike between harpoon barbs. Each shot fires
+    the spike, and the next one slides into place as the cannon reloads. The
+    scope stretches the barbs into marked hairlines, with a drop ladder below.
+  - **Gauntlet:** its own spinning-teeth design again.
+- **Light on the frame.** The designs stay still when nothing changes and
+  redraw only the parts that move. Measured per drawn frame at 1920x1080
+  against the spinning hyperblaster in the same run: the Freeze Gun mid-spray
+  costs 0.6 to 0.8 times as much, the Napalm Launcher firing 0.7 to 1.0 times and
+  the Core Cannon firing about 0.4 to 0.5 times; at rest all three cost a
+  fraction of that.
+- **What to do.** Nothing. They need the new interface and Animated Crosshair
+  (both on by default); the classic interface keeps the expansion's own
+  crosshairs. A mod's weapon can choose one of these designs by name with
+  `animatedCrosshair` in its weapon def (`freeze_gun`, `napalm_launcher`,
+  `spike_gun`, `gauntlet`), or `stock` to keep its own picture.
+- **For developers.** `testCrosshair weapon <name>` and `testCrosshair tank
+  <0..1>` hold a weapon design and its battery or fuel level.
+- Evidence: `crosshair_cvar_refresh_contract.py` (weapon identity, cursor
+  colour from the weapon's signals, store reporting, design dispatch); hidden,
+  input-free captures on `game/airdefense1` under `q4xbase` from `.install`:
+  real spray, drain, recharge and cycles of all three guns, plus held flame,
+  reload, scope, empty and gauntlet states; `testCrosshair profile 300`
+  across four runs. The atlas's live crosshair stage previews all three.
+
+## Next Game ends the final scoreboard early, 30 November 2026
+
+- **Next Game.** The summary at the end of a multiplayer match offers Next Game
+  where it offered Return to game. Choose it (Escape, or click it), press your
+  fire key, or type `ready`, and the prompt reads READY while chat shows who
+  is waiting. As in Quake II and Quake III, the next game starts once every
+  player has asked, or 10 seconds after the first one did, instead of always
+  sitting out the 30-second review. The scores stay up for at least 5 seconds,
+  and bots never hold it up.
+- **Servers.** On by default; `g_gameReviewReady 0` keeps the full
+  `g_gameReviewPause`. Next Game travels as the existing ready message, so
+  mixed versions keep playing together; on an older build, close the summary
+  and press fire.
+- **What to do.** Nothing.
+- Evidence: the retained summary native checks (Next Game on the back key,
+  READY once asked) and a hidden listen-server probe: `ready` one second into
+  the review moved to the next map at the five-second mark rather than after
+  30 seconds; with `g_gameReviewReady 0` it waited the full review.
+
+## The menu pointer no longer sticks between screens, 30 November 2026
+
+- **Menu pointer.** When one menu screen handed over to the next, such as the
+  title opening Settings or Settings opening Controls, the pointer froze for up
+  to half a second and then jumped. It now follows the mouse through the change
+  and arrives where you left it.
+- **What to do.** Nothing.
+- Evidence: a hidden title probe across four screen changes.
+  [The pointer through screen changes](ui/menu-navigation-hitches.md#the-pointer-through-screen-changes-30-november-2026).
+## Multiplayer chat lines run wider, in slightly smaller text, 30 November 2026
+
+- **Wider chat.** In the Remastered HUD a chat line now runs from the left edge
+  toward the middle of the screen, stopping just short of the pickup messages
+  there, before it wraps between words: about 311 u at 16:9, up from 190 u, so
+  most messages fit on one line. The box still sits just above the status bar.
+- **Smaller text.** Chat lines and the entry field are nine tenths of their
+  former size. The Classic layout's chat size (`ui_chatScale`) defaults to 0.9
+  in a new configuration; a value your configuration already saved is kept.
+- **What to do.** Nothing.
+- Evidence: the Remastered HUD native checks (placement at 16:9, 21:9 and 4:3,
+  Competitive, prompt wrapping at a 200% HUD scale) and the generated-document
+  check.
+
+## A new multiplayer announcer (MP-15), 30 November 2026
+
+- [x] An original announcer voice (ElevenLabs Voice Design, designed by the
+  user) records 213 lines: the stock set, the planned events and a second
+  audit's events, including Horde's; round and wave numbers are a word
+  ("Round", "Wave") and a number clip played back to back
+  ([breakdown](voice-generation-breakdown.md#the-multiplayer-announcer)).
+- [x] Installed in pak0 (`sound/openq4_announcer.sndshd`, 6.4 MB of 44.1 kHz
+  mono Ogg Vorbis under `sound/vo_english/mp_openq4/`).
+- [x] `g_announcer` (1 openQ4's, default; 0 Quake 4's), a choice on Player
+  Setup's HUD tab in every language; `announcerSoundInfo[]` gives each cue its
+  stock sound, openQ4 line and stock fallback, so Quake 4's announcer plays
+  exactly what it did; award voices follow the choice.
+- [x] Wired: round countdown, round and match results (with spectators and
+  the tie fix), last one standing and one enemy left, timed overtime,
+  forfeit, mercy rule, abort, timeouts and pauses (managed matches too), CTF
+  for spectators, One Flag CTF's neutral flag, DeadZone control, Freeze Tag,
+  Quad Hog, CTF power-ups, adrenaline, FC armour regeneration, the last thirty
+  and ten seconds, limits, telefrags, coin toss, shuffle; Horde's waves,
+  final wave, wave kinds, bosses, wave cleared, lives and rallies, and its
+  match end (Victory or Defeat for everyone, not win or lose by score).
+- [x] Evidence: `voice_generation_lines.py` checks every line installed and
+  every cue declared; `build_retained_screens.py --check`;
+  `mp_client_options.py`; a hidden Clan Arena listen server with three bots,
+  once with each announcer, logging the cues; a hidden three-wave Horde run.
+- [ ] A person listening to every line in play; Horde's bosses, wave kinds
+  and lives heard in a real run; mode and award names and the other
+  recorded-only events wired; 4:3 captures of the new row.
+
+## Starting a game goes from the menu to the start-up screen, not to black, 30 November 2026
+
+- [x] Starting a campaign, loading a save, joining or creating a server, or
+  launching an Arena match fades the menu to black and brings up the animated
+  start-up screen at once, which stays until the loading screen, instead of
+  holding a black screen while the old level unloads or the game switches
+  between single player and multiplayer. CREATE SERVER now fades out as a new
+  game does rather than cutting away. A start that fails brings the menu back.
+- [x] Evidence: hidden-window `createserverstart`, `campaignstart` (new) and
+  `arenamatch` captures with `ui_retainedCaptureLoadFade 1`, run from one
+  private runtime: the menu half faded, black, the start-up screen, then the
+  level; `mp_create_server_contract.py`, `arena_campaign_presentation_contract.py`,
+  the loading pacifier tests, `ui_retained_gate.py`
+  ([how it works](loading-presentation.md#from-the-menus-to-the-first-loading-screen)).
+- [ ] Seen on a real display, Vulkan included: whether the window keeps the
+  start-up screen's last frame while a module reload rebuilds the renderer.
+  A join from the server browser and loading a save were not captured.
+
+## Create Server offers every server setting, in sections with tooltips, 30 November 2026
+
+- [x] 24 host settings and 3 text fields that only the console set: the match
+  type (Casual, or the game type's competitive profile), the ready-up share
+  (51% by default, Muff Mode's), the countdown, round and scoreboard time, the
+  map vote and announcements after a match, the timeout length, team locks,
+  forfeits of empty teams, the disconnect pause, the rejoin window, spectator
+  chat, the open caster view, hit feedback, aim assist, the vote rules, the
+  tick rate, connections per address, identities, rankings and the match log,
+  the message of the day and the admin and referee passwords.
+- [x] Every tab in titled sections, a scrollbar on the settings column,
+  modern labels and a tooltip on every row, in all twelve languages.
+- [x] Evidence: `mp_create_server_contract.py`, the native retained-screens
+  groups and OpenGL captures of every tab ([record](ui/create-server-audit.md)).
+- [ ] Vulkan and portrait captures; Horde's rows once its game type lands.
+
+## Horde, co-operative waves against the Strogg (MP-26), 30 November 2026
+
+- [x] New game type **Horde** (`si_gameType Horde`): every player on the
+  Marine side against server-spawned Quake 4 Strogg, in waves that count down,
+  go live and end cleared or lost. Lives per wave (`si_hordeLives`), one rally
+  per wave, finite runs (`si_hordeWaves`, 12 by default) and endless runs (0).
+- [x] A wave director after Muff Mode's Horde: a growing budget that tapers
+  past wave 12, fighter and map scaling, bursts and rests, an alive cap, new
+  Strogg types featured on their first wave, champions with a quad shell, swarm
+  / melee / heavy themed waves and a boss every sixth wave (shielded Gladiator,
+  Heavy Hover Tank, Network Guardian, Makron). Contract:
+  `openq4-horde-director` (native, fixed seeds).
+- [x] Monsters reach clients: pose, health, life state, champion/boss marker
+  and animation channels in the snapshot; clients run a replica that animates,
+  plays its sounds and effects and ragdolls locally.
+- [x] Stock multiplayer maps get monster navigation built once and saved on
+  the first Horde load (`aasEnsure`, `g_hordeBuildNav`).
+- [x] Horde over The Awakening (`si_hordeAwakening 1`): The Awakening's Strogg
+  and two bosses join; the browser hides such servers from players without The
+  Awakening and a direct connect is refused with the reason.
+- [x] Strings in all twelve languages; Horde in the host, vote and browser
+  game-type lists.
+- [x] Evidence: `mp_horde_smoke.py` on a headless dedicated server with a
+  hidden-window OpenGL client, three waves on q4dm1, no snapshot errors; over
+  The Awakening, 19 of 19 roster types and two waves with a following client;
+  a client without The Awakening is refused with the localized reason.
+- [x] First playtest fixes: monsters spawned hidden and frozen (a
+  `trigger_anim` key made them wait to be activated) and now hunt the
+  fighters; bots no longer fight each other, hunt the nearest monster and
+  shoot it from a safe range;
+  the weapon bar shows its icons over The Awakening.
+- [x] Second playtest fixes, monsters that fight: Quake 4's monsters were
+  tuned for campaign corridors and on an arena stood still as turrets, ran off
+  to hide into walls, or could not find a way to anyone. Horde monsters now
+  close in when they cannot shoot, never hide or take cover, look further for a
+  firing spot, drop off ledges, keep track of where their fighter is, hunt the
+  fighter they can reach soonest, spawn where they can reach someone, drop a
+  move that runs them into a wall, and are moved when no fighter is in sight or
+  reach (jump pads and teleporters are beyond monster navigation). Monsters no
+  longer hurt each other: a monster flinched and bled every time the one behind
+  it fired. Evidence: q4dm4, five waves, three bots: monsters moving in 332 of
+  423 samples (146 of 461 before), standing as turrets 34 (121), four kinds
+  hurt fighters (one before). `hordeStatus` reports hits, damage, attacker
+  kinds, stuck moves and moves per wave and each monster's route to its
+  target; the smoke fails a run where no monster, or only one kind, hurts a
+  fighter.
+- [x] Third playtest fixes. Targeting: Horde now chooses every monster's
+  target every two seconds (the one it can shoot from where it stands or
+  reach soonest, spread over the fighters, turning on whoever just hurt it);
+  the monster's own AI no longer swaps it for whoever it sees or for what a
+  nearby monster chases. A multiplayer server lets six monsters think in full
+  each frame (`ai_mpComplexThinks`) instead of the campaign's one, so each of
+  two dozen sees, chooses a tactic and decides to attack about every 70 ms
+  rather than every 0.4 s. The pain every second: a Slimy Transfer's acid pool
+  hurts every second for six, and once the Transfer's body was gone the pool's
+  hits had no owner and still hurt monsters; a shot no player owns no longer
+  hurts a monster. Navigation: Horde's navigation builds in curved
+  surfaces and solid `func_static` scenery, which campaign navigation leaves
+  out and which arenas are full of, so monsters walk around pillars and arches
+  instead of into them; navigation an older build made is rebuilt once. HUD:
+  "WAVE 3 | 1 monster", with the singular, and Quake Live's "Begins in"
+  count under the centre notice during the match countdown, a Tourney arena's
+  warm-up and each round or wave countdown, in both HUDs. `g_hordeDebugDamage`
+  logs every hit on a monster. Evidence: q4dm4, five waves: monsters without a
+  route to their target in 42 of 460 samples (77 of 423 before), 80 hits on
+  fighters from five kinds (26); over The Awakening, standing as turrets 31 of
+  480 (162).
+- [x] Fourth round, combat: monsters spawn at whichever of several spawn
+  points is the shortest walk to a fighter (still `g_hordeSpawnMinDist` away),
+  a monster with no fighter to shoot or reach is moved after six seconds out
+  of sight (was twelve), ranged monsters reach half as far again (up to 2000)
+  and stand off a quarter further, and every monster sees and opens fire
+  across 200 degrees, so it shoots at a fighter beside it while it runs.
+  `hordeStatus` tallies how attacks fare while a monster sees its target
+  (`HORDE_ATTACKS`), and the smoke reports it. Evidence: q4dm4, six waves,
+  seed 7: damage dealt to fighters 1756 (632 before), no route 17 of 388
+  samples (62 of 344), standing as turrets 12 (62); q4dm1 over The Awakening,
+  seed 3: no route 13 of 454 (70 of 432), turrets 14 (70).
+- [x] Fifth round: monsters arrive the way a Teleport Dropper's pods deliver
+  them, with its teleport flash (sent to clients) and, for Strogg whose model
+  has one, their teleport-in move (activated at once, never left waiting
+  hidden); a monster moved off a dead end flashes in too. Monsters run
+  wherever they have a run animation (`g_hordeForceRun`) and their attacks
+  speed up and hit harder from 1500 units in (`g_hordeAggressiveRange`).
+  Evidence: the arrival move seen in 17-18 samples a run, no monster left
+  hidden, no trigger warnings. Combat totals for these two settings moved
+  within the smoke's run-to-run spread (bot kills and positions dominate it),
+  so they ship as settings a host can turn off.
+- [x] A steady combat benchmark, `tools/tests/mp_horde_combat_bench.py`: no
+  bots, and `g_hordeTestTarget` (a cheat) pins the one fighter at the spawn
+  most others can walk to and keeps monsters from hurting it, so every monster
+  comes for the same still target. It runs named cvar variants over several
+  seeds and reports damage and hits per second, the share of monsters that
+  reach the target and their time to a first hit, each with its spread over
+  the seeds; `hordeStatus` carries the per-wave counts (spawned, engaged,
+  engage_msec). On q4dm4, three seeds: monsters reaching the target 0.32
+  +-0.01; damage per second 40.8 +-7.6 as shipped, 36.9 without
+  `g_hordeForceRun`, 27.1 without `g_hordeAggressiveRange` (lower on every
+  seed). Two thirds of the monsters never reach a still target within a
+  40-second wave: the next thing to fix.
+- [x] Monsters all think: Quake 4's AI manager was switched off in
+  multiplayer and its frame never ran there, so only the first few monsters
+  in its think rotation ever thought in full; every other monster only
+  coasted, never noticing a fighter in front of it, choosing a tactic or
+  deciding to attack, and a route it marked blocked stayed blocked for good.
+  A multiplayer server now runs the manager. Horde monsters also no longer
+  close routes for the whole horde when a crowd blocks one. The benchmark
+  (q4dm4, three seeds): monsters that reach and hit a still target 0.80
+  +-0.06 (0.33), damage per second 74.6 +-7.9 (38.8). `HORDE_UNENGAGED`
+  lines (test target only) say why a monster never reached it.
+- [x] Sixth round. Monsters use jump pads and teleporters: Horde finds the
+  map's pads (their landing found by flying the pad's own arc with a monster's
+  hull) and teleporters, and a monster that cannot walk to its fighter heads
+  for the one that gets it there soonest; a teleporter carries a monster to
+  its exit with the player teleport effects, never telefragging (it waits
+  while the exit is taken). Spawns follow MMREX's Horde (q2rex): out of the
+  fighters' sight, preferably a fair way off but in earshot and a short walk,
+  never within 192 units, with spawn heat cooling a spot where monsters die
+  on arrival. The arrival sound is heard near the arrival only: in
+  multiplayer an effect's sound is never global (`SSF_LOCAL_ONLY`). New
+  server settings, on Create Server too: `si_hordeDifficulty` (Easy, Normal,
+  Hard, Nightmare: health x0.7-1.6, damage x0.6-1.8, wave size x0.8-1.3) and
+  `si_hordeStartWave`. Benchmark (q4dm4, three seeds): monsters reaching the
+  target 0.82 +-0.01, first hit 9.4 s after arrival (6.5 s with the old
+  nearest-walk spawns), damage per second 61.4; on q4dm1 the smoke saw
+  monsters launched by pads and carried by teleporters.
+- [ ] Bots spreading out over different monsters, spawn anchors, the measured alive cap, the
+  retained HUD readout and scoreboard, Create Server rows, demos, Vulkan,
+  Linux, The Awakening from packed (not loose) content and people playing a
+  run (MP-26).
+
+## Match commands after CPMA, Muff Mode and Q4MAX (MP-12), 30 November 2026
+
+- [x] Team locks on every server: `lock`/`unlock` for a player's own team
+  where `g_teamLock 1`, either team for the host, an admin, a referee or the
+  console, in any phase; an emptied team and a new map unlock.
+- [x] `forfeit`: a seated Duel player who is not ahead concedes and goes to
+  the back of the queue, even from a tied score; an operator forfeits a side.
+- [x] Duel timeouts: each seat gets `si_timeouts`, and the centre print names
+  the player.
+- [x] Operator commands for the host, the console and a logged-in admin, who
+  runs a casual match while playing too: `abort`, `allready`, `setteam`,
+  `shuffle`, `resetmatch`, `serverNextMap`, `setmap`, `forcevote`; each admin use is
+  in the admin log as `match`. A managed match refuses them from an admin.
+- [x] `players` lists everyone with slot, team and ready state.
+- [x] Evidence: `mp_match_commands_contract.py`, the native moderation test's
+  new request values and `mp_match_commands_smoke.py` on a hidden OpenGL
+  listen host with a remote client (Team DM and Duel).
+- [ ] Vulkan, a dedicated server, real input and the Match Control card's
+  casual lock toggle by eye.
+- [x] Seventh round. Invisibility hides a fighter from the Strogg as Quake 2's
+  rerelease does: they cannot see an invisible fighter unless it bumps into
+  them, for a second after it fires they only catch glimpses, Horde gives none
+  of them its position, and a monster that loses its fighter drops it (a
+  still, invisible target took 335 hits instead of 1007). Quad damage was
+  measured working on monsters (three times a hit); what blunted it was
+  health: multiplayer monsters took the campaign's last skill (+40% or +80%
+  health, more aggression) although g_skill is no multiplayer setting, and
+  that is gone. Champions' health floor now grows 10 a wave and stops at 600
+  (was 20 a wave, unbounded); bosses gain 3% a wave, at most +50% (was 5%,
+  unbounded). The roster ramps: the weakest Strogg retire (Transfers after
+  wave 10, the Strogg Marine after 12, the Shotgun Marine after 14) and the
+  heavy ones grow faster, so at wave 10 Gladiators and Hover Tanks are 21% of
+  spawns (14%) and the chaff 30% (40%), and from wave 13 heavies are about a
+  third. `hordeGiveAll` (a cheat) gives every fighter an item; the smoke takes
+  `--wave-cmd`.
+
+## The Awakening's grenade launcher upgrade stops hurting you from across the room, 30 November 2026
+
+- **Grenade launcher upgrade** (The Awakening, from Trian Facility on). The
+  upgraded launcher's wide blast also hurt you, even when the grenade went off
+  far away: a burst 450 units off cost about 40 health. Your own blast now
+  hurts you only up close, as in the expansion's original code. Enemies still
+  feel its full reach.
+- **What to do.** Nothing.
+- Evidence: a hidden m01 probe, the same six shots on the old and new game
+  module.
+  [Grenade launcher upgrade](awakening-missions.md#grenade-launcher-upgrade-self-damage-at-range--30-november-2026).
+
+## Default key bindings checked against every input, 30 November 2026
+
+- [x] Centre View (`End`, the right stick click, the Controls row) works in
+  multiplayer: a key bound to `centerview` now sends Quake 4's own centre-view
+  impulse, which the server sees and which eases the view level. The console
+  command only turned the local player, and a client's next snapshot turned
+  it straight back.
+- [x] The keypad Enter key no longer prints "Unknown command": it was bound to
+  `togglewaitingroom`, an alias removed in April, and is back on the stock
+  `_impulse21` (Tourney's waiting room, which the game itself cut).
+- [x] The Awakening's goob gun and freeze gun, weapon slots 11 and 12, have
+  keys: `=` and `Backspace`, after `-` at the end of the number row. Before
+  they were reachable only by the wheel or by cycling.
+- [x] The default keyboard table in the input guide lists every bound action,
+  including look up and down, centre view, strafe, Ready, change team,
+  spectate, match statistics and the second weapon-wheel key (`Q`).
+- [x] D-pad right selects the next weapon and D-pad left the previous one, in
+  Classic and Bumper Jumper (PAD-06's direction decision). Saved profiles keep
+  their binds and show Custom; VR's weapon-stick up presses whichever D-pad key
+  holds next weapon, so it pages forward with old and new binds alike.
+- [ ] Controls rows for weapon slots 11 and 12, so they can be rebound in the
+  menu.
+
+## A modern console, and the on-screen keyboard for it (PAD-05), 29 November 2026
+
+- [x] Draw the console with the retained interface: `guis/console.rui`
+  (`tools/ui/retained_console.py`), a card-style panel with Profont text in
+  coloured runs, a scrollbar, a lines-below count, a framed command line and a
+  completion card. The console keeps its model and input, publishes what
+  shows and reads the laid-out boxes and text carets back for the pointer
+  ([console presentation](console-presentation.md)).
+- [x] Keep the classic console as the fallback: `con_retained 0`, the stock
+  interface, the editors, a dedicated server, or a document that is missing
+  or fails.
+- [x] Type into the console with the on-screen keyboard: a row of console keys
+  (complete, history, page), DONE as Enter, Back as Escape, Latin and symbol
+  layers, and `toggleConsole` to open it from a bound button.
+- [x] Add `r_screenshotConsole` so a screenshot can keep the console in the
+  capture.
+- [x] Evidence: `openq4-console-presentation`, `openq4-ui-console`,
+  `openq4-ui-on-screen-keyboard`, `console_presentation_contract.py`,
+  `console_input_contract.py`, and a hidden-window probe on Vulkan and OpenGL
+  that opens the console by command, types and completes `g_skill` on the
+  keyboard, runs it, pages the log and closes it with Back; `con_retained 0`
+  draws the classic console with the same keyboard.
+- [x] The new console survives an engine reload: entering The Awakening, a
+  mod or a Horde server over The Awakening used to leave the classic console
+  for the rest of the session. Evidence: the Horde-over-Awakening smoke's
+  client reloads `guis/console.rui` after the reload with no fallback warning.
+- [ ] A real controller, touch screen and headset on the console's keyboard;
+  captures in each shipped language.
+
+## Fixes from the iOS port for every platform (IOS-01, IOS-02), 29 November 2026
+
+- [x] Classify the [openQ4-ios](https://github.com/rebelancap/openQ4-ios) port
+  (release 1.2.0, pinned to v0.15.0) against main. Its 33 engine, six game and
+  four SDL patches are each recorded as a shared fix, an Apple platform layer,
+  a redesign onto main's own implementation, or a drop, with the proposed
+  build, layout, module and distribution decisions, in the
+  [iOS port integration inventory](ios-port-integration.md).
+- [x] Land the first shared fixes, credited to the port's author:
+  - "Game Saved" shows once. The HUD and the objective screen both drew it,
+    side by side under openQ4's wide HUD layout.
+  - Playing a render demo straight after a map no longer crashes in the
+    underwater sound test, and the sound world no longer keeps a pointer into
+    a game module that a mode switch has unloaded.
+  - The server browser asks every master in `net_master0`-`net_master4` and
+    accepts each one's list. A master added by the player used to reach only
+    a server's heartbeats. Authorization still comes from `net_master0` alone.
+  - Multiplayer menu state, the buying manager's cached definitions and the
+    animated crosshair's material no longer outlive the game where the module
+    stays loaded across a game reload (macOS and iOS).
+  - OpenAL drains a stale error before it creates a filter or effect, so the
+    filter it did create is no longer thrown away and leaked, and EFX is no
+    longer mistaken for unavailable. A real failure stops the retries until the
+    device restarts.
+  - Vulkan keeps newly compiled pipelines every half minute once compiling has
+    gone quiet, so a session that Android or iOS kills does not compile them
+    again next launch.
+  - A fatal signal on Linux and macOS prints the stack, and a window SDL refuses
+    to create names SDL's reason.
+- [x] Second batch:
+  - The main menu no longer loads the multiplayer player's media before it
+    can draw; the crosshairs it lists load when the picker shows them.
+  - On Wayland, the Vulkan renderer follows a resized window instead of
+    presenting at the old size until the driver objects.
+  - The log names any letter a font draws as blank, and why a Vulkan
+    post-process capture was refused.
+- [x] On Linux, macOS and Android, where file names are case-sensitive, a
+  map load lists the game's folders once instead of at every file it looks
+  for and misses (1714 listings to 85 on Air Defense 2).
+- [x] On Android, tapping a wall console, lift call or other world screen in
+  the campaign uses it, under the finger, without aiming the crosshair at it
+  and without firing. `in_touchWorldScreens 0` turns it off. See
+  [Android setup](../user/android-setup.md#play-with-touch-controls).
+- [x] Evidence: see [IOS-02 in the roadmap](roadmap/ios.md#ios-task-evidence-and-acceptance).
+
+## A copy built without git history loads the saves it writes, 29 November 2026
+
+- [x] Read an unnumbered build's own saves with every field they carry. A
+  source tree without git history (GitHub's "Download ZIP", an exported tree)
+  builds as build 0. Since 24 November the engine admitted such a build's own
+  saves, but the game module still decoded them as build 0, the oldest layout:
+  it skipped the player's swim speed, and every load stopped with
+  `ReadSyncId: marker mismatch while reading ReadTrace`. The engine and the
+  game module now take a save's layout from one function, so they cannot
+  disagree. Release packages and builds from a git clone carry a build number
+  and were never affected; they read saves exactly as before. See
+  [builds without git history](savegame-compatibility-policy.md#builds-without-git-history).
+- [x] The fault was reported as Linux-only and specific to one scene (settled
+  Strogg corpses on Air Defense 1) because the Linux test tree is an export
+  without history and the Windows tree is a clone. Every save of that tree
+  failed to load, including the three save checks of `physics_integration.py`,
+  which had reported passes: the save run and the load run share a log file,
+  and the check read the save's report after the load had replaced it, so it
+  compared the load with itself. It now reads the save's report first, and
+  every physics harness counts a refused or failed load as an error.
+- [x] Evidence. Linux x64, the same tree, still without history (build 0):
+  the ragdoll envelope's common start (`physics_envelope.py --scene ai --hits
+  rocket-splash`, one legacy save loaded in both physics modes) passes with 17
+  of 17 corpses compared, where every class had read "no corpses to compare";
+  the three save checks pass with every body restored within 32 units of
+  where it was saved; no log carries a failed load. Windows x64, a numbered
+  build of the same sources: the three save checks pass, and so do all 31
+  `openq4-restore-*` and `openq4-save-*` native tests. The new
+  `openq4-restore-unnumbered-build` test writes the save header as an
+  unnumbered build and reads it back through the production reader; it fails
+  on the reader as it was.
+- [ ] Not run: the client, demo and dedicated-server checks of
+  `physics_integration.py` on Windows (the change does not touch them), and a
+  full common-start pass of every Strogg hit class on Linux, which was cut
+  short after ten clean loads when the test tree was rebuilt for other work.
+
+## Enhanced Physics: crates tumble, stacks stand and ragdolls come to rest sooner (PHYS), 29 November 2026
+
+- [x] Audit the enhanced solver (`g_enhancedPhysics 1`, still off by default)
+  and correct what the audit found. A crate or barrel now keeps its spin when
+  it is thrown (it used to lose five sixths of it every simulation step and
+  stopped tumbling within two frames). A light object struck by a heavy one no
+  longer leaves with several times the energy that hit it. The bottom crate of
+  a stack keeps its friction. A crate standing on another no longer sinks into
+  it after a bump from below: the flat-floor stacks end where the original
+  simulation leaves them. A ragdoll whose limb lies against a joint limit no
+  longer stays awake for seconds after it has stopped.
+- [x] Cost, Windows x64, floors of five runs with the map's own ragdolls at
+  rest, original / enhanced physics milliseconds over each workload: ragdolls
+  68.9 / 68.5, explosion 98.2 / 43.6, scripted set piece 9.6 / 8.0, sloped
+  stacks 114.6 / 62.7, flat stacks 11.0 / 7.0. Before the round the flat stacks
+  and the explosion cost more than the original. Linux x64, floors of three runs: 78.6 / 74.8, 85.3 / 38.2, 8.3 / 7.1, 104.3 / 55.5 and 8.2 / 5.3.
+- [x] Evidence: the native solver test with new two-body, loaded-support and
+  spin cases; every crate and barrel envelope class on the crater and a flat
+  floor; all eight defect repros (a new `standing-stacks` among them) and all
+  nine coverage cases on Windows and Linux; the seven save, client, demo and
+  dedicated-server checks. The original simulation's workload digests equal
+  those of the build before the round.
+- [x] Follow-up, the same day: a body with a limb caught under another body
+  no longer shows a stretched joint when it is nudged. A corpse's lower leg
+  lay under another corpse; once the first stop had woken that corpse the leg
+  had no contact against it and was stopped in place on 27 steps running while
+  the figure moved on (a knee 12 units apart for half a second). A contact kept
+  between steps with another body that can move now follows that body: the
+  knee is 5 units apart at most, less than the original's 7. Contacts with
+  the map and between a body's own limbs are unchanged, so everything else
+  behaves as it did: the reference workloads give the same digests in both
+  modes as before. Repeated on that build, on Windows and on Linux: the
+  Strogg corpse envelope (on Linux all eleven classes pass), all eight defect
+  repros, all nine coverage cases and the seven save, client, demo and
+  dedicated-server checks; on Windows also the 31-map campaign chain and the
+  cost table (ragdolls 69.9 / 66.2 ms, explosion 111.7 / 45.9, set piece 9.8 /
+  8.6, sloped stacks 112.1 / 65.4, flat stacks 11.0 / 7.6).
+- [ ] Seen while testing, not physics and not explained: the test engine
+  binary of 29 November twice ended a campaign-chain run with a renderer
+  fatal error on entering Recomposition (`idVertexCache::Position: bad
+  vertCache_t`, once in each physics mode) and once with an access violation
+  while MCC 1 loaded. Three other runs of the same chain completed.
+- [x] Decision, 30 November 2026: the project owner widened the speed bound
+  of the light-hit classes (the original's peak x 1.25 + 40 units/s, from
+  + 24), so the nudged corpse's class passes. One body of it still moves at
+  70 units/s for a few frames where the original's fastest moves at 31, with
+  no joint visibly apart and the same travel.
+- [ ] Open, and why the option stays off by default: the multiplayer and
+  Awakening envelope scenes have not been repeated on the corrected solver,
+  two workloads' worst frame is 0.14 and 0.28 ms above the original's,
+  and the review in motion is the project owner's (side-by-side clips of four
+  scenes were recorded for it). Details:
+  [physics reference](physics-reference.md#fifth-round-an-audit-of-the-solver-29-november).
+
+## The walker projects its crosshair onto its canopy glass (preview), 29 November 2026
+
+- [x] Draw the Strogg walker's crosshair as a projection on its canopy glass
+  (`hud_crosshairCockpit 1`, the default, under the animated crosshair): a pane
+  fitted to the windscreen between the canopy struts, raked back in perspective,
+  drawn as light with a glow and a faint second reflection, in the walker's dash
+  green unless the player chose a crosshair colour, with a heading tape along
+  its top. It boots with a scan line on boarding, jolts with hits on the walker
+  and flickers while its electrics are stalled. The aim point stays centred.
+- [x] Driven by vehicle state the walker already keeps (seat heading, last hit,
+  stall), through `rvVehicle::GetLastHitTime` and the crosshair signals; the
+  canvas draws through the pane's perspective, so the design, its hit marks and
+  overlays all land on the glass. `testCrosshair` takes `heading`, `stall`,
+  `boot` and `jolt` for captures.
+- [x] Captured headless in every state and in play on `game/walker` at the
+  default crosshair size, with `hud_crosshairCockpit 0` laying it flat again.
+- [ ] A menu row and its 12-language strings; other cockpits (The Awakening's
+  turret cockpits) once the walker is judged; the pane is fitted to the stock
+  field of view, so a much wider field of view moves the struts away from its
+  corners; a person judging it in play, and in VR, which was not exercised.
+
+## Every vehicle gets a crosshair of its own, 29 November 2026
+
+- [x] Give each vehicle's guns a bespoke animated crosshair in the new
+  interface (`hud_crosshairAnimated 1`, the default) instead of a borrowed
+  infantry picture: the Strogg walker's chainguns and rocket pod, the hover
+  tank's cannon and machinegun, the tram gun, the flatbed gun, the speeder
+  bike's machineguns and cannon, the chaingun turret and The Awakening's cockpit
+  pulse cannon and missile launcher. Each answers its gun's own state: the twin
+  guns firing in turn, the rocket salvo and its reload, the cannon's recharge,
+  spin-up and spread, barrel heat and overheating, a lock building and holding,
+  the missile magazine, a friend under the crosshair and a target out of reach.
+- [x] The design follows the vehicle and the gun's ammunition, so no stock
+  definition changes; a gun's def can name a design with `animatedCrosshair`
+  (or `stock` for its picture). The cockpit guns' lock, friend and range states,
+  and the turret's and pulse cannon's heat, reach the crosshair through a
+  virtual `rvVehicleWeapon::GetCrosshairSignals`. `testCrosshair vehicle <name>`
+  with `heat`, `overheat`, `friendly` and `range` holds any state for capture.
+- [x] Captured headless on a flat background in every state, and in play on
+  `game/convoy1` (hover tank), `game/walker`, The Awakening's `m07_race`
+  (speeder bike), `m04_prison` (chaingun turret) and `m06_mcc_invasion` (cockpit
+  guns), with the option switched off restoring the stock picture. Player guide:
+  [gameplay settings](../user/gameplay-settings.md#animated-crosshair).
+- [ ] A person judging the designs in a full playthrough; the classic interface
+  keeps the stock pictures by design.
+
+## UI acceptance tooling closes after independent review (UI-11), 29 November 2026
+
+- [x] Review the UI register's acceptance transition independently, without the
+  author's conclusions, and reproduce each finding on fixture repositories
+  (developer tooling; players need to do nothing). Two holes could keep a false
+  acceptance: an acceptance record could be rewritten and re-bound by a later
+  checkpoint, and a withdrawn dependency or resource left what stood on it
+  verified.
+- [x] Freeze recorded acceptance records in every audit; lapse earlier
+  acceptance with withdrawn dependencies, requirements and resources and with
+  records that no longer claim their row; compare reviewer and author after
+  Unicode compatibility folding; recheck earlier acceptance in the revision,
+  archive and inventory audits; and withdraw accepted resources whose source or
+  include identity an inventory revision changes, naming them with their
+  records. 32 acceptance, 14 archive and 8 inventory fixtures pass.
+- [x] Refresh ten stale document bindings in the register (the visual spec's
+  path fix and nine grown evidence documents) and record the review as
+  `acceptance-transition-independent-review` on GOV-002 and QUAL-006. The full
+  checkpoint audit passes. See [the acceptance transition](ui/acceptance-transition.md#reviews).
+- [ ] No UI requirement, gate or migration resource is accepted; each
+  acceptance stays with the task that owns its scope.
+
+## The first full performance gate passes, and the budgets tighten, 29 November 2026
+
+- **The build is measured faster than its budgets on every preset and both
+  renderers** (developer evidence; players need to do nothing). The first full
+  run of the release gate, on the reference laptop at 2560x1440, passed all 42
+  budgets: Ultra runs 123 to 198 frames a second, Quality 183 to 257 and
+  Enhanced 220 to 305 across the seven test scenes, 5 to 46% faster than when
+  the budgets were set on 9 November. The budgets are now set from this run,
+  so that gain is what the gate protects from here on.
+- **Shadow maps have a declared cost.** At Ultra they add 11 to 12% to a frame
+  over the original stencil shadows in the two heaviest indoor maps, on both
+  renderers, against a declared limit of 20%. When this work began they were
+  three fifths of the frame there. The shadow-mapped picture keeps 98 to 99.5%
+  of the shadow the original draws.
+- **First-use hitches are down to one frame.** The first shot, explosion,
+  scope, flashlight and weapon pick-up of a level each cost 9 to 23 ms at their
+  worst, where the old Ultra took 64 to 95 ms on OpenGL, and the regular
+  100 ms hitches in Nexus Hub are gone. A declared ceiling of 33 ms is now
+  checked by `performance_suite.py hitch`.
+- **Against 0.13.2 at its settings:** OpenGL is 4 to 13% faster on average in
+  every scene; its slowest frames are still less even than 0.13.2's when the
+  frame rate is uncapped. Vulkan is 9 to 20% slower, almost all of it two
+  effects the old Vulkan renderer did not draw (soft particles and the
+  heat-haze fix); with those off it is within 1 to 7%.
+- Still open, and why: the uneven uncapped frames on OpenGL and the last few
+  percent on Vulkan (FPS-06); a 40 to 100 ms pause about once a minute in the
+  input-event pump that 0.13.2 shows at the same rate on this machine, whose
+  cause there is not found (FPS-07); and processor-side cost (FPS-08).
+- Evidence: 234 fullscreen launches in five hours on build `g31640258`;
+  [performance report sections 32 to 35](performance-report.md#32-shadow-map-cost-at-the-re-tiered-ultra-fps-03-closed-29-november-2026).
+
+## Integrated graphics start at Low, and the low presets run half again as fast, 29 November 2026
+
+- **A PC with only integrated graphics is now recommended Low.** Auto-Detect
+  and the system check used to give Intel and AMD integrated graphics Balanced,
+  with shadows and 4x anti-aliasing, which an Intel Iris Xe cannot hold. Low is
+  the preset that stays at 60 FPS there. If your integrated chip is a fast one
+  (a recent Radeon or Arc), choose Performance or Balanced yourself. Apple
+  Silicon keeps Balanced; the Steam Deck, phones and ARM boards keep their own
+  rules. Because the recommendation changed, the game offers its system check
+  once on the next start; a preset you chose yourself stays until you accept
+  the new one.
+- **Minimum, Low Power and Low run about 55% faster on integrated graphics
+  with Vulkan.** On an Iris Xe at 1080p a heavy fight went from 103 to 161
+  frames a second with the frame cap off, which is spare time under the 60 FPS
+  cap for slower chips. Two copies of the scene's depth are gone from every
+  frame: one for heat haze, one for the way Vulkan drew the sky.
+- **What changes on screen:** on those three presets heat haze (over fires
+  and hot barrels) can again bend the weapon in front of it, as in the original
+  game. Performance and higher presets keep the fix. `r_heatHazeDepthReject 1`
+  restores it on a low preset; the default is now `-1`, automatic.
+- **Presets without ambient occlusion on Vulkan (Performance, Balanced) draw
+  outdoor maps slightly faster too**: 0.1 to 0.2 ms a frame on a GeForce RTX
+  4060 Laptop, 1.6 ms on the Iris Xe. The sky-masking pass now runs only where
+  it saves time (`r_vkPortalSkyMask`, default `-1`: with ambient occlusion on;
+  `1` always, `0` never). The picture is the same.
+- Developers: `com_hiddenWindowCap 0` lets a hidden window render faster than
+  60 Hz, for headless measurements that need the GPU kept busy; an integrated
+  GPU with time to spare lowers its clock and every pass then times longer.
+  The preset system version moves to `1.c4e4c2c5`.
+- Evidence: Iris Xe, 1920x1080, hidden window. With the cap lifted, old and
+  new settings interleaved in one launch: Low 9.91 to 6.39 ms of GPU frame in
+  the combat wave, Minimum 9.92 to 6.29, Performance 15.52 to 13.94 (61 to 68
+  FPS, the reason Performance is not the recommendation). At each preset's own
+  cap, every timed scene holds it on both renderers: Low at 60 FPS with a
+  median frame's work of 3.0 to 7.3 ms and the slowest in a hundred at 8.4 to
+  12.8 ms of the 16.7 ms available; Minimum and Low Power at 30 FPS. OpenGL
+  was measured on the Iris Xe through the Windows per-application graphics
+  preference. Not measured: an older integrated chip (UHD 620 class) and a
+  decade-old processor; none was available. Details in
+  [performance presets](ui/performance-presets.md#two-depth-copies-the-low-tiers-no-longer-make-29-november-2026).
+
+## A release cannot ship slower without a record of it, 29 November 2026
+
+- **Performance is checked before a release goes out** (developer tooling;
+  players need to do nothing). One command measures a build on the reference
+  machine, on OpenGL and Vulkan at the Ultra, Quality and Enhanced presets, and
+  checks every scene against its frame-time budget: 5% on the average frame and
+  10% on the slowest one in a hundred. The release workflow refuses a release
+  that has no passing record of that run, unless the person releasing writes
+  down why.
+- **A changed default needs a release note.** A second check runs on every
+  change and fails when the default of a setting that costs performance moves
+  without an entry in this file naming it. It reads the sources and needs no
+  graphics card.
+- Developers: `tools/tests/performance_suite.py gate` writes
+  `docs/dev/releases/vX.Y.Z.performance.json`, and `gate --verify-record` is
+  what the release workflow runs; `tools/tests/performance_cvar_defaults.py`
+  holds 862 defaults in `docs/dev/performance-cvar-defaults.json`. Both, the
+  toggle-ladder rule for commits that touch post effects, shadows or
+  presentation, and what is still checked by hand are in
+  [performance report section 9](performance-report.md#9-regression-prevention).
+- Evidence: the gate's self-test (budgets, check, record, record verification
+  and run plan on synthetic runs) and the default check's parser self-test,
+  on Windows and Linux; the gate over the FPS-02 reference runs passes all 42
+  budgets and its record qualifies; the workflow step's six cases (record
+  present, missing, failing, rehearsal, waiver, evidence candidate) behave as
+  designed in a local shell. Not run: the workflow step on GitHub.
+
+## An Experimental tab for the newest rendering effects, 29 November 2026
+
+- **Settings > Display > Experimental** puts openQ4's id Tech 6-style
+  previews on the menu, where they used to need the console: **Volumetric
+  Lighting** (and its **Volumetric Detail**), **Screen-Space Reflections**,
+  **Screen-Space Bounce Light**, **Dynamic Resolution** (and its **Lowest
+  Resolution**, 50% to 85%) and **GPU Skinning**. A note at the top of the tab
+  says what they are: previews, off by default, that take effect at once and
+  can cost frame rate.
+- **They apply at once and stay out of the presets.** Like the HDR rows, each
+  sets its console setting as it is changed, with no Apply Changes; the
+  presets, Auto-Detect and the reset marks never touch them. Every row has a
+  tooltip, and all twelve languages are translated.
+- The three lighting rows wait while the Rendering Backend is OpenGL ES, which
+  cannot draw them; Volumetric Detail and Lowest Resolution wait for their
+  switches. The Vulkan render thread stays console-only, because only the
+  Vulkan renderer registers its setting and the page must read every one of
+  its settings under any renderer.
+- Developers: the rows are allow-listed in `FindPlayerSetting`
+  (`src/ui/UserInterfaceRetained.cpp`) and generated by
+  `tools/ui/retained_system.py`; see
+  [settings menu structure](settings-menu-structure.md#experimental-rows-apply-at-once).
+
+## HDR output on Vulkan, as a preview, 29 November 2026
+
+- **The Vulkan renderer can present in HDR** on an HDR display, as HDR10 or
+  scRGB. It is off by default and has not yet been seen on a physical HDR
+  display: the picture it sends was measured instead, so it is a preview.
+  Turn it on with **Settings > Display > Screen > HDR Output**, with HDR
+  enabled in the operating system.
+- **Menus stay as they are; highlights get brighter.** The HUD, menus,
+  subtitles and cinematics keep the brightness they have on an ordinary
+  display (**HDR Paper White**), and bright parts of the 3D scene use the
+  range above it, up to **HDR Peak Brightness**. That needs **HDR Tonemap**
+  on; without it the picture is the normal one. Both levels default to what
+  the display and the operating system report.
+- **A calibration pattern** (**HDR Calibration Pattern**) draws a test strip
+  across the top of the settings page to set the peak by eye. The HDR rows
+  take effect as soon as they are changed.
+- **Nothing else changes.** With HDR Output off the game presents exactly as
+  before. Screenshots, save previews, level shots and recorded video are the
+  same ordinary pictures whether it is on or off. OpenGL, OpenGL ES and VR
+  stay SDR, and `gfxInfo` says why whenever HDR was asked for and not used.
+- Developers: `r_hdrOutput` (0 off, 1 automatic, 2 any HDR surface),
+  `r_hdrOutputFormat`, `r_hdrOutputPeak`, `r_hdrOutputPaperWhite`,
+  `r_hdrOutputSDRCurve`, `r_hdrOutputCalibration`, and
+  `rendererVulkanHDROutputCapture` to read the presented image back in nits.
+  Design, evidence and what is still unverified are in
+  [Vulkan HDR](vulkan-hdr.md#hdr-display-output-29-november-2026-vk-08).
+
 ## Effects cost half as much to run, 28 November 2026
 
 - **Outdoor maps no longer build every effect twice.** A map with a sky box
@@ -72,6 +886,17 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 - Evidence: `openq4-sound-dialogue`, `audio_subtitles.py` and a hidden m01
   probe that has a grunt and a gladiator bark.
   [Enemy barks are not captioned](audio-voice-evidence.md#enemy-barks-are-not-captioned-28-november-2026).
+
+## The multiplayer announcer gets no subtitles, 30 November 2026
+
+- **Subtitles stay quiet during matches.** With subtitles on, the
+  multiplayer announcer's call-outs were captioned: the stock announcer as
+  **[untranscribed speech]**, the new openQ4 announcer with its words. The
+  announcer, medal call-outs such as "Impressive!" included, is now never
+  captioned, whichever voice you choose; players'
+  and other speech keeps its captions.
+- **What to do.** Nothing.
+- Evidence: `audio_subtitles.py`.
 
 ## The Awakening's marines wear their own squads' patches, 28 November 2026
 
@@ -242,6 +1067,295 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   with it mounted, and a client without it stops with the localized report.
   The pack, release, installer and packaging tests cover it.
   [The Awakening's pack](content-pack-distribution.md#the-awakenings-pack-28-november-2026).
+
+## Lieutenant Rose gets a new voice, and Fox squad's radio talks, 30 November 2026
+
+- **Fox squad's commander has a new voice** (The Awakening, the prison).
+  Lieutenant Rose is only ever heard over the radio; all of his lines now use
+  an original openQ4 voice, a hoarse, strained officer who has been pinned
+  down for hours, and they sound like Quake 4's squad radio.
+- **He talks you through the rescue.** Four of his lines were recorded for the
+  expansion and never used, and openQ4 adds six new ones in his voice: he
+  tells you where his first group is if you take too long, reports from the
+  cell block and urges you on while you fight your way there, warns you of
+  Strogg behind you, calls the cells as they open and shouts for cover when
+  his lower team comes under attack, and answers when Darnell takes one of his
+  men. Each waits for the radio to be quiet and is dropped once its moment has
+  passed. Start the prison again to hear them.
+- With `g_awakeningRoseVoice 0` his recorded lines play the alpha's takes and
+  openQ4's own lines stay silent.
+- Evidence: a hidden, silent probe of every new moment in the prison with the
+  setting on and off; `voice_generation_lines.py` covers the lines and the
+  script that places them.
+
+## Darnell fights in his own voice, 30 November 2026
+
+- **Darnell's combat calls are his own.** In a fight he used to borrow a stock
+  Quake 4 marine's voice for his pain, death, warnings and kill calls, beside
+  his new voice. Now he grunts, warns ("Contact left!", "Dekard, check your
+  six!"), celebrates ("Scratch one Strogg!"), cheers your kills and complains
+  when you hit him in that same voice, using 11 of his recorded lines and 26
+  new ones.
+- **His own replies when he's busy.** In the Trianthinide facility and the
+  prison, his first reply when you talked to him while he was busy was the
+  stock marine's "Move along. I'm busy."; it is his own line again.
+- With `g_awakeningDarnellVoice 0` he keeps the stock marine's combat calls, as
+  the original expansion has them.
+- Evidence: hidden probes of every call family with his voice on and off, the
+  trench fight, and `main`'s busy reply; `voice_generation_lines.py` and
+  `awakening_content_repairs.py` cover the new lines and the table.
+
+## The Fox squad's Meakim gets a new voice, and answers when you talk to him, 30 November 2026
+
+- **Private Meakim sounds like himself.** The Fox marine who greets Falcon in
+  the prison, cracks that it is a "sweet little resort" and reports to
+  Lieutenant Rose uses an original openQ4 voice for all seven of his lines:
+  low, husky and quick, with a deadpan gallows humour. His lines keep their
+  captions and his mouth follows the new words.
+- **He answers when you talk to him.** He used to say nothing, because the
+  game treats him as busy for his whole scene. Now his three recorded replies
+  play in order ("I'm Meakim, and that's Pappas..."), and a fourth in his new
+  voice.
+- **He reacts when you hit him.** Shoot him and he tells you to watch your
+  fire; catch him with splash damage and he grunts. The original expansion
+  gave him no such sounds; openQ4 adds them in his new voice.
+- With `g_awakeningMeakimVoice 0` (before starting the map) he keeps the
+  alpha's recordings, still answers with his three recorded replies, and
+  stays silent when hit, as the original expansion has him.
+- Evidence: hidden probes in the prison of each of his keys with his voice on
+  and off; `voice_generation_lines.py` and `awakening_content_repairs.py`
+  cover the new lines and keys. Measured, not listened to.
+  [Meakim re-voiced](voice-generation-breakdown.md#meakim-re-voiced).
+
+## Markswell commands the fight in his own voice, 30 November 2026
+
+- **Lieutenant Markswell's combat calls are his own.** Like Darnell, he used to
+  borrow a stock Quake 4 marine's voice for his pain, death, warnings and kill
+  calls, so in a fight he and Darnell even shared it. Now he calls contacts
+  ("Contact, left flank!", "Rear contact! Behind us!"), confirms his kills
+  ("Hostile down."), praises yours ("Fine shooting, Sergeant!") and tells you to
+  check your fire in the calm officer's voice he briefs with, using two of his
+  recorded lines and 25 new ones.
+- **His own replies when he's busy.** In the Trianthinide facility and the
+  prison, his first reply when you talked to him while he was busy was the
+  stock marine's "Move along. I'm busy."; it is his own line again.
+- With `g_awakeningMarkswellVoice 0` he keeps the stock marine's combat calls,
+  as the original expansion has them.
+- Evidence: hidden probes of every call family with his voice on and off, and
+  `main`'s busy reply; `voice_generation_lines.py` and
+  `awakening_content_repairs.py` cover the new lines and the shared table.
+
+## The squad calls out in the trench fighting, 30 November 2026
+
+- **Darnell, Tak and Navajas call out in combat in the first mission.** In
+  both trench maps they shout warnings and orders during firefights ("Take
+  cover!", "Open Fire!", "Strogg incoming!", "Keep moving, we're almost
+  there!"), and Darnell and Tak have their own calls when the beach turrets pin
+  them down ("They're reloading, go!"). 29 of these lines were written for the
+  trenches and never played; they speak in the new voices.
+- **They never talk over the story.** A call waits while a squadmate nearby is
+  speaking or the radio is on.
+- **Loaded games keep their chatter on schedule.** How often characters and
+  monsters chatter was not restored with a saved game, so after a load it was
+  left to chance; it now comes back as the level set it.
+- With `g_awakeningDarnellVoice`, `g_awakeningTakVoice` or
+  `g_awakeningNavajasVoice` at 0 the calls play the alpha's own recordings.
+- Evidence: hidden probes of both maps, with the settings on and off, and
+  against the turrets. `awakening_content_repairs.py` checks each line.
+
+## Mitchell speaks up in the bio-processing fights, 30 November 2026
+
+- **Mitchell calls the fight** (The Awakening, bio-processing). The alpha
+  recorded his combat lines but never used them, so he fought in silence. He
+  now calls out enemies to your left, your right or behind you, and in a long
+  fight tells you to take cover, get down or cover him, in his new voice.
+  "Check the door." comes as the storage room's first wave arrives, and off
+  the service lift he adds "Nothing good happens to humans in this place."
+- **What to do.** Start bio-processing again to hear them; a save made
+  before this keeps the old, quieter Mitchell. With
+  `g_awakeningMitchellVoice 0` he says them in the alpha's recordings.
+- Evidence: hidden probes with no sound device: in the storage-room fight
+  he calls a flanking enemy, chatters about every 25 seconds and asks you to
+  check the door as the wave is released; each line plays in both voices;
+  saves of the old and the new level script restore and resave.
+  `awakening_content_repairs.py` pins it. Not listened to.
+  [Mitchell's combat callouts](voice-generation-breakdown.md#mitchells-combat-callouts-m05).
+
+## The gunship battle talks, 30 November 2026
+
+- **The squad chatters through the gunship battle.** Lines the alpha recorded
+  and never used now play as the fight unfolds: Tak calls each incoming
+  fighter by its clock position and every destroyer, Markswell praises your
+  kills and the gunners', Darnell calls his own ("Destroyer down."), and if a
+  destroyer wave goes on without a kill from you, Markswell and Navajas tell
+  you to use your missiles. The chatter waits for the radio and keeps quiet
+  during the fires, the jammed feeder and the engine restart.
+- Evidence: hidden probes with the player seated in the belly turret: the
+  fire order, launch calls, kill calls, praise, missile switch and missile
+  nags play on the battle's own events.
+
+## Squadmates answer when you talk to them, and Markswell presses you on the fire, 29 November 2026
+
+- **Talking to your squad in the trenches works.** In the first mission,
+  using a squadmate played a short beep instead of a reply: the alpha's script
+  pointed every reply at the wrong name. Darnell, Tak, Markswell, Mitchell,
+  Navajas and a Hades marine now answer with their 23 recorded replies, in the
+  new voices where they have one.
+- **Markswell no longer borrows Tak's line.** His third reply when talked to in
+  the prison was one of Tak's; it is now his own.
+- **A second order during the cargo fire.** On the gunship, if the cargo is
+  still burning 15 seconds after Markswell's first order, he presses Dekard
+  again over the radio to use the cold cannon (a new openQ4 line in his voice),
+  and once more near the end with a recorded line the alpha never used.
+- Evidence: hidden probes: the trench replies, the prison reply and both fire
+  reminders play with captions. `voice_generation_lines.py` covers the new line.
+
+## The Awakening in English: the new voices get their own pack, 29 November 2026
+
+- **openQ4's Awakening voices now ship as Quake 4 ships its own:** in a
+  language pack, `baseoq4/zpak_english_awakening.pk4` ("The Awakening in
+  English"), laid out like retail's `zpak_english.pk4`. Every re-voiced
+  character's lines and captions are in it; what they say and how they sound
+  are unchanged. It also leaves room for the same voices in other languages
+  later. Players of other languages hear the English voices, as with retail.
+- **What to do.** Nothing: the new pack is in the update archive and the full
+  packages, and replaces the voices that were in `pak3.pk4`, which shrinks
+  from 43.4 to 5.3 MB (the new pack is 38.5 MB). A dedicated server does not
+  need it.
+- Evidence: hidden probes in the prison, Cryofac and the finale play Tak's,
+  Navajas's and Markswell's lines from the new pack, with captions, radio and
+  radio copies, and no line fails to load; the pack, release, update-manifest,
+  packaging, macOS, Android, pure-pack, voice and localization tests pass.
+  [The Awakening in English](content-pack-distribution.md#the-awakening-in-english-29-november-2026).
+
+## Dekard gets a new voice, 29 November 2026
+
+- **Your sergeant sounds like your squad's sergeant.** All 12 of Dekard's own
+  lines, his calls to Tak, his reports and orders around Strauss, use an
+  original openQ4 voice: even, warm and understated, authority without a
+  bark, so the player never upstages the re-voiced squad. His lines keep
+  their captions, his mouth moves with the new words, and his radio calls
+  sound like Quake 4's radio.
+- **The alpha's recordings stay one setting away:**
+  `g_awakeningDekardVoice 0`, before starting the map.
+- Evidence: hidden probes with no sound device. In the prison and
+  bio-processing his cinematic lines and radio calls play the new takes
+  with captions, and the setting at 0 restores the alpha's recordings.
+  `voice_generation_lines.py` covers it. Measured, not listened to.
+  [Dekard re-voiced](voice-generation-breakdown.md#dekard-re-voiced).
+
+## Navajas gets a new voice, 29 November 2026
+
+- **Navajas sounds like the cold professional he is, until he breaks.** All
+  120 of his lines in The Awakening, from his frosty welcome to the new
+  sergeant to his last charge on the Valkaryne's transport, use an original
+  voice designed for openQ4 with ElevenLabs: low, dry and controlled, sarcasm
+  instead of volume, and raw fury after Tak dies. Not a copy of the alpha's
+  actor. His lines keep their captions, his mouth moves with the new words,
+  and his radio calls sound like Quake 4's radio.
+- **The alpha's recordings stay one setting away:**
+  `g_awakeningNavajasVoice 0`, before starting the map; radio lines change at
+  once.
+- **The new audio is about 4.5 MB** in `pak3.pk4`.
+- Evidence: hidden probes with no sound device. In the trenches, the
+  gunship, the prison and Cryofac his speech, charge lines, rage and radio
+  calls play the new takes with captions, and the setting at 0 restores the
+  alpha's recordings.
+  `voice_generation_lines.py` covers it. The takes have been measured, not
+  listened to. Generated on the paid ElevenLabs plan.
+  [Navajas re-voiced](voice-generation-breakdown.md#navajas-re-voiced).
+
+## Mitchell gets a new voice, 29 November 2026
+
+- **Mitchell sounds like the young medic he is.** All 72 of his lines in The
+  Awakening, from the dropship crash to the Pain Lord's machine, use an
+  original voice designed for openQ4 with ElevenLabs: soft-spoken and earnest,
+  calm with a patient, his voice jumping when he is afraid, not a copy of the
+  alpha's actor. His lines keep their captions and his mouth moves with the
+  new words, and his radio calls sound like Quake 4's radio.
+- **The alpha's recordings stay one setting away:**
+  `g_awakeningMitchellVoice 0`, before starting the map; radio lines change
+  at once.
+- **The new audio is about 2.4 MB** in `pak3.pk4`.
+- Evidence: hidden probes with no sound device. In bio-processing he speaks
+  the new takes face to face with captions, through his death scene, and
+  over the radio, as he does on the gunship, and the setting at 0 restores
+  the alpha's recordings.
+  `voice_generation_lines.py` covers it. The takes have been measured, not
+  listened to. Generated on the paid ElevenLabs plan.
+  [Mitchell re-voiced](voice-generation-breakdown.md#mitchell-re-voiced).
+
+## Lieutenant Markswell gets a new voice, 29 November 2026
+
+- **Markswell sounds like the commander his squad follows.** All 189 of his
+  lines in The Awakening, from the dropship briefing to the facility's last
+  minute, use an original voice designed for openQ4 with ElevenLabs: calm,
+  warm and authoritative, an officer obeyed without shouting, not a copy of
+  the alpha's actor. His lines keep their captions and his mouth moves with
+  the new words.
+- **His radio calls sound like a radio.** Every order he gives over the radio,
+  from the gunship battle to the endgame countdown, goes through the Quake 4
+  radio effect, and his call through the clearing interference breaks up as
+  the story has it.
+- **The alpha's recordings stay one setting away:**
+  `g_awakeningMarkswellVoice 0`, before starting the map; radio lines change
+  at once.
+- **The new audio is about 9.6 MB** in `pak3.pk4`.
+- Evidence: hidden probes with no sound device. In the prison, the gunship,
+  Cryofac and the Valkaryne's facility his speech and radio orders play the
+  new takes with captions, the static call breaks up, and the setting at 0
+  restores the alpha's recordings.
+  `voice_generation_lines.py` covers it. The takes have been measured, not
+  listened to. Generated on the paid ElevenLabs plan.
+  [Markswell re-voiced](voice-generation-breakdown.md#markswell-re-voiced).
+
+## Tak gets a new voice, and the radio sounds like Quake 4's, 29 November 2026
+
+- **Tak sounds like the squad's young genius.** All 365 of his lines in The
+  Awakening, from the trenches to Cryofac, use an original voice designed for
+  openQ4 with ElevenLabs: bright, quick and articulate, awed by what the
+  Strogg build, not a copy of the alpha's actor. His lines keep their
+  captions and his mouth moves with the new words.
+- **Radio calls sound like a radio.** The alpha recorded most of its radio
+  lines dry, and the game plays them as they are. Tak's and Darnell's radio
+  lines now go through a radio effect matched to retail Quake 4's own,
+  measured from its squad radio: the narrow band, the slight overdrive, the
+  click and hiss as the set keys on and off. Where the script has Tak's signal
+  breaking up, it does. Most other characters' radio lines are still the
+  alpha's dry recordings.
+- **The alpha's recordings stay one setting away:** `g_awakeningTakVoice 0`,
+  before starting the map; radio lines change at once.
+- **The new audio is about 14 MB** in `pak3.pk4` (13.5 to 27.6 MB).
+- Evidence: hidden probes with no sound device. In the prison, the air
+  battle, bio-processing and Cryofac his speech and radio calls play the
+  new takes as dialogue with captions and retimed mouth shapes, a line
+  spoken both ways plays its radio copy on the radio, the static lines break
+  up, and the setting at 0 restores the alpha's recordings.
+  `voice_generation_lines.py` covers it; the radio effect was checked against
+  retail's own radio copies. The takes have been measured, not listened to.
+  Generated on the paid ElevenLabs plan.
+  [Tak re-voiced](voice-generation-breakdown.md#tak-re-voiced).
+
+## Strauss gets a new voice, 29 November 2026
+
+- **Strauss sounds like the genius he thinks he is.** His 25 lines in The
+  Awakening, from the prison to his farewell on the MCC, use an original voice
+  designed for openQ4 with ElevenLabs: quick, precise and condescending, not
+  a copy of the alpha's actor or of retail's. His lines keep their captions
+  and his mouth moves with the new words. The two lines he shouts from inside
+  his sealed tube sound muffled, as if through its wall.
+- **His fighting remarks stay Quake 4's own.** His pain cries and combat
+  remarks are retail Quake 4's recordings, as before.
+- **The alpha's recordings stay one setting away:** `g_awakeningStraussVoice
+  0`, before starting the map.
+- **The new audio is about 1.7 MB** in `pak3.pk4`.
+- Evidence: hidden probes with no sound device. In the prison, bio-processing
+  and the MCC his speech and talk replies play the new takes as dialogue with
+  captions and retimed mouth shapes, the tube lines play muffled, his combat
+  thanks stays retail, and the setting at 0 restores the alpha's recordings.
+  `voice_generation_lines.py` covers it. The takes
+  have been measured, not listened to. Generated on the paid ElevenLabs plan.
+  [Strauss re-voiced](voice-generation-breakdown.md#strauss-re-voiced).
 
 ## Darnell gets a new voice, 28 November 2026
 
@@ -3191,7 +4305,7 @@ gave the pack-read, cache-write, shader-startup and Ogg improvements.
   the picture exactly as before. Try it with the Quality or Ultra preset, which
   turn shadow maps on.
 - Details: [advanced screen-space lighting](../user/advanced-screen-space-lighting.md#volumetric-lighting),
-  [roadmap REN-09](roadmap.md#ren-task-evidence-and-acceptance).
+  [roadmap REN-09](roadmap/modern-rendering.md#ren-task-evidence-and-acceptance).
 
 ## Volumetric lighting with mirrors, in VR and in motion, 23 November 2026
 
@@ -3207,7 +4321,7 @@ gave the pack-read, cache-write, shader-startup and Ogg improvements.
   unchanged. `rendererVolumetricStatus` now also says how many views, and how
   many mirrors and screens among them, drew the haze.
 - Details: [volumetric lighting evidence](volumetric-lighting.md),
-  [roadmap REN-09](roadmap.md#ren-task-evidence-and-acceptance).
+  [roadmap REN-09](roadmap/modern-rendering.md#ren-task-evidence-and-acceptance).
 
 ## One place to start for multiplayer, 21 November 2026
 
@@ -6235,7 +7349,7 @@ testing.
   `openxr_vr_mp_smoke.py` (the walk's drawn head and vignette; the damage
   number on the HUD layer, OpenGL), `openxr_vr_contract.py`, and the VR
   smokes, lifecycle fault cases and stereo-share and temporal smokes on OpenGL
-  and Vulkan; [VR roadmap](roadmap.md#vr-task-evidence-and-acceptance).
+  and Vulkan; [VR roadmap](roadmap/virtual-reality.md#vr-task-evidence-and-acceptance).
 
 ## Retained interface documents are now `.rui` files, 11 November 2026
 
@@ -6799,7 +7913,7 @@ the [audit notes](ui/performance-presets.md#hardware-range-audit-10-november-202
   `openxr_vr_playspace_smoke.py` (runtime recentre, level and save start
   facing, aim pitch after centring the view and after a load),
   `openxr_vr_contract.py`, the native XR lifecycle cases;
-  [VR roadmap](roadmap.md#vr-task-evidence-and-acceptance).
+  [VR roadmap](roadmap/virtual-reality.md#vr-task-evidence-and-acceptance).
 
 ## HUD fixes, and a classic-interface HUD that matches the new one, 10 November 2026
 
@@ -9115,7 +10229,7 @@ made them too large to load.
   `9fe6f4d89`. Every push-verification job passed at both `b9c663758` and
   `f0a86b0ec`.
 - No new release is claimed: 0.13.2 remains the latest available release. The
-  [roadmap](roadmap.md#report-and-contribution-traceability) records the
+  [roadmap](roadmap/traceability.md#report-and-contribution-traceability) records the
   remaining reporter qualifications for #168, #170, #184 and #192.
 
 ## Settings sub-pages, 31 October 2026
@@ -9270,7 +10384,7 @@ made them too large to load.
   save/load remains outstanding. Seven PRs remain blocked on CI; #173 retains
   its input-routing change request. #191's ARM64 native run fails only the
   cleanup cases covered by #201, while other jobs exhaust their 90-minute
-  limits. The [roadmap](roadmap.md#report-and-contribution-traceability) retains
+  limits. The [roadmap](roadmap/traceability.md#report-and-contribution-traceability) retains
   the integration and qualification gates.
 
 ## Retained model foundation, 28 October 2026

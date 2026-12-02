@@ -18,7 +18,8 @@ never again on the same row after a press, key, wheel or edit until the
 subject changes. It places the card clear of the pointer's arrow, or under
 the focused row, inside the safe area; the card takes no input. The card
 fades in over the section 8 `tooltip` token (100 ms) and drifts 4 dp into
-place; reduced motion shows it at once. `ui_tooltips 0` (Game Options,
+place, and fades out over `popover.leave` (80 ms) unless another replaces
+it; reduced motion shows it at once and keeps the fade within 80 ms. `ui_tooltips 0` (Game Options,
 Accessibility, Menu Tooltips) turns them off.
 
 Every value row of the pages this module serves must name a tooltip:
@@ -36,6 +37,8 @@ ENABLED = "tooltip.enabled"                # ui_tooltips
 CARD = "tooltip"
 ENTER = "tooltip.enter"
 ENTER_MS = 100                             # section 8's tooltip token
+LEAVE = "tooltip.leave"
+LEAVE_MS = 80                              # section 8's popover.leave: linear opacity
 DRIFT = 4.0                                # dp the card travels into place
 MAX_W = 300.0                              # dp: the text's widest line at 100 % text
 PAD_X, PAD_TOP, PAD_BOTTOM = 11.0, 7.0, 8.0   # dp
@@ -140,6 +143,10 @@ TOOLTIPS = {
     "settings_window_mode": "#str_233079",
     "settings_vsync": "#str_233080",
     "settings_framecap": "#str_233081",
+    "settings_hdr": "#str_233578",
+    "settings_hdr_peak": "#str_233579",
+    "settings_hdr_paper": "#str_233580",
+    "settings_hdr_calibration": "#str_233581",
     "settings_window_width": "#str_233082",
     "settings_window_height": "#str_233083",
     "settings_display_mode": "#str_233084",
@@ -182,6 +189,13 @@ TOOLTIPS = {
     "settings_motionblur": "#str_233106",
     "settings_depthoffield": "#str_233107",
     "settings_crt": "#str_233108",
+    "settings_volumetrics": "#str_233597",
+    "settings_volumetric_detail": "#str_233598",
+    "settings_ssr": "#str_233599",
+    "settings_ssgi": "#str_233600",
+    "settings_dynamic_resolution": "#str_233601",
+    "settings_dynamic_minimum": "#str_233602",
+    "settings_gpu_skinning": "#str_233603",
     "settings_apply": "#str_233109",
     "audio_volume": "#str_233110",
     "audio_music": "#str_233111",
@@ -265,10 +279,100 @@ TOOLTIPS = {
     "controls_touchpad": "#str_233184",
     "controls_touchpadsensitivity": "#str_233185",
     "controls_touchscreen": "#str_233186",
+    # Multiplayer's Create Server page (the Create Server audit, 30 November
+    # 2026): every setting and VIEW LOCAL SERVER BAN LIST's row.
+    "create-gametype": "#str_233900",
+    "create-matchtype": "#str_233901",
+    "create-fraglimit": "#str_233902",
+    "create-capturelimit": "#str_233903",
+    "create-controltime": "#str_233904",
+    "create-timelimit": "#str_233905",
+    "create-tourneylimit": "#str_233906",
+    "create-roundlimit": "#str_233907",
+    "create-roundtime": "#str_233908",
+    "create-maxplayers": "#str_233909",
+    "create-minplayers": "#str_233910",
+    "create-bots": "#str_233911",
+    "create-botskill": "#str_233912",
+    "create-warmup": "#str_233913",
+    "create-ready": "#str_233914",
+    "create-readyshare": "#str_233915",
+    "create-countdown": "#str_233916",
+    "create-reviewtime": "#str_233917",
+    "create-maprotation": "#str_233918",
+    "create-mapcycle": "#str_233919",
+    "create-mapqueue": "#str_233920",
+    "create-mappick": "#str_233921",
+    "create-announce": "#str_233922",
+    "create-ruleset": "#str_233923",
+    "create-grapple": "#str_233924",
+    "create-weaponstay": "#str_233925",
+    "create-buying": "#str_233926",
+    "create-teamdamage": "#str_233927",
+    "create-autobalance": "#str_233928",
+    "create-shuffle": "#str_233929",
+    "create-teamlock": "#str_233930",
+    "create-overtime": "#str_233931",
+    "create-mercy": "#str_233932",
+    "create-forfeit": "#str_233933",
+    "create-timeouts": "#str_233934",
+    "create-timeoutlength": "#str_233935",
+    "create-pausedisconnect": "#str_233936",
+    "create-rejoin": "#str_233937",
+    "create-spectators": "#str_233938",
+    "create-spectatorlock": "#str_233939",
+    "create-spectatorchat": "#str_233940",
+    "create-casteraccess": "#str_233941",
+    "create-itemtimers": "#str_233942",
+    "create-hitfeedback": "#str_233943",
+    "create-aimassist": "#str_233944",
+    "create-maxbrightskin": "#str_233945",
+    "create-forcedmodels": "#str_233946",
+    "create-preset": "#str_233947",
+    "create-instagib": "#str_233948",
+    "create-quadhog": "#str_233949",
+    "create-vampiric": "#str_233950",
+    "create-frenzy": "#str_233951",
+    "create-weaponarena": "#str_233952",
+    "create-powerups": "#str_233953",
+    "create-weaponrespawn": "#str_233954",
+    "create-selfdamage": "#str_233955",
+    "create-knockback": "#str_233956",
+    "create-falldamage": "#str_233957",
+    "create-name": "#str_233958",
+    "create-motd": "#str_233959",
+    "create-lan": "#str_233960",
+    "create-dedicated": "#str_233961",
+    "create-usepass": "#str_233962",
+    "create-password": "#str_233963",
+    "create-peraddress": "#str_233964",
+    "create-inactivity": "#str_233965",
+    "create-rconpassword": "#str_233966",
+    "create-adminpassword": "#str_233967",
+    "create-refpassword": "#str_233968",
+    "create-banlist": "#str_233969",
+    "create-voting": "#str_233970",
+    "create-votepercent": "#str_233971",
+    "create-votelimit": "#str_233972",
+    "create-spectatorvote": "#str_233973",
+    "create-tickrate": "#str_233974",
+    "create-rate": "#str_233975",
+    "create-pure": "#str_233976",
+    "create-servermods": "#str_233977",
+    "create-voice": "#str_233978",
+    "create-identity": "#str_233979",
+    "create-ranking": "#str_233980",
+    "create-matchlog": "#str_233981",
+    "create-hordewaves": "#str_233982",
+    "create-hordelives": "#str_233983",
+    "create-hordestartwave": "#str_233990",
+    "create-hordedifficulty": "#str_233989",
+    "create-hordeawakening": "#str_233984",
+    "create_reset": "#str_233997",
 }
 LABEL = "#str_233000"                      # Menu Tooltips, the ACCESSIBILITY tab's row that turns them off
 # The pages whose rows explain themselves; their modals' buttons are left out.
-PAGES = ("game", "system", "audio", "controls")
+PAGES = ("game", "system", "audio", "controls", "createserver")
 
 
 def _f(fraction: float, dp: float = 0.0) -> dict:
@@ -292,7 +396,7 @@ def card_frame() -> dict:
 
 
 def card(doc_state: dict, bindings: list) -> tuple:
-    """The tooltip card and its entrance, for a document's root."""
+    """The tooltip card, its entrance and its exit, for a document's root."""
     doc_state[STATE] = {"type": "string", "initial": ""}
     doc_state[ENABLED] = {"type": "boolean", "initial": True, "cvar": "ui_tooltips"}
     face, size, line = FACE
@@ -311,7 +415,11 @@ def card(doc_state: dict, bindings: list) -> tuple:
         track(CARD, "opacity", [(0, number(0)), (ENTER_MS, number(1))]),
         track(CARD, "transform", [(0, transform(ty=DRIFT), EASE_OUT), (ENTER_MS, transform())]),
     ]}
-    return node, enter
+    # The runtime keeps the text while this plays, then empties it.
+    leave = {"id": LEAVE, "durationMs": LEAVE_MS, "tracks": [
+        track(CARD, "opacity", [(0, number(1)), (LEAVE_MS, number(0))]),
+    ]}
+    return node, enter, leave
 
 
 def _controls(node: dict):
@@ -341,6 +449,8 @@ def with_tooltips(result: dict) -> dict:
         if owner in TOOLTIPS and ident not in in_modal:
             control["tooltip"] = TOOLTIPS[owner]
             named.add(owner)
+        elif ident.startswith("create-") and ident.endswith("_reset") and ident not in in_modal:
+            control["tooltip"] = "#str_233996"
         elif control.get("role") in VALUE_ROLES and ident not in in_modal:
             missing.append(ident)
     if missing:
@@ -349,10 +459,10 @@ def with_tooltips(result: dict) -> dict:
         raise SystemExit(f"{result['id']}: no row names a tooltip")
     state = result.setdefault("state", {})
     bindings = result.setdefault("bindings", [])
-    node, enter = card(state, bindings)
-    result.setdefault("timelines", []).append(enter)
+    node, enter, leave = card(state, bindings)
+    result.setdefault("timelines", []).extend((enter, leave))
     result["root"].setdefault("children", []).append(node)
-    result["tooltip"] = {"state": STATE, "card": CARD, "enter": ENTER}
+    result["tooltip"] = {"state": STATE, "card": CARD, "enter": ENTER, "leave": LEAVE}
     return result
 
 

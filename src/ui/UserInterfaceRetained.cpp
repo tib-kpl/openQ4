@@ -256,7 +256,8 @@ bool SessionMenuCommand(const std::string& command) {
         "arenaReset","arenaResetConfirm","arenaResetCancel","arenaRetry","arenaDismiss",
         "multiplayerJoin","multiplayerCreate","multiplayerDemos","multiplayerSetup","multiplayerBack","playerSetupClose",
         "createBack","createMap","createStart","createName","createMapCycle","createPassword","createRconPassword",
-        "createMapsNewer","createMapsOlder","createBanList","createBanPick","createBanRemove",
+        "createMapsNewer","createMapsOlder","createBanList","createBanPick","createBanRemove","createMotd","createAdminPassword","createRefPassword",
+        "createRevert","createResetDefaults",
         "joinBack","joinPick","joinServer","joinSpectate","joinNewer","joinOlder","joinRefresh","joinNewList","joinSourceInternet",
         "joinSourceLan","joinClearSort","joinSortFavorite","joinSortLocked","joinSortName","joinSortPing","joinSortPlayers",
         "joinSortGameType","joinSortMap","joinSortDedicated","joinSortRepeater","joinFavorite","joinModPrevious","joinModNext",
@@ -265,6 +266,7 @@ bool SessionMenuCommand(const std::string& command) {
         "noticeAction0","noticeAction1","noticeAction2","vrRecenter","vrCalibrateHeight","vrDetect","audioBack","gameBack","controlsBind","controlsClear","controlsBack","controlsTouchLayout",
         "controlsResetController","controlsResetKeyboard","controlsCalibrateGyro","controlsRumbleTest",
         "oskKey","oskShift","oskLayer","oskSpace","oskLeft","oskRight","oskBackspace","oskDone","oskCancel",
+        "oskComplete","oskOlder","oskNewer","oskPageUp","oskPageDown",
         "settingsBack","settingsControls","settingsGame","settingsDisplay","settingsAudio","settingsDefaults",
         "joinConnect","joinSearch","joinSearchClear","joinSortNext",
         "mpClose","mpMainMenu","mpDisconnect","mpStockPage","mpTeamAction",
@@ -362,6 +364,7 @@ bool SessionMenuValueCommand(const std::string& command) {
 		"createQuadHog","createVampiric","createFrenzy","createWeaponArena","createPowerups","createSelfDamage","createKnockback",
 		"createFallDamage","createWeaponRespawn","createPreset","createMapRotation","createMapQueue","createItemTimers",
 		"createTimeouts","createSpectatorLock","createInactivity","createMaxBrightskin","createForcedModels","weaponOrderEnable",
+		"createMatchType","createReadyShare","createCountdown","createRoundTime","createReviewTime","createMapPick","createAnnounce","createTimeoutLength","createTeamLock","createForfeit","createPauseDisconnect","createRejoin","createSpectatorChat","createCasterAccess","createHitFeedback","createAimAssist","createVotePercent","createVoteLimit","createSpectatorVote","createTickRate","createPerAddress","createIdentity","createRanking","createMatchLog","createHordeWaves","createHordeStartWave","createHordeDifficulty","createHordeLives","createHordeAwakening",
 		"audioVolume","audioMusic","audioDialogue","audioBackend","audioDevice","audioEax","audioSpeakers","audioHrtf","audioRetailUpsampling",
 		"gameGunPosition","gameForceModel","gameCrosshair","gameCorpseTime","gameLanguage"};
 	return commands.contains(command);
@@ -393,6 +396,8 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"hud_hitSound",{0,0,3,true,{},{0,1,2,3}}},{"hud_crosshairNames",{0,0,2,true,{},{0,1,2}}},{"hud_crosshairAmmo",{1}},
 		{"hud_itemTimers",{1}},{"hud_teamLocations",{1}},{"hud_localClock",{0,0,2,true,{},{0,1,2}}},
 		{"ui_spectatorSpeed",{0,25,300,true}},{"g_spectatorFollowView",{0,0,2,true,{},{0,1,2}}},
+		// the multiplayer announcer: Quake 4's or openQ4's
+		{"g_announcer",{0,0,1,true,{},{0,1}}},
 		// Join Game's list view: rows or tiles.
 		{"ui_browserView",{0,0,1,true,{},{0,1}}},
 		{"cl_player_outline_enemy",{2,0,0,false,levels}},{"cl_player_outline_team",{2,0,0,false,levels}},
@@ -437,6 +442,16 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"in_gyroSmoothing",{0,0,0.2,false}},{"in_gyroMenuPointer",{1}},{"in_joystickTriggerRumble",{1}},
 		{"in_joystickAdaptiveTriggers",{1}},{"in_joystickDirectionalRumble",{1}},{"in_joystickLight",{1}},
 		{"in_joystickPlayerLight",{1}},{"in_joystickLowBatteryNotice",{0,0,100,true}},
+		// SYSTEM's HDR Output rows (VK-08, tools/ui/retained_system.py): Vulkan
+		// follows them at once, as the calibration pattern they are set by needs.
+		{"r_hdrOutput",{0,0,1,true,{},{0,1}}},{"r_hdrOutputPeak",{0,0,4000,true,{},{0,400,600,800,1000,1500,2000,4000}}},
+		{"r_hdrOutputPaperWhite",{0,0,400,true,{},{0,80,120,160,200,250,300,400}}},{"r_hdrOutputCalibration",{1}},
+		// SYSTEM's EXPERIMENTAL tab: the renderer's opt-in previews, which it
+		// follows from the next frame (volumetric lighting, screen-space
+		// reflections and bounce light, dynamic resolution, GPU skinning).
+		{"r_rendererFroxelVolumetrics",{1}},{"r_volumetricResolution",{0,1,2,true,{},{2,1}}},{"r_rendererSSR",{1}},
+		{"r_rendererSSGI",{1}},{"r_rendererDynamicResolution",{1}},{"r_dynamicResolutionMinScale",{0,50,85,true,{},{50,60,70,75,85}}},
+		{"r_gpuSkinning",{1}},
 		{"g_crosshairCustom",{2,0,0,false,{"0","1"}}},
 		{"g_crosshairSize",{0,16,48,true,{},{16,24,32,40,48}}},
 		{"g_crosshairColor",{2,0,0,false,{"1 1 1 1","1 0 0 1","1 0.5 0 1","1 1 0 1","0 1 0 1","0 1 1 1","0 0 1 1","1 0 0.5 1"}}},
@@ -917,6 +932,9 @@ struct idUserInterfaceRetained::Impl {
 	}
 	bool interactive = true, interactiveSet = false, unique = false, active = false;
 	bool suspended = false, close = false, worldReported = false;
+	// openQ4: a view the pull-down console stands over keeps its input: the
+	// on-screen keyboard while it types into the console (UI_RetainedServeConsole).
+	bool servesConsole = false;
 	// openq4_retainedGui pointer placed the cursor: it shows although the
 	// hidden capture window reads as unfocused.
 	bool pointerPlaced = false;
@@ -1236,7 +1254,7 @@ struct idUserInterfaceRetained::Impl {
 		// a headset session's controllers drive menus the desktop window can't see
 		focus = Sys_SDL_IsGameWindowFocused() || VR_HasInputFocus();
 #endif
-		const bool pause = !active || !interactive || !focus || console->Active();
+		const bool pause = !active || !interactive || !focus || ( console->Active() && !servesConsole );
 		if (pause && !suspended) Quarantine(!focus);
 		suspended = pause;
 		return !pause;
@@ -1551,6 +1569,7 @@ void idUserInterfaceRetained::StateChanged(int time, bool redraw) {
 		!impl->RuntimeView()->SetState(values,error,RetainedUI_PresentationTime())) impl->Error(error);
 	else {
 		impl->ApplicationCommitted();
+		impl->SettleSessionNumbers();
 		impl->lastError.clear();
 		if (!impl->interactiveSet) {
 			const bool nextInteractive = impl->hasControls && !NonInteractive(impl->state);
@@ -1826,6 +1845,9 @@ const char* idUserInterfaceRetained::Activate(bool value, int time) {
 	if (impl->active != value) impl->Quarantine();
 	impl->active = value;
 	impl->settingsClosePending = !value;
+	// The HDR calibration pattern (SYSTEM's HDR Output rows, VK-08) belongs to
+	// the open page: no closing menu leaves it across the game.
+	if (!value && cvarSystem->GetCVarBool("r_hdrOutputCalibration")) cvarSystem->SetCVarBool("r_hdrOutputCalibration",false);
 	HandleNamedEvent(value ? "onActivate" : "onDeactivate");
 	if (!value && impl->actions.empty()) {
 		UI_SettingsCloseOwner(impl->settingsOwner); impl->settingsClosePending = false;
@@ -2335,6 +2357,10 @@ bool UI_RetainedDiagnostic(idUserInterface* gui, const idCmdArgs& args) {
 			impl.active ? 1 : 0,cvarSystem->GetCVarFloat("r_brightness"),cvarSystem->GetCVarBool("r_shadows") ? 1 : 0,
 			static_cast<unsigned long long>(impl.RuntimeView()->Statistics().activeContexts));
 		return true;
+	} else if (verb == "cursor" && args.Argc() == 2) {
+		// Where this screen's cursor stands on the 640x480 screen.
+		common->Printf("RETAINED_GUI_CURSOR path=%s x=%.2f y=%.2f\n",owner.Name(),impl.cursorX,impl.cursorY);
+		return true;
 	} else if (verb == "textfit" && args.Argc() == 4) {
 		const std::string id(args.Argv(2));
 		if (!impl.document.Model().FindNode(id)) return false;
@@ -2622,6 +2648,40 @@ bool UI_RetainedFieldSettled(idUserInterface* gui) {
 	if (!runtime) return true;
 	const auto widget = runtime->GetWidgetState(runtime->FocusedControl());
 	return !widget || !widget->pending;
+}
+
+bool UI_RetainedServeConsole(idUserInterface* gui, bool serves) {
+	const auto found = std::find(diagnosticViews.begin(),diagnosticViews.end(),gui);
+	if (found == diagnosticViews.end()) return false;
+	(*found)->impl->servesConsole = serves;
+	return true;
+}
+
+bool UI_RetainedNodeRect(idUserInterface* gui, const char* node, float& x, float& y, float& w, float& h) {
+	const auto found = std::find(diagnosticViews.begin(),diagnosticViews.end(),gui);
+	if (found == diagnosticViews.end() || !node) return false;
+	auto* runtime = (*found)->impl->RuntimeView();
+	Viewport viewport; Bounds bounds;
+	if (!runtime || !RetainedUI_DefaultViewport(viewport) || !runtime->GetBounds(node,bounds)) return false;
+	const CursorTransform transform(viewport);
+	if (transform.sx <= 0 || transform.sy <= 0 || !std::isfinite(bounds.x) || !std::isfinite(bounds.y) ||
+		!std::isfinite(bounds.width) || !std::isfinite(bounds.height)) return false;
+	x = (bounds.x-transform.ox)/transform.sx; y = (bounds.y-transform.oy)/transform.sy;
+	w = bounds.width/transform.sx; h = bounds.height/transform.sy;
+	return true;
+}
+
+bool UI_RetainedTextCarets(idUserInterface* gui, const char* node, const char* text, std::vector<float>& carets) {
+	carets.clear();
+	const auto found = std::find(diagnosticViews.begin(),diagnosticViews.end(),gui);
+	if (found == diagnosticViews.end() || !node || !text) return false;
+	auto* runtime = (*found)->impl->RuntimeView();
+	Viewport viewport;
+	if (!runtime || !RetainedUI_DefaultViewport(viewport) || !runtime->QueryTextCarets(node,text,carets)) return false;
+	const CursorTransform transform(viewport);
+	if (transform.sx <= 0) { carets.clear(); return false; }
+	for (float& caret : carets) caret /= transform.sx;
+	return true;
 }
 
 bool UI_RetainedPointerOver(idUserInterface* gui, const char* node) {

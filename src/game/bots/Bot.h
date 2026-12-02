@@ -43,7 +43,8 @@ typedef enum {
 	BOTGOAL_ROAM,				// no reason to be anywhere in particular
 	BOTGOAL_ITEM,				// heading for a pickup
 	BOTGOAL_ENEMY,				// closing on a player
-	BOTGOAL_OBJECTIVE			// flag, carrier, rescue, or control point
+	BOTGOAL_OBJECTIVE,			// flag, carrier, rescue, or control point
+	BOTGOAL_MONSTER				// Horde (MP-26): closing on a monster
 } botGoalType_t;
 
 //----------------------------------------------------------------
@@ -161,6 +162,15 @@ private:
 	idPlayer *				GetPlayer( void ) const;
 
 	void					UpdateEnemy( idPlayer *self );
+	// openQ4 MP-26: a Horde bot with no player to fight takes the nearest
+	// monster it can see, and shoots it once its aim has settled on it
+	void					UpdateHordeTarget( idPlayer *self );
+	void					UpdateHordeFire( idPlayer *self, usercmd_t &cmd );
+	// the living monster nearest the bot that it has not given up on, or NULL
+	idEntity *				NearestHordeMonster( idPlayer *self ) const;
+	bool					HordeMonsterAlive( const idEntity *monster ) const;
+	// in view and close enough to fight from where the bot stands
+	bool					HoldingHordeStandoff( idPlayer *self, const idEntity *monster ) const;
 	void					UpdateGoal( idPlayer *self );
 	void					UpdateMovement( idPlayer *self, usercmd_t &cmd );
 	bool					HoldForPad( idPlayer *self, idVec3 &moveDir );
@@ -403,6 +413,10 @@ private:
 
 	// -- combat --
 	idEntityPtr<idPlayer>	enemy;
+	idEntityPtr<idEntity>	hordeTarget;			// MP-26: the monster a Horde bot is fighting
+	int						hordeTargetCheckTime;
+	bool					hordeTargetVisible;
+	idVec3					hordeTargetPoint;
 	int						enemyAcquiredTime;
 	int						enemyLastSeenTime;
 	idVec3					enemyLastSeenOrigin;	// last known position: seen, or heard approximately
@@ -490,11 +504,13 @@ private:
 	float					strafeSide;
 	int						strafeFlipTime;
 	bool					dodgeJump;
+	bool					dodgeFromProjectile;
 	idVec3					dodgeDirection;		// world-space step chosen for the pending dodge, zero for "strafe"
 
 	// -- chat --
 	idStr					chatPending;
 	bool					chatTeamOnly;
+	int						chatPendingTeam;
 	bool					chatPendingIsReply;
 	int						chatSendTime;
 	int						killStreak;
@@ -576,6 +592,7 @@ public:
 	void					OnSpawnPlayer( int clientNum, bool isBot, const char *botName );
 	void					OnClientDisconnect( int clientNum );
 	void					OnMapShutdown( void );
+	void					OnMapRestart( int instance );
 	// Called from idPlayer::SpawnToPoint for every spawn, including the
 	// teleports a round or match restart makes without killing anyone.
 	void					OnPlayerRespawned( int clientNum );
@@ -639,6 +656,8 @@ public:
 	// server frame before any bot thinks.  A decision tick reads this instead
 	// of walking the whole spawned-entity list again for every bot.
 	const idList<idItem *> &	GetItems( void ) const { return items; }
+	// Active Horde monsters (idAI) cached once per server frame.
+	const idList<idEntity *> &	GetHordeMonsters( void ) const { return hordeMonsters; }
 
 	// Item timing.  Called from idItem::Pickup when a respawn is scheduled.
 	// Only bots that witness the pickup - the taker, anyone within earshot,
@@ -689,6 +708,7 @@ private:
 	int						nextMinPlayerCheck;
 
 	idList<idItem *>		items;
+	idList<idEntity *>		hordeMonsters;
 
 	int						probeHealth;			// pending bot_probeHealth value
 	int						probeKnockback;		// and its knockback milliseconds

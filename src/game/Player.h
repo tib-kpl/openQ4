@@ -9,6 +9,7 @@
 #include "PlayerAirReadout.h"
 #include "mp/WeaponOrder.h"
 #include "../framework/VRTouchCore.h"
+#include "../framework/ScreenTouchCore.h"
 
 /*
 ===============================================================================
@@ -352,6 +353,7 @@ public:
 	int						oldFlags;
 
 	int						lastHitTime;			// last time projectile fired by player hit target
+	int						lastWeaponFireTime;		// openQ4 MP-26: last time this player fired (an invisible one shows itself)
 	int						lastSavingThrowTime;	// for the "free miss" effect
 
 	struct playerFlags_s {
@@ -539,6 +541,9 @@ public:
 	vrTouch_t				vrTouch;
 	int						vrTouchHand;		// the hand the fingertip belongs to, -1 none
 	idUserInterface *		vrTouchUI;			// the screen it hovers (compared, never followed)
+	// openQ4 (single player): a tap on a touch screen's free area pressing
+	// the world screen under it (ScreenTouchCore.h). Transient: never saved or sent.
+	openq4::screentouch::Tap	screenTap;
 	idUserInterface *		vrHoverUI;			// the world screen the hover ticks follow
 	int						vrHoverControl;		// its HoverControl as last ticked
 	// in an exposed seat the body is the seat's own animation, its neck under
@@ -849,6 +854,11 @@ bool					AimAssistRedirect( const idVec3 &origin, idMat3 &axis );
 	bool					FindVRTouch( idVec3 &start, idVec3 &end, float &distance, int &hand, idEntity *&screen );
 	// The fingertip's press: a mouse button on the focused screen.
 	void					UpdateVRTouchPress( bool touching, float distance, int hand );
+	// A screen tap (ScreenTouchCore.h): end becomes the far point of the ray
+	// from start through the tapped point while the tap aims, and its press
+	// clicks the world screen that ray focused.
+	bool					AimScreenTap( const idVec3 &start, idVec3 &end );
+	void					UpdateScreenTapPress( bool focused );
 	// A light tick in a hand as a world screen's cursor moves onto another
 	// control, as the menus give (vr_menuHaptics).
 	void					UpdateVRGuiHover( idUserInterface *ui, int hand );
@@ -914,6 +924,10 @@ bool					AimAssistRedirect( const idVec3 &origin, idMat3 &axis );
 	void					StopPowerUpEffect			( int powerup );
 	
 	bool					PowerUpActive				( int powerup ) const;
+	// openQ4 MP-26: an invisible player that has not fired for a moment and is
+	// not right beside viewer cannot be seen by monsters (Quake 2 rerelease rule)
+	bool					HiddenFromMonsters			( const idVec3 &viewer ) const;
+	bool					IsFlagCarrier				( void ) const { return PowerUpActive( POWERUP_CTF_MARINEFLAG ) || PowerUpActive( POWERUP_CTF_STROGGFLAG ) || PowerUpActive( POWERUP_CTF_ONEFLAG ); }
 	float					PowerUpModifier				( int type );
 	void					ClearPowerup				( int i );
 	const char*				GetArenaPowerupString		( void );
@@ -925,6 +939,8 @@ bool					AimAssistRedirect( const idVec3 &origin, idMat3 &axis );
 	float                   GetWeaponWheelBlend() const;
 	const idDeclEntityDef*	GetWeaponDef				( int weaponIndex );
 	const idDeclEntityDef*	GetPowerupDef				( int powerupIndex );
+	const char*				GetPowerupIcon				( int powerupIndex );
+	int						GetPowerupDuration			( int powerupIndex );
 	static const char*		GetPowerupDefName			( int powerup );
 	static int				PowerupForContentType		( int contentType );
 

@@ -1139,6 +1139,11 @@ bool idAI::MoveToEnemy( void ) {
 
 //	pos = LastKnownPosition ( enemy.ent );
 	pos = enemy.ent->GetPhysics()->GetOrigin ( );
+	// openQ4 MP-26: an invisible fighter is chased to where it was last seen
+	if ( hordeTargeting && enemy.ent->IsType( idPlayer::GetClassType() ) &&
+		static_cast< idPlayer * >( enemy.ent.GetEntity() )->HiddenFromMonsters( GetEyePosition() ) ) {
+		pos = enemy.lastKnownPosition;
+	}
 	
 	// If we are already moving to the entity and its position hasnt changed then we are done
 	if ( move.moveCommand == MOVE_TO_ENEMY && move.goalEntity == enemy.ent && move.goalEntityOrigin == pos ) {
@@ -1158,6 +1163,17 @@ bool idAI::MoveToEnemy( void ) {
 		aas->PushPointIntoAreaNum( areaNum, pos );
 
 		if ( !PathToGoal( path, PointReachableAreaNum( physicsObj.GetOrigin() ), physicsObj.GetOrigin(), areaNum, pos ) ) {
+			// openQ4 MP-26: no walk reaches the enemy, but a jump pad or a
+			// teleporter may: Horde names the one to head for, and walking
+			// into it carries the monster the rest of the way
+			idVec3 via;
+			int viaArea = 0;
+			if ( hordeTargeting && gameLocal.mpGame.HordeRouteVia( this, pos, via, viaArea ) ) {
+				if ( move.moveCommand == MOVE_TO_POSITION && move.moveDest.Compare( via, 1.0f ) && move.fl.moving ) {
+					return true;
+				}
+				return StartMove( MOVE_TO_POSITION, via, viaArea, NULL, NULL, 8.0f );
+			}
 			return false;
 		}
 	}
@@ -1731,6 +1747,12 @@ bool idAI::GetMovePos( idVec3 &seekPos, idReachability** seekReach ) {
 		areaNum	= PointReachableAreaNum( org );
 		if ( PathToGoal( path, areaNum, org, move.toAreaNum, move.moveDest ) ) {
 			seekPos = path.moveGoal;
+			// openQ4 MP-26: a walk off a ledge starts at the ledge's edge; once
+			// there, head for the landing point so the monster steps off rather
+			// than standing at the edge it was steered to
+			if ( path.type == PATHTYPE_WALKOFFLEDGE && ( path.moveGoal - org ).ToVec2().LengthSqr() < Square( 32.0f ) ) {
+				seekPos = path.secondaryGoal;
+			}
 			if ( aas->GetFile() ) {
 				//we have AAS
 				if ( move.fly_offset > 0 ) {
@@ -2291,7 +2313,12 @@ void idAI::CheckObstacleAvoidance( const idVec3 &goalPos, idVec3 &seekPos, idRea
 		float dist;
 
 		dist = seekPos.DistToLineSeg(physicsObj.GetOrigin(), goalPos, scale);
-		if (scale<0.95f && dist>50.0f) {
+		// openQ4 MP-26: a blocked reach is closed to every monster for up to five
+		// seconds and renewed while its blockers stand still. In a Horde crowd the
+		// blockers are monsters stopped to shoot and the fighters themselves, and
+		// the reaches into a fighter's area closed for the whole horde at once:
+		// they steer round each other instead.
+		if (scale<0.95f && dist>50.0f && !hordeTargeting) {
 			aiManager.MarkReachBlocked(aas, goalReach, path.allObstacles);
 		}
  	}

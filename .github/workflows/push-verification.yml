@@ -264,6 +264,7 @@ jobs:
             tools/tests/savegame_restore_identity.py \
             tools/tests/savegame_restore_movers.py \
             tools/tests/savegame_restore_recovery.py \
+            tools/tests/savegame_unnumbered_build.py \
             tools/tests/savegame_restore_render_handles.py \
             tools/tests/savegame_restore_spawn_refs.py \
             tools/tests/savegame_restore_threads.py \
@@ -290,6 +291,7 @@ jobs:
             tools/tests/ui_generated_image_runtime.py \
             tools/tests/filesystem_case_segments.py \
             tools/tests/repository_path_portability.py \
+            tools/tests/roadmap_index_contract.py \
             tools/tests/pinned_archive_headers.py \
             tools/tests/filesystem_mod_manifest.py \
             tools/tests/filesystem_write_qpath_safety.py \
@@ -307,6 +309,8 @@ jobs:
             tools/tests/mp_buying_rules_contract.py \
             tools/tests/mp_classic_grapple_contract.py \
             tools/tests/mp_casual_match_flow_contract.py \
+            tools/tests/mp_match_commands_contract.py \
+            tools/tests/mp_create_server_contract.py \
             tools/tests/mp_client_options.py \
             tools/tests/mp_moderation.py \
             tools/tests/mp_moderation_smoke.py \
@@ -345,6 +349,7 @@ jobs:
             tools/tests/lightgrid_bake_contract.py \
             tools/tests/renderer_render_thread_contract.py \
             tools/tests/renderer_render_thread_runtime.py \
+            tools/tests/renderer_deferred_light_interaction_table.py \
             tools/tests/renderer_input_latency.py \
             tools/tests/renderer_special_effect_snapshot.py \
             tools/tests/renderer_frame_identity.py \
@@ -353,6 +358,7 @@ jobs:
             tools/tests/renderer_overlap_benchmark_test.py \
             tools/tests/presentation_reference_suite_test.py \
             tools/tests/hdr_postprocess_math.py \
+            tools/tests/hdr_output_math.py \
             tools/tests/idstr_input_safety.py \
             tools/tests/lexer_input_safety.py \
             tools/tests/lexer_peek_contract.py \
@@ -448,6 +454,7 @@ jobs:
             tools/tests/mp_bot_hazards.py \
             tools/tests/mp_client_combat_effects.py \
             tools/tests/bse_retail_parity.py \
+            tools/tests/renderer_low_tier_costs.py \
             tools/tests/mp_lag_compensation_contract.py \
             tools/tests/mp_lag_compensation_state.py \
             tools/tests/mp_predicted_hitscan_state.py \
@@ -545,6 +552,8 @@ jobs:
             tools/tests/renderer_vulkan_shadow_compatibility.py \
             tools/tests/renderer_vulkan_static_geometry.py \
             tools/tests/renderer_vulkan_world_interaction_compatibility.py \
+            tools/tests/renderer_hardening_contract.py \
+            tools/tests/renderer_shadow_cache_worlds.py \
             tools/tests/renderer_shared_domain_targets.py \
             tools/tests/rigid_body_recovery_diagnostics.py \
             tools/tests/ai_medic_approach_watchdog.py \
@@ -642,6 +651,8 @@ jobs:
             tools/tests/voice_transport.py \
             tools/tests/ui_performance_presets.py \
             tools/tests/performance_preset_check.py \
+            tools/tests/performance_cvar_defaults.py \
+            tools/tests/performance_suite.py \
             tools/tests/ui_system_number_fields.py \
             tools/tests/ui_system_presets.py \
             tools/tests/system_settings_archive_policy.py \
@@ -740,6 +751,8 @@ jobs:
             tools/tests/openxr_vr_hold_closeup.py \
             tools/tests/openxr_vr_wall_clearance_smoke.py \
             tools/tests/openxr_vr_haptics_smoke.py \
+            tools/tests/openxr_vr_detection_smoke.py \
+            tools/tests/openxr_vr_wrist_smoke.py \
             tools/tests/renderer_display_presentation.py \
             tools/tests/renderer_debug_readback.py \
             tools/tests/renderer_image_residency.py \
@@ -915,6 +928,7 @@ jobs:
           python tools/tests/savegame_restore_identity.py
           python tools/tests/savegame_restore_movers.py
           python tools/tests/savegame_restore_recovery.py
+          python tools/tests/savegame_unnumbered_build.py
           python tools/tests/savegame_restore_render_handles.py
           python tools/tests/savegame_restore_spawn_refs.py
           python tools/tests/savegame_restore_threads.py
@@ -927,6 +941,7 @@ jobs:
           python tools/tests/ui_generated_images.py
           python tools/tests/filesystem_case_segments.py
           python tools/tests/repository_path_portability.py
+          python tools/tests/roadmap_index_contract.py
           python tools/tests/pinned_archive_headers.py
           python tools/tests/filesystem_mod_manifest.py
           python tools/tests/filesystem_write_qpath_safety.py
@@ -944,6 +959,8 @@ jobs:
           python tools/tests/mp_buying_rules_contract.py
           python tools/tests/mp_classic_grapple_contract.py
           python tools/tests/mp_casual_match_flow_contract.py
+          python tools/tests/mp_match_commands_contract.py
+          python tools/tests/mp_create_server_contract.py
           python tools/tests/mp_client_options.py
           python tools/tests/mp_moderation.py
           python tools/tests/mp_identity.py
@@ -971,6 +988,7 @@ jobs:
           python tools/tests/lightgrid_bake_contract.py
           python tools/tests/renderer_render_thread_contract.py
           python tools/tests/renderer_render_thread_runtime.py
+          python tools/tests/renderer_deferred_light_interaction_table.py
           python tools/tests/renderer_input_latency.py
           python tools/tests/renderer_special_effect_snapshot.py
           python tools/tests/renderer_frame_identity.py
@@ -979,6 +997,7 @@ jobs:
           python tools/tests/renderer_overlap_benchmark_test.py
           python tools/tests/presentation_reference_suite_test.py
           python tools/tests/hdr_postprocess_math.py
+          python tools/tests/hdr_output_math.py
           python tools/tests/idstr_input_safety.py
           python tools/tests/lexer_input_safety.py
           python tools/tests/lexer_peek_contract.py
@@ -1071,6 +1090,7 @@ jobs:
           python tools/tests/mp_bot_hazards.py
           python tools/tests/mp_client_combat_effects.py
           python tools/tests/bse_retail_parity.py
+          python tools/tests/renderer_low_tier_costs.py
           python tools/tests/mp_lag_compensation_contract.py
           python tools/tests/mp_lag_compensation_state.py
           python tools/tests/mp_predicted_hitscan_state.py
@@ -1152,6 +1172,8 @@ jobs:
           python tools/tests/renderer_vulkan_shadow_compatibility.py
           python tools/tests/renderer_vulkan_static_geometry.py
           python tools/tests/renderer_vulkan_world_interaction_compatibility.py
+          python tools/tests/renderer_hardening_contract.py
+          python tools/tests/renderer_shadow_cache_worlds.py
           python tools/tests/renderer_shared_domain_targets.py
           python tools/tests/rigid_body_recovery_diagnostics.py
           python tools/tests/ai_medic_approach_watchdog.py
@@ -1216,6 +1238,9 @@ jobs:
           python tools/tests/voice_protocol_gating_contract.py
           python tools/tests/ui_performance_presets.py --mutations --adjacent
           python tools/tests/performance_preset_check.py
+          python tools/tests/performance_cvar_defaults.py
+          python tools/tests/performance_cvar_defaults.py --self-test
+          python tools/tests/performance_suite.py self-test
           python tools/tests/ui_system_number_fields.py
           python tools/tests/ui_system_presets.py
           python tools/tests/system_settings_archive_policy.py

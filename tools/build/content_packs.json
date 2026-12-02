@@ -61,10 +61,36 @@
       "client_only": true,
       "bulk": false,
       "required_files": [
-        "lipsync/openq4_darnell.lipsync",
-        "lipsync/openq4_valkaryne.lipsync",
         "sound/openq4_darnell.sndshd",
+        "sound/openq4_dekard.sndshd",
+        "sound/openq4_markswell.sndshd",
+        "sound/openq4_meakim.sndshd",
+        "sound/openq4_mitchell.sndshd",
+        "sound/openq4_navajas.sndshd",
+        "sound/openq4_rose.sndshd",
+        "sound/openq4_strauss.sndshd",
+        "sound/openq4_tak.sndshd",
         "sound/openq4_valkaryne.sndshd"
+      ]
+    },
+    {
+      "name": "zpak_english_awakening.pk4",
+      "source": "content/baseoq4/zpak_english_awakening",
+      "contents": "The Awakening in English",
+      "contents_string": "#str_231712",
+      "client_only": true,
+      "bulk": false,
+      "required_files": [
+        "lipsync/openq4_darnell.lipsync",
+        "lipsync/openq4_dekard.lipsync",
+        "lipsync/openq4_markswell.lipsync",
+        "lipsync/openq4_meakim.lipsync",
+        "lipsync/openq4_mitchell.lipsync",
+        "lipsync/openq4_navajas.lipsync",
+        "lipsync/openq4_rose.lipsync",
+        "lipsync/openq4_strauss.lipsync",
+        "lipsync/openq4_tak.lipsync",
+        "lipsync/openq4_valkaryne.lipsync"
       ]
     }
   ]

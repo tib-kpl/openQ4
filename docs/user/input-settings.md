@@ -73,6 +73,9 @@ The mouse controls are on **Settings → Controls → Mouse**, which starts with
 | Move forward / back | `W` / `S`, or `Up Arrow` / `Down Arrow` |
 | Move left / right | `A` / `D` |
 | Turn left / right | `Left Arrow` / `Right Arrow` |
+| Look up / down | `Page Down` / `Delete` |
+| Centre view | `End` |
+| Strafe (turn keys move sideways) | `Alt` |
 | Jump | `Space` |
 | Crouch | `C` |
 | Run / walk | `Shift` |
@@ -81,9 +84,9 @@ The mouse controls are on **Settings → Controls → Mouse**, which starts with
 | Reload | `R` |
 | Flashlight | `F` |
 | Last weapon | `G` (**New in 0.15.0**) |
-| Weapon wheel | `E` |
+| Weapon wheel | `E` or `Q` |
 | Next / previous weapon | Mouse wheel down / up, or `[` / `]` |
-| Weapons | `1` to `0` and `-`, in weapon-slot order |
+| Weapons | `1` to `0` and `-`, in weapon-slot order; in The Awakening, `=` and `Backspace` for the goob gun and freeze gun (development builds after 0.15.0) |
 | Grappling hook (Classic multiplayer ruleset) | `Mouse4` (**New in 0.15.0**) |
 | Console | `` ` `` and `~` |
 | Menu | `Escape` |
@@ -92,6 +95,8 @@ The mouse controls are on **Settings → Controls → Mouse**, which starts with
 | Quick-chat wheel (multiplayer) | `V` |
 | Buy menu (multiplayer) | `B` |
 | Vote yes / no (multiplayer) | `F1` / `F2` |
+| Ready / change team / spectate (multiplayer) | `F3` / `F6` / `F7` |
+| Match statistics (multiplayer) | `Z` |
 | Quick save / quick load | `F5` / `F9` |
 | Screenshot | `F12` |
 
@@ -263,8 +268,8 @@ Controller buttons have fixed names (`JOY1`, `JOY2` and so on) so bindings work 
 | View (Back, Select, −) | `JOY8` | Scores or objectives while held, and the button for [context buttons](#context-buttons) |
 | D-pad up | `JOY9` | Objectives or scores |
 | D-pad down | `JOY10` | Quick-chat wheel (multiplayer) |
-| D-pad right | `JOY11` | Previous weapon |
-| D-pad left | `JOY12` | Next weapon |
+| D-pad right | `JOY11` | Next weapon |
+| D-pad left | `JOY12` | Previous weapon |
 | Left stick click | `JOY13` | Run / walk |
 | Right stick click | `JOY14` | Centre view |
 | Right trigger | `JOY15` | Attack |
@@ -309,7 +314,24 @@ Every function is also a key on the keyboard, and with touch or a mouse you can 
 
 `ui_onScreenKeyboard` controls it: `1` (default) shows it when you last used a controller or touch and the system has no keyboard of its own, `2` shows it whenever a field is edited, and `0` turns it off.
 
-The in-game chat line and the console still need a keyboard, and this keyboard is part of the new interface only.
+The in-game chat line still needs a keyboard, and this keyboard is part of the new interface only.
+
+### The console with a controller, touch or a headset
+
+The console can be opened and typed into without a keyboard. Bind `toggleConsole` to a button, for example `bind JOY8 toggleConsole` for the View button, and press it to open or close the console. The on-screen keyboard appears under the console, following the same `ui_onScreenKeyboard` setting, and the keyboard symbol at the end of the console's command line shows or hides it at any time.
+
+Under the usual keys it has a row for the console:
+
+| Key | Controller | Does |
+|---|---|---|
+| **Complete** | Left stick press | Completes the command or setting name, as Tab does |
+| Up arrow | Right stick press | The previous command you ran, or the previous match in the completion list |
+| Down arrow | | The next command, or the next match |
+| Double up and down arrows | | Scroll the console's text a page |
+
+The Enter key (Menu / Start) runs the command and keeps the console open for the next one; Back closes the completion list, then the console. In the console the character key switches between letters and symbols only, because console commands use plain letters.
+
+`con_retained 0` draws the classic console instead of the new one.
 
 ### Confirm and back
 

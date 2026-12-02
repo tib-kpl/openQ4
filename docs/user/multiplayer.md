@@ -114,9 +114,12 @@ dedicated server.
 | Clan Arena | `Clan Arena` | Rounds of team elimination. Everyone starts each round with every weapon, full ammunition and armour, and there are no pickups. |
 | Freeze Tag | `Freeze Tag` | Rounds of team elimination where a kill freezes the victim and team mates can thaw them. Freeze the whole other team to win the round. |
 | Red Rover | `Red Rover` | A player you kill joins your team. The round ends when one side is empty, and players are ranked on their own scores. |
+| Horde | `Horde` | Everyone together against waves of Strogg, with boss waves and champions. Clear every wave to win. See [Horde](horde.md). |
 
 Duel, Clan Arena, Freeze Tag and Red Rover come from Quake Live and play on
-the stock Quake 4 maps. Overload, Harvester, Domination and Attack & Defend
+the stock Quake 4 maps. Horde is co-operative and also plays on the stock
+deathmatch maps; it can add The Awakening's Strogg when every player has it
+installed. Overload, Harvester, Domination and Attack & Defend
 are not finished, so openQ4 hides them from hosting, voting and the server
 browser's filters. [Match rules](#match-rules) explains how matches start and
 end in each mode.
@@ -355,7 +358,8 @@ the console to pause the match for their side, and `timein` to end it early;
 the whole server sees who called it and when play resumes, after a short
 countdown. The host, a signed-in referee or the dedicated console can also
 `pause` the match without spending a timeout, and `timein` or `unpause` ends
-that pause. Duel servers keep their timeouts to managed matches for now.
+that pause. On a Duel server each seated player gets that many timeouts
+and calls them with `timeout` (**after 0.15.0**).
 
 While the match is paused:
 
@@ -364,6 +368,53 @@ While the match is paused:
 - the match clock and the respawn, item, powerup and other game timers stop,
   and pick up where they left off;
 - play resumes after a countdown.
+
+### Match commands
+
+**After 0.15.0.** The match controls players know from CPMA, Muff Mode and
+Q4MAX work on every server. Type them in the console.
+
+| Command | Who | What it does |
+|---|---|---|
+| `players` | Anyone | Lists everyone with their slot, team, whether they are playing or watching and, when the server uses ready-up, whether they are ready |
+| `ready`, `notready`, `readyup` | Players | Mark yourself ready, withdraw, or switch between the two |
+| `timeout`, `timein` | A player on a team, or in a Duel seat | Take one of your side's timeouts, or end it early; see [Timeouts](#timeouts) |
+| `forfeit` | A seated Duel player who is not ahead | Concede the match. Your opponent wins and stays on, and you go to the back of the queue, even from a tied score |
+| `lock`, `unlock` | A player on a team, where the server allows it | Close your team to new players, or open it again |
+| `callvote`, `vote` | Players | See [Vote](#vote) |
+
+The host, an admin who has logged in (see
+[Admins](server-security.md#admins)), a signed-in referee and the dedicated
+console run the match:
+
+| Command | Who | What it does |
+|---|---|---|
+| `pause`, `timein` | Host, admin, referee, console | Pause the match without spending a timeout, and resume it |
+| `abort` | Host, admin, referee, console | Stop the countdown, or end live play with no result |
+| `forfeit <marine\|strogg>`, in Duel `forfeit <a\|b>` | Host, admin, referee, console | Concede the match for a side that is not ahead |
+| `lock <marine\|strogg>`, `unlock <marine\|strogg>` | Host, admin, referee, console | Lock or unlock either team |
+| `allready` | Host, admin, console | Mark everyone ready, during a warmup that waits for ready players |
+| `setteam <slot\|name> <marine\|strogg\|spectator>` | Host, admin, console | Move a player, past a team lock and the automatic balance |
+| `shuffle` | Host, admin, console | Shuffle the teams |
+| `resetmatch` | Host, admin, console | Restart the map into warmup |
+| `serverNextMap`, `setmap <map>` | Host, admin, console | Change to the next map, or to a map of the server's map database |
+| `forcevote yes\|no` | Host, admin, console | Pass or fail the vote running now |
+
+- **Team locks.** A locked team takes nobody new, in any phase: a spectator
+  who asks to join it stays a spectator, and a player on the other team stays
+  there, each told why. Players already on it stay, and bots fill by the
+  host's rules. A lock opens by itself when its team has no human left
+  playing on it, and every lock ends with the map. Players may lock their own
+  team only where the operator sets `g_teamLock 1`; by default only the host,
+  admins, referees and the console lock teams.
+- **Forfeits.** A side that is ahead cannot forfeit. A team's own forfeit
+  needs its operator, or, in a managed match, its side ballot.
+- **Admins play too.** On a casual server an admin runs these from their own
+  console while playing as well as while watching, and each one is in the
+  admin log. An admin cannot move the host or another admin with `setteam`.
+- **Managed matches** keep their own rules: Match Control's roles and
+  proposals run them there, and `allready`, `setteam`, `shuffle`,
+  `resetmatch`, `serverNextMap`, `setmap` and `forcevote` from an admin are refused.
 
 ## Match rules
 
@@ -394,6 +445,14 @@ the two with `readyup`.
 - Losing all the opponents ends live play, even with no time limit. If the last
   human leaves, the match is aborted and any bots wait for players.
 - Tied scores share a place: `10, 10, 9` is first, first, third.
+
+**Skip to the next game.** The final scores stay up for 30 seconds
+(`g_gameReviewPause`). To move on sooner, choose **Next Game** on the summary
+(Escape, or click it), press your fire key, or type `ready`. The prompt then
+reads READY and chat shows who is waiting. The next game starts as soon as
+every player has asked, or 10 seconds after the first one did. The scores
+always stay up for at least 5 seconds, and bots never hold it up. A server
+owner can turn this off with `g_gameReviewReady 0`.
 
 What follows a match, from the same map again to a shuffled rotation, is the
 server's choice; see

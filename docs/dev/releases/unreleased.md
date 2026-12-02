@@ -10,6 +10,44 @@ the [development roadmap](../roadmap.md) for current scope.
 
 ## Highlights
 
+- **A new multiplayer announcer that calls the whole match.** openQ4 has its
+  own announcer, a deep, commanding voice that says everything Quake 4's did
+  and much that it left silent: the round number, match point and the final
+  round, round wins and losses, overtime, forfeits, timeouts and pauses, who
+  controls the DeadZone, One Flag CTF's flag, Freeze Tag freezes and thaws,
+  the Quad Hog, the last thirty and ten seconds, and every power-up. A tied
+  team match is now called a draw instead of telling one side it won, and
+  spectators hear which team scored or won. Prefer the original voice? Pick
+  **Quake 4** under **Announcer** on Player Setup's HUD tab.
+
+- **A modern console you can use with a controller.** The console now drops
+  down as a clean, translucent panel in the style of the new menus, with sharp
+  scalable text in colour, a proper scrollbar, a completion list that shows
+  each setting's value and a count of new lines while you scroll back. Bind
+  `toggleConsole` to a controller button and it opens without a keyboard; an
+  on-screen keyboard appears under it with keys to complete, recall earlier
+  commands and scroll, and touch screens and VR headsets can use it as well.
+  `con_retained 0` brings back the classic console. See
+  [the console with a controller](../../user/input-settings.md#the-console-with-a-controller-touch-or-a-headset).
+
+- **New effects one click away.** A new **Experimental** tab in Settings >
+  Display turns on openQ4's newest rendering effects without the console:
+  volumetric lighting whose beams stop at shadows, screen-space reflections
+  and bounced light, dynamic resolution that keeps the frame rate up when
+  your graphics card is busy, and GPU skinning. They are off by default, take
+  effect as soon as you tick them, and the presets leave them alone. See
+  [Experimental features](../../user/display-settings.md#experimental-features).
+
+- **HDR on Vulkan, as a preview.** With an HDR display and HDR turned on in
+  your operating system, **HDR Output** in Settings > Display > Screen shows
+  the game in HDR: menus and the HUD keep their normal brightness while
+  bright lights, fire and sky in the 3D scene get brighter (with **HDR
+  Tonemap** on). Set your display's peak brightness and the brightness of
+  white with the two rows beside it and the built-in calibration pattern.
+  It is off by default and has been checked by measurement, not yet on a
+  physical HDR display. Screenshots and videos are unchanged. See
+  [Display settings](../../user/display-settings.md#hdr-displays).
+
 - **A scoreline worth watching.** The Competitive HUD layout now puts the
   score across the top in Duel, Tourney and team games: big scores either side
   of the clock, and each side's players beside them by their initials, with
@@ -128,6 +166,22 @@ the [development roadmap](../roadmap.md) for current scope.
   tabs, icons, prices and a reason for anything you cannot buy yet. Mods stay
   on your weapon after you die, and Capture the Flag servers with buying on
   start their matches again. See [Buying in multiplayer](../../user/buying.md).
+
+- **Run a match the way CPMA, Muff Mode and Q4MAX players expect.** Lock your
+  team with `lock` where the server allows it, `forfeit` a Duel you are not
+  winning, take timeouts in Duel, and list everyone with `players`. Server
+  admins can now run a casual match from their own console while they play:
+  pause it, end it, ready everyone, move or shuffle players, lock a team,
+  change the map and settle a vote. See
+  [Match commands](../../user/multiplayer.md#match-commands).
+
+- **Host every server setting from Create Server.** The page now offers what
+  only the console could set: Casual or Competitive matches, the share of
+  players who must be ready to start (a majority by default), the countdown,
+  round and timeout lengths, team locks, vote rules, the tick rate, a message
+  of the day and the admin and referee passwords. Each tab is in titled
+  sections, and every setting explains itself when you rest on it. See
+  [Hosting from the game](../../user/server-setup.md#hosting-from-the-game).
 
 - **Build levels in the experimental editor.** `editorExperimental` now edits
   brushes and patches as well as entities: move, turn and scale them in new
@@ -508,6 +562,10 @@ the [development roadmap](../roadmap.md) for current scope.
 
 ## Upgrade Notes
 
+- **Multiplayer has a new announcer voice by default.** To keep Quake 4's
+  original announcer, open Multiplayer, then Player Setup, and on the HUD tab
+  set **Announcer** to **Quake 4** (or `g_announcer 0` in the console).
+
 - **3D headphone audio (HRTF) is now off unless you choose it.** If you had
   **Headphone HRTF** on Auto, which was the default, it is moved to Off once. To
   have it back, open Settings, then Audio, and set **Headphone HRTF** to **On**
@@ -519,6 +577,13 @@ the [development roadmap](../roadmap.md) for current scope.
   graphics. Select Low again (or accept the system check's recommendation) to
   adopt it. If your PC can afford them, turn **Shadows** back on or choose
   **Performance**, the first preset with Quake 4's original shadows.
+
+- **PCs with only integrated graphics are now recommended Low** instead of
+  Balanced, which chips of the Intel Iris Xe class could not hold. The game
+  offers its system check once on the next start; a preset you chose yourself
+  stays until you accept the new one. If your integrated graphics are fast (a
+  recent Radeon or Arc), choose **Performance** or **Balanced** yourself. Apple
+  Silicon, the Steam Deck, phones and ARM boards are recommended what they were.
 
 - If an earlier preset lowered your resolution scale (Performance 85%, Low and
   Low Power 75%, Minimum 50%, or less from Auto-Detect on a large display),
@@ -591,6 +656,78 @@ the [development roadmap](../roadmap.md) for current scope.
 
 ## Change Log
 
+- **A new multiplayer announcer.** An original openQ4 voice records the
+  whole announcer set and voices events Quake 4 left silent or told with the
+  wrong line: round numbers, match point, round and match results for players
+  and spectators, overtime, forfeit, mercy rule, abort, timeouts and pauses,
+  CTF for spectators, One Flag CTF's neutral flag, DeadZone control, Freeze
+  Tag, the Quad Hog, the CTF power-ups and adrenaline, the last thirty and
+  ten seconds, limits, telefrags, coin tosses and team shuffles. In Horde it
+  calls each wave, the final wave, bosses by name, cleared waves and your
+  last life, and everyone hears Victory or Defeat at the end instead of
+  "You win" for the top scorer alone. The awards use it too. A tied team
+  match no longer tells the Strogg they won.
+  **Announcer** on Player Setup's HUD tab (`g_announcer`) switches back to
+  Quake 4's, which plays exactly what it did before.
+- **The Awakening's grenade launcher upgrade no longer hurts you from afar.**
+  The upgraded launcher's wide blast hurt you even when the grenade went off
+  far away: a burst 450 units off cost about 40 health. Your own blast now
+  hurts you only up close, as in the expansion's original code, while enemies
+  still feel its full reach.
+- **The console is redrawn in the new interface's style, and works without a
+  keyboard.** It drops down as a panel with scalable Profont text, coloured
+  output, a thin scrollbar, a completion list with each setting's value (in
+  orange where it differs from the default), a count of the lines below a
+  scrolled-back view and a framed command line. Its keys and mouse editing,
+  selection and scrolling are the console's own, unchanged. `toggleConsole`
+  opens it from any bound button, and the
+  on-screen keyboard types into it, with keys for completion, history and
+  scrolling, on a controller, a touch screen or in a headset. `con_retained 0`
+  draws the classic console, which also stays in use with the stock interface
+  (`ui_retained 0`).
+- **The Walker moves straight on a controller.** On Construction Zone, pushing
+  the left stick forward with a slight sideways tilt used to snap the Walker
+  into full-speed diagonal strafing, making it veer left and right until the
+  stick sat dead centre. Walker movement, thruster vehicles and spline vehicles
+  now scale smoothly with analog stick travel, and minor vertical stick wander
+  while strafing sideways no longer bumps the Walker into forward or backward
+  walk cycles. Keyboard controls behave identically to before.
+- **D-pad right now selects the next weapon.** On a controller, D-pad right
+  steps to the next weapon and D-pad left to the previous one, the way most
+  games do it. This is the default for new players and after **Reset
+  Controller**; if you already play with a controller your buttons stay as they
+  were and the Layout row shows Custom, so choose **Classic** to switch. In VR,
+  pushing the weapon-hand stick up still selects the next weapon either way.
+- **Centre View works online, and the default keys cover every weapon.**
+  Centre View (`End`, or clicking the right stick) now levels your view in
+  multiplayer too, easing it back as Quake 4 did; before, it snapped back at
+  once on a server. In The Awakening, `=` and `Backspace` select the goob gun
+  and the freeze gun, which had no key. The keypad Enter key no longer prints
+  "Unknown command". These are the defaults for new players and for **Reset
+  Keyboard and Mouse**; your own bindings are left as they are.
+- **Enhanced Physics behaves more like real objects, and costs less.** With
+  the optional **Enhanced Physics** setting on, crates and barrels now tumble
+  when a blast throws them instead of sliding upright, a light object hit by a
+  heavy one no longer shoots off, a stack that is bumped from below stays a
+  stack, and bodies come to rest sooner. In testing it now takes no more
+  processor time than the original simulation in any of the measured scenes on
+  Windows and Linux, and about half as much where crates and barrels pile up. A body
+  with a limb caught under another body no longer shows a stretched joint
+  when it is nudged. The option is still off by default while its last checks are
+  finished and until it has been reviewed in play.
+- **Buying by The Awakening's rules is safer and clearer.** Buying FC Armor
+  Regen no longer ends the match with an error on the standard Quake 4 game
+  files. As the expansion named it, it now strengthens your team's flag
+  carrier, whose armour builds past its maximum for 30 seconds, and it is sold
+  only in Capture the Flag. Holding a DeadZone zone no longer lets your credits
+  pass the server's limit. The `buy` console command now lists what a server
+  sells, with prices, says why you cannot buy something, and accepts the
+  expansion's own name for the nailgun mod. See
+  [Buying in multiplayer](../../user/buying.md).
+- **A copy you build from a source archive can save and load.** If you build
+  openQ4 from a downloaded source archive (GitHub's "Download ZIP") instead of
+  a git clone, saving and loading did not work. Both now do. Release packages
+  and builds from a git clone were never affected.
 - **The Awakening's pause and settings menus run smoothly at high
   resolutions.** At 2560x1440 they drew at 16 to 29 frames a second, because
   their frost, snow and glowing frame edges were drawn with costly smoothing
@@ -643,6 +780,13 @@ the [development roadmap](../roadmap.md) for current scope.
   classic menu's Low quality uses the same preset. Because the presets
   changed, the game offers its graphics system check once more on the next
   start.
+- **Minimum**, **Low Power** and **Low** run about 55% faster on integrated
+  graphics with Vulkan (103 to 161 frames a second in a heavy fight on an Intel
+  Iris Xe at 1080p, with the frame cap off), which leaves slower chips room
+  under the 60 FPS cap. On those presets heat haze can again bend the weapon
+  in front of it, as in the original game; Performance and higher keep the
+  fix. Outdoor maps also draw slightly faster on Vulkan at Performance and
+  Balanced.
 - Zooming in with the machine gun, nailgun or railgun, and crewing the
   air-defence cannon, cost far less: their scope pictures are drawn once and
   reused instead of being redrawn every frame (the railgun scope went from
@@ -1489,6 +1633,8 @@ the [development roadmap](../roadmap.md) for current scope.
 - Levels load faster: sounds now decode on background threads while the rest of the level loads, cutting the sound share of loading Air Defense from about a second to about a quarter of that.
 - Sound memory no longer grows with every level you play: sounds a new level does not use are freed, so two levels in a row hold about 120 MB instead of 230 MB, and sounds load without an extra copy.
 - A damaged sound file is reported in the log instead of playing a beep, ending the game or playing as noise.
+- In The Awakening's first mission, aiming at Navajas no longer names him
+  "PFC Darnell", and he no longer wears Darnell's face.
 - The Awakening's speeder bike now handles as the expansion intended. It reaches
   racing speed instead of crawling, a held turn stays steady instead of spinning
   faster and faster, the bike stops turning as soon as you let go, and it holds

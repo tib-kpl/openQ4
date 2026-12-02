@@ -1083,7 +1083,10 @@ void rvVehicleWeapon::UpdateCursorGUI ( idUserInterface* gui ) const {
 			material->SetSort( SS_GUI );
 		}			
 		
-		gui->SetStateString ( "crossColor", rvAnimatedCrosshair::CursorColor( spawnArgs.GetString ( "mtr_crosshair" ) ) );
+		// openQ4: the animated crosshair may draw this gun a design of its own
+		crosshairSignals_t signals;
+		GetCrosshairSignals( signals );
+		gui->SetStateString ( "crossColor", rvAnimatedCrosshair::CursorColor( signals ) );
 		gui->SetStateInt ( "crossOffsetX", spawnArgs.GetInt ( "crosshairOffsetX", "0" ) );
 		gui->SetStateInt ( "crossOffsetY", spawnArgs.GetInt ( "crosshairOffsetY", "0" ) ); 			
  		gui->StateChanged ( gameLocal.time );
@@ -1096,7 +1099,9 @@ rvVehicleWeapon::GetCrosshairSignals
 
 openQ4: presentation only, read on drawn frames by the animated crosshair.
 A gun that fires a magazine and then recharges reports the recharge as a
-reload it can measure.
+reload it can measure.  The vehicle's classname and the gun's ammunition
+choose the vehicle's own design; "animatedCrosshair" on the gun's def names
+one outright, or "stock" for the gun's picture.
 =====================
 */
 void rvVehicleWeapon::GetCrosshairSignals( crosshairSignals_t &signals ) const {
@@ -1104,6 +1109,29 @@ void rvVehicleWeapon::GetCrosshairSignals( crosshairSignals_t &signals ) const {
 	signals.weaponKey = 0x10000 + (int)( ( (size_t)this >> 4 ) & 0xffff );
 	signals.raised = true;
 	signals.nextAttackTime = nextFireTime;
+	signals.vehicle = true;
+	signals.vehicleClass = parent.IsValid() ? parent->spawnArgs.GetString( "classname" ) : "";
+	signals.vehicleAmmo = spawnArgs.GetString( "def_hitscan", spawnArgs.GetString( "def_projectile" ) );
+	signals.vehicleDesign = spawnArgs.GetString( "animatedCrosshair" );
+	// the trigger held, and the gun answering it: a shot within the last two intervals
+	if ( position != NULL && ( position->mInputCmd.buttons & BUTTON_ATTACK ) != 0 ) {
+		signals.firing = gameLocal.time <= nextFireTime + fireDelay + USERCMD_MSEC;
+	}
+	if ( position != NULL && CanZoom() ) {
+		idActor *driver = position->GetDriver();
+		if ( driver != NULL && driver->IsType( idPlayer::GetClassType() ) ) {
+			signals.zoomed = static_cast<idPlayer *>( driver )->IsZoomed();
+		}
+	}
+	// what a cockpit's glass shows round the crosshair
+	if ( position != NULL ) {
+		signals.hasHeading = true;
+		signals.heading = idMath::AngleNormalize360( 90.0f - position->GetEyeAxis().ToAngles().yaw );
+	}
+	if ( parent.IsValid() ) {
+		signals.hitTime = parent->GetLastHitTime();
+		signals.stalled = parent->IsStalled();
+	}
 	if ( currentAmmo >= 0 && ammoPerCharge > 0 ) {
 		signals.clip = currentAmmo;
 		signals.clipSize = ammoPerCharge;
@@ -2612,15 +2640,15 @@ void rvVehicleThruster::RunPhysics ( void ) {
 	mult = 0.0f;
 	switch ( key )	{
 		case KEY_FORWARD:
-			mult = idMath::ClampFloat ( -1.0f, 1.0f, position->mInputCmd.forwardmove );
+			mult = idMath::ClampFloat ( -1.0f, 1.0f, static_cast<float>( position->mInputCmd.forwardmove ) / 127.0f );
 			break;
 
 		case KEY_RIGHT:
-			mult = idMath::ClampFloat ( -1.0f, 1.0f, position->mInputCmd.rightmove );
+			mult = idMath::ClampFloat ( -1.0f, 1.0f, static_cast<float>( position->mInputCmd.rightmove ) / 127.0f );
 			break;
 
 		case KEY_UP:
-			mult = idMath::ClampFloat ( -1.0f, 1.0f, position->mInputCmd.upmove );
+			mult = idMath::ClampFloat ( -1.0f, 1.0f, static_cast<float>( position->mInputCmd.upmove ) / 127.0f );
 			break;
 	}
 	

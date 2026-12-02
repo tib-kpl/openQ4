@@ -548,6 +548,8 @@ static bool Common_IsGameWindowShown( void ) {
 #endif
 }
 
+static idCVar com_hiddenWindowCap( "com_hiddenWindowCap", "1", CVAR_SYSTEM | CVAR_BOOL, "1 = a hidden or minimized window presents at 60 Hz at most, whatever com_maxfps says; 0 = it follows com_maxfps, for headless frame-time measurements that need the GPU kept busy" );
+
 static int Common_GetRequestedPresentationCap( void ) {
 	// a headset session paces every frame through xrWaitFrame
 	if ( vrSystem != NULL && vrSystem->IsPacing() ) {
@@ -560,7 +562,10 @@ static int Common_GetRequestedPresentationCap( void ) {
 
 	// A window that shows nothing never presents faster than 60 Hz, uncapped
 	// included, so a hidden or minimized client does not spin (HF-07).
-	return openq4::PresentationCapForWindow( com_maxfps.GetInteger(), Common_IsGameWindowShown() );
+	// com_hiddenWindowCap 0 lifts that for a headless measurement: under the cap
+	// a GPU with time to spare lowers its clock, an integrated one by a lot, and
+	// every pass then times longer the less work the frame holds (FPS-10).
+	return openq4::PresentationCapForWindow( com_maxfps.GetInteger(), Common_IsGameWindowShown() || !com_hiddenWindowCap.GetBool() );
 }
 
 // Whether the limiter waits on the high-resolution timer (PresentationPacing.h).
@@ -1323,7 +1328,6 @@ static idStr Common_BuildPlatformProfileConfigName( const char *profileName ) {
 }
 	void						CheckToolMode( void );
 	void						CloseLogFile( void );
-	void						WriteConfiguration( void );
 	void						DumpWarnings( void );
 	void						SingleAsyncTic( void );
 	void						AttachBSE( void );
@@ -1331,6 +1335,7 @@ static idStr Common_BuildPlatformProfileConfigName( const char *profileName ) {
 	void						LoadGameDLL( void );
 	void						UnloadGameDLL( void );
 public:
+	void						WriteConfiguration( void );
 	bool						RemountCampaign( const char *gameDir, const char *gameBase );
 private:
 	void						FilterLangList( idStrList* list, idStr lang );
@@ -2214,6 +2219,8 @@ void idCommonLocal::Quit( void ) {
 			idAsyncNetwork::server.Kill();
 			WriteConfiguration();
 		}
+		// Flush any archived changes made on the final frame (e.g. menu edits right before quit).
+		WriteConfiguration();
 		Shutdown();
 	}
 
@@ -4579,7 +4586,9 @@ static bool Common_ValidatePerformancePresetPlatformCeilings( void ) {
 		{ "Raspberry Pi", board, "lowpower", 30 },
 		{ "Apple Silicon on Asahi Linux", board, "balanced", 144 },
 		{ "Apple Silicon on macOS", board, "balanced", 144 },
-		{ "Windows on ARM", board, "balanced", 144 },
+		{ "Windows on ARM", board, "low", 144 },
+		{ "x86 integrated GPU", board, "low", 144 },
+		{ "Steam Deck", board, "performance", 60 },
 	};
 	cases[1].signals.raspberryPi = true;
 	cases[1].signals.systemRamMB = 8058;
@@ -4588,6 +4597,9 @@ static bool Common_ValidatePerformancePresetPlatformCeilings( void ) {
 	cases[3].signals.appleGpu = true;
 	cases[3].signals.linuxHost = false;
 	cases[4].signals.linuxHost = false;
+	cases[5].signals.arm64 = false;
+	cases[6].signals.arm64 = false;
+	cases[6].signals.steamDeck = true;
 	bool passed = true;
 	for ( const platformCase_t &entry : cases ) {
 		const openq4::PerformancePresetDetection detected = openq4::DetectPerformancePreset( entry.signals );
@@ -5273,6 +5285,8 @@ void Com_ReloadEngine_f( const idCmdArgs &args ) {
 		~preserveWindowScope_t() { GLimp_PreserveWindowOnShutdown( false ); }
 	};
 	{
+		// Flush pending archived edits (e.g. Create Server settings) before ShutdownGame/InitGame replays openQ4Config.cfg.
+		commonLocal.WriteConfiguration();
 		const bool preserveWindow = menu && idAsyncNetwork::serverDedicated.GetInteger() != 1 &&
 			renderSystem != NULL && renderSystem->IsOpenGLRunning() && !R_RendererModule_SelectionReloadPending();
 		preserveWindowScope_t preserveWindowScope( preserveWindow );
@@ -5451,6 +5465,8 @@ void Com_ReloadGameModule_f( const idCmdArgs &args ) {
 	bool oldShutdownComplete = false;
 	bool newInitStarted = false;
 	try {
+		// Flush pending archived edits (e.g. Create Server settings) before ShutdownGame/InitGame replays openQ4Config.cfg.
+		commonLocal.WriteConfiguration();
 		GLimp_PreserveWindowOnShutdown( true );
 		commonLocal.ShutdownGame( true );
 		oldShutdownComplete = true;
@@ -6773,6 +6789,9 @@ void idCommonLocal::InitCommands( void ) {
 	cmdSystem->AddCommand( "runAASDir", RunAASDir_f, CMD_FL_TOOL, "compiles AAS files for all maps in a folder", idCmdSystem::ArgCompletion_MapName );
 	cmdSystem->AddCommand( "runReach", RunReach_f, CMD_FL_TOOL, "calculates reachability for an AAS file", idCmdSystem::ArgCompletion_MapName );
 	cmdSystem->AddCommand( "runAASTactical", RunAASTactical_f, CMD_FL_TOOL, "calculates tactical features for an AAS file", idCmdSystem::ArgCompletion_MapName );
+	// openQ4 MP-26: a Horde server compiles the monster navigation a multiplayer
+	// map lacks while the map loads, where tool commands are refused
+	cmdSystem->AddCommand( "aasEnsure", AASEnsure_f, CMD_FL_SYSTEM, "compiles the listed AAS types a map lacks into the save path", idCmdSystem::ArgCompletion_MapName );
 
 #ifdef ID_ALLOW_TOOLS
 	// compilers	
@@ -7645,6 +7664,8 @@ static const openQ4GameTypeRoute_t openQ4_multiplayerGameTypes[] = {
 	{ "Harvester", false },
 	{ "Domination", false },
 	{ "Attack Defend", false },
+	// openQ4 MP-26
+	{ "Horde", true },
 	{ NULL, false }
 };
 
@@ -8352,8 +8373,11 @@ void idCommonLocal::InitGame( void ) {
 	const idStr pendingGameType = cvarSystem->GetCVarString( "si_gameType" );
 
     // Multiplayer never mounts The Awakening: neither as the game nor as the
-    // base beneath a mod, which keeps its place on top.
-    if ( pendingGameModule == "game_mp" && !idStr::Icmp( cvarSystem->GetCVarString( "fs_game" ), "q4xbase" ) ) {
+    // base beneath a mod, which keeps its place on top.  openQ4 MP-26: Horde
+    // over The Awakening keeps it.
+    if ( pendingGameModule == "game_mp" && FS_MultiplayerAwakeningAllowed() ) {
+        // kept
+    } else if ( pendingGameModule == "game_mp" && !idStr::Icmp( cvarSystem->GetCVarString( "fs_game" ), "q4xbase" ) ) {
         cvarSystem->SetCVarString( "fs_game", OPENQ4_GAMEDIR );
         cvarSystem->SetCVarString( "fs_game_base", "" );
     } else if ( pendingGameModule == "game_mp" && !idStr::Icmp( cvarSystem->GetCVarString( "fs_game_base" ), "q4xbase" ) ) {

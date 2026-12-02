@@ -68,6 +68,7 @@ struct idStr : std::string {
     operator const char*() const { return c_str(); }
     void Clear() { clear(); }
     int Length() const { return static_cast<int>(size()); }
+    static int Cmp(const char* a, const char* b) { return std::strcmp(a, b); }
     static int Icmp(const char* a, const char* b) {
         while (*a && *b && std::tolower(*a) == std::tolower(*b)) { ++a; ++b; }
         return std::tolower(*a) - std::tolower(*b);
@@ -169,16 +170,18 @@ struct idDict {
         auto at = values.begin(); std::advance(at, index); pair.key = at->first; pair.value = at->second; return &pair;
     }
 };
+enum { CVAR_ARCHIVE = 1 << 16 };
 struct CVarSystem {
     std::map<std::string, std::string> strings;
+    std::set<std::string> archived;
     const char* GetCVarString(const char* name) const { const auto found = strings.find(name); return found == strings.end() ? "" : found->second.c_str(); }
     bool GetCVarBool(const char* name) const { return std::string(GetCVarString(name)) == "1"; }
     int GetCVarInteger(const char* name) const { return std::atoi(GetCVarString(name)); }
-    void SetCVarInteger(const char* name, int value) { strings[name] = std::to_string(value); }
-    void SetCVarBool(const char* name, bool value) { strings[name] = value ? "1" : "0"; }
-    void SetCVarString(const char* name, const char* value) { strings[name] = value; }
+    void SetCVarInteger(const char* name, int value, int flags = 0) { strings[name] = std::to_string(value); if (flags & CVAR_ARCHIVE) archived.insert(name); }
+    void SetCVarBool(const char* name, bool value, int flags = 0) { strings[name] = value ? "1" : "0"; if (flags & CVAR_ARCHIVE) archived.insert(name); }
+    void SetCVarString(const char* name, const char* value, int flags = 0) { strings[name] = value; if (flags & CVAR_ARCHIVE) archived.insert(name); }
     float GetCVarFloat(const char* name) const { return static_cast<float>(std::atof(GetCVarString(name))); }
-    void SetCVarFloat(const char* name, float value) { char text[32]; std::snprintf(text, sizeof(text), "%g", value); strings[name] = text; }
+    void SetCVarFloat(const char* name, float value, int flags = 0) { char text[32]; std::snprintf(text, sizeof(text), "%g", value); strings[name] = text; if (flags & CVAR_ARCHIVE) archived.insert(name); }
 } cvarSystemObject, *cvarSystem = &cvarSystemObject;
 // The sound system's devices, as the stock AUDIO page lists them.
 static idStr audioDeviceNames, audioDeviceValues;
@@ -628,6 +631,9 @@ public:
     int retainedLoadingTip = -1, retainedLoadingTipSlot = 0, retainedLoadingTipAt = 0; void PublishRetainedLoadingTip(bool);
     void BeginRetainedSubpage(idUserInterface*, bool, retainedSubpage_t = RETAINED_SUBPAGE_CAMPAIGN); void UpdateRetainedSubpage();
     bool RetainedSubpageEvent(const sysEvent_t*);
+    // The pointer follows the mouse through a hand-over (MoveBlockedMenuPointer).
+    const idUserInterface* menuPointerGui = nullptr; float menuPointerX = 0, menuPointerY = 0;
+    void MoveBlockedMenuPointer(idUserInterface*, const sysEvent_t*);
     // PAD-05: the on-screen keyboard's requests are its own; no page of this harness shows it.
     idUserInterface* guiOnScreenKeyboard = nullptr; void HandleOnScreenKeyboardRequest(const char*, int) {}
     void PresentRetainedSubpage(bool, retainedSubpage_t); retainedSubpage_t retainedSubpageKind = RETAINED_SUBPAGE_CAMPAIGN;
@@ -1762,7 +1768,7 @@ int main() {
               create->state["create.map0"] == "[CMP] Lost Fleet" &&
               create->state["create.map_selected"] == "0" && cvarSystemObject.strings["si_map"] == "mp/q4ctf1" &&
               create->state["create.shot"] == "gfx/guis/loadscreens/generic");
-        s.HandleRetainedSessionRequest(create, "createGameType 12"); CHECK(cvarSystemObject.strings["si_gameType"] == "CTF");
+        s.HandleRetainedSessionRequest(create, "createGameType 13"); CHECK(cvarSystemObject.strings["si_gameType"] == "CTF");
         // A game type no map declares lists every multiplayer map.
         s.HandleRetainedSessionRequest(create, "createGameType 5");
         CHECK(cvarSystemObject.strings["si_gameType"] == "DeadZone" && create->state["create.map_count"] == "3");
@@ -1784,6 +1790,35 @@ int main() {
         CHECK(cvarSystemObject.strings.count("net_serverRemoteConsolePassword") == 1 && cvarSystemObject.strings["net_serverRemoteConsolePassword"].empty());
         create->state["create.rconpassword"] = "letmein"; s.HandleRetainedSessionRequest(create, "createRconPassword");
         CHECK(cvarSystemObject.strings["net_serverRemoteConsolePassword"] == "letmein" && create->state["create.rconpassword"] == "letmein");
+        // Persistence, modified flags, per-row revert and full reset: regular
+        // Start Server settings archive; private credentials never do.
+        CHECK(cvarSystemObject.archived.count("si_fragLimit") == 1 && cvarSystemObject.archived.count("gui_createServerGameType") == 1 &&
+              cvarSystemObject.archived.count("si_name") == 1 && cvarSystemObject.archived.count("g_password") == 1 &&
+              cvarSystemObject.archived.count("net_serverRemoteConsolePassword") == 0);
+        CHECK(create->state["create.fraglimit.modified"] == "1" && create->state["create.name.modified"] == "1" &&
+              create->state["create.gametype.modified"] == "1" && create->state["create.any_modified"] == "1");
+        create->state["create.revert"] = "fraglimit"; s.HandleRetainedSessionRequest(create, "createRevert");
+        CHECK(cvarSystemObject.strings["si_fragLimit"] == "10" && create->state["create.fraglimit"] == "10" &&
+              create->state["create.fraglimit.modified"] == "0" && create->state["create.any_modified"] == "1");
+        create->state["create.revert"] = "name"; s.HandleRetainedSessionRequest(create, "createRevert");
+        CHECK(cvarSystemObject.strings["si_name"] == "openQ4 Server" && create->state["create.name.modified"] == "0");
+        create->state["create.revert"] = "nosuchsetting"; s.HandleRetainedSessionRequest(create, "createRevert");
+        CHECK(commonObject.warnings.back().find("revert unknown setting") != std::string::npos);
+        // Single-player's si_gameType does not wipe the remembered Start Server game type.
+        cvarSystemObject.strings["si_gameType"] = "singleplayer";
+        s.PublishRetainedCreateServer(create);
+        CHECK(create->state["create.gametype"] == "5" && create->state["create.gametype.modified"] == "1");
+        // CREATE SERVER syncs si_gameType from the remembered choice before starting.
+        s.HandleRetainedSessionRequest(create, "createStart");
+        CHECK(s.serverStarts == 1 && cvarSystemObject.strings["si_gameType"] == "DeadZone");
+        // Reset to Defaults restores every setting, clears any_modified and rescans DM maps.
+        s.HandleRetainedSessionRequest(create, "createResetDefaults");
+        CHECK(cvarSystemObject.strings["si_gameType"] == "DM" && cvarSystemObject.strings["gui_createServerGameType"].empty() &&
+              cvarSystemObject.strings["si_fragLimit"] == "10" && cvarSystemObject.strings["si_timeLimit"] == "10" &&
+              cvarSystemObject.strings["si_maxPlayers"] == "12" && cvarSystemObject.strings["si_minPlayers"] == "1" &&
+              cvarSystemObject.strings["g_password"].empty() && cvarSystemObject.strings["net_serverRemoteConsolePassword"].empty() &&
+              create->state["create.gametype"] == "0" && create->state["create.gametype.modified"] == "0" &&
+              create->state["create.any_modified"] == "0" && create->state["create.map_count"] == "2");
         // PLAYER BAN LIST: the game's bans as the stock popup reads them, names
         // without colors; a row chosen; REMOVE BAN removing the chosen row's
         // GUID as the session kept it, never the page's copy.
@@ -1811,12 +1846,12 @@ int main() {
         CHECK(!Session_BanListRow("3:  NoTab", name, guid) && !Session_BanListRow("3:  Trailing\t", name, guid) && !Session_BanListRow(nullptr, name, guid));
         s.HandleRetainedSessionRequest(create, "unknown"); CHECK(commonObject.warnings.back().find("unhandled Create Server request") != std::string::npos);
         // CREATE SERVER starts it as the stock page's does.
-        s.HandleRetainedSessionRequest(create, "createStart"); CHECK(s.serverStarts == 1);
+        s.HandleRetainedSessionRequest(create, "createStart"); CHECK(s.serverStarts == 2);
         // BACK climbs out: at 300 ms the Multiplayer page returns onto CREATE SERVER.
         s.HandleRetainedSessionRequest(create, "createBack");
         CHECK(s.retainedSubpageFrom == create && create->named.back() == "subpageLeave" && !s.retainedSubpageDeeper &&
               s.retainedSubpageUntil == commonObject.time + 300);
-        s.HandleRetainedSessionRequest(create, "createStart"); CHECK(s.serverStarts == 1);  // nothing else meanwhile
+        s.HandleRetainedSessionRequest(create, "createStart"); CHECK(s.serverStarts == 2);  // nothing else meanwhile
         commonObject.time += 300; s.UpdateRetainedSubpage();
         CHECK(s.guiActive == page && page->state["from_create"] == "1" && page->named.back() == "subpageReturn" && s.retainedSubpageFrom == nullptr);
         // Back while going deeper reverses the change on the page.
@@ -2543,6 +2578,10 @@ int main() {
         sysEvent_t release = press; release.evValue2 = 0;
         CHECK(s.RetainedSubpageEvent(&press) && page->events.empty());
         CHECK(s.RetainedSubpageEvent(&release) && page->events.size() == 1 && page->events[0].evValue2 == 0);
+        // The pointer still follows the mouse; nothing else reaches the page.
+        sysEvent_t motion; motion.evType = SE_MOUSE; motion.evValue = 12; motion.evValue2 = -7;
+        page->SetCursor(100, 200);
+        CHECK(s.RetainedSubpageEvent(&motion) && page->events.size() == 1 && page->CursorX() == 112 && page->CursorY() == 193);
         commonObject.time += 349; s.UpdateRetainedSubpage(); CHECK(s.guiActive == page);
         commonObject.time += 1; s.UpdateRetainedSubpage(); auto* sub = s.guiActive;
         CHECK(sub && std::string(sub->Name()) == "guis/menu/campaigns.rui" && s.retainedSubpageFrom == nullptr);
@@ -3516,7 +3555,7 @@ int main() {
         CHECK(s.guiRetainedMultiplayer == nullptr && card->state["card.tab"] == "0" && s.guiRetainedReleasing == nullptr);
         // The match summary takes the summary card, which opens on its first page
         // with the chat field at rest; its chat field asks the session to type,
-        // and Back is the summary's own close. The menu replacing the summary
+        // and Back is the summary's Next Game. The menu replacing the summary
         // retires the summary card and covers the menu with its own.
         static idUserInterface summary("guis/summary.gui"); summary = idUserInterface("guis/summary.gui"); summary.state["gameDraw"] = "1";
         gameObject.publish = [](idUserInterface* gui) { gui->SetStateInt("mp.protocol", 4); gui->SetStateBool("mp.cover_allowed", true); };
@@ -3532,9 +3571,13 @@ int main() {
         s.guiActive = &mpMenu; s.UpdateRetainedMultiplayer(); s.UpdateRetainedMultiplayer();
         CHECK(s.guiRetainedMultiplayer == card && !s.retainedMultiplayerSummary && !s.retainedSummaryTyping && !sheet->active);
         s.guiActive = &summary; s.UpdateRetainedMultiplayer(); CHECK(s.guiRetainedMultiplayer == sheet);
+        // Back over the summary is Next Game: during the review the game keeps
+        // the scores up; with no review left it closes the summary.
+        s.HandleRetainedSessionRequest(sheet, "mpClose");
+        CHECK(gameObject.guiCommands.back() == "nextGame" && s.guiActive == &summary && s.guiRetainedMultiplayer == sheet);
         gameObject.answer = [](const char*) -> const char* { return nullptr; };
         s.HandleRetainedSessionRequest(sheet, "mpClose");
-        CHECK(gameObject.guiCommands.back() == "close" && s.guiActive == nullptr && s.guiRetainedMultiplayer == nullptr &&
+        CHECK(gameObject.guiCommands.back() == "nextGame" && s.guiActive == nullptr && s.guiRetainedMultiplayer == nullptr &&
               sheet->named.back() == "release");
         s.HandleRetainedSessionRequest(card, "mpSummaryChat"); CHECK(s.summaryChats == 1);  // only over the summary
         s.guiRetainedReleasing = nullptr;
@@ -3721,7 +3764,8 @@ def retained_system_document() -> dict:
 
 
 def control_settings(value) -> set[str]:
-    """The settings a control value reads: drafts, and list selections standing for one."""
+    """The settings a control value reads: drafts, list selections standing for one, and the CVars
+    a row set at once reads back (cvar.<name>: HDR Output, the EXPERIMENTAL tab)."""
     found = set()
 
     def expressions(item):
@@ -3731,6 +3775,8 @@ def control_settings(value) -> set[str]:
                 found.add(state[len('settings.draft.'):])
             elif isinstance(state, str) and state in RETAINED_SYSTEM_DERIVED_STATE:
                 found.add(RETAINED_SYSTEM_DERIVED_STATE[state])
+            elif isinstance(state, str) and state.startswith('cvar.'):
+                found.add(state[len('cvar.'):])
             for child in item.values():
                 expressions(child)
         elif isinstance(item, list):
@@ -3798,7 +3844,13 @@ def check_retained_system_control_writes() -> None:
         if isinstance(control, dict) and 'value' in control and control.get('action'):
             action = document['actions'][control['action']]
             operation = action['operation']
-            writes = set(action.get('arguments', {})) if operation == 'settings.system.edit' else OPERATION_WRITES.get(operation)
+            if operation == 'settings.system.edit':
+                writes = set(action.get('arguments', {}))
+            elif operation == 'settings.player.set':
+                # A row set at once (FindPlayerSetting) writes its one literal CVar.
+                writes = {action['arguments']['cvar']}
+            else:
+                writes = OPERATION_WRITES.get(operation)
             assert writes is not None, f'{node["id"]}: unknown write set for {operation}'
             missing = control_settings(shown_setting_value(node, marks)) - writes
             assert not missing, f'{node["id"]} reads {sorted(missing)} but {control["action"]} ({operation}) does not write them'
@@ -4126,6 +4178,7 @@ public:
         }
         return 0;
     }
+    static int Cmp(const char* a, const char* b) { return std::strcmp(a, b); }
     static int Icmp(const char* a, const char* b) { return Icmpn(a, b, 1 << 30); }
 };
 struct idDict {
@@ -4410,6 +4463,7 @@ HOLD = r"""
 static int checks = 0;
 #define CHECK(x) do { ++checks; if (!(x)) { std::fprintf(stderr, "check failed line %d: %s\n", __LINE__, #x); std::abort(); } } while (false)
 struct idStr {
+    static int Cmp(const char* a, const char* b) { return std::strcmp(a, b); }
     static int Icmp(const char* a, const char* b) {
         for (;; ++a, ++b) {
             const int x = *a >= 'A' && *a <= 'Z' ? *a + 32 : *a, y = *b >= 'A' && *b <= 'Z' ? *b + 32 : *b;
@@ -5118,7 +5172,7 @@ def check_create_server(menu: str) -> None:
     gametypes = re.findall(r'"([^"]+)"', re.search(r'RETAINED_CREATE_GAMETYPES\[\] = \{([^}]*)\};', text).group(1))
     assert tuple(gametypes) == create.GAMETYPES, gametypes
     # Every game type has exactly one limit row (the page chooses it).
-    assert sorted([*create.FRAG_TYPES, *create.CAPTURE_TYPES, *create.CONTROL_TYPES]) == list(range(len(create.GAMETYPES)))
+    assert sorted([*create.FRAG_TYPES, *create.CAPTURE_TYPES, *create.CONTROL_TYPES, *create.WAVE_TYPES]) == list(range(len(create.GAMETYPES)))
     rows = re.findall(r'\{ "(create[A-Za-z]+)",\s+"([a-z]+)",\s+"([A-Za-z_]+)",\s+(-?\d+), (\d+),\s+(true|false) \}',
                       re.search(r'RETAINED_CREATE_SETTINGS\[\] = \{(.*?)\n\};', text, re.S).group(1))
     offered = [(verb, state, minimum, maximum, kind) for state, verb, _label, kind, minimum, maximum, _message in create.SETTINGS
@@ -5132,20 +5186,27 @@ def check_create_server(menu: str) -> None:
         {'createGameType'} | {verb for verb, *_rest in rows}
     assert {verb for verb in cpp_allowlist(adapter, 'bool SessionMenuCommand(') if verb.startswith('create')} == \
         {'createBack', 'createMap', 'createStart', 'createName', 'createMapCycle', 'createPassword', 'createRconPassword',
-         'createMapsNewer', 'createMapsOlder', 'createBanList', 'createBanPick', 'createBanRemove'}
+         'createMapsNewer', 'createMapsOlder', 'createBanList', 'createBanPick', 'createBanRemove', 'createMotd',
+         'createAdminPassword', 'createRefPassword', 'createRevert', 'createResetDefaults'}
     # The text fields against the generator: the name, the map cycle and the
     # two passwords, each capped at its stock field's length.
     texts = re.findall(r'\{ "(create[A-Za-z]+)",\s+"(create\.[a-z]+)",\s+"([A-Za-z_]+)",\s+(\d+) \}',
                        re.search(r'RETAINED_CREATE_TEXTS\[\] = \{(.*?)\n\};', text, re.S).group(1))
+    # The Create Server audit (30 November 2026) added the message of the day
+    # and the admin and referee passwords after them.
+    passwords = {verb: (f'create.{state}', limit) for state, verb, _label, _event, limit in create.PASSWORDS}
     assert [(verb, state, int(limit)) for verb, state, _cvar, limit in texts] == \
-        [('createName', 'create.name', create.NAME_BYTES), ('createMapCycle', 'create.mapcycle', create.MAPCYCLE_BYTES)] + \
-        [(verb, f'create.{state}', create.PASSWORD_BYTES) for state, verb, _label, _event in create.PASSWORDS], texts
-    assert [cvar for _verb, _state, cvar, _limit in texts] == ['si_name', 'g_mapCycle', 'g_password', 'net_serverRemoteConsolePassword']
+        [('createName', 'create.name', create.NAME_BYTES), ('createMapCycle', 'create.mapcycle', create.MAPCYCLE_BYTES),
+         ('createPassword', *passwords['createPassword']), ('createRconPassword', *passwords['createRconPassword']),
+         ('createMotd', 'create.motd', create.MOTD_BYTES), ('createAdminPassword', *passwords['createAdminPassword']),
+         ('createRefPassword', *passwords['createRefPassword'])], texts
+    assert [cvar for _verb, _state, cvar, _limit in texts] == ['si_name', 'g_mapCycle', 'g_password', 'net_serverRemoteConsolePassword',
+                                                               'si_motd', 'net_serverAdminPassword', 'g_refPassword']
     # Nothing of the stock page is missing, so the page is the default.
     missing = re.search(r'RETAINED_CREATE_SERVER_MISSING\[\] = \{([^}]*)\};', text).group(1)
     assert missing.strip() == 'NULL', missing
     document = json.loads(re.sub(r'^\s*//.*$', '', (ROOT / 'content/baseoq4/pak0/guis/menu/createserver.rui').read_text(encoding='utf-8'), flags=re.M))
-    assert {'createBanList', 'createBanPick', 'createBanRemove'} <= set(document['actions'])
+    assert {'createBanList', 'createBanPick', 'createBanRemove', 'createRevert', 'createResetDefaults'} <= set(document['actions'])
     assert re.search(r'RETAINED_CREATE_BAN_ROWS = (\d+);', text).group(1) == str(create.BAN_ROWS)
     # Retail's session commands for the stock page: the player counts' guards
     # and the advanced popup's ban list, which the game fills and empties.
@@ -5165,7 +5226,10 @@ def check_create_server(menu: str) -> None:
     policy = {ident: (control.get('masked', False), control.get('allowEmpty', False), control['maxBytes'])
               for ident, control in controls.items() if control['role'] == 'text'}
     assert policy == {'create-name': (False, False, 25), 'create-mapcycle': (False, True, 200),
-                      'create-password': (True, True, 16), 'create-rconpassword': (True, True, 16)}, policy
+                      'create-password': (True, True, 16), 'create-rconpassword': (True, True, 16),
+                      # the Create Server audit (30 November 2026)
+                      'create-motd': (False, True, 256), 'create-adminpassword': (True, True, 64),
+                      'create-refpassword': (True, True, 64)}, policy
     assert ('static bool Session_RetainedCreateServerEnabled( void ) {\n\treturn Session_RetainedScreensEnabled() && '
             '( ui_retainedMultiplayer.GetBool() || RETAINED_CREATE_SERVER_MISSING[0] == NULL );') in text
     # The stock page and this one start a server the same way.
@@ -6180,6 +6244,9 @@ def main() -> int:
     # The SETTINGS page's sections, each asking for its page.
     settings_sections = menu[menu.index('RETAINED_SETTINGS_SECTIONS[] = {'):menu.index('RETAINED_SETTINGS_SECTION_COUNT')]
     handled |= set(re.findall(r'\{ "(settings[A-Za-z]*)",', settings_sections))
+    # The on-screen keyboard's keys while it types into the console, each mapped to a console key.
+    console_keys = function_body(menu, 'void idSessionLocal::HandleConsoleKeyboardRequest(')
+    handled |= set(re.findall(r'\{ "(osk[A-Za-z]*)", openq4::CON_OSK_[A-Z_]+ \}', console_keys))
     assert allowlist == handled, f'allowlist {sorted(allowlist)} differs from session handlers {sorted(handled)}'
     for relative in ('content/baseoq4/pak0/guis/menu/title.rui', 'content/baseoq4/pak0/guis/menu/pause.rui',
                      'content/baseoq4/pak0/guis/menu/pause_strogg.rui', 'content/baseoq4/pak0/guis/loading/loading.rui',
@@ -6274,7 +6341,8 @@ def main() -> int:
     weapon_order = menu[order_start:order_end]
     presets_start = menu.index("// Weapon Arena's choices: si_weaponArena's tokens")
     create_presets = menu[presets_start:menu.index("// A setting's value as the page offers it.", presets_start)]
-    bodies = [gate_functions, tables, campaign_page, weapon_order, create_presets] + [function_body(menu, signature) for signature in (
+    bodies = [gate_functions, tables, campaign_page, weapon_order,
+              function_body(menu, 'static int Session_RetainedCreateGameType('), create_presets] + [function_body(menu, signature) for signature in (
         'static bool Session_RetainedHomePopup(', 'static const char *Session_RetainedHomeMissingPage(',
         'static bool Session_RetainedMultiplayerRoutes(',
         'static void Session_RetainedSaveLabel(', 'static idStr Session_RetainedSaveShot(', 'static void Session_RetainedSaveStamp(',
@@ -6292,7 +6360,7 @@ def main() -> int:
         'static const char *Session_LoadFailureText(', 'void idSessionLocal::HandleRetainedSessionRequest(', 'static bool Session_ModSuppliesFile(',
         'void idSessionLocal::BeginRetainedSubpage(', 'void idSessionLocal::UpdateRetainedSubpage(',
         'void idSessionLocal::PresentRetainedSubpage(',
-        'bool idSessionLocal::RetainedSubpageEvent(',
+        'bool idSessionLocal::RetainedSubpageEvent(', 'void idSessionLocal::MoveBlockedMenuPointer(',
         'bool idSessionLocal::BeginRetainedPage(', 'void idSessionLocal::UpdateRetainedPage(', 'void idSessionLocal::ReturnRetainedPage(',
         'void idSessionLocal::ReturnRetainedSinglePlayerHome(',
         'static bool Session_RetainedSaveOperand(', 'void idSessionLocal::BuildRetainedSaveList(',
@@ -6309,8 +6377,11 @@ def main() -> int:
         'void idSessionLocal::PublishRetainedCredits(', 'idUserInterface *idSessionLocal::RetainedArenaPage(',
         'void idSessionLocal::HandleRetainedArenaRequest(', 'idUserInterface *idSessionLocal::RetainedMultiplayerPage(',
         'bool idSessionLocal::OpenRetainedMultiplayerPage(', 'void idSessionLocal::HandleRetainedMultiplayerPageRequest(',
-        'void idSessionLocal::UpdateRetainedMultiplayerPage(', 'static int Session_RetainedCreateGameType(',
+        'void idSessionLocal::UpdateRetainedMultiplayerPage(',
         'static int Session_RetainedCreateValue(', 'static void Session_SetRetainedCreateValue(',
+        'static bool Session_RetainedCreateIsPrivateCVar(', 'static int Session_RetainedCreateArchiveFlags(',
+        'static int Session_RetainedCreateDefaultValue(', 'static const char *Session_RetainedCreateDefaultText(',
+        'static bool Session_ResetRetainedCreateSetting(', 'static void Session_ResetRetainedCreateDefaults(',
         'static bool Session_RetainedCreateSettingRequest(', 'static idStr Session_RetainedCreateText(',
         'idUserInterface *idSessionLocal::RetainedCreateServerPage(', 'void idSessionLocal::OpenRetainedCreateServer(',
         'void idSessionLocal::PublishRetainedCreateServer(', 'void idSessionLocal::PublishRetainedCreateMaps(',

@@ -1023,19 +1023,15 @@ static bool Session_ValidateSaveGamePayload( idFile *file, const idStr &savePath
 
 	if ( valid ) {
 		const openQ4SaveGameRelease_t *release = OpenQ4_FindSaveGameRelease( payloadBuild, payloadSourceStamp.c_str(), payloadSourceFileCount );
-		int layoutBuild = OpenQ4_SaveGameLayoutBuild( payloadVersion, payloadBuild, payloadSourceStamp.c_str(), payloadSourceFileCount );
 		// A source tree without git history (GitHub's "Download ZIP") builds
 		// as build 0, older than every save layout, so the floor below refused
 		// every save such a build wrote, its own included. A payload with this
 		// executable's own build and exact source stamp was written by this
-		// executable: read it as the current layout.
-		const bool unnumberedOwnPayload = BUILD_NUMBER <= 0 && payloadBuild == BUILD_NUMBER &&
-			OPENQ4_SAVEGAME_COMPAT_SOURCE_FILE_COUNT >= 0 &&
-			payloadSourceFileCount == OPENQ4_SAVEGAME_COMPAT_SOURCE_FILE_COUNT &&
-			payloadSourceStamp.Icmp( OPENQ4_SAVEGAME_COMPAT_SOURCE_HASH ) == 0;
-		if ( unnumberedOwnPayload ) {
-			layoutBuild = OPENQ4_SAVEGAME_CURRENT_LAYOUT;
-		}
+		// executable: it is read as the current layout, here and by the game
+		// module, which decodes the payload with the same function.
+		const int layoutBuild = OpenQ4_SaveGameReadLayoutBuild( payloadVersion, payloadBuild,
+			payloadSourceStamp.c_str(), payloadSourceFileCount,
+			BUILD_NUMBER, OPENQ4_SAVEGAME_COMPAT_SOURCE_HASH, OPENQ4_SAVEGAME_COMPAT_SOURCE_FILE_COUNT );
 		const int minimumBuild = payloadVersion == OPENQ4_SAVEGAME_V2_VERSION ?
 			OPENQ4_SAVEGAME_V2_FIRST_RELEASE_BUILD : SESSION_OPENQ4_SAVEGAME_MINIMUM_SUPPORTED_BUILD;
 		// Version 5 loads on every build in the portable family; earlier
@@ -3045,7 +3041,8 @@ static const char *Session_GetLongMPGameTypeName( const char *gametype ) {
 	// openQ4's own modes, by the names mp/GameTypes.cpp gives them.
 	static const char *const openQ4Modes[][2] = {
 		{ "Duel", "#str_41300" }, { "Clan Arena", "#str_41301" }, { "Freeze Tag", "#str_41302" }, { "Red Rover", "#str_41303" },
-		{ "Overload", "#str_41304" }, { "Harvester", "#str_41305" }, { "Domination", "#str_41306" }, { "Attack Defend", "#str_41307" }
+		{ "Overload", "#str_41304" }, { "Harvester", "#str_41305" }, { "Domination", "#str_41306" }, { "Attack Defend", "#str_41307" },
+		{ "Horde", "#str_41308" }
 	};
 	for ( int i = 0; i < static_cast<int>( sizeof( openQ4Modes ) / sizeof( openQ4Modes[0] ) ); ++i ) {
 		if ( !idStr::Icmp( gametype, openQ4Modes[i][0] ) ) {
@@ -4391,6 +4388,7 @@ void idSessionLocal::Clear() {
 	oskLayer = 0;
 	oskShift = false;
 	oskEnding = false;
+	oskConsole = false;
 	retainedControlsParent = NULL;
 	retainedControlsParentHandle = NULL;
 	retainedControlsCapture = -1;
@@ -4418,6 +4416,8 @@ void idSessionLocal::Clear() {
 	retainedMultiplayerHandoffUntil = 0;
 	retainedStock.Clear();
 	retainedHandoffUntil = 0;
+	menuPointerGui = NULL;
+	menuPointerX = menuPointerY = 0.0f;
 	retainedPointerX = retainedPointerY = 0.0f;
 	retainedLoadingActive = false;
 	retainedLoadingPhase = 0;
@@ -4974,10 +4974,108 @@ idSessionLocal::ClearWipe
 ================
 */
 void idSessionLocal::ClearWipe( void ) {
+	menuStartWipeHeld = false;
 	wipeToBlack = false;
 	wipeHold = false;
 	wipeStopTic = 0;
 	wipeStartTic = wipeStopTic + 1;
+}
+
+// The start-up view a game start presents (FadeToStartView). File scope: the
+// session clears its members across the game-module reload a start can make,
+// and the start runs on through it.
+static bool sessionStartView = false;
+// Draw's run of consecutive frames of the view outside a map change: a run
+// this long means nothing followed the start, and the menu comes back.
+static int sessionStartViewRunStart = 0, sessionStartViewLastDraw = 0;
+static const int SESSION_START_VIEW_IDLE_MSEC = 5000;
+
+/*
+================
+idSessionLocal::CanPresentStartView
+================
+*/
+bool idSessionLocal::CanPresentStartView() const {
+	return !IsDedicatedServer() && cvarSystem->GetCVarBool( "ui_retained" ) &&
+		renderSystem != NULL && renderSystem->IsOpenGLRunning();
+}
+
+/*
+================
+idSessionLocal::StartViewActive
+================
+*/
+bool idSessionLocal::StartViewActive() const {
+	return sessionStartView;
+}
+
+/*
+================
+idSessionLocal::FadeToStartView
+
+The live screen fades to black, as a level change's does, unless the start-up
+view already shows (no menu, no level: the fallback screen draws it).
+================
+*/
+bool idSessionLocal::FadeToStartView( bool reveal ) {
+	if ( !CanPresentStartView() ) {
+		return false;
+	}
+	if ( !sessionStartView && ( guiActive != NULL || mapSpawned ) ) {
+		StartWipe( "gfx/wipes/fade", true );
+		CompleteWipe();
+	}
+	BeginStartView( reveal );
+	return true;
+}
+
+/*
+================
+idSessionLocal::BeginStartView
+
+The black hands over to the start-up view, which opens on black and fades in
+by itself (its veil, 240 ms): its first frame presents now. With `reveal` the
+fade in plays out here, so the view, not black, stays on screen through a
+step that presents nothing.
+================
+*/
+void idSessionLocal::BeginStartView( bool reveal ) {
+	ClearWipe();
+	const bool fresh = !RetainedUI_HasInitializationView();
+	sessionStartView = true;
+	sessionStartViewRunStart = 0;
+	// Built now, it opens with its entrance. Afterwards it is already up: one
+	// built again across a module reload comes back as it is.
+	Session_BeginBlockingLoadPresentationFrame();
+	UpdateScreen( true );
+	RetainedUI_SetInitializationContinues( true );
+	if ( reveal && fresh && !cvarSystem->GetCVarBool( "ui_retainedReducedMotion" ) ) {
+		const int start = Sys_Milliseconds();
+		do {
+			Session_BeginBlockingLoadPresentationFrame();
+			UpdateScreen( true );
+			Sys_Sleep( 1 );
+		} while ( Sys_Milliseconds() - start < 260 );
+	}
+	if ( cvarSystem->GetCVarBool( "ui_retainedTrace" ) ) {
+		common->Printf( "START_VIEW begin fresh=%d reveal=%d\n", fresh ? 1 : 0, reveal ? 1 : 0 );
+	}
+	if ( cvarSystem->GetCVarBool( "ui_retainedCaptureLoadFade" ) ) {
+		cmdSystem->BufferCommandText( CMD_EXEC_NOW, "screenshot \"screenshots/loading-start-view.tga\"" );
+	}
+}
+
+/*
+================
+idSessionLocal::EndStartView
+================
+*/
+void idSessionLocal::EndStartView() {
+	if ( sessionStartView && cvarSystem->GetCVarBool( "ui_retainedTrace" ) ) {
+		common->Printf( "START_VIEW end\n" );
+	}
+	sessionStartView = false;
+	RetainedUI_SetInitializationContinues( false );
 }
 
 /*
@@ -5231,7 +5329,7 @@ static void Session_RetainedGui_f( const idCmdArgs &args ) {
 		return;
 	}
 #endif
-	common->Printf( "openq4_retainedGui: requires a retained test/active GUI and report | inspect <id> | textfit <id> <text> | widget <id> | focus <id> | pointer <x> <y> | click | menu <action> <0|1> | stick <x> <y> <msec> | number <begin|replace|select|preedit|input|undo|redo|commit|keep|reload|cancel> <id> [text or offsets] | state <id> <value> | pending <key> <value> | lines <key> <line> [line ...] | presentation <alias> <value> <override:0|1> | event <name> | trigger | update | save | restore\n" );
+	common->Printf( "openq4_retainedGui: requires a retained test/active GUI and report | cursor | inspect <id> | textfit <id> <text> | widget <id> | focus <id> | pointer <x> <y> | click | menu <action> <0|1> | stick <x> <y> <msec> | number <begin|replace|select|preedit|input|undo|redo|commit|keep|reload|cancel> <id> [text or offsets] | state <id> <value> | pending <key> <value> | lines <key> <line> [line ...] | presentation <alias> <value> <override:0|1> | event <name> | trigger | update | save | restore\n" );
 }
 
 // The summary card's chat field without device input: "<text>" types it with
@@ -6266,6 +6364,9 @@ void idSessionLocal::StartNewGame( const char *mapName, bool devmap, const char 
 
 	const char *activeModule = cvarSystem->GetCVarString( "com_activeGameModule" );
 	if ( idStr::Icmp( activeModule, "game_sp" ) != 0 ) {
+		// The module reload comes first and presents nothing while it tears the
+		// interface down: the menu goes to the start-up view before it.
+		FadeToStartView( true );
 		cvarSystem->SetCVarString( "si_gameType", "singleplayer" );
 		cvarSystem->SetCVarString( "com_nextGameModule", "game_sp" );
 		idCmdArgs reloadArgs;
@@ -8038,8 +8139,20 @@ void idSessionLocal::ExecuteMapChange( bool noFadeWipe ) {
 		explicit startupHandoffScope_t( bool &flag ) : active( flag ) {}
 		~startupHandoffScope_t() { active = false; }
 	} startupHandoffScope( startupLoadingHandoff );
-	startupLoadingHandoff = !mapSpawned && guiActive == NULL && !IsDedicatedServer() && RetainedUI_HasInitializationView();
-	if ( !noFadeWipe && !startupLoadingHandoff ) {
+	// A game start that already shows that view (Create Server's, past its
+	// module reload) hands it over the same way.
+	startupLoadingHandoff = ( !mapSpawned && guiActive == NULL && !IsDedicatedServer() && RetainedUI_HasInitializationView() ) ||
+		StartViewActive();
+	// A start that already faded its menu to black and holds it (Create
+	// Server's, under ui_retained 0) must not fade again: the restarted fade
+	// would show whatever draws behind the menu that has gone.
+	const bool heldBlack = wipeToBlack && wipeHold && Sys_Milliseconds() - wipeFadeStarted >= wipeFadeDuration;
+	const bool fade = !noFadeWipe && !startupLoadingHandoff && !heldBlack;
+	// A game started from the menus (a new game, a loaded one, a server joined)
+	// fades the menu to black and goes to the start-up view at once, not to
+	// black held until the loading screen builds. A level change keeps its fade.
+	const bool startFromMenu = fade && ( guiActive != NULL || !mapSpawned ) && CanPresentStartView();
+	if ( fade ) {
 		// capture the current screen and start a wipe
 		StartWipe( "gfx/wipes/fade", true );
 
@@ -8050,6 +8163,10 @@ void idSessionLocal::ExecuteMapChange( bool noFadeWipe ) {
 	if ( IsMultiplayer() ) {
 		// Retire the menu after its final black frame has been presented.
 		SetGUI( NULL, NULL );
+	}
+	if ( startFromMenu ) {
+		BeginStartView( false );
+		startupLoadingHandoff = true;
 	}
 
 	// extract the map name from serverinfo
@@ -8129,6 +8246,7 @@ void idSessionLocal::ExecuteMapChange( bool noFadeWipe ) {
 	openq4::NativeInputBeforeSessionChange();
 	insideExecuteMapChange = true;
 	startupLoadingHandoff = false;
+	EndStartView();
 	LoadingPresentation_Begin( "map" );
 
 	// if this works out we will probably want all the sizes in a def file although this solution will 
@@ -9962,6 +10080,11 @@ bool idSessionLocal::IsGUIActive() const {
 bool idSessionLocal::ProcessEvent( const sysEvent_t *event ) {
     if (!NativeInput_SessionCurrent()) return false;
 	if ( event->evType == SE_RETAINED_UI ) return RetainedUI_ProcessEvent( event );
+	// openQ4 (PAD-05): the on-screen keyboard over the console takes the
+	// controller, Menu included, and the pointer over its panel first
+	if ( oskConsole && console->Active() && OnScreenKeyboardEvent( event ) ) {
+		return true;
+	}
 	// hitting escape anywhere brings up the menu
 	// openQ4: except with the console down, where Escape first puts away the
 	// console (idConsoleLocal::KeyDownEvent); a second press brings up the menu
@@ -10592,7 +10715,9 @@ idSessionLocal::Draw
 void idSessionLocal::Draw() {
 	// a recording tells consecutive gameplay frames from ones a menu or a load came between
 	renderDemoDrawSerial++;
-	if ( guiActive != NULL || mapSpawned ) RetainedUI_EndInitialization();
+	// A message box during a game start stopped it: the box shows.
+	if ( StartViewActive() && guiActive != NULL && guiActive == guiMsg ) EndStartView();
+	if ( ( guiActive != NULL || mapSpawned ) && !StartViewActive() ) RetainedUI_EndInitialization();
 	Session_RestoreLoadingBackground();
 	static const int fallbackMenuDelayMs = 3000;
 	const int presentationTime = common->GetPresentationTime();
@@ -10610,7 +10735,29 @@ void idSessionLocal::Draw() {
 		}
 		if ( guiActive == guiMsg ) {
 			guiMsg->Redraw( presentationTime );
-		} 
+		}
+	} else if ( StartViewActive() ) {
+		// A game start's start-up view, over the menu it started from or the
+		// level it leaves, until its loading screen. Outside the map change a
+		// long run of these frames means nothing followed: the menu returns.
+		if ( !startupLoadingHandoff ) {
+			const int now = Sys_Milliseconds();
+			if ( sessionStartViewRunStart == 0 || now - sessionStartViewLastDraw > 1000 ) {
+				sessionStartViewRunStart = now;
+			}
+			sessionStartViewLastDraw = now;
+			if ( now - sessionStartViewRunStart > SESSION_START_VIEW_IDLE_MSEC ) {
+				common->Warning( "idSession: no map change followed the game start; returning to the menu" );
+				EndStartView();
+				if ( guiActive == NULL && !mapSpawned ) {
+					StartMenu();
+				}
+			}
+		}
+		if ( !RetainedUI_DrawInitialization( common->GetLanguageDict()->GetString( "#str_104350" ) ) ) {
+			Session_DrawFallbackLoadingScreen();
+		}
+		fullConsole = true;
 	} else if ( guiTest ) {
 		// Transparent optical overlays can be checked over a real render target
 		// without synthesizing zoom or other host input. Black remains default.
@@ -10622,7 +10769,9 @@ void idSessionLocal::Draw() {
 		}
 		guiTest->Redraw( presentationTime );
 	} else if ( guiActive ) {
-		
+		// A screen that took input this frame presents at the pointer.
+		CarryMenuPointer();
+
 		// draw the frozen gui in the background
 		if ( guiActive == guiMsg && guiMsgRestore ) {
 			if ( guiMsgRestore == guiMainMenu && guiRetainedHome != NULL ) {
@@ -10802,7 +10951,7 @@ void idSessionLocal::Draw() {
 	fullConsole = false;
 #endif
 
-	if ( mapSpawned && !insideExecuteMapChange && !guiActive && !readDemo ) {
+	if ( mapSpawned && !insideExecuteMapChange && !guiActive && !readDemo && !StartViewActive() ) {
 		DrawIAmTheDukeOverlay();
 		Session_DrawLevelshotBounds();
 #ifdef __ANDROID__
@@ -11357,7 +11506,9 @@ void Session_DeclareMultiplayerMenuGameCVars( void ) {
 		{ "hud_teamLocations",		"1",	CVAR_BOOL },
 		{ "hud_localClock",			"0",	CVAR_INTEGER },
 		{ "ui_spectatorSpeed",		"100",	CVAR_INTEGER | CVAR_USERINFO },
-		{ "g_spectatorFollowView",	"0",	CVAR_INTEGER }
+		{ "g_spectatorFollowView",	"0",	CVAR_INTEGER },
+		// the multiplayer announcer: 1 openQ4's, 0 Quake 4's
+		{ "g_announcer",			"1",	CVAR_INTEGER }
 	};
 
 	for ( int i = 0; i < (int)( sizeof( menuGameCVars ) / sizeof( menuGameCVars[0] ) ); i++ ) {

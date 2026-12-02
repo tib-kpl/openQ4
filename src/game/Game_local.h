@@ -859,6 +859,8 @@ public:
 	virtual void NotifySaveGameComplete();
 // RAVEN END
 	virtual void			MapShutdown( void );
+							// takes back the function pointers the sound world holds into this module
+	void					ReleaseSoundWorldHooks( void );
 	virtual void			CacheDictionaryMedia( const idDict *dict );
 	virtual void			SpawnPlayer( int clientNum, bool isBot = false, const char* botName = "" );
 	virtual gameReturn_t	RunFrame( const usercmd_t *clientCmds, int activeEditors, bool lastCatchupFrame, int serverGameFrame );
@@ -1332,6 +1334,9 @@ public:
 	bool					IsFlagGameType( void ) { return MPGameTypeHasAny( gameType, GTF_FLAG ); }
 	bool					IsTeamGameType( void ) { return MPGameTypeHasAny( gameType, GTF_TEAM ); }
 	bool					IsRoundGameType( void ) { return MPGameTypeHasAny( gameType, GTF_ROUND ); }
+	// openQ4 MP-26: players fight on sides - a team game, or Horde, where every
+	// player is a Marine against the monsters
+	bool					PlayersShareSide( void ) const { return IsTeamGame() || MPGameTypeHasAny( gameType, GTF_HORDE ); }
 	bool					IsGameTypeFlagged( int mask ) { return MPGameTypeHasAny( gameType, mask ); }
 	bool					IsTeamPowerups( void );
 
@@ -1398,6 +1403,8 @@ public:
 
 	idPlayerStart			*RandomSpawn( void );
 	int						NumSpawnSpots( void ) const { return spawnSpots.Num(); }	// openQ4: RandomSpawn needs one
+	// openQ4 MP-26: Horde spawns monsters around the map's player spawns
+	const idList<idPlayerStart*> &GetSpawnSpots( void ) const { return spawnSpots; }
 
 	int						GetStartingIndexForInstance( int instanceID );
 	void					ClientSetStartingIndex( int i ) { clientInstanceFirstFreeIndex = i; }

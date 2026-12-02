@@ -65,7 +65,7 @@ struct ScreenHost final : Host {
 		// The multiplayer HUD's options and spectating at their defaults
 		// (Player Setup's HUD tab, the card's Settings page).
 		{"hud_hitSound",1.0},{"hud_crosshairNames",1.0},{"hud_crosshairAmmo",false},{"hud_itemTimers",true},{"hud_teamLocations",true},
-		{"hud_localClock",0.0},{"ui_spectatorSpeed",100.0},{"g_spectatorFollowView",0.0},
+		{"hud_localClock",0.0},{"ui_spectatorSpeed",100.0},{"g_spectatorFollowView",0.0},{"g_announcer",1.0},
 		// Player Setup's Player Identity (MP-17), on by default.
 		{"ui_identity",true},
 		// VR SETUP over the title and pause (retained_vr.py) at its defaults.
@@ -284,11 +284,12 @@ static const std::set<std::string> SessionCommands = {"continue","singlePlayer",
 	"arenaTierPrevious","arenaTierNext","arenaEasier","arenaHarder","arenaStart","arenaReset","arenaResetConfirm","arenaResetCancel","arenaRetry","arenaDismiss",
 	"multiplayerJoin","multiplayerCreate","multiplayerDemos","multiplayerSetup","multiplayerBack","playerSetupClose",
 	"createBack","createMap","createStart","createName","createMapCycle","createPassword","createRconPassword","createMapsNewer",
-	"createMapsOlder","createBanList","createBanPick","createBanRemove",
+	"createMapsOlder","createBanList","createBanPick","createBanRemove","createMotd","createAdminPassword","createRefPassword",
+	"createRevert","createResetDefaults",
 	"joinBack","joinPick","joinServer","joinSpectate","joinNewer","joinOlder","joinRefresh","joinNewList","joinSourceInternet","joinSourceLan",
 	"joinClearSort","joinSortFavorite","joinSortLocked","joinSortName","joinSortPing","joinSortPlayers","joinSortGameType","joinSortMap",
 	"joinSortDedicated","joinSortRepeater","joinFavorite","joinModPrevious","joinModNext","joinFilterFull","joinFilterEmpty","joinFilterPassword","joinGameTypePrevious","joinGameTypeNext","joinClearFilters","noticeAction0","noticeAction1","noticeAction2","vrRecenter","vrCalibrateHeight","vrDetect","audioBack","gameBack","controlsBind","controlsResetController","controlsResetKeyboard","controlsCalibrateGyro","controlsRumbleTest",
-	"oskKey","oskShift","oskLayer","oskSpace","oskLeft","oskRight","oskBackspace","oskDone","oskCancel","controlsClear","controlsBack","controlsTouchLayout","settingsBack","settingsControls","settingsGame","settingsDisplay","settingsAudio","settingsDefaults","joinConnect","joinSearch","joinSearchClear","joinSortNext",
+	"oskKey","oskShift","oskLayer","oskSpace","oskLeft","oskRight","oskBackspace","oskDone","oskCancel","oskComplete","oskOlder","oskNewer","oskPageUp","oskPageDown","controlsClear","controlsBack","controlsTouchLayout","settingsBack","settingsControls","settingsGame","settingsDisplay","settingsAudio","settingsDefaults","joinConnect","joinSearch","joinSearchClear","joinSortNext",
 	"mpClose","mpMainMenu","mpDisconnect","mpStockPage","mpTeamAction","mpSelectPlayer","mpMute","mpFriend","mpWelcomeAction",
 	"mpVoteYes","mpVoteNo","mpCallVote","mpRail","mpSettingsControls","mpSettingsGame","mpSettingsSystem","mpSettingsAudio","weaponOrderOpen","weaponOrderPick",
 		"weaponOrderReset","mpMatch","mpMatchSelect",
@@ -309,12 +310,13 @@ static const std::set<std::string> SessionValueCommands = {"mpVoteMap","mpVoteGa
 	"createQuadHog","createVampiric","createFrenzy","createWeaponArena","createPowerups","createSelfDamage","createKnockback",
 	"createFallDamage","createWeaponRespawn","createPreset","createMapRotation","createMapQueue","createItemTimers",
 		"createTimeouts","createSpectatorLock","createInactivity","createMaxBrightskin","createForcedModels","weaponOrderEnable",
+	"createMatchType","createReadyShare","createCountdown","createRoundTime","createReviewTime","createMapPick","createAnnounce","createTimeoutLength","createTeamLock","createForfeit","createPauseDisconnect","createRejoin","createSpectatorChat","createCasterAccess","createHitFeedback","createAimAssist","createVotePercent","createVoteLimit","createSpectatorVote","createTickRate","createPerAddress","createIdentity","createRanking","createMatchLog","createHordeWaves","createHordeStartWave","createHordeDifficulty","createHordeLives","createHordeAwakening",
 	"audioVolume","audioMusic","audioDialogue","audioBackend","audioDevice","audioEax","audioSpeakers","audioHrtf","audioRetailUpsampling",
 	"gameGunPosition","gameForceModel","gameCrosshair","gameCorpseTime","gameLanguage"};
 // The player settings the multiplayer card's Settings and Voice pages and the
 // GAME OPTIONS page change.
 static const std::set<std::string> PlayerSettings = {"ui_handicap","ui_identity","hud_hitSound","hud_crosshairNames","hud_crosshairAmmo","hud_itemTimers",
-	"hud_teamLocations","hud_localClock","ui_spectatorSpeed","g_spectatorFollowView","cl_player_outline_enemy","cl_player_outline_team",
+	"hud_teamLocations","hud_localClock","ui_spectatorSpeed","g_spectatorFollowView","g_announcer","cl_player_outline_enemy","cl_player_outline_team",
 	"cl_player_rimlight_enemy","cl_player_rimlight_team","cl_player_visibility_enemy_color","cl_player_visibility_team_color",
 	"cl_player_brightskin_enemy","cl_player_brightskin_team","cl_player_brightskin_enemy_color","cl_player_brightskin_team_color",
 	"cl_player_outline_width","s_voiceChatSend","s_voiceChatReceive","s_voiceChatEcho","s_voiceVolume","s_micInputLevel",
@@ -590,8 +592,9 @@ static void CheckEscape(ScreenHost& host, const char* path) {
 		lists[row+".bars_r"] = tints[client][0]/255; lists[row+".bars_g"] = tints[client][1]/255; lists[row+".bars_b"] = tints[client][2]/255;
 	}
 	Check(runtime.SetState(lists,error,2.9),"publish the Players page");
-	// Q, E and the strip's keycaps: the next tab at once, its page cross-fading
-	// over 150 ms, the leaving page shown but out of reach meanwhile.
+	// Q, E and the strip's keycaps: the next tab at once, the leaving page
+	// gone in 80 ms and the arriving one in by 220 ms (retained_page_motion.py),
+	// the leaving page shown but out of reach meanwhile.
 	Check(runtime.RunEvent("onTabNext",3,effects,error),"E moves to the next tab");
 	Check(std::get<double>(runtime.GetState().at("card.tab")) == 1 && std::get<double>(runtime.GetState().at("card.leaving")) == 0,
 		"the players tab is current and the team page is leaving");
@@ -602,7 +605,7 @@ static void CheckEscape(ScreenHost& host, const char* path) {
 	Check(!runtime.CanActivateControl("team-slot-0",3.075) && runtime.CanActivateControl("players-a-1",3.075),
 		"the leaving page takes no input");
 	Check(runtime.FocusedControl() == "players-a-1","the arriving page focuses the player whose statistics show");
-	runtime.Frame(viewport,3.2);
+	runtime.Frame(viewport,3.25);
 	Check(text("page-team","display") == "none" && Near(number("page-players","opacity"),1,.001f) &&
 		std::get<double>(runtime.GetState().at("card.leaving")) == -1,"the cross-fade ends with one page");
 	Check(text("tab-players-active","display") == "block" && text("tab-team-active","display") == "none","the new tab rises");
@@ -1148,6 +1151,94 @@ static void CheckAdmin(ScreenHost& host, const char* path) {
 		const auto list = bounds("admin-players"), row = bounds("admin-player-28");
 		Check(runtime.FocusedControl() == "admin-player-28","the chosen player's row takes the focus");
 		Check(row.y >= list.y-.5f && row.y+row.height <= list.y+list.height+.5f,"and stands inside the list");
+	}
+	// Mouse clicks reach every section of Admin without overlay blocking:
+	// switching tabs by click, selecting a player, opening Map, dragging/clicking
+	// Frag Limit, clicking the left half of Restart Map, clicking the bottom edge
+	// of Apply/Kick (past -reason/-detail), focusing Console's field, and clicking
+	// an arriving earlier tab while Admin is still fading out.
+	{
+		double mt = 10.0;
+		const auto clickAt = [&](float x, float y) {
+			runtime.PointerMove(x,y,mt += .01);
+			runtime.PointerButton(true,mt += .01);
+			runtime.PointerButton(false,mt += .01);
+		};
+		const auto clickCenter = [&](const std::string& id) {
+			const auto b = bounds(id);
+			clickAt(b.x+b.width*.5f,b.y+b.height*.5f);
+		};
+		Check(runtime.SetState({{"mp.admin.player.count",3.0},{"mp.admin.player.selected",-1.0},{"card.admin_section",0.0},
+			{"mp.admin.kick.available",false},{"mp.admin.kick.reason",std::string("Choose a player first.")},
+			{"mp.admin.apply.available",true},{"mp.admin.apply.detail",std::string("Apply")}},error,mt),"reset Admin for mouse test");
+		runtime.Frame(viewport,mt += .3);
+		const auto kickBox = bounds("admin-kick");
+		runtime.PointerMove(kickBox.x+kickBox.width*.5f,kickBox.y+kickBox.height-2.f,mt += .01);
+		Check(runtime.HoveredControl() == "admin-kick","the bottom of an action plate is not blocked by its reason label");
+		runtime.TakeActions();
+		clickCenter("admin-player-1");
+		const auto pickActs = runtime.TakeActions();
+		Check(pickActs.size() == 1 && pickActs[0].node == "admin-player-1","clicking a player row selects it");
+		clickCenter("admin-tab-server");
+		const auto tabSrvActs = runtime.TakeActions();
+		Check(tabSrvActs.size() == 1 && tabSrvActs[0].event == "admin_section_server","clicking the Server section tab activates it");
+		Check(runtime.RunEvent("admin_section_server",mt += .01,effects,error),"enter Server section");
+		runtime.Frame(viewport,mt += .3);
+		// Left-column Choice (Map): clicking opens its popup (was 100% blocked by admin-apply-holder).
+		const auto mapBox = bounds("admin-row-map");
+		runtime.PointerMove(mapBox.x+mapBox.width*.5f,mapBox.y+mapBox.height*.5f,mt += .01);
+		Check(runtime.HoveredControl() == "admin-row-map","pointer reaches Admin Server Map row");
+		clickCenter("admin-row-map");
+		runtime.Frame(viewport,mt += .05);
+		Check(runtime.GetWidgetState("admin-row-map")->popupOpen,"clicking Admin Server Map opens its list");
+		runtime.MenuAction(MenuInput::Back,true,mt += .01); runtime.MenuAction(MenuInput::Back,false,mt += .01);
+		runtime.Frame(viewport,mt += .15);
+		// Left-column Slider (Frag Limit): pointer reaches center & track click proposes a value.
+		const auto fragBox = bounds("admin-row-fraglimit");
+		runtime.PointerMove(fragBox.x+fragBox.width*.5f,fragBox.y+fragBox.height*.5f,mt += .01);
+		Check(runtime.HoveredControl() == "admin-row-fraglimit","pointer reaches Admin Server Frag Limit row");
+		runtime.TakeActions();
+		const auto trackBox = bounds("admin-row-fraglimit-track");
+		clickAt(trackBox.x+trackBox.width*.75f,trackBox.y+trackBox.height*.5f);
+		const auto fragActs = runtime.TakeActions();
+		Check(fragActs.size() == 1 && fragActs[0].action == "mpAdminFragLimit","clicking Admin Server Frag Limit slider proposes a value");
+		runtime.AcknowledgeControlProposal(fragActs[0].node,fragActs[0].proposalToken,true);
+		// Right-column Toggle (Restart Map): left half (label side) was blocked by admin-apply-holder.
+		const auto restartBox = bounds("admin-row-restart");
+		runtime.PointerMove(restartBox.x+20.f,restartBox.y+restartBox.height*.5f,mt += .01);
+		Check(runtime.HoveredControl() == "admin-row-restart","pointer reaches the left half of Admin Server Restart Map");
+		runtime.TakeActions();
+		clickAt(restartBox.x+20.f,restartBox.y+restartBox.height*.5f);
+		const auto restartActs = runtime.TakeActions();
+		Check(restartActs.size() == 1 && restartActs[0].action == "mpAdminRestart","clicking left half of Restart Map toggles it");
+		runtime.AcknowledgeControlProposal(restartActs[0].node,restartActs[0].proposalToken,true);
+		// Bottom edge of Apply Changes (where -detail/-reason sits): still clickable.
+		const auto applyBox = bounds("admin-apply");
+		runtime.PointerMove(applyBox.x+applyBox.width*.5f,applyBox.y+applyBox.height-2.f,mt += .01);
+		Check(runtime.HoveredControl() == "admin-apply","pointer reaches the bottom of Apply Changes");
+		runtime.TakeActions();
+		clickAt(applyBox.x+applyBox.width*.5f,applyBox.y+applyBox.height-2.f);
+		const auto applyActs = runtime.TakeActions();
+		Check(applyActs.size() == 1 && applyActs[0].event == "admin_apply","clicking the bottom of Apply Changes activates it");
+		// Console section tab and command input by mouse click.
+		runtime.TakeActions();
+		clickCenter("admin-tab-console");
+		const auto tabConActs = runtime.TakeActions();
+		Check(tabConActs.size() == 1 && tabConActs[0].event == "admin_section_console","clicking the Console section tab activates it");
+		Check(runtime.RunEvent("admin_section_console",mt += .01,effects,error),"enter Console section");
+		runtime.Frame(viewport,mt += .3);
+		clickCenter("admin-command");
+		Check(runtime.FocusedControl() == "admin-command","clicking the Console command field focuses it");
+		// Mid-transition: leaving Admin (tab 7) for Team (tab 0) must not block Team controls while Admin fades out.
+		Check(runtime.SetState({{"mp.action0.shown",true},{"mp.action0.available",true},{"mp.action0.label",std::string("Join")}},error,mt),
+			"show a Team action");
+		Check(runtime.RunEvent("tab_team",mt += .01,effects,error),"switch from Admin to Team");
+		runtime.Frame(viewport,mt += .04);
+		Check(text("page-admin","display") == "block" && text("page-admin","pointer-events") == "none",
+			"leaving Admin page keeps displaying while fading out without blocking pointer events");
+		const auto team0 = bounds("team-slot-0");
+		runtime.PointerMove(team0.x+team0.width*.5f,team0.y+team0.height*.5f,mt += .01);
+		Check(runtime.HoveredControl() == "team-slot-0","pointer reaches Team while Admin is fading out");
 	}
 	Check(host.errors == 0,"no runtime diagnostics across the Admin page");
 }
@@ -4007,9 +4098,9 @@ static void CheckCreateServerBanList(ScreenHost& host, const char* path) {
 	runtime.Frame(viewport,0.7);
 	Check(runtime.RunEvent("tab_server",0.8,effects,error),"the SERVER tab");
 	runtime.Frame(viewport,1.05);
-	// VIEW LOCAL SERVER BAN LIST is SERVER's last row, on the row pitch.
-	Check(Near(bounds("create-banlist").y,bounds("create-rate").y+36,1) && runtime.FocusControl("create-banlist",1.1),
-		"VIEW LOCAL SERVER BAN LIST follows Max Rate on the row pitch");
+	// BAN LIST closes ADMINISTRATION after the referee password, on the row pitch.
+	Check(Near(bounds("create-banlist").y,bounds("create-refpassword").y+36,1) && runtime.FocusControl("create-banlist",1.1),
+		"BAN LIST follows the referee password on the row pitch");
 	Check(runtime.RunEvent("banListOpen",1.2,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "createBanList",
 		"the row asks the session for the list");
 	runtime.Frame(viewport,1.45);
@@ -5166,6 +5257,122 @@ static void CheckKeyboard(ScreenHost& host, const char* path) {
 	runtime.Frame(viewport,0.94);
 	const auto head = bounds("osk-panel");
 	Check(head.y < viewport.height*.1f && head.y+head.height < viewport.height*.5f && Near(head.height,foot.height,.01f),"then it stands at the head");
+	// Over the console: a row of console keys under the function row, the
+	// panel taller at the foot, DONE drawing Enter's arrow.
+	Check(text("osk-complete","display") == "none" && text("osk-done-enter","display") == "none" && text("osk-done-label","display") == "block",
+		"typing into a field the console row is away and DONE is a word");
+	Check(runtime.SetState({{"osk.top",false},{"osk.console",true}},error,0.95),"the keyboard types into the console");
+	runtime.Frame(viewport,0.96);
+	const auto docked = bounds("osk-panel");
+	for (const char* key : {"osk-complete","osk-older","osk-newer","osk-pageup","osk-pagedown"})
+		Check(text(key,"display") == "block" && bounds(key).y > bounds("osk-done").y,"each console key shows under the function row");
+	Check(Near(bounds("osk-complete").x,first.x,.5f) && Near(bounds("osk-pagedown").x+bounds("osk-pagedown").width,last.x+last.width,.5f),
+		"and the row spans the keys");
+	Check(docked.height > foot.height+40 && Near(docked.y+docked.height,foot.y+foot.height,.5f),"the panel grows up from the same foot");
+	Check(text("osk-done-enter","display") == "block" && text("osk-done-label","display") == "none","DONE draws Enter's arrow");
+	const std::vector<std::array<const char*,2>> consoleKeys = {{"oskCompletePressed","oskComplete"},{"oskOlderPressed","oskOlder"},
+		{"oskNewerPressed","oskNewer"},{"oskPageUpPressed","oskPageUp"},{"oskPageDownPressed","oskPageDown"},
+		{"onLeftStick","oskComplete"},{"onRightStick","oskOlder"}};
+	double when = 1.0;
+	for (const auto& [event, verb] : consoleKeys) {
+		Check(runtime.RunEvent(event,when,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == verb,
+			"a console key, or its stick press, asks by its verb");
+		when += .02;
+	}
+	press(MenuInput::Down,1.2); runtime.Frame(viewport,1.22);
+	press(MenuInput::Down,1.3); runtime.Frame(viewport,1.32);
+	const auto reached = runtime.FocusedControl();
+	Check(reached == "osk-complete" || reached == "osk-older" || reached == "osk-newer" || reached == "osk-pageup" || reached == "osk-pagedown",
+		"Down from the function row reaches the console row");
+	Check(runtime.SetState({{"osk.console",false}},error,1.4),"back to a field");
+	runtime.Frame(viewport,1.42);
+	Check(runtime.RunEvent("onLeftStick",1.43,effects,error) && effects.actions.empty(),"a stick press asks nothing of a field");
+}
+
+// The pull-down console's retained presentation (tools/ui/retained_console.py):
+// a pure view the console publishes into. The rows stand from the log's foot
+// up, a row's coloured runs set flush one after another; the console's
+// smoothed scroll moves them; a run's colour is the 0xRRGGBB number the
+// console sends; the carets the console hit-tests with come from the log's
+// font; the panel slides by its top; the completion card and the edit line's
+// selection and caret show what the console says.
+static void CheckConsole(ScreenHost& host, const char* path) {
+	const auto source = Read(path);
+	Document document; std::vector<Diagnostic> diagnostics;
+	if (!document.Load(source,diagnostics)) for (const auto& d : diagnostics) std::fprintf(stderr,"%u:%u %s %s\n",unsigned(d.line),unsigned(d.column),d.pointer.c_str(),d.message.c_str());
+	Check(diagnostics.empty() && document.Model().id == "openq4.console" && document.Model().canvasHeight == 720,
+		"the console validates on the 720 dp canvas");
+	Check(document.Model().actions.empty(),"the console's panel asks nothing of the session: the console takes its own input");
+	for (int row = 0; row < 44; ++row) Check(document.Model().FindNode("con-row-"+std::to_string(row)) != nullptr,"44 log rows");
+	Check(!document.Model().FindNode("con-row-44"),"and no more");
+	Runtime runtime(host);
+	Check(runtime.Initialize() && runtime.LoadDocument(source,"guis/console.rui",diagnostics),"the console loads into a runtime");
+	auto viewport = SettingsViewport(document); std::string error;
+	const auto bounds = [&](const std::string& id) { Bounds b; Check(runtime.GetBounds(id,b),"a console node is laid out"); return b; };
+	const auto text = [&](const std::string& node, const char* property) {
+		const auto found = runtime.PresentedValue(node,property); return found ? found->text : std::string("?");
+	};
+	runtime.Frame(viewport,0.05);
+	Check(text("con-panel","display") == "none","the panel rests away");
+	Check(runtime.SetState({{"con.open",true},{"con.panelH",360.0},{"con.top",0.0},
+		{"con.r0s0",std::string("]map ")},{"con.r0c0",double(0xE38900)},{"con.r0s1",std::string("game/airdefense1")},{"con.r0c1",double(0xFFFFFF)},
+		{"con.r1s0",std::string("WARNING: 100% sure")},{"con.r1c0",double(0xFFFF00)}},error,0.1),"the console publishes two rows");
+	runtime.Frame(viewport,0.12);
+	Check(text("con-panel","display") == "block","the panel shows while the console is down");
+	const auto ruler = bounds("con-ruler"), panel = bounds("con-panel"), log = bounds("con-log");
+	const float dp = ruler.width / 100.f;
+	Check(Near(ruler.height,ruler.width,.01f) && dp > 0,"the ruler is 100 dp square");
+	Check(Near(panel.y,0,.5f) && Near(panel.height,360*dp,.5f) && Near(panel.width,float(viewport.width),1),"the panel spans the view and drops 360 dp");
+	const auto row0 = bounds("con-row-0"), row1 = bounds("con-row-1");
+	Check(Near(row0.height,16*dp,.05f) && Near(row0.y+row0.height,log.y+log.height,.5f),"row 0 stands at the log's foot, 16 dp tall");
+	Check(Near(row0.y-row1.y,16*dp,.05f) && Near(row0.x,log.x,.01f),"each row stands a row above the one before");
+	const auto run0 = bounds("con-row-0-s0"), run1 = bounds("con-row-0-s1");
+	Check(Near(run0.x,row0.x,.01f) && Near(run1.x,run0.x+run0.width,.6f),"a row's runs are set flush, the first at the row's start");
+	std::vector<float> carets;
+	Check(runtime.QueryTextCarets("con-measure","]map game/airdefense1",carets) && carets.size() == 22 && carets[0] == 0,
+		"the console measures a row's carets in the log's font");
+	Check(Near(carets[5],run0.width,.6f) && Near(carets[21],run0.width+run1.width,1.2f),"and they fall where the runs end");
+	bool ascending = true;
+	for (size_t i = 1; i < carets.size(); ++i) ascending = ascending && carets[i] > carets[i-1];
+	Check(ascending,"one caret a character, in order");
+	Check(!runtime.QueryTextCarets("con-panel","x",carets),"only a text node measures");
+	const auto colour = runtime.PresentedValue("con-row-0-s0","color");
+	Check(colour && Near(float(colour->data[0]),227/255.f,.01f) && Near(float(colour->data[1]),137/255.f,.01f) &&
+		Near(float(colour->data[2]),0,.01f),"a run takes the colour the console packed");
+	// The smoothed scroll moves the rows down by its fraction of a row.
+	Check(runtime.SetState({{"con.scroll",8.0}},error,0.2),"the console scrolls half a row");
+	runtime.Frame(viewport,0.22);
+	Check(Near(bounds("con-row-0").y,row0.y+8*dp,.05f),"the rows ride half a row lower");
+	// The panel slides by its top.
+	Check(runtime.SetState({{"con.top",-180.0}},error,0.3),"half drawn");
+	runtime.Frame(viewport,0.32);
+	Check(Near(bounds("con-panel").y,-180*dp,.5f),"the panel is half way down");
+	// A row's selection band, the edit line, the completion card.
+	Check(runtime.SetState({{"con.top",0.0},{"con.r1sl",20.0},{"con.r1sw",30.0},{"con.inBefore",std::string("g_sk")},
+		{"con.inSel",std::string("ill")},{"con.inAfter",std::string(" 2")},{"con.caretStart",false},{"con.caretEnd",true},{"con.caretOn",true},
+		{"con.comp",true},{"con.compH",48.0},{"con.compW",300.0},{"con.cm0n",std::string("g_skill")},{"con.cm0v",std::string("1")},
+		{"con.cm0m",true},{"con.compSel",0.0}},error,0.4),"the console selects, edits and completes");
+	runtime.Frame(viewport,0.42);
+	const auto band = bounds("con-row-1-sel");
+	Check(text("con-row-1-sel","display") == "block" && Near(band.x,bounds("con-row-1").x+20*dp,.05f) && Near(band.width,30*dp,.05f),
+		"a selected row's band stands where the console measured it");
+	Check(text("con-row-0-sel","display") == "none","an unselected row has none");
+	const auto before = bounds("con-in-before"), selected = bounds("con-in-sel"), after = bounds("con-in-after");
+	Check(Near(selected.x,before.x+before.width,.6f) && Near(after.x,selected.x+selected.width,.6f),
+		"the edit line's text before, in and after the selection reads on");
+	Check(text("con-caret-b","display") == "block" && text("con-caret-a","display") == "none","the caret stands at the selection's end that holds it");
+	Check(Near(bounds("con-in-before").x,bounds("con-in-view").x,.01f),"the visible slice starts at the field's view");
+	const auto card = bounds("con-comp"), field = bounds("con-field");
+	Check(text("con-comp","display") == "block" && Near(card.height,48*dp,.05f) && Near(card.width,300*dp,.05f) &&
+		card.y+card.height <= field.y+.5f,"the completion card stands over the edit line at the size the console asks");
+	Check(text("con-comp-row-0-sel","display") == "block" && text("con-comp-row-1-sel","display") == "none","the console's choice is lit");
+	const auto value = runtime.PresentedValue("con-comp-row-0-value","color");
+	Check(value && Near(float(value->data[0]),0xE3/255.f,.01f),"a CVar changed from its default shows its value in orange");
+	// Notify lines while the console is up.
+	Check(runtime.SetState({{"con.open",false},{"con.n0on",true},{"con.n0s0",std::string("saved")}},error,0.5),"a notify line");
+	runtime.Frame(viewport,0.52);
+	Check(text("con-panel","display") == "none" && text("con-note-0","display") == "flex" && text("con-note-1","display") == "none",
+		"the notify lines show at the head while the panel is away");
 }
 
 // The retained GAME OPTIONS page (tools/ui/retained_game.py): five tabs of
@@ -5440,7 +5647,9 @@ static void CheckCreateServerPage(ScreenHost& host, const char* path) {
 		"createUsePass","createServerMods","createWeaponStay","createPure","createRate","createReady","createSpectators","createWarmup",
 		"createVoice","createBuying","createBots","createBotSkill","createShuffle","createOvertime","createMercy","createRoundLimit",
 		"createMapRotation","createMapQueue","createItemTimers","createTimeouts","createSpectatorLock","createInactivity",
-		"createMaxBrightskin","createForcedModels"};
+		"createMaxBrightskin","createForcedModels",
+		// the Create Server audit (30 November 2026)
+		"createMatchType","createReadyShare","createCountdown","createRoundTime","createReviewTime","createMapPick","createAnnounce","createTimeoutLength","createTeamLock","createForfeit","createPauseDisconnect","createRejoin","createSpectatorChat","createCasterAccess","createHitFeedback","createAimAssist","createVotePercent","createVoteLimit","createSpectatorVote","createTickRate","createPerAddress","createIdentity","createRanking","createMatchLog","createHordeWaves","createHordeLives","createHordeAwakening"};
 	for (const char* verb : verbs) {
 		const auto found = document.Model().actions.find(verb);
 		Check(found != document.Model().actions.end() && found->second.operation == "session.menuValue" &&
@@ -5449,11 +5658,33 @@ static void CheckCreateServerPage(ScreenHost& host, const char* path) {
 	const std::pair<const char*,const char*> menu[] = {{"back","createBack"},{"createMap","createMap"},{"createStart","createStart"},
 		{"createName","createName"},{"mapsNewer","createMapsNewer"},{"mapsOlder","createMapsOlder"},{"createMapCycle","createMapCycle"},
 		{"createPassword","createPassword"},{"createRconPassword","createRconPassword"},{"createBanList","createBanList"},
-		{"createBanPick","createBanPick"},{"createBanRemove","createBanRemove"}};
+		{"createBanPick","createBanPick"},{"createBanRemove","createBanRemove"},{"createMotd","createMotd"},
+		{"createAdminPassword","createAdminPassword"},{"createRefPassword","createRefPassword"},
+		{"createRevert","createRevert"},{"createResetDefaults","createResetDefaults"}};
 	for (const auto& [action, command] : menu) {
 		const auto found = document.Model().actions.find(action);
 		Check(found != document.Model().actions.end() && std::get<std::string>(found->second.arguments.at("command").literal) == command,
 			"the page's verbs reach the session");
+	}
+	// Score limit and time limit rows pair a slider with an integer numeric box.
+	for (const auto& [id, minValue, maxValue] : std::vector<std::tuple<const char*,double,double>>{
+			{"create-fraglimit",0.0,999.0},{"create-capturelimit",1.0,999.0},
+			{"create-controltime",1.0,999.0},{"create-timelimit",0.0,60.0}}) {
+		const auto* sliderNode = document.Model().FindNode(id);
+		const auto* numberNode = document.Model().FindNode(std::string(id) + "_number");
+		Check(sliderNode && sliderNode->control && std::holds_alternative<SliderSpec>(sliderNode->control->widget),
+			"score limit and time limit rows carry a slider");
+		Check(numberNode && numberNode->control && std::holds_alternative<NumberSpec>(numberNode->control->widget),
+			"score limit and time limit rows carry a paired numeric text box");
+		if (sliderNode && sliderNode->control && std::holds_alternative<SliderSpec>(sliderNode->control->widget)) {
+			const auto& slider = std::get<SliderSpec>(sliderNode->control->widget);
+			Check(Near(slider.minimum,minValue,.001f) && Near(slider.maximum,maxValue,.001f),"limit slider uses the setting's range");
+		}
+		if (numberNode && numberNode->control && std::holds_alternative<NumberSpec>(numberNode->control->widget)) {
+			const auto& entry = std::get<NumberSpec>(numberNode->control->widget);
+			Check(!entry.textField && entry.integer && Near(entry.minimum,minValue,.001f) && Near(entry.maximum,maxValue,.001f),
+				"limit numeric text box accepts whole numbers in the setting's range");
+		}
 	}
 	// The text fields: the passwords masked, 16 bytes and possibly empty as the
 	// stock fields were; the map cycle may be empty, the server name not.
@@ -5466,6 +5697,13 @@ static void CheckCreateServerPage(ScreenHost& host, const char* path) {
 		const auto spec = field(id);
 		Check(spec.textField && spec.masked && spec.allowEmpty && spec.maxBytes == 16,"a password field is masked, may be empty and takes 16 bytes");
 	}
+	// The admin and referee passwords take 64 bytes; the message of the day 256 and shows.
+	for (const char* id : {"create-adminpassword","create-refpassword"}) {
+		const auto spec = field(id);
+		Check(spec.textField && spec.masked && spec.allowEmpty && spec.maxBytes == 64,"the admin and referee passwords are masked and take 64 bytes");
+	}
+	const auto motdField = field("create-motd");
+	Check(!motdField.masked && motdField.allowEmpty && motdField.maxBytes == 256,"the message of the day may be empty and takes 256 bytes");
 	const auto nameField = field("create-name"), cycleField = field("create-mapcycle");
 	Check(!nameField.masked && !nameField.allowEmpty && nameField.maxBytes == 25 && !cycleField.masked && cycleField.allowEmpty &&
 		cycleField.maxBytes == 200,"the server name needs text; the map cycle may be empty");
@@ -5491,38 +5729,62 @@ static void CheckCreateServerPage(ScreenHost& host, const char* path) {
 	runtime.Frame(viewport,0.7);
 	// The 4:3 canvas at 1280x720: x = 160 dp, 1 u = 1.5 dp.
 	const float x0 = 160, u = 1.5f;
-	const auto shot = bounds("create-shot-back"), list = bounds("maps-list"), gametype = bounds("create-gametype"), start = bounds("create_start");
+	const auto shot = bounds("create-shot-back"), list = bounds("maps-list"), gametype = bounds("create-gametype"),
+		start = bounds("create_start"), reset = bounds("create_reset");
 	Check(Near(shot.x,x0+45*u,1) && Near(shot.y,75*u,1) && Near(shot.width,183*u,1) && Near(list.x,x0+42*u,1) && Near(list.y,219*u,1),
 		"the levelshot and the map list stand where the stock page's do");
-	Check(Near(gametype.x,x0+228*u,1) && Near(gametype.y,73*u,1) && Near(gametype.height,24*u,.5f) && Near(start.x,x0+244*u,1) &&
-		Near(start.y,397*u,1),"MATCH starts with the game type at 228,73 u on the 24 u pitch and CREATE SERVER stands at 244,397 u");
+	// MATCH opens on its GAME heading (22 u, the Create Server audit), then the game type on the 24 u pitch.
+	const auto gameHeading = bounds("head-game");
+	Check(Near(gameHeading.x,x0+228*u,1) && Near(gameHeading.y,73*u,1) && Near(gameHeading.height,22*u,.5f) &&
+		Near(gametype.x,x0+228*u,1) && Near(gametype.y,(73+22)*u,1) && Near(gametype.height,24*u,.5f) && Near(start.x,x0+228*u,1) &&
+		Near(start.y,397*u,1) && reset.x >= start.x+start.width+6 && Near(reset.x+reset.width,x0+(228+377)*u,1),
+		"MATCH starts with its GAME heading at 228,73 u, CREATE SERVER aligns to the column, and RESET TO DEFAULTS stands beside it flush to the column's trailing edge");
+	Check(runtime.GetControlState("create_reset") == ControlState::Disabled && text("create-fraglimit_reset","display") == "none",
+		"Reset to Defaults is disabled and row revert buttons are hidden while all settings are at default");
 	const auto strip = bounds("tab-match");
 	Check(strip.y+strip.height <= 73*u+.5f && strip.x >= x0+228*u-.5f,"the tab strip stands over the settings column");
-	const auto frag = bounds("create-fraglimit"), time = bounds("create-timelimit");
-	Check(Near(frag.y,(73+24)*u,1) && Near(time.y,(73+48)*u,1),"each setting takes the next 24 u row");
-	Check(text("create-name","display") == "none" && text("create-usepass","display") == "none" && text("create-bots","display") == "block" &&
-		text("create-ruleset","display") == "none" && text("create-maprotation","display") == "block","MATCH shows the match's rows alone");
+	const auto frag = bounds("create-fraglimit"), fragTrack = bounds("create-fraglimit-track"), fragNum = bounds("create-fraglimit_number"),
+		time = bounds("create-timelimit"), timeTrack = bounds("create-timelimit-track"), timeNum = bounds("create-timelimit_number");
+	Check(Near(frag.y,(73+22+48)*u,1) && Near(time.y,(73+22+72)*u,1) &&
+		Near(frag.width,377*u,1) && Near(time.width,377*u,1) &&
+		Near(fragNum.y,frag.y,1) && fragNum.x >= fragTrack.x+fragTrack.width+8 && fragNum.x+fragNum.width <= frag.x+frag.width &&
+		Near(timeNum.y,time.y,1) && timeNum.x >= timeTrack.x+timeTrack.width+8 && timeNum.x+timeNum.width <= time.x+time.width,
+		"each setting takes the next 24 u row and limit rows place their paired numeric box inside the full-width plate beside the slider track");
+	Check(text("create-name_marked","display") == "none" && text("create-usepass_marked","display") == "none" && text("create-bots_marked","display") == "block" &&
+		text("create-ruleset_marked","display") == "none" && text("create-maprotation_marked","display") == "block","MATCH shows the match's rows alone");
 	Check(text("map-1-name","text") == "SANDSTORM" && text("map-1-selected","display") == "block" && text("map-0-selected","display") == "none" &&
 		text("map-3","display") == "none","the published maps fill the list with the chosen one lit");
 	Check(text("crumb","text") == "#str_200002" && text("title","text") == "#str_200026" && Near(bounds("title").x,x0+136*u,1),
 		"MULTIPLAYER is the crumb and CREATE SERVER titles the sub-page at the step's foot");
 	Check(Near(value("band-top","transform",0),(323+97)*u,.05f),"the top band stands one notch on");
+	// A modified row reveals its revert arrow and enables Reset to Defaults;
+	// clicking the revert arrow asks for createRevert on that setting and returns focus.
+	Check(runtime.SetState({{"create.fraglimit.modified",true},{"create.any_modified",true}},error,0.72),"mark Frag Limit modified");
+	runtime.Frame(viewport,0.73);
+	Check(text("create-fraglimit_reset","display") == "block" && runtime.GetControlState("create-fraglimit_reset") != ControlState::Disabled &&
+		text("create-timelimit_reset","display") == "none" && runtime.GetControlState("create_reset") != ControlState::Disabled,
+		"modifying a setting shows its revert button alone and enables Reset to Defaults");
+	Check(runtime.RunEvent("revert.create-fraglimit",0.74,effects,error) && effects.actions.size() == 1 &&
+		effects.actions[0].action == "createRevert" && runtime.FocusedControl() == "create-fraglimit",
+		"activating a row's revert arrow requests createRevert and returns focus to the setting");
+	Check(runtime.SetState({{"create.fraglimit.modified",false},{"create.any_modified",false}},error,0.75),"clear modified marks");
+	runtime.Frame(viewport,0.76);
 	// The game type picks the limit row: DM Frag Limit, CTF Capture Limit,
 	// DeadZone Control Time, Tourney its round limit too. The map cycle
 	// script's name shows only while Map Rotation runs it.
-	Check(text("create-fraglimit","display") == "block" && text("create-capturelimit","display") == "none" &&
-		text("create-tourneylimit","display") == "none" && text("create-mapcycle","display") == "none",
+	Check(text("create-fraglimit_marked","display") == "block" && text("create-capturelimit_marked","display") == "none" &&
+		text("create-tourneylimit_marked","display") == "none" && text("create-mapcycle_marked","display") == "none",
 		"Deathmatch: Frag Limit, no tournament rounds, no map cycle script");
 	Check(runtime.SetState({{"create.gametype",3.0}},error,0.8),"CTF");
 	runtime.Frame(viewport,0.85);
-	Check(text("create-fraglimit","display") == "none" && text("create-capturelimit","display") == "block","CTF: Capture Limit");
+	Check(text("create-fraglimit_marked","display") == "none" && text("create-capturelimit_marked","display") == "block","CTF: Capture Limit");
 	Check(runtime.SetState({{"create.gametype",5.0}},error,0.9),"DeadZone");
 	runtime.Frame(viewport,0.95);
-	Check(text("create-controltime","display") == "block" && text("create-capturelimit","display") == "none","DeadZone: Control Time");
+	Check(text("create-controltime_marked","display") == "block" && text("create-capturelimit_marked","display") == "none","DeadZone: Control Time");
 	Check(runtime.SetState({{"create.gametype",1.0},{"create.maprotation",3.0}},error,1.0),"Tourney, and the map cycle script");
 	runtime.Frame(viewport,1.05);
-	Check(text("create-tourneylimit","display") == "block" && text("create-fraglimit","display") == "block" &&
-		text("create-mapcycle","display") == "block","Tourney: its round limit; the script rotation names its script");
+	Check(text("create-tourneylimit_marked","display") == "block" && text("create-fraglimit_marked","display") == "block" &&
+		text("create-mapcycle_marked","display") == "block","Tourney: its round limit; the script rotation names its script");
 	// A map row's first Accept asks for its map; Accept on the chosen one moves
 	// on to CREATE SERVER.
 	Check(runtime.RunEvent("mapRow2",1.1,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "createMap",
@@ -5533,31 +5795,38 @@ static void CheckCreateServerPage(ScreenHost& host, const char* path) {
 	// Q steps back, and from MATCH Q wraps to SERVER.
 	Check(runtime.RunEvent("onTabNext",1.3,effects,error) && runtime.FocusedControl() == "tab-rules","E shows RULES");
 	runtime.Frame(viewport,1.35);
-	Check(text("create-ruleset","display") == "block" && text("create-gametype","display") == "none" && Near(bounds("create-ruleset").y,73*u,1),
-		"RULES shows the rules' rows from the column's top");
+	Check(text("create-ruleset_marked","display") == "block" && text("create-gametype_marked","display") == "none" && Near(bounds("head-gameplay").y,73*u,1) &&
+		Near(bounds("create-ruleset").y,(73+22)*u,1),"RULES shows its GAMEPLAY heading and the rules' rows from the column's top");
 	// Outside team modes the team rows lock (Tourney here); the grappling
 	// hook acts under the Classic ruleset alone; the spectator lock needs
-	// spectators.
-	Check(runtime.GetControlState("create-autobalance") == ControlState::Disabled && runtime.GetControlState("create-shuffle") == ControlState::Disabled &&
+	// spectators; a locked row's revert button locks with it.
+	Check(runtime.SetState({{"create.autobalance.modified",true}},error,1.36),"mark Auto Balance modified while locked");
+	runtime.Frame(viewport,1.37);
+	Check(runtime.GetControlState("create-autobalance") == ControlState::Disabled && runtime.GetControlState("create-autobalance_reset") == ControlState::Disabled &&
+		runtime.GetControlState("create-shuffle") == ControlState::Disabled &&
 		runtime.GetControlState("create-teamdamage") == ControlState::Disabled && runtime.GetControlState("create-timeouts") == ControlState::Disabled &&
 		runtime.GetControlState("create-grapple") == ControlState::Disabled && runtime.GetControlState("create-spectatorlock") == ControlState::Disabled,
-		"Tourney under Quake 4's rules with no spectators: the team rows, the hook and the lock are locked");
+		"Tourney under Quake 4's rules with no spectators: the team rows, the hook, the lock and a locked row's revert button are locked");
 	Check(runtime.SetState({{"create.gametype",3.0},{"create.ruleset",1.0},{"create.spectators",true}},error,1.4),"Classic CTF with spectators");
 	runtime.Frame(viewport,1.45);
-	Check(runtime.GetControlState("create-autobalance") != ControlState::Disabled && runtime.GetControlState("create-timeouts") != ControlState::Disabled &&
+	Check(runtime.GetControlState("create-autobalance") != ControlState::Disabled && runtime.GetControlState("create-autobalance_reset") != ControlState::Disabled &&
+		runtime.GetControlState("create-timeouts") != ControlState::Disabled &&
 		runtime.GetControlState("create-grapple") != ControlState::Disabled && runtime.GetControlState("create-spectatorlock") != ControlState::Disabled,
-		"in a team mode under the Classic rules every row there applies");
-	Check(text("create-maxbrightskin","display") == "block" && text("create-forcedmodels","display") == "block",
+		"in a team mode under the Classic rules every row and its revert button apply");
+	Check(text("create-maxbrightskin_marked","display") == "block" && text("create-forcedmodels_marked","display") == "block",
 		"RULES holds what players may show each other");
 	Check(runtime.RunEvent("onTabPrevious",1.5,effects,error) && runtime.RunEvent("onTabPrevious",1.51,effects,error) &&
 		runtime.FocusedControl() == "tab-server","Q from MATCH wraps to SERVER");
 	runtime.Frame(viewport,1.55);
-	Check(text("create-name","display") == "block" && Near(bounds("create-name").y,73*u,1) && text("create-ruleset","display") == "none",
-		"SERVER starts with the server's name");
+	Check(text("create-name_marked","display") == "block" && Near(bounds("head-server").y,73*u,1) && Near(bounds("create-name").y,(73+22)*u,1) &&
+		text("create-ruleset_marked","display") == "none","SERVER starts with its SERVER heading and the server's name");
 	// The password rows follow Use password, as the stock popup's do; Set
 	// password dims and hides its text while Use password is off.
 	const auto usepass = bounds("create-usepass"), password = bounds("create-password"), rcon = bounds("create-rconpassword");
-	Check(Near(password.y,usepass.y+24*u,1) && Near(rcon.y,usepass.y+48*u,1),"Set password and the remote console password follow Use password");
+	// ACCESS: Require Password, its Join Password, connections per address and
+	// the idle timeout; ADMINISTRATION's heading (22 u) then the remote console password.
+	Check(Near(password.y,usepass.y+24*u,1) && Near(rcon.y,usepass.y+(4*24+22)*u,1),
+		"the join password follows Require Password, and the remote console password leads ADMINISTRATION");
 	Check(runtime.GetControlState("create-password") == ControlState::Disabled && text("create-password-viewport","display") == "none" &&
 		runtime.GetControlState("create-rconpassword") != ControlState::Disabled,"without Use password, Set password is locked and its text hidden");
 	Check(runtime.SetState({{"create.usepass",true}},error,1.56),"Use password");
@@ -5568,8 +5837,8 @@ static void CheckCreateServerPage(ScreenHost& host, const char* path) {
 	// Instagib locks the rules it overrides, and Quad Hog is a Deathmatch rule.
 	Check(runtime.RunEvent("tab_modifiers",1.58,effects,error),"the MODIFIERS tab");
 	runtime.Frame(viewport,1.59);
-	Check(text("create-preset","display") == "block" && text("create-instagib","display") == "block" &&
-		text("create-selfdamage","display") == "block" && text("create-name","display") == "none",
+	Check(text("create-preset_marked","display") == "block" && text("create-instagib_marked","display") == "block" &&
+		text("create-selfdamage_marked","display") == "block" && text("create-name_marked","display") == "none",
 		"MODIFIERS shows the preset, the modifiers and the scales");
 	Check(runtime.GetControlState("create-vampiric") != ControlState::Disabled && runtime.GetControlState("create-frenzy") != ControlState::Disabled &&
 		runtime.GetControlState("create-quadhog") == ControlState::Disabled,"Quad Hog is locked outside Deathmatch");
@@ -5583,12 +5852,24 @@ static void CheckCreateServerPage(ScreenHost& host, const char* path) {
 	Check(runtime.GetControlState("create-frenzy") == ControlState::Disabled && runtime.GetControlState("create-vampiric") != ControlState::Disabled,
 		"a weapon arena locks Weapons Frenzy and nothing else here");
 	Check(runtime.SetState({{"create.weaponarena",0.0}},error,1.64),"no arena");
+	// Reset to Defaults opens its confirmation modal, and YES asks for createResetDefaults.
+	Check(runtime.SetState({{"create.any_modified",true}},error,1.65),"enable Reset to Defaults");
+	Check(runtime.RunEvent("resetModalShow",1.66,effects,error),"open Reset to Defaults confirmation");
+	runtime.Frame(viewport,1.67);
+	Check(text("resetModal","display") == "block","Reset to Defaults confirmation shows");
+	Check(runtime.RunEvent("resetDefaultsConfirmed",1.68,effects,error) && effects.actions.size() == 1 &&
+		effects.actions[0].action == "createResetDefaults",
+		"confirming Reset to Defaults requests createResetDefaults");
+	Check(runtime.SetState({{"create.any_modified",false}},error,1.69),"session clears any_modified after reset");
+	runtime.Frame(viewport,2.05);
+	Check(text("resetModal","display") == "none" && runtime.FocusedControl() == "create_start",
+		"Reset to Defaults confirmation closes after its leave timeline and returns focus to CREATE SERVER");
 	// Each arrival starts on MATCH with CREATE SERVER focused.
-	Check(runtime.RunEvent("onActivate",1.7,effects,error),"the page arrives again");
-	runtime.Frame(viewport,2.0);
-	Check(text("create-gametype","display") == "block" && text("create-preset","display") == "none" && runtime.FocusedControl() == "create_start",
+	Check(runtime.RunEvent("onActivate",2.1,effects,error),"the page arrives again");
+	runtime.Frame(viewport,2.4);
+	Check(text("create-gametype_marked","display") == "block" && text("create-preset_marked","display") == "none" && runtime.FocusedControl() == "create_start",
 		"an arrival shows MATCH");
-	Check(runtime.RunEvent("onBack",2.1,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "back","Back asks to climb out");
+	Check(runtime.RunEvent("onBack",2.5,effects,error) && effects.actions.size() == 1 && effects.actions[0].action == "back","Back asks to climb out");
 	// Back: the title drops at once and the band steps back while the crumb
 	// holds; the crumb returns over the last 150 ms; the page sweeps out.
 	Check(runtime.RunEvent("subpageLeave",3,effects,error),"Back climbs one level");
@@ -5822,29 +6103,35 @@ static void ReachTargets(const Node& node, std::vector<std::string>& ancestors, 
 }
 
 // Pointer reach (the menu audit): the pointer at the centre of every control
-// that can take input lights that control. Hit testing takes the topmost box
-// under the pointer, so a full-size group later in a document takes the hits
-// of every control under it, even at opacity 0; the keyboard, controllers and
-// engine captures never hit-test, so only the pointer shows it. `values`
-// publish the page (its rows shown, its plates enabled) and `arrive` brings it
-// in; then each tab and up to `dialogs` of its dialogs (the Objectives page
-// among them) are probed over the page at rest. A control a list clips out of
-// view is reached by scrolling it in, and is left out. Returns the controls
-// the pointer reached.
+// that can take input lights that control, and no interior point near its
+// edges is swallowed by a non-interactive overlay. Hit testing takes the
+// topmost box under the pointer, so a full-size group or label later in a
+// document takes the hits of every control under it, even at opacity 0; the
+// keyboard, controllers and engine captures never hit-test, so only the
+// pointer shows it. `values` publish the page (its rows shown, its plates
+// enabled) and `arrive` brings it in; then any `extraEvents` (inner sections,
+// sub-panels), each tab and up to `dialogs` of its dialogs are probed over
+// the page at rest. A control a list clips out of view is reached by scrolling
+// it in, and is left out. Returns the controls the pointer reached.
 static std::set<std::string> CheckPointerReach(ScreenHost& host, const char* path, const char* name, const StateValues& values,
-	const char* arrive, size_t dialogs = 64) {
+	const char* arrive, size_t dialogs = 64, const std::vector<std::string>& extraEvents = {},
+	InterfaceVariant variant = InterfaceVariant::Desktop, float textScale = 1.f) {
 	Document document; std::vector<Diagnostic> diagnostics;
 	Check(document.Load(Read(path),diagnostics),"a page loads for the pointer probe");
+	const auto savedCVars = host.cvars;
+	for (const auto& [id,declaration] : document.Model().state)
+		if (!declaration.cvar.empty()) host.cvars.emplace(declaration.cvar,declaration.initial);
 	Runtime runtime(host);
 	Check(runtime.Initialize() && runtime.LoadDocument(document,name,diagnostics),"the page loads into a runtime for the pointer probe");
 	Viewport viewport; viewport.canvasHeight = 720; viewport.width = 1280; viewport.height = 720;
+	viewport.variant = variant; viewport.textScale = textScale;
 	std::string error; Runtime::EventEffects effects;
 	double now = 1;
 	Check(values.empty() || runtime.SetState(values,error,now),"publish the page for the pointer probe");
 	std::vector<std::string> ancestors, clips; std::vector<ReachTarget> targets;
 	ReachTargets(document.Model().root,ancestors,clips,targets);
 	std::set<std::string> reached;
-	std::vector<std::string> missed;
+	std::vector<std::string> missed, clippedEmpty;
 	const auto settle = [&](const std::string& event) {
 		const bool ran = runtime.RunEvent(event,now += .1,effects,error);
 		if (!ran) std::fprintf(stderr,"%s: %s did not run: %s\n",name,event.c_str(),error.c_str());
@@ -5876,35 +6163,68 @@ static std::set<std::string> CheckPointerReach(ScreenHost& host, const char* pat
 				left = std::max(left,view.x); top = std::max(top,view.y);
 				right = std::min(right,view.x+view.width); bottom = std::min(bottom,view.y+view.height);
 			}
-			if (right-left < 1 || bottom-top < 1 || !runtime.CanActivateControl(target.id,now)) continue;
+			const float w = right - left, h = bottom - top;
+			if (w < 1 || h < 1 || !runtime.CanActivateControl(target.id,now)) continue;
 			// The hit test runs as the pointer moves; the state is current at once.
-			runtime.PointerMove((left+right)*.5f,(top+bottom)*.5f,now += .01);
+			const float cx = (left+right)*.5f, cy = (top+bottom)*.5f;
+			runtime.PointerMove(cx,cy,now += .01);
 			if (runtime.GetControlState(target.id) == ControlState::Hover) reached.insert(target.id);
-			else missed.push_back(target.id);
+			else { missed.push_back(target.id); continue; }
+			// Also sample interior edge points: a non-interactive overlay covering
+			// part of a control returns no hovered control (empty), unlike an
+			// intentional adjacent control overlap (e.g. an inline reset button).
+			if (w >= 2 && h >= 2) {
+				const float xs[3] = {left + std::min(w*.15f,10.f), cx, right - std::min(w*.15f,10.f)};
+				const float ys[3] = {top + std::min(h*.2f,4.f), cy, bottom - std::min(h*.2f,4.f)};
+				bool deadEdge = false;
+				for (int iy = 0; iy < 3 && !deadEdge; ++iy)
+					for (int ix = 0; ix < 3 && !deadEdge; ++ix) {
+						if (ix == 1 && iy == 1) continue;
+						runtime.PointerMove(xs[ix],ys[iy],now += .002);
+						if (runtime.HoveredControl().empty()) deadEdge = true;
+					}
+				if (deadEdge) clippedEmpty.push_back(target.id);
+			}
 		}
 	};
 	settle(arrive);
 	probe();
+	std::set<std::string> visited;
+	for (const auto& event : extraEvents) {
+		visited.insert(event);
+		settle(event);
+		probe();
+		const bool isShow = event.size() > 4 && (event.ends_with("show") || event.ends_with("Show"));
+		if (isShow) {
+			const auto hide = event.substr(0,event.size()-4) + (event.ends_with("Show") ? "Hide" : "hide");
+			if (runtime.HasEvent(hide)) settle(hide);
+		}
+	}
 	// Each tab, then each dialog or page that shows over the screen.
 	for (const bool tabs : {true,false})
 		for (const auto& [event,program] : document.Model().events) {
-			if (tabs ? !event.starts_with("tab_") : !event.ends_with("show")) continue;
+			if (visited.contains(event)) continue;
+			const bool isShow = event.size() > 4 && (event.ends_with("show") || event.ends_with("Show"));
+			if (tabs ? !event.starts_with("tab_") : !isShow) continue;
 			if (!tabs && dialogs-- == 0) break;
 			settle(event);
 			probe();
-			const auto hide = event.substr(0,event.size()-4)+"hide";
+			const auto hide = event.substr(0,event.size()-4) + (event.ends_with("Show") ? "Hide" : "hide");
 			if (!tabs && runtime.HasEvent(hide)) settle(hide);
 		}
+	host.cvars = savedCVars;
 	for (const auto& id : missed) std::fprintf(stderr,"%s: the pointer at the centre of %s does not reach it\n",name,id.c_str());
+	for (const auto& id : clippedEmpty) std::fprintf(stderr,"%s: a non-interactive overlay covers an edge of %s\n",name,id.c_str());
 	if (reached.empty()) std::fprintf(stderr,"%s: the pointer probe found no control to reach\n",name);
-	Check(missed.empty() && !reached.empty(),"the pointer reaches every control at its centre");
+	Check(missed.empty() && clippedEmpty.empty() && !reached.empty(),"the pointer reaches every control at its centre and edges");
 	return reached;
 }
 
 // Every retained menu screen under the pointer probe. The pages are published
 // so that their rows show and their plates are enabled, and the probe must
 // reach the plates a later full-size group once covered: Load Game's, Restart
-// Level's, Demos' and Save Game's.
+// Level's, Demos', Save Game's, Create Server's map scroll, Join Game's sort
+// headings, touch settings headers at 200% text scale, and the MP Admin page.
 static std::string Sibling(const char* path, const char* name);
 static void CheckMenusPointerReach(ScreenHost& host, char** argv) {
 	host.recordDraws = false;
@@ -5936,18 +6256,20 @@ static void CheckMenusPointerReach(ScreenHost& host, char** argv) {
 		{"demos.canPlay",true},{"demos.canDelete",true}},"onActivate"),{"row-0","tag-mvd","tag-render","tag-legacy","tag-incomplete","demo_play",
 		"demo_delete","demo_refresh","demo_back","deleteModal_yes","deleteModal_no"}),"Demos' plates, tags, demo, BACK and confirmation take the pointer");
 	Check(probed(CheckPointerReach(host,argv[24],"guis/menu/credits.rui",{},"onActivate"),{"credits_back"}),"Credits' BACK takes the pointer");
-	Check(probed(CheckPointerReach(host,argv[27],"guis/menu/createserver.rui",{{"create.map_count",3.0},{"create.map_first",0.0},
-		{"create.map_selected",1.0}},"onActivate"),{"create_start","create_back","create-name","map-0","map-2"}),
-		"Create Server's options, maps and dialogs take the pointer");
+	Check(probed(CheckPointerReach(host,argv[27],"guis/menu/createserver.rui",{{"create.map_count",20.0},{"create.map_first",0.0},
+		{"create.map_selected",1.0},{"create.any_modified",true},{"create.fraglimit.modified",true}},"onActivate"),
+		{"create_start","create_reset","create_back","create-name","create-fraglimit","create-fraglimit_number","create-fraglimit_reset",
+		"create-timelimit","create-timelimit_number","map-0","map-2","maps_scroll","resetModal_yes","resetModal_no"}),
+		"Create Server's options, limit sliders and text boxes, revert and reset controls, maps, map scroll and dialogs take the pointer");
 	Check(probed(CheckPointerReach(host,argv[28],"guis/menu/joingame.rui",{{"join.count",3.0},{"join.first",0.0},{"join.selected",0.0},
-		{"join.listed",3.0}},"onActivate"),{"server-0","server-2","join_server","join_newlist","join_refresh","join_back"}),
-		"Join Game's servers, actions and dialogs take the pointer");
-	// The homes, sub-pages and cards: every control they show. The Escape
-	// card's sixteen confirmations are one construction over the same card, and
-	// each costs two of its 90 ms frames: one stands for them.
+		{"join.listed",3.0},{"join.scanning",true},{"join.progress",0.5},{"join.notice",std::string("Scanning")}},"onActivate"),
+		{"heading-fav","heading-name","heading-ping","heading-map","server-0","server-2","join_server","join_newlist","join_refresh","join_back"}),
+		"Join Game's sort headings, servers, actions and dialogs take the pointer");
+	// The homes, sub-pages and cards: every control they show.
 	CheckPointerReach(host,argv[1],"guis/menu/title.rui",{{"menu_continue",true}},"open");
 	CheckPointerReach(host,argv[2],"guis/menu/pause.rui",{},"open");
 	CheckPointerReach(host,argv[4],"guis/menu/pause_strogg.rui",{},"open");
+	CheckPointerReach(host,Sibling(argv[25],"arena_pause.rui").c_str(),"guis/menu/arena_pause.rui",{},"open");
 	CheckPointerReach(host,argv[5],"guis/menu/singleplayer.rui",{},"onActivate");
 	CheckPointerReach(host,argv[6],"guis/menu/campaigns.rui",{},"onActivate");
 	CheckPointerReach(host,argv[6],"guis/menu/campaigns.rui",{{"awakening_ready",true},{"awakening_present",true}},"onActivate");
@@ -5961,13 +6283,99 @@ static void CheckMenusPointerReach(ScreenHost& host, char** argv) {
 	for (int row = 0; row < 3; ++row) chapters["chapter.row"+std::to_string(row)+".open"] = true;
 	Check(probed(CheckPointerReach(host,Sibling(argv[13],"chapters.rui").c_str(),"guis/menu/chapters.rui",chapters,"onActivate"),
 		{"row-0","row-2","chapter_start","chapter_back"}),"CHAPTERS' levels, START CHAPTER and BACK take the pointer");
-	CheckPointerReach(host,argv[7],"guis/menu/mp_escape.rui",{{"mp.action0.shown",true},{"mp.action0.available",true},
-		{"mp.action1.shown",true},{"mp.action1.available",true}},"open",1);
-	CheckPointerReach(host,argv[8],"guis/menu/mp_welcome.rui",{},"open");
+	// MP Escape card: password gate (mp.admin.valid = false), then live Admin +
+	// every tab and inner section (admin_section_*, match_section_*, settings_section_*).
+	Check(probed(CheckPointerReach(host,argv[7],"guis/menu/mp_escape.rui",{{"mp.admin.valid",false},
+		{"mp.action0.shown",true},{"mp.action0.available",false},
+		{"mp.action1.shown",true},{"mp.action1.available",true}},"open",0,{"tab_admin"}),
+		{"admin-password","admin-accept"}),
+		"the Escape card's Admin password gate and unavailable action plates take the pointer");
+	StateValues esc = {
+		{"mp.admin.valid",true},{"mp.admin.player.count",3.0},{"mp.admin.player.selected",1.0},
+		{"mp.admin.client",1.0},{"mp.admin.identity",std::string("4097")},
+		{"mp.admin.ban_count",2.0},{"mp.admin.ban_selected",0.0},
+		{"mp.admin.map_count",2.0},{"mp.admin.gametype_count",2.0},{"mp.admin.buying_count",3.0},
+		{"mp.match.available",true},{"mp.match.side.shown",true},{"mp.match.team.count",2.0},
+		{"mp.players.a.shown",true},{"mp.players.a.count",2.0},{"mp.players.b.shown",true},{"mp.players.b.count",2.0},
+		{"mp.players.s.count",1.0},{"mp.stat.client",0.0},{"mp.stat.identity",std::string("4096")},
+		{"mp.mute.shown",true},{"mp.mute.available",true},{"mp.friend.shown",true},{"mp.friend.available",true},
+		{"mp.vote.running",true},{"mp.vote.yes.shown",true},{"mp.vote.yes.available",true},
+		{"mp.vote.no.shown",true},{"mp.vote.no.available",true},{"mp.vote.call.shown",true},{"mp.vote.call.available",true},
+		{"mp.action0.shown",true},{"mp.action0.available",true},{"mp.action1.shown",true},{"mp.action1.available",true},
+		{"order.on",true},
+	};
+	for (const char* a : {"kick","ban","switch","apply"}) {
+		esc[std::string("mp.admin.")+a+".shown"] = true;
+		esc[std::string("mp.admin.")+a+".available"] = true;
+		esc[std::string("mp.admin.")+a+".detail"] = std::string("Anderson");
+	}
+	for (const char* f : {"map","gametype","timelimit","fraglimit","capturelimit","tourneylimit","controltime","balance","shuffle","restart","buying"})
+		esc[std::string("mp.admin.")+f+".row_shown"] = true;
+	Check(probed(CheckPointerReach(host,argv[7],"guis/menu/mp_escape.rui",esc,"open",1,{
+		"tab_match","match_section_status","match_section_teams","match_section_proposals",
+		"match_section_rules","match_section_series","match_section_evidence",
+		"tab_settings","settings_section_player","settings_section_appearance","settings_section_hud",
+		"tab_admin","admin_section_players","admin_section_server","admin_section_console",
+		"banModalShow","adminKickModalShow"}),
+		{"admin-player-0","admin-kick","admin-ban","admin-switch","admin-bans","admin-row-banlength","admin-row-banreason",
+		"admin-tab-players","admin-tab-server","admin-tab-console",
+		"admin-row-map","admin-row-gametype","admin-row-fraglimit","admin-row-restart","admin-apply","admin-command"}),
+		"the Escape card's Admin Players, Server and Console controls take the pointer across centres and edges");
+	Check(probed(CheckPointerReach(host,argv[8],"guis/menu/mp_welcome.rui",{{"mp.welcome.team_mode",true},
+		{"mp.join0.shown",true},{"mp.join0.available",true},{"mp.join1.shown",true},{"mp.join1.available",false},
+		{"mp.join2.shown",true},{"mp.join2.available",true}},"open"),
+		{"join-slot-0","join-slot-2"}),"Welcome's team cards and action plates take the pointer");
+	CheckPointerReach(host,argv[8],"guis/menu/mp_welcome.rui",{{"mp.welcome.team_mode",false},
+		{"mp.join0.shown",true},{"mp.join0.available",true}},"open");
+	CheckPointerReach(host,Sibling(argv[7],"mp_buy.rui").c_str(),"guis/menu/mp_buy.rui",{{"mp.buy.weapons_count",4.0},
+		{"mp.buy0.shown",true},{"mp.buy0.available",true},{"mp.buy0.label",std::string("Machinegun")}},"open");
+	CheckPointerReach(host,Sibling(argv[7],"mp_summary.rui").c_str(),"guis/menu/mp_summary.rui",{{"mp.players.a.shown",true},
+		{"mp.players.a.count",2.0}},"open");
 	CheckPointerReach(host,argv[23],"guis/menu/restartmenu.rui",{},"onActivate");
 	CheckPointerReach(host,argv[25],"guis/menu/arena.rui",{{"arena_loaded",true},{"arena_canStart",true},{"arena_difficulty",3.0},
 		{"arenaCampaignProgress",5.0},{"arena_canReset",true}},"onActivate");
-	CheckPointerReach(host,argv[26],"guis/menu/multiplayer.rui",{},"onActivate");
+	CheckPointerReach(host,argv[26],"guis/menu/multiplayer.rui",{{"order.on",true}},"onActivate",64,
+		{"setupOpen","tab_player","tab_opponents","tab_teammates","tab_hud"});
+	// Settings pages (desktop and touch at 100% and 200% text scale).
+	CheckPointerReach(host,Sibling(argv[1],"settings.rui").c_str(),"guis/menu/settings.rui",{},"onActivate");
+	for (const char* page : {"audio","controls","game","system"}) {
+		const std::string rel = std::string("settings/")+page+".rui";
+		CheckPointerReach(host,Sibling(argv[1],rel.c_str()).c_str(),("guis/menu/"+rel).c_str(),{},"onActivate",1);
+	}
+	for (const auto& [page, back] : std::vector<std::pair<const char*,const char*>>{
+		{"audio","audio_back"},{"controls","controls_back"},{"game","game_back"},{"system","settings_back"}}) {
+		const std::string rel = std::string("touch/")+page+".rui";
+		const std::string path = Sibling(argv[1],rel.c_str());
+		for (const float scale : {1.f, 2.f})
+			Check(probed(CheckPointerReach(host,path.c_str(),("guis/menu/"+rel).c_str(),{},"onActivate",1,{},
+				InterfaceVariant::Touch,scale),{back}),
+				"touch settings header and BACK remain reachable at 100% and 200% text scale");
+	}
+	// Mid-transition tab switch on a tabbed settings page: a later leaving tab
+	// (game-page-hud) must not block the arriving earlier tab (game-page-general).
+	{
+		Document doc; std::vector<Diagnostic> diags;
+		const std::string gamePath = Sibling(argv[1],"settings/game.rui");
+		Check(doc.Load(Read(gamePath.c_str()),diags),"settings/game.rui loads for tab-transition pointer test");
+		const auto saved = host.cvars;
+		for (const auto& [id,decl] : doc.Model().state)
+			if (!decl.cvar.empty()) host.cvars.emplace(decl.cvar,decl.initial);
+		Runtime rt(host);
+		Check(rt.Initialize() && rt.LoadDocument(doc,"guis/menu/settings/game.rui",diags),"settings/game.rui runtime init");
+		Viewport vp; vp.canvasHeight = 720; vp.width = 1280; vp.height = 720;
+		std::string err; Runtime::EventEffects fx;
+		Check(rt.RunEvent("onActivate",1.0,fx,err),"activate settings/game");
+		rt.Frame(vp,2.0);
+		Check(rt.RunEvent("tab_hud",2.1,fx,err),"switch to HUD tab");
+		rt.Frame(vp,3.0);
+		Check(rt.RunEvent("tab_general",3.1,fx,err),"switch back to General tab");
+		rt.Frame(vp,3.12);   // 20 ms into the 220 ms transition: game-page-hud is still fading out
+		Bounds langBox;
+		Check(rt.GetBounds("game_language",langBox),"game_language has bounds mid-transition");
+		rt.PointerMove(langBox.x + langBox.width*.5f, langBox.y + langBox.height*.5f, 3.125);
+		Check(rt.HoveredControl() == "game_language","leaving settings tab does not swallow pointer hits on arriving tab");
+		host.cvars = saved;
+	}
 	host.recordDraws = true;
 }
 
@@ -6383,17 +6791,21 @@ static void CheckMenusTextScale(ScreenHost& host, char** argv) {
 // SERVER tabs, Join Game's status, empty state and entry dialogs,
 // and Player Setup, whose value stands under its label above 100 %.
 static void CheckMultiplayerTextScale(ScreenHost& host, char** argv) {
-	StateValues create{{"create.map_count",3.0},{"create.map_first",0.0},{"create.map_selected",0.0},{"create.gametype",0.0}};
+	StateValues create{{"create.map_count",3.0},{"create.map_first",0.0},{"create.map_selected",0.0},{"create.gametype",0.0},
+		{"create.fraglimit.modified",true},{"create.any_modified",true}};
 	CheckTextScaleCase(host,{argv[27],"guis/menu/createserver.rui",create,{"onActivate"},
 		{{{"create-gametype-head","create-gametype-value"},1},{{"create-warmup-head","create-warmup-box"},1},
-		 {{"create-fraglimit-head","create-fraglimit-viewport"},1}},
+		 {{"create-fraglimit-head","create-fraglimit-track"},1},{{"create-fraglimit-head","create-fraglimit_number-viewport"},1},
+		 {{"create-timelimit-head","create-timelimit-track"},1},{{"create-timelimit-head","create-timelimit_number-viewport"},1}},
 		{{"create-gametype-value","create-gametype"},{"create-gametype-chevron","create-gametype"},{"create-warmup-box","create-warmup"},
-		 {"create-fraglimit-viewport","create-fraglimit"},{"create-gametype-head","create-gametype"}},
-		{"create_start","create_back","create-options"}});
+		 {"create-fraglimit-track","create-fraglimit"},{"create-fraglimit_number-viewport","create-fraglimit_number"},
+		 {"create-fraglimit_reset","create-fraglimit_marked"},{"create-timelimit-track","create-timelimit"},
+		 {"create-timelimit_number-viewport","create-timelimit_number"},{"create-gametype-head","create-gametype"}},
+		{"create_start","create_reset","create_back","create-options"}});
 	CheckTextScaleCase(host,{argv[27],"guis/menu/createserver.rui",create,{"onActivate","tab_server"},
 		{{{"create-name-head","create-name-viewport"},1},{{"create-rate-head","create-rate-value"},1}},
 		{{"create-rate-value","create-rate"},{"create-banlist-label","create-banlist"},{"create-banlist-chevron","create-banlist"},
-		 {"create-name-viewport","create-name"},{"create-name-head","create-name"}},{"create_start","create_back","create-options"}});
+		 {"create-name-viewport","create-name"},{"create-name-head","create-name"}},{"create_start","create_reset","create_back","create-options"}});
 	StateValues join{{"join.count",0.0},{"join.listed",0.0},{"join.scanning",false},{"join.status",std::string("No servers found")}};
 	CheckTextScaleCase(host,{argv[28],"guis/menu/joingame.rui",join,{"onActivate"},
 		{{{"servers-list","join-gametype-value","join-status"},0,1},{{"join-empty-heading","join-empty","join_emptynew"}}},
@@ -6461,6 +6873,10 @@ int main(int argc, char** argv) {
  if (argc == 3 && std::string(argv[1]) == "--keyboard") {
      ScreenHost host; CheckKeyboard(host,argv[2]);
      std::printf("on-screen keyboard: %d checks passed\n",checks); return 0;
+ }
+ if (argc == 3 && std::string(argv[1]) == "--console") {
+     ScreenHost host; CheckConsole(host,argv[2]);
+     std::printf("console panel: %d checks passed\n",checks); return 0;
  }
  if (argc == 3 && std::string(argv[1]) == "--game") {
      ScreenHost host; CheckGamePage(host,argv[2]);

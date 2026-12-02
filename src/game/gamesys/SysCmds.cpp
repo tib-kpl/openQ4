@@ -935,15 +935,12 @@ void GiveStuffToPlayer( idPlayer* player, const char* name, const char* value )
 	}
 	if ( gameLocal.IsMultiplayerMode() ) {
 
-		// Quake 4: The Awakening's powerups exist only where its defs do
+		// Quake 4: The Awakening's powerups. The stock content has no def for
+		// them; the game does without one (idPlayer::GetPowerupIcon), as a
+		// buying server's FC Armor Regen must.
 		if ( !idStr::Icmp( name, "adrenaline" ) || !idStr::Icmp( name, "fc_armor_regen" ) ) {
 			const int powerup = !idStr::Icmp( name, "adrenaline" ) ? POWERUP_ADRENALINE : POWERUP_FC_ARMOR_REGEN;
-			const idDict *def = gameLocal.FindEntityDefDict( idPlayer::GetPowerupDefName( powerup ), false );
-			if ( def == NULL ) {
-				gameLocal.Printf( "%s is not in this game's content\n", idPlayer::GetPowerupDefName( powerup ) );
-				return;
-			}
-			player->GivePowerUp( powerup, SEC2MS( def->GetFloat( "time", "30" ) ) );
+			player->GivePowerUp( powerup, player->GetPowerupDuration( powerup ) );
 			return;
 		}
 	}
@@ -4924,7 +4921,41 @@ void Cmd_BuyItem_f( const idCmdArgs& args ) {
 		return;
 	}
 
-	player->GenerateImpulseForBuyAttempt( args.Argv(1) );
+	// openQ4: the classic interface buys the Awakening's extras here, so say what
+	// is for sale and why a purchase cannot be made instead of doing nothing.
+	if ( !gameLocal.isMultiplayer || !gameLocal.mpGame.IsBuyingAllowedInTheCurrentGameMode() ) {
+		common->Printf( "%s\n", common->GetLocalizedString( "#str_231919" ) );
+		return;
+	}
+	riBuyingManager &buying = gameLocal.mpGame.mpBuyingManager;
+	if ( args.Argc() < 2 ) {
+		common->Printf( "%s\n", common->GetLocalizedString( "#str_233608" ) );
+		for ( int i = 0; i < buyCatalogCount; i++ ) {
+			const buyCatalogItem_t &entry = buyCatalog[ i ];
+			if ( !buying.IsItemSold( entry.item ) ) {
+				continue;
+			}
+			const itemBuyStatus_t status = player->ItemBuyStatus( entry.item );
+			const char *reason = ( player->CanBuy() && status == IBS_CAN_BUY ) ? "" : MP_BuyReason( entry, player, status );
+			common->Printf( "  %-28s %6d  %s%s%s\n", entry.item, buying.GetItemPrice( entry.item ),
+				common->GetLocalizedString( entry.name ), reason[ 0 ] ? " - " : "", reason[ 0 ] ? common->GetLocalizedString( reason ) : "" );
+		}
+		return;
+	}
+	// the catalog's name: the Awakening's binds spell one mod its own way
+	const buyCatalogItem_t *entry = MP_FindBuyCatalogItem( args.Argv( 1 ) );
+	if ( entry == NULL || !buying.IsItemSold( entry->item ) ) {
+		common->Printf( common->GetLocalizedString( "#str_233609" ), args.Argv( 1 ) );
+		common->Printf( "\n" );
+		return;
+	}
+	const itemBuyStatus_t status = player->ItemBuyStatus( entry->item );
+	if ( !player->CanBuy() || status != IBS_CAN_BUY ) {
+		common->Printf( "%s: %s\n", common->GetLocalizedString( entry->name ),
+			common->GetLocalizedString( MP_BuyReason( *entry, player, status ) ) );
+		return;
+	}
+	player->GenerateImpulseForBuyAttempt( entry->item );
 }
 // RITUAL END
 
@@ -5415,6 +5446,9 @@ static void Cmd_OpenQ4ReportMPState_f( const idCmdArgs &args ) {
 		mp.GetMatchSession().GetPause().state, mp.GetMatchSession().GetPause().kind,
 		mp.GetMatchSession().GetTimeoutBudget( 0 ).remaining, mp.GetMatchSession().GetTimeoutBudget( 1 ).remaining,
 		gameLocal.serverInfo.GetInt( "si_roundLimit" ) );
+	// openQ4 MP-12 (match commands): the casual team locks
+	gameLocal.Printf( "MP_MATCHCMD lock_marine=%d lock_strogg=%d\n",
+		mp.CasualTeamLocked( TEAM_MARINE ) ? 1 : 0, mp.CasualTeamLocked( TEAM_STROGG ) ? 1 : 0 );
 	idPlayer *local = gameLocal.GetLocalPlayer();
 	if ( local != NULL ) {
 		gameLocal.Printf( "MP_LOCAL client=%d entity=%d demo=%d serverDemo=%d repeater=%d spectator=%d fake=%d spectating=%d follow0=%d\n",
@@ -5918,6 +5952,119 @@ Let the system know about all of our commands
 so it can perform tab completion
 =================
 */
+/*
+==================
+Cmd_HordeKillAll_f
+
+openQ4 MP-26: ends the current Horde wave by killing every monster in it and
+dropping what was left to spawn.  A server operator's tool for testing and for
+unsticking a wave; it is not a cheat because it can only help the fighters.
+==================
+*/
+/*
+==================
+Cmd_HordeGiveAll_f
+
+Horde testing (a cheat): gives every fighter an item, as give does the local
+player, so a dedicated server's bots can be handed quad damage or invisibility.
+==================
+*/
+static void Cmd_HordeGiveAll_f( const idCmdArgs &args ) {
+	if ( args.Argc() < 2 || !gameLocal.isMultiplayer || gameLocal.isClient || !gameLocal.CheatsOk( false ) ) {
+		gameLocal.Printf( "usage: hordeGiveAll <item> [value] (a cheat, on a multiplayer server)\n" );
+		return;
+	}
+	for ( int c = 0; c < gameLocal.numClients; c++ ) {
+		idEntity *ent = gameLocal.entities[ c ];
+		if ( ent != NULL && ent->IsType( idPlayer::GetClassType() ) && !static_cast< idPlayer * >( ent )->spectating ) {
+			GiveStuffToPlayer( static_cast< idPlayer * >( ent ), args.Argv( 1 ), args.Argv( 2 ) );
+		}
+	}
+}
+
+static void Cmd_HordeKillAll_f( const idCmdArgs &args ) {
+	rvHordeGameState *horde = gameLocal.isMultiplayer && !gameLocal.isClient ? gameLocal.mpGame.GetHordeState() : NULL;
+	if ( horde == NULL ) {
+		gameLocal.Printf( "hordeKillAll: the server is not running Horde\n" );
+		return;
+	}
+	horde->KillAllMonsters();
+}
+
+/*
+==================
+Cmd_HordeStatus_f
+==================
+*/
+static void Cmd_HordeStatus_f( const idCmdArgs &args ) {
+	rvHordeGameState *horde = gameLocal.isMultiplayer ? gameLocal.mpGame.GetHordeState() : NULL;
+	if ( horde == NULL ) {
+		gameLocal.Printf( "hordeStatus: Horde is not running\n" );
+		return;
+	}
+	// the monsters this peer holds: real ones on the server, replicas on a client
+	int monsters = 0, living = 0, champions = 0, bosses = 0, hunting = 0, dormant = 0;
+	float nearest = idMath::INFINITY;
+	for ( idEntity *ent = gameLocal.spawnedEntities.Next(); ent != NULL; ent = ent->spawnNode.Next() ) {
+		if ( !ent->IsType( idAI::GetClassType() ) ) {
+			continue;
+		}
+		const idAI *ai = static_cast< const idAI * >( ent );
+		monsters++;
+		// a hidden monster is not in the fight, whatever its health
+		if ( ai->health > 0 && !ai->IsHidden() ) {
+			living++;
+			hunting += ai->GetEnemy() != NULL ? 1 : 0;
+			dormant += ai->fl.isDormant ? 1 : 0;
+			for ( int c = 0; c < gameLocal.numClients; c++ ) {
+				idEntity *client = gameLocal.entities[ c ];
+				if ( client != NULL && client->IsType( idPlayer::GetClassType() ) && client->health > 0 ) {
+					nearest = Min( nearest, ( client->GetPhysics()->GetOrigin() - ai->GetPhysics()->GetOrigin() ).Length() );
+				}
+			}
+		}
+		champions += ai->GetHordeMarker() == idAI::HORDE_MARKER_CHAMPION ? 1 : 0;
+		bosses += ai->GetHordeMarker() == idAI::HORDE_MARKER_BOSS ? 1 : 0;
+	}
+	gameLocal.Printf( "HORDE_STATUS time=%d client=%d wave=%d round_state=%d alive=%d spawning=%d boss=%d theme=%d entities=%d living=%d champions=%d bosses=%d hunting=%d dormant=%d nearest=%d nudges=%d moved=%d hits=%d hurt=%d attacker_kinds=%d spawned=%d engaged=%d engage_msec=%d\n",
+		gameLocal.time, gameLocal.isClient ? 1 : 0, horde->GetWave(), horde->GetRoundState(), horde->GetMonstersAlive(),
+		horde->IsWaveSpawning() ? 1 : 0, horde->GetWaveBoss(), horde->GetWaveTheme(), monsters, living, champions, bosses, hunting, dormant,
+		nearest < idMath::INFINITY ? int( nearest ) : -1, horde->GetNudges(), horde->GetRecoveries(),
+		horde->GetFighterHits(), horde->GetFighterDamage(), horde->GetAttackerKinds(),
+		horde->GetSpawnedThisWave(), horde->GetEngagedThisWave(), horde->GetMeanEngageMsec() );
+	// how Horde monsters' attacks fared while they saw their target (server)
+	if ( !gameLocal.isClient ) {
+		static const char *const statusKey[] = { "unused", "ok", "disabled", "timer", "exttimer", "minrange", "maxrange", "chance",
+			"anim", "condition", "noenemy" };
+		for ( int kind = 0; kind < 2; kind++ ) {
+			idStr line = va( "HORDE_ATTACKS kind=%s", kind ? "ranged" : "melee" );
+			for ( int status = 1; status < rvAIAction::STATUS_MAX && status < (int)( sizeof( statusKey ) / sizeof( statusKey[ 0 ] ) ); status++ ) {
+				line += va( " %s=%d", statusKey[ status ], idAI::hordeAttackTally[ kind ][ status ] );
+			}
+			gameLocal.Printf( "%s\n", line.c_str() );
+		}
+	}
+	for ( int c = 0; c < gameLocal.numClients; c++ ) {
+		idEntity *ent = gameLocal.entities[ c ];
+		if ( ent == NULL || !ent->IsType( idPlayer::GetClassType() ) ) {
+			continue;
+		}
+		const idPlayer *p = static_cast< const idPlayer * >( ent );
+		gameLocal.Printf( "HORDE_FIGHTER slot=%d health=%d spectating=%d lives=%d team=%d\n", c, p->health,
+			p->spectating ? 1 : 0, horde->GetLives( c ), p->team );
+	}
+	// the AI state of the first living monsters (all of them with "hordeStatus all")
+	const int listed = ( args.Argc() > 1 && !idStr::Icmp( args.Argv( 1 ), "all" ) ) ? MAX_GENTITIES : 12;
+	int shown = 0;
+	for ( idEntity *ent = gameLocal.spawnedEntities.Next(); ent != NULL && shown < listed; ent = ent->spawnNode.Next() ) {
+		if ( ent->IsType( idAI::GetClassType() ) && ent->health > 0 ) {
+			const idStr line = static_cast< idAI * >( ent )->HordeDebugLine();
+			gameLocal.Printf( "HORDE_MONSTER %s\n", line.c_str() );
+			shown++;
+		}
+	}
+}
+
 void idGameLocal::InitConsoleCommands( void ) {
 // RAVEN BEGIN
 // jscott: typeinfo gone - didn't work, it was unfinished
@@ -5982,6 +6129,9 @@ void idGameLocal::InitConsoleCommands( void ) {
 	cmdSystem->AddCommand( "openq4_testSpeak",	Cmd_OpenQ4TestSpeak_f,		CMD_FL_GAME|CMD_FL_CHEAT,	"speaks a dialogue key on an AI or plays a sound on a radio chatter entity, and reports a missing line" );
 	cmdSystem->AddCommand( "remove",				Cmd_Remove_f,				CMD_FL_GAME|CMD_FL_CHEAT,	"removes an entity", idGameLocal::ArgCompletion_EntityName );
 	cmdSystem->AddCommand( "killMonsters",			Cmd_KillMonsters_f,			CMD_FL_GAME|CMD_FL_CHEAT,	"removes all monsters" );
+	cmdSystem->AddCommand( "hordeGiveAll",			Cmd_HordeGiveAll_f,			CMD_FL_GAME|CMD_FL_CHEAT,	"Horde testing: gives every fighter an item, as give does" );
+	cmdSystem->AddCommand( "hordeKillAll",			Cmd_HordeKillAll_f,			CMD_FL_GAME,				"Horde server: kills every monster in the current wave and ends its spawning" );
+	cmdSystem->AddCommand( "hordeStatus",			Cmd_HordeStatus_f,			CMD_FL_GAME,				"prints the Horde wave state" );
 	cmdSystem->AddCommand( "killMoveables",			Cmd_KillMovables_f,			CMD_FL_GAME|CMD_FL_CHEAT,	"removes all moveables" );
 	cmdSystem->AddCommand( "killRagdolls",			Cmd_KillRagdolls_f,			CMD_FL_GAME|CMD_FL_CHEAT,	"removes all ragdolls" );
 	cmdSystem->AddCommand( "addline",				Cmd_AddDebugLine_f,			CMD_FL_GAME|CMD_FL_CHEAT,	"adds a debug line" );
@@ -6148,7 +6298,7 @@ void idGameLocal::InitConsoleCommands( void ) {
 	cmdSystem->AddCommand( "unready",				idMultiplayerGame::NotReady_f,	CMD_FL_GAME,	"withdraw your ready state" );
 	cmdSystem->AddCommand( "readyup",				idMultiplayerGame::ReadyUp_f,	CMD_FL_GAME,	"toggle your ready state" );
 	cmdSystem->AddCommand( "forceReady",			idMultiplayerGame::ForceReady_f,	CMD_FL_GAME,	"force a managed match through readiness using the typed authority path" );
-	cmdSystem->AddCommand( "allready",				idMultiplayerGame::ForceReady_f,	CMD_FL_GAME,	"force all players ready" );
+	cmdSystem->AddCommand( "allready",				idMultiplayerGame::MatchOperator_f,	CMD_FL_GAME,	"force all players ready (host, admin, console)" );
 	cmdSystem->AddCommand( "matchSeriesBind",		idMultiplayerGame::SeriesBind_f,	CMD_FL_GAME,	"bind a current Duel connection after series recovery: matchSeriesBind <a|b> <client slot>" );
 	cmdSystem->AddCommand( "matchBroadcaster",		idMultiplayerGame::Broadcaster_f,	CMD_FL_GAME,	"grant or revoke broadcaster observation for a current spectator: matchBroadcaster <client slot> <on|off>" );
 	// openQ4 MP-12: timeouts and pauses from the console, on casual servers too
@@ -6156,6 +6306,17 @@ void idGameLocal::InitConsoleCommands( void ) {
 	cmdSystem->AddCommand( "timein",				idMultiplayerGame::TimeIn_f,	CMD_FL_GAME,	"end the running timeout or pause early" );
 	cmdSystem->AddCommand( "unpause",				idMultiplayerGame::TimeIn_f,	CMD_FL_GAME,	"end the running timeout or pause early" );
 	cmdSystem->AddCommand( "pause",					idMultiplayerGame::Pause_f,		CMD_FL_GAME,	"pause the match (host, referee or dedicated console); timein resumes" );
+	// openQ4 MP-12 (match commands): CPMA, Muff Mode and Q4MAX's match controls
+	cmdSystem->AddCommand( "forfeit",				idMultiplayerGame::Forfeit_f,	CMD_FL_GAME,	"concede the match: a seated Duel player who is not ahead, or (host, admin, console) forfeit <marine|strogg|a|b>" );
+	cmdSystem->AddCommand( "lock",					idMultiplayerGame::TeamLock_f,	CMD_FL_GAME,	"lock your team against new players (g_teamLock 1), or (host, admin, referee, console) lock <marine|strogg>" );
+	cmdSystem->AddCommand( "unlock",				idMultiplayerGame::TeamLock_f,	CMD_FL_GAME,	"unlock your team, or (host, admin, referee, console) unlock <marine|strogg>" );
+	cmdSystem->AddCommand( "players",				idMultiplayerGame::Players_f,	CMD_FL_GAME,	"list the players with their slot, team, ready state and the team locks" );
+	cmdSystem->AddCommand( "abort",					idMultiplayerGame::MatchOperator_f,	CMD_FL_GAME,	"end the live match without a result, or stop the countdown (host, admin, referee, console)" );
+	cmdSystem->AddCommand( "resetmatch",			idMultiplayerGame::MatchOperator_f,	CMD_FL_GAME,	"restart the map into warmup (host, admin, console)" );
+	cmdSystem->AddCommand( "setmap",				idMultiplayerGame::MatchOperator_f,	CMD_FL_GAME,	"change to a map players may vote for: setmap <map> (host, admin, console)" );
+	cmdSystem->AddCommand( "setteam",				idMultiplayerGame::MatchOperator_f,	CMD_FL_GAME,	"move a player: setteam <slot|name> <marine|strogg|spectator> (host, admin, console)" );
+	cmdSystem->AddCommand( "shuffle",				idMultiplayerGame::MatchOperator_f,	CMD_FL_GAME,	"shuffle the teams (host, admin, console)" );
+	cmdSystem->AddCommand( "forcevote",				idMultiplayerGame::MatchOperator_f,	CMD_FL_GAME,	"pass or fail the vote running now: forcevote <yes|no> (host, admin, console)" );
 	cmdSystem->AddCommand( "openq4_assertMPClientActive", Cmd_OpenQ4AssertMPClientActive_f, CMD_FL_GAME | CMD_FL_CHEAT, "fail validation unless the local multiplayer player is active and not spectating" );
 	cmdSystem->AddCommand( "openq4_reportClientOptions", Cmd_OpenQ4ReportClientOptions_f, CMD_FL_GAME | CMD_FL_CHEAT, "report the local player's competitive client options (weapon order, location, team info, item timers, hit sounds) to the console" );
 	cmdSystem->AddCommand( "openq4_reportMPState", Cmd_OpenQ4ReportMPState_f, CMD_FL_GAME | CMD_FL_CHEAT, "report local multiplayer phases, scores and player state to the console" );

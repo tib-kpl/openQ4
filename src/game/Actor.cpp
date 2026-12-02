@@ -2086,6 +2086,12 @@ bool idActor::CanSeeFrom ( const idVec3& from, const idEntity *ent, bool useFov 
 		return false;
 	}
 
+	// openQ4 MP-26: an invisible fighter is unseen by monsters (idPlayer::HiddenFromMonsters)
+	if ( gameLocal.isMultiplayer && IsType( idAI::GetClassType() ) && ent->IsType( idPlayer::GetClassType() ) &&
+		static_cast< const idPlayer * >( ent )->HiddenFromMonsters( from ) ) {
+		return false;
+	}
+
 	if ( ent->IsType( idActor::Type ) ) {
 		toPos  = ((idActor*)ent)->GetEyePosition();
 	} else {
@@ -2266,9 +2272,13 @@ bool idActor::StartRagdoll( void ) {
 	// set contact friction dent
 	af.GetPhysics()->SetContactFrictionDent( contactFrictionDent, contactFrictionDentStart, contactFrictionDentEnd );
 
-	// drop any items the actor is holding
+	// drop any items the actor is holding.  openQ4 MP-26: never in multiplayer:
+	// a client's ragdoll is presentation and must not spawn entities of its own,
+	// and Horde drops multiplayer items for kills itself
 	idList<idEntity *> list;
-	idMoveableItem::DropItems( this, "death", &list );
+	if ( !gameLocal.isMultiplayer ) {
+		idMoveableItem::DropItems( this, "death", &list );
+	}
 	for ( int i = 0; i < list.Num(); i++ ) {
 		if ( list[i] && list[i]->GetPhysics() )
 		{
@@ -2290,7 +2300,9 @@ bool idActor::StartRagdoll( void ) {
 	}
 
 	// drop any articulated figures the actor is holding
-	idAFEntity_Base::DropAFs( this, "death", NULL );
+	if ( !gameLocal.isClient ) {
+		idAFEntity_Base::DropAFs( this, "death", NULL );
+	}
 
 	RemoveAttachments();
 
@@ -2896,6 +2908,32 @@ void idActor::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &dir
 	}
 	int	damage = damageDef->GetInt( "damage" ) * scale;
 	damage = GetDamageForLocation( damage, location );
+
+	if ( g_debugDamage.GetBool() ) {
+		gameLocal.Printf( "Damage: %d %s takes %d from %s (%s) via %s, health %d\n", gameLocal.time, GetName(), damage,
+			attacker ? attacker->GetName() : "-", attacker ? attacker->GetClassname() : "-",
+			damageDefName ? damageDefName : "-", health );
+	}
+
+	// openQ4 MP-26: multiplayer monsters (Horde's) fight on one side and do not
+	// hurt each other. The campaign halves such damage instead, which in an
+	// arena crowd made a monster flinch and bleed every time the one behind it
+	// fired, from a shot no player could see. That includes what a monster
+	// leaves behind once it is gone: a Slimy Transfer's acid pool hurts every
+	// second for six, and after its body is removed the pool has no owner and
+	// its hits come from the world. A shot no player owns does not hurt a
+	// monster either.
+	if ( gameLocal.isMultiplayer && attacker != this && IsType( idAI::GetClassType() ) ) {
+		const bool fromMonster = attacker->IsType( idAI::GetClassType() ) && static_cast< idActor * >( attacker )->team == team;
+		const bool unownedShot = inflictor->IsType( idProjectile::GetClassType() ) && !attacker->IsType( idPlayer::GetClassType() );
+		if ( fromMonster || unownedShot ) {
+			return;
+		}
+	}
+	// openQ4 MP-26: g_hordeDebugDamage logs every hit on a Horde monster
+	if ( gameLocal.isMultiplayer && !gameLocal.isClient && IsType( idAI::GetClassType() ) && static_cast< idAI * >( this )->HordeTargeting() ) {
+		gameLocal.mpGame.MonsterDamaged( static_cast< idAI * >( this ), attacker, damage, damageDefName );
+	}
 
 	// friendly fire damage
 	bool noDmgFeedback = false;
