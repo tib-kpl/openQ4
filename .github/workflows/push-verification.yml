@@ -1173,6 +1173,7 @@ jobs:
           python tools/tests/renderer_vulkan_static_geometry.py
           python tools/tests/renderer_vulkan_world_interaction_compatibility.py
           python tools/tests/renderer_hardening_contract.py
+          python tools/tests/console_presentation_contract.py
           python tools/tests/renderer_shadow_cache_worlds.py
           python tools/tests/renderer_shared_domain_targets.py
           python tools/tests/rigid_body_recovery_diagnostics.py
@@ -1316,6 +1317,7 @@ jobs:
           python tools/tests/renderer_settings_reports.py
           python tools/tests/renderer_deferred_light_interaction_table.py
           python tools/tests/renderer_hardening_contract.py
+          python tools/tests/console_presentation_contract.py
           python tools/tests/renderer_shadow_cache_worlds.py
           python tools/tests/openxr_vr_contract.py
           python tools/tests/renderer_display_presentation.py

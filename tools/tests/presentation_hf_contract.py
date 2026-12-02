@@ -177,7 +177,7 @@ def check_frame_rate_policy(common: str | None = None) -> None:
     context = "HF-07 frame-rate policy"
     cap = function(common, "static int Common_GetRequestedPresentationCap( void )", context)
     require(cap, "vrSystem->IsPacing()", f"{context}: a headset paces itself")
-    require(cap, "openq4::PresentationCapForWindow( com_maxfps.GetInteger(), Common_IsGameWindowShown() )", f"{context}: hidden and minimized windows capped at 60")
+    require(cap, "openq4::PresentationCapForWindow( com_maxfps.GetInteger(), Common_IsGameWindowShown() || !com_hiddenWindowCap.GetBool() )", f"{context}: hidden and minimized windows capped at 60")
     pacing = read("src/framework/PresentationPacing.h")
     require(pacing, "constexpr int HIDDEN_WINDOW_PRESENTATION_CAP = 60;", f"{context}: the hidden-window cap is 60")
     require(common, 'com_presentationStallProbe( "com_presentationStallProbe", "0", CVAR_INTEGER | CVAR_SYSTEM | CVAR_CHEAT,', f"{context}: the hitch probe is cheat-gated")
@@ -603,7 +603,7 @@ def mutations() -> None:
     common = read("src/framework/Common.cpp")
     for name, mutated in {
         "minimized windows present uncapped": common.replace(
-            "openq4::PresentationCapForWindow( com_maxfps.GetInteger(), Common_IsGameWindowShown() )",
+            "openq4::PresentationCapForWindow( com_maxfps.GetInteger(), Common_IsGameWindowShown() || !com_hiddenWindowCap.GetBool() )",
             "openq4::PresentationCapForWindow( com_maxfps.GetInteger(), true )", 1),
         "the limiter spins a fixed slice": common.replace(
             "? openq4::LimiterSpinMsec( commonLimiterOversleep )", "? openq4::LegacyLimiterSpinMsec( frameMsec )", 1),

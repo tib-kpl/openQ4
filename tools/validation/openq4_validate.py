@@ -847,6 +847,7 @@ def run_python_tests(args: argparse.Namespace, root: Path, env: dict[str, str]) 
         root / "tools" / "tests" / "renderer_vulkan_static_geometry.py",
         root / "tools" / "tests" / "renderer_vulkan_world_interaction_compatibility.py",
         root / "tools" / "tests" / "renderer_hardening_contract.py",
+        root / "tools" / "tests" / "console_presentation_contract.py",
         root / "tools" / "tests" / "renderer_shadow_cache_worlds.py",
         root / "tools" / "tests" / "renderer_shared_domain_targets.py",
         root / "tools" / "tests" / "rigid_body_recovery_diagnostics.py",
