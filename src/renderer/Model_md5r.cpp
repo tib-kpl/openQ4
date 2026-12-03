@@ -1476,7 +1476,7 @@ bool R_MD5R_CreateDecalTriangles( idRenderModelDecal *decalModel, const srfTrian
 			batchFacePlanes = facePlanes + facePlaneBase;
 		}
 
-		rvSilTraceVertT *batchSilTraceVerts = (rvSilTraceVertT *)_alloca16( primBatchVertCount * sizeof( batchSilTraceVerts[0] ) );
+		OPENQ4_ALLOC16_SCRATCH( rvSilTraceVertT, batchSilTraceVerts, primBatchVertCount );
 		if ( usePackedSkinning ) {
 			if ( transformBase + primBatchTransformCount > sourceTri.numSkinToModelTransforms
 				|| primBatch.silTraceGeoSpec.vertexStart < 0
@@ -1517,7 +1517,7 @@ bool R_MD5R_CreateDecalTriangles( idRenderModelDecal *decalModel, const srfTrian
 		}
 
 		const int cullByteCount = ( primBatchVertCount + 3 ) & ~3;
-		byte *cullBits = (byte *)_alloca16( cullByteCount );
+		OPENQ4_ALLOC16_SCRATCH( byte, cullBits, cullByteCount );
 		SIMDProcessor->DecalPointCull( cullBits, localInfo.boundingPlanes, batchSilTraceVerts, primBatchVertCount );
 
 		for ( int indexBase = 0, triNum = 0; indexBase < primBatchIndexCount; indexBase += 3, ++triNum ) {
@@ -1927,6 +1927,15 @@ bool R_MD5R_CreateLightTris(
 	const rvSilTraceVertT *batchSilTraceVerts = reinterpret_cast<const rvSilTraceVertT *>( sourceTri.silTraceVerts );
 	int totalIndexCount = 0;
 
+	int maxBatchSilTraceIndices = 1;
+	for ( int primBatchIndex = 0; primBatchIndex < numPrimBatches; ++primBatchIndex ) {
+		const int batchSilTraceIndexCount = mesh->primBatches[ primBatchIndex ].silTraceGeoSpec.primitiveCount * 3;
+		if ( batchSilTraceIndexCount > maxBatchSilTraceIndices ) {
+			maxBatchSilTraceIndices = batchSilTraceIndexCount;
+		}
+	}
+	OPENQ4_ALLOC16_SCRATCH( glIndex_t, destSilTraceIndices, maxBatchSilTraceIndices );
+
 	for ( int primBatchIndex = 0; primBatchIndex < numPrimBatches; ++primBatchIndex ) {
 		const rvMD5RPrimBatch &primBatch = mesh->primBatches[ primBatchIndex ];
 		const int batchTriangleCount = primBatch.silTraceGeoSpec.primitiveCount;
@@ -1934,7 +1943,6 @@ bool R_MD5R_CreateLightTris(
 		const int batchDrawIndexCount = primBatch.drawGeoSpec.primitiveCount * 3;
 		const glIndex_t *batchSilTraceSource = silTraceIndexBuffer->indices.Ptr() + primBatch.silTraceGeoSpec.indexStart;
 		const glIndex_t *batchDrawSource = drawIndexBuffer->indices.Ptr() + primBatch.drawGeoSpec.indexStart;
-		glIndex_t *destSilTraceIndices = (glIndex_t *)_alloca16( Max( batchSilTraceIndexCount, 1 ) * sizeof( destSilTraceIndices[0] ) );
 		int emittedIndexCount = 0;
 
 		if ( batchSilTraceIndexCount != batchDrawIndexCount ) {
@@ -5272,7 +5280,7 @@ static bool R_MD5R_UpdatePackedDynamicSurface(
 	// in converted MD5 meshes. Otherwise leave it for R_DeriveTangents when a
 	// classic consumer needs one.
 	const bool skinnedDrawStream = ( drawVertexBuffer.blendIndices.Num() == drawVertexBuffer.numVertices );
-	bool skinBasis = skinnedDrawStream && mesh.silTraceVertexBuffer == mesh.drawVertexBuffer
+	bool skinBasis = !skipCpuTangents && skinnedDrawStream && mesh.silTraceVertexBuffer == mesh.drawVertexBuffer
 		&& R_MD5R_HasSkinnableBasis( drawVertexBuffer );
 	for ( int primBatchIndex = 0; skinBasis && primBatchIndex < mesh.primBatches.Num(); ++primBatchIndex ) {
 		const rvMD5RPrimBatch &primBatch = mesh.primBatches[ primBatchIndex ];
@@ -5333,13 +5341,8 @@ static bool R_MD5R_UpdatePackedDynamicSurface(
 
 	// Keep a raw per-prim-batch sil-trace working set so CopyPrimBatchTriangles can
 	// rematerialize draw verts even when the draw mesh has extra split vertices.
-	idList<rvSilTraceVertT> skinnedSilTraceVerts;
-	skinnedSilTraceVerts.SetNum( mesh.numSilTraceVertices );
-	rvSilTraceVertT *rawSilTraceVerts = skinnedSilTraceVerts.Ptr();
-	idList<idDrawVert> skinnedBasisVerts;
-	if ( skinBasis ) {
-		skinnedBasisVerts.SetNum( mesh.numSilTraceVertices );
-	}
+	OPENQ4_ALLOC16_SCRATCH( rvSilTraceVertT, rawSilTraceVerts, mesh.numSilTraceVertices );
+	OPENQ4_ALLOC16_SCRATCH( idDrawVert, skinnedBasisVerts, skinBasis ? mesh.numSilTraceVertices : 0 );
 
 	int silTraceVertexBase = 0;
 	int transformBase = 0;
@@ -5749,9 +5752,9 @@ bool rvRenderModelMD5R::UpdateDynamicSurface( const rvMD5RMesh &mesh, const idJo
 #endif
 
 	// Skin the authored basis with the position, as the MD5 source does, unless
-	// the skin-scale effect is on or the template split mirrored copies that need
-	// a basis of their own.
-	const bool skinBasis = skinScale == 0.0f && tri->numMirroredVerts == 0
+	// GPU skinning owns the drawn stream, the skin-scale effect is on, or the
+	// template split mirrored copies that need a basis of their own.
+	const bool skinBasis = !gpuContractAttached && skinScale == 0.0f && tri->numMirroredVerts == 0
 		&& R_MD5R_HasSkinnableBasis( drawVertexBuffer );
 
 	int destVertexBase = 0;
@@ -6391,8 +6394,9 @@ idRenderModel *rvRenderModelMD5R::InstantiateDynamicModel( const renderEntity_s 
 	}
 
 	const idJointMat *entJoints = ent->joints;
-	if ( skinSpaceToLocalMats.Num() == joints.Num() ) {
-		idJointMat *transformedJoints = (idJointMat *)_alloca16( joints.Num() * sizeof( transformedJoints[ 0 ] ) );
+	const bool needsSkinSpaceTransform = ( skinSpaceToLocalMats.Num() == joints.Num() && joints.Num() > 0 );
+	OPENQ4_ALLOC16_SCRATCH( idJointMat, transformedJoints, needsSkinSpaceTransform ? joints.Num() : 1 );
+	if ( needsSkinSpaceTransform ) {
 		SIMDProcessor->MultiplyJoints( transformedJoints, ent->joints, skinSpaceToLocalMats.Ptr(), joints.Num() );
 		entJoints = transformedJoints;
 	}
@@ -6422,7 +6426,7 @@ idRenderModel *rvRenderModelMD5R::InstantiateDynamicModel( const renderEntity_s 
 	}
 
 	const int meshCount = meshes.Num();
-	bool *activeMeshes = (bool *)_alloca( ( meshCount > 0 ? meshCount : 1 ) * sizeof( activeMeshes[0] ) );
+	OPENQ4_ALLOC16_SCRATCH( bool, activeMeshes, meshCount > 0 ? meshCount : 1 );
 	memset( activeMeshes, 0, meshCount * sizeof( activeMeshes[0] ) );
 
 	for ( int lodMeshIndex = 0; lodMeshIndex < allLODMeshes.Num(); ++lodMeshIndex ) {

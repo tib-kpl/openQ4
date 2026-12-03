@@ -1173,7 +1173,9 @@ void idGameLocal::ServerWriteSnapshot( int clientNum, int sequence, idBitMsg &ms
 	player = static_cast<idPlayer *>( entities[ clientNum ] );
 	assert( player );
 
-	if ( player->spectating && player->spectator != clientNum && entities[ player->spectator ] ) {
+	if ( player->spectating && player->spectator != clientNum &&
+		 player->spectator >= 0 && player->spectator < MAX_CLIENTS &&
+		 entities[ player->spectator ] && entities[ player->spectator ]->IsType( idPlayer::GetClassType() ) ) {
 		spectated = static_cast< idPlayer * >( entities[ player->spectator ] );
 	} else {
 		spectated = player;
@@ -1684,7 +1686,13 @@ void idGameLocal::ServerProcessReliableMessage( int clientNum, const idBitMsg &m
 		}
 // ddynerman: stats
 		case GAME_RELIABLE_MESSAGE_STAT: {
-			int client = msg.ReadByte();	
+			if ( msg.GetRemainingReadBits() < 8 ) {
+				break;
+			}
+			const int client = msg.ReadByte();
+			if ( !CheckClientReliableFlood( clientNum, RELIABLE_FLOOD_STAT, RELIABLE_FLOOD_STAT_DELAY ) ) {
+				break;
+			}
 			statManager->SendStat( clientNum, client );
 			break;
 		}
@@ -3162,29 +3170,40 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 			break;
 		}
 		case GAME_RELIABLE_MESSAGE_EVENT: {
-			entityNetEvent_t *event;
+			const int spawnId = msg.ReadBits( 32 );
+			const int eventId = msg.ReadByte();
+			const int eventTime = msg.ReadLong();
+			const int paramsSize = msg.ReadBits( idMath::BitsForInteger( MAX_EVENT_PARAM_SIZE ) );
+			if ( msg.IsReadOverflowed() || paramsSize < 0 || paramsSize > MAX_EVENT_PARAM_SIZE ) {
+				Warning( "Ignoring malformed reliable entity event (id=%d, paramsSize=%d)", eventId, paramsSize );
+				return;
+			}
+			byte paramsBuf[ MAX_EVENT_PARAM_SIZE ];
+			if ( paramsSize > 0 ) {
+				msg.ReadByteAlign();
+				if ( msg.GetRemainingData() < paramsSize ) {
+					Warning( "Ignoring truncated reliable entity event (id=%d, paramsSize=%d)", eventId, paramsSize );
+					return;
+				}
+				msg.ReadData( paramsBuf, paramsSize );
+				if ( msg.IsReadOverflowed() ) {
+					Warning( "Ignoring overflowed reliable entity event (id=%d, paramsSize=%d)", eventId, paramsSize );
+					return;
+				}
+			}
 
-			// allocate new event
-			event = eventQueue.Alloc();
-
-			event->spawnId = msg.ReadBits( 32 );
-			event->event = msg.ReadByte();
-			event->time = msg.ReadLong();
+			entityNetEvent_t *event = eventQueue.Alloc();
+			event->spawnId = spawnId;
+			event->event = eventId;
+			event->time = eventTime;
 			// openQ4: server originated, so there is no sending client to
 			// attribute it to.  idEventQueue::Alloc does not zero the struct.
 			event->sender = -1;
-
-			eventQueue.Enqueue( event, idEventQueue::OUTOFORDER_IGNORE );
-
-			event->paramsSize = msg.ReadBits( idMath::BitsForInteger( MAX_EVENT_PARAM_SIZE ) );
-			if ( event->paramsSize ) {
-				if ( event->paramsSize > MAX_EVENT_PARAM_SIZE ) {
-					NetworkEventWarning( event, "invalid param size" );
-					return;
-				}
-				msg.ReadByteAlign();
-				msg.ReadData( event->paramsBuf, event->paramsSize );
+			event->paramsSize = paramsSize;
+			if ( paramsSize > 0 ) {
+				memcpy( event->paramsBuf, paramsBuf, paramsSize );
 			}
+			eventQueue.Enqueue( event, idEventQueue::OUTOFORDER_IGNORE );
 			break;
 		}
 		case GAME_RELIABLE_MESSAGE_SERVERINFO: {
@@ -3372,7 +3391,12 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 		}
 		case GAME_RELIABLE_MESSAGE_PORTALSTATES: {
 			int numPortals = msg.ReadLong();
-			assert( numPortals == gameRenderWorld->NumPortals() );
+			const int maxPortals = gameRenderWorld != NULL ? gameRenderWorld->NumPortals() : 0;
+			if ( msg.IsReadOverflowed() || numPortals < 0 || numPortals > maxPortals ||
+				 msg.GetRemainingReadBits() < numPortals * NUM_RENDER_PORTAL_BITS ) {
+				Warning( "Ignoring invalid portal-states message (numPortals=%d, max=%d)", numPortals, maxPortals );
+				break;
+			}
 			for ( int i = 0; i < numPortals; i++ ) {
 				gameRenderWorld->SetPortalState( (qhandle_t) (i+1), msg.ReadBits( NUM_RENDER_PORTAL_BITS ) );
 			}
@@ -3381,7 +3405,11 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 		case GAME_RELIABLE_MESSAGE_PORTAL: {
 			qhandle_t portal = msg.ReadLong();
 			int blockingBits = msg.ReadBits( NUM_RENDER_PORTAL_BITS );
-			assert( portal > 0 && portal <= gameRenderWorld->NumPortals() );
+			const int maxPortals = gameRenderWorld != NULL ? gameRenderWorld->NumPortals() : 0;
+			if ( msg.IsReadOverflowed() || portal <= 0 || portal > maxPortals ) {
+				Warning( "Ignoring invalid portal update (portal=%d, max=%d)", (int)portal, maxPortals );
+				break;
+			}
 			gameRenderWorld->SetPortalState( portal, blockingBits );
 			break;
 		}
@@ -6339,6 +6367,11 @@ void idGameLocal::ProcessUnreliableMessage( const idBitMsg &msg ) {
 		}
 		case GAME_UNRELIABLE_MESSAGE_ITEMTIMERS: {
 			mpGame.itemTimers.ClientReceive( msg );
+			break;
+		}
+		// openQ4: Quake III Arena style score plums
+		case GAME_UNRELIABLE_MESSAGE_SCOREPLUM: {
+			mpGame.scorePlums.ClientReceive( msg );
 			break;
 		}
 #ifdef _USE_VOICECHAT

@@ -706,26 +706,21 @@ def validate_bind_menu_and_spectator_consumers() -> None:
         require(update_hud, 'KeysFromBindingForPrompt( "_impulse14" )', f"{tree} emphasized previous-player binding")
         require(update_hud, 'KeysFromBindingForPrompt( "_impulse15" )', f"{tree} emphasized next-player binding")
         require(update_hud, 'SetStateString( "spectatetext1"', f"{tree} spectator HUD publication")
+        require(update_hud, 'SetStateString( "oq4_key_ready_hold"', f"{tree} retained HUD ready chord hold key")
+        require(update_hud, 'SetStateString( "oq4_key_ready"', f"{tree} retained HUD ready primary key")
+        require(update_hud, 'MPSplitReadyBindingPrompt(', f"{tree} retained HUD ready chord splitting")
         reject(update_hud, 'KeysFromBinding( "_attack" )', f"{tree} non-emphasized spectator attack binding")
 
         all_ready = body_of(multiplayer_source, "bool idMultiplayerGame::AllPlayersReady(", str(multiplayer))
-        for localized_string in ("#str_110017", "#str_110018"):
-            require(
-                all_ready,
-                f'GetLocalizedString( "{localized_string}" ), common->KeysFromBindingForPrompt( "_impulse17" )',
-                f"{tree} emphasized single-line tourney readiness prompt",
-            )
-        for localized_string in ("#str_107710", "#str_107711"):
-            require(
-                all_ready,
-                f'GetLocalizedString( "{localized_string}" ), common->KeysFromBinding( "_impulse17" )',
-                f"{tree} inline two-line readiness prompt",
-            )
-        require(
-            all_ready,
-            "stock non-tourney HUD fits two normal-height lines",
-            f"{tree} stock readiness prompt height rationale",
-        )
+        ready_helper = body_of(multiplayer_source, "static const char *MPReadyBindingKeys(", str(multiplayer))
+        require(ready_helper, 'lookup( "_impulse17" )', f"{tree} ready toggle binding lookup")
+        require(ready_helper, 'lookup( "ready" )', f"{tree} explicit ready binding fallback")
+        require(ready_helper, 'lookup( "notready" )', f"{tree} explicit notready binding fallback")
+        require(all_ready, 'MPReadyBindingKeys( readyNow, true )', f"{tree} emphasized single-line tourney readiness prompt")
+        require(all_ready, 'MPReadyBindingKeys( readyNow, false )', f"{tree} inline two-line readiness prompt")
+        require(all_ready, '"#str_41478"', f"{tree} Quake Live warmup waiting status string")
+        require(all_ready, '"#str_41323"', f"{tree} Quake Live press-key-to-ready-up string")
+        require(all_ready, '"#str_41479"', f"{tree} Quake Live press-key-to-unready string")
         start_vote = body_of(multiplayer_source, "void idMultiplayerGame::ClientStartPackedVote(", str(multiplayer))
         require(start_vote, 'KeysFromBindingForPrompt("_impulse28")', f"{tree} emphasized vote-yes prompt")
         require(start_vote, 'KeysFromBindingForPrompt("_impulse29")', f"{tree} emphasized vote-no prompt")

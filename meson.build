@@ -301,6 +301,18 @@ if get_option('build_native_tests')
     files('tools/tests/native/HordeDirectorTest.cpp'),
     include_directories: root_include_dir, install: false)
   test('openq4-horde-director', horde_director_test, timeout: 60)
+  horde_swarm_test = executable('openq4-horde-swarm-test',
+    files('tools/tests/native/HordeSwarmTest.cpp'),
+    include_directories: root_include_dir, install: false)
+  test('openq4-horde-swarm', horde_swarm_test, timeout: 60)
+  horde_snapshot_test = executable('openq4-horde-snapshot-test',
+    files('tools/tests/native/HordeSnapshotTest.cpp'),
+    include_directories: root_include_dir, install: false)
+  test('openq4-horde-snapshot', horde_snapshot_test, timeout: 60)
+  horde_radar_test = executable('openq4-horde-radar-test',
+    files('tools/tests/native/HordeRadarTest.cpp'),
+    include_directories: root_include_dir, install: false)
+  test('openq4-horde-radar', horde_radar_test, timeout: 60)
   screen_touch_core_test = executable('openq4-screen-touch-core-test',
     files('tools/tests/native/ScreenTouchCoreTest.cpp'),
     include_directories: root_include_dir, install: false)
@@ -990,6 +1002,28 @@ if get_option('build_native_tests')
     install: false,
   )
   test('openq4-aas-tactical-' + game_source, tactical_test, timeout: 30)
+
+  monster_nav_under_test = custom_target(
+    'openq4-monster-nav-under-test',
+    input: files(
+      'src/idlib/geometry/Winding2D.cpp',
+      'src/game/ai/AI_pathing.cpp',
+      'src/game/ai/AAS_routing.cpp',
+      'src/aas/AASFile_sample.cpp',
+      'src/game/Actor.cpp',
+      'src/game/ai/AI.cpp',
+    ),
+    output: 'MonsterNavUnderTest.inc',
+    command: [py, files('tools/tests/generate_monster_nav_test.py'), '@OUTPUT@', '@INPUT@'],
+    depend_files: files('tools/tests/async_drop_client_contract.py'),
+  )
+  monster_nav_test = executable(
+    'openq4-monster-navigation-core-test',
+    [files('tools/tests/native/MonsterNavigationCoreTest.cpp'), monster_nav_under_test],
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test('openq4-monster-navigation-core', monster_nav_test, timeout: 30)
 
   openq4_core_safety_test = executable(
     'openq4-core-safety-test',
@@ -3956,6 +3990,17 @@ if build_renderer_vk and build_engine
   if host_system == 'windows'
     renderer_vk_module_args += ['-DVK_USE_PLATFORM_WIN32_KHR', '-DGLAPI=extern']
     renderer_vk_c_args += ['-DGLAPI=extern']
+  elif host_system == 'linux'
+    # Linux shared modules already build with hidden visibility and a version
+    # script exporting only GetRenderAPI. Disable GCC's default semantic
+    # interposition so PIC builds retain cross-function inlining and IPA parity
+    # with MSVC and Clang.
+    if cpp.has_argument('-fno-semantic-interposition')
+      renderer_vk_module_args += ['-fno-semantic-interposition']
+    endif
+    if cc.has_argument('-fno-semantic-interposition')
+      renderer_vk_c_args += ['-fno-semantic-interposition']
+    endif
   endif
   renderer_vk_link_args = []
   renderer_vk_link_depends = []

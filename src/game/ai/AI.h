@@ -641,12 +641,21 @@ public:
 	virtual void			ClientPredictionThink			( void );
 	virtual bool			ClientStale						( void );
 	virtual void			ClientUnstale					( void );
+	virtual bool			ClientReceiveEvent				( int event, int time, const idBitMsg &msg );
+
+	// Horde: rate-limited sound broadcasting for server AI sounds outside
+	// animation frame commands (which replicas already execute locally).
+	bool					HordeShouldBroadcastSound		( s_channelType channel );
+	bool					HordeShouldBroadcastStopSound	( s_channelType channel ) const;
+	static int				hordeBroadcastSoundCount;
 
 	void					SetHordeMarker					( int marker );
 	int						GetHordeMarker					( void ) const { return hordeMarker; }
-	// Horde scales a champion's or boss's damage
+	// Horde scales a champion's or boss's damage and movement/animation speed
 	void					SetHordeDamageScale				( float damageScale );
 	float					GetHordeDamageScale				( void ) const { return hordeDamageScale; }
+	void					SetHordeSpeedScale				( float speedScale );
+	float					GetHordeSpeedScale				( void ) const { return hordeSpeedScale; }
 	// Horde: a monster that has been running without getting anywhere drops
 	// its move and chooses again. Returns false when it is not moving.
 	bool					HordeNudge						( void );
@@ -673,6 +682,23 @@ public:
 	idEntity *				HordeLastAttacker				( int withinMsec ) const;
 	// can it shoot ent from where it stands: a ranged fighter, ent in range and in sight
 	bool					HordeCanShoot					( idEntity *ent, float distance ) const;
+	// Horde swarm coordination: checks whether a same-team living AI directly
+	// obstructs the firing ray from fromPos to target
+	bool					HordeLineOfFireBlockedByAlly	( const idVec3 &fromPos, const idEntity *target ) const;
+	// Horde swarm coordination: checks if this monster's ranged shot is blocked
+	// by an ally (triggers repositioning and caps holdout duration)
+	bool					HordeRangedFireBlocked			( void );
+	// Horde swarm coordination: asks this stationary monster to sidestep out of
+	// a teammate's lane while keeping its combat lock
+	bool					HordeYieldStep					( const idVec3 &blockerDir );
+	// Horde swarm coordination: tracks continuous time blocked by teammates
+	int						HordeCrowdBlockTime				( void ) const { return hordeCrowdBlockedSince; }
+	void					HordeMarkCrowdBlocked			( bool blocked );
+	// Horde swarm coordination: true when an overflowed/blocked melee monster
+	// should use its ranged attack while flanking around the front rank
+	bool					HordeCanUseRangedFallback		( void ) const;
+	// Horde swarm coordination: true when this monster possesses a ranged attack
+	bool					HordeHasRangedAttack			( void ) const { return actionRangedAttack.anims.Num() > 0 || ( combat.tacticalMaskAvailable & AITACTICAL_RANGED_BIT ) != 0; }
 	// Horde: how the attack actions of Horde monsters with their target in
 	// sight fared, by rvAIAction status: [0] melee, [1] everything else
 	static int				hordeAttackTally[ 2 ][ 16 ];
@@ -702,15 +728,25 @@ protected:
 
 	int						hordeMarker;
 	float					hordeDamageScale;
+	float					hordeSpeedScale;
 	bool					hordeTargeting;
 	idEntityPtr<idEntity>	hordeLastAttacker;
 	int						hordeLastAttackTime;
+	int						hordeCrowdBlockedSince;
+	int						hordeFireBlockedSince;
+	int						hordeNextYieldTime;
+	int						hordeLastMoveGoalTime;
 	bool					networkReplica;
 	bool					netSnapPose;			// next pose read places the replica outright
 	idVec3					netOrigin;
 	float					netYaw;
 	int						netFlags;
 	int						netPainSoundTime;
+	int						netLastVoiceSoundTime;
+	bool					netDeathSoundPlayed;
+	bool					netDeathSoundSent;
+	bool					netAmbientActive;
+	int						netSoundBroadcastTime[ 4 ];
 	netAnimState_t			netAnims[ NET_ANIM_CHANNELS ];
 	netAnimState_t			appliedNetAnims[ NET_ANIM_CHANNELS ];
 	const idMaterial *		hordeMarkerOverlay;

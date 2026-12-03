@@ -410,6 +410,8 @@ enum {
 	// timers the server's policy admits the recipient to (mp/ItemTimers.h)
 	GAME_UNRELIABLE_MESSAGE_TEAMINFO,
 	GAME_UNRELIABLE_MESSAGE_ITEMTIMERS,
+	// openQ4: Quake III Arena style floating score plums (mp/ScorePlums.h)
+	GAME_UNRELIABLE_MESSAGE_SCOREPLUM,
 
 	GAME_UNRELIABLE_MESSAGE_COUNT
 };
@@ -445,6 +447,8 @@ typedef enum {
 	RELIABLE_FLOOD_MODERATION,
 	// MP-17: a proof costs the server a signature check
 	RELIABLE_FLOOD_IDENTITY,
+	// stat queries trigger a full rvPlayerStat reliable reply from the server
+	RELIABLE_FLOOD_STAT,
 
 	RELIABLE_FLOOD_NUM
 } reliableFloodClass_t;
@@ -459,6 +463,7 @@ const int RELIABLE_FLOOD_EMOTE_DELAY	= 500;
 const int RELIABLE_FLOOD_MAPDB_DELAY	= 1000;
 const int RELIABLE_FLOOD_MODERATION_DELAY	= 500;
 const int RELIABLE_FLOOD_IDENTITY_DELAY	= 250;
+const int RELIABLE_FLOOD_STAT_DELAY		= 200;
 
 // "has never sent one of these".  It cannot be 0: gameLocal.time starts at 0 on
 // every map load, so a zero stamp reads as "sent just now" and swallows each
@@ -792,6 +797,7 @@ public:
 	int						realClientTime;			// real client time
 	int						clientSnapshotTime;		// openQ4: game time of the last snapshot read, the server's clock as this client has it
 	bool					isNewFrame;				// true if this is a new game frame, not a rerun due to prediction
+	bool					inFrameCommandPresentation;	// openQ4 MP-26: true while running a presentation animation frame command (already executed locally on client replicas)
 	// openQ4: replay passes run since the last snapshot, and the count for the chain the last
 	// snapshot closed.  net_mpPredictDebug sets a remote's re-simulated tics against it to report
 	// how old that remote is on this screen - the pose age lag compensation rewinds by.
@@ -1019,6 +1025,7 @@ public:
 	static void				NextMap_f( const idCmdArgs &args );
 
 	idMapFile *				GetLevelMap( void );
+	const idMapFile *		GetMapFile( void ) const { return mapFile; }
 	const char *			GetMapName( void ) const;
 
 	int						NumAAS( void ) const;
@@ -1639,7 +1646,11 @@ public:
 
 	mpPredictedHitscan_t	mpPredictedHitscans[MP_PREDICTED_HITSCANS];
 
-	enum { MP_LAGCOMP_HISTORY = 64 };
+	enum {
+		MP_LAGCOMP_HISTORY = 64,
+		MP_LAGCOMP_MAX_MONSTERS = 64,
+		MP_LAGCOMP_MAX_RESTORE = MAX_CLIENTS + MP_LAGCOMP_MAX_MONSTERS
+	};
 
 	struct mpLagCompFrame_t {
 		int					time;
@@ -1648,14 +1659,23 @@ public:
 		bool				valid;
 	};
 
+	struct mpLagCompMonsterSlot_t {
+		idEntityPtr<idEntity> entity;
+		mpLagCompFrame_t	frames[MP_LAGCOMP_HISTORY];
+	};
+
 	struct mpLagCompRestore_t {
-		idPlayer *			player;
+		idEntity *			entity;
 		idPhysics *			physics;		// the physics object rewound, so a
 											// ragdoll swap inside the bracket
 											// cannot be "restored" onto the corpse
 		idVec3				originalOrigin;
 		idMat3				originalAxis;
 		idVec3				rewoundOrigin;
+		bool				movedCombatModel;
+		idVec3				originalRenderOrigin;
+		bool				movedHeadCombatModel;
+		idVec3				originalHeadRenderOrigin;
 	};
 
 	// How old the remote players on one client's screen are, and therefore how far a shot
@@ -1671,18 +1691,21 @@ public:
 	};
 
 	mpLagCompFrame_t		mpLagCompHistory[MAX_CLIENTS][MP_LAGCOMP_HISTORY];
+	mpLagCompMonsterSlot_t	mpLagCompMonsters[MP_LAGCOMP_MAX_MONSTERS];
 	int						mpLagCompHistoryHead;
 
 	void					ResetMPLagCompensationHistory( void );
 	void					InvalidateMPLagCompensationHistory( int clientNum );
+	void					InvalidateMPLagCompensationEntity( const idEntity *ent );
 	void					CaptureMPLagCompensationFrame( void );
 	bool					SelectMPLagCompensationFrame( int clientNum, int targetTime, mpLagCompFrame_t &outFrame ) const;
+	bool					SelectMPLagCompensationMonsterFrame( int slot, int targetTime, mpLagCompFrame_t &outFrame ) const;
 	void					EstimateMPLagCompensation( int clientNum, mpLagCompEstimate_t &estimate ) const;
 	bool					ComputeMPLagCompensationRewind( const idPlayer *shooter, int &rewindMS, mpLagCompEstimate_t *estimate = NULL ) const;
-	bool					BeginMPLagCompensation( const idPlayer *shooter, mpLagCompRestore_t restoreState[MAX_CLIENTS], int &restoreCount );
-	void					EndMPLagCompensation( mpLagCompRestore_t restoreState[MAX_CLIENTS], int restoreCount );
-	bool					ResolveMPLagCompensationHit( const idEntity *hit, mpLagCompRestore_t restoreState[MAX_CLIENTS], int &restoreCount, trace_t &tr, idVec3 *extraPoint );
-	idVec3					MPLagCompensationOffset( const idEntity *hit, const mpLagCompRestore_t restoreState[MAX_CLIENTS], int restoreCount ) const;
+	bool					BeginMPLagCompensation( const idPlayer *shooter, mpLagCompRestore_t restoreState[MP_LAGCOMP_MAX_RESTORE], int &restoreCount );
+	void					EndMPLagCompensation( mpLagCompRestore_t restoreState[MP_LAGCOMP_MAX_RESTORE], int restoreCount );
+	bool					ResolveMPLagCompensationHit( const idEntity *hit, mpLagCompRestore_t restoreState[MP_LAGCOMP_MAX_RESTORE], int &restoreCount, trace_t &tr, idVec3 *extraPoint );
+	idVec3					MPLagCompensationOffset( const idEntity *hit, const mpLagCompRestore_t restoreState[MP_LAGCOMP_MAX_RESTORE], int restoreCount ) const;
 	int						AdvertisedRemoteExtrapolationTics( int clientNum ) const;
 	int						RemoteExtrapolationMS( int clientNum, int leadMS ) const;
 	void					UpdateAdvertisedRemoteExtrapolation( void );

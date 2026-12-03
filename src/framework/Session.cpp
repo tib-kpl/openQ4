@@ -2869,9 +2869,13 @@ void idSessionLocal::PrimeMainMenuGuiResources( void ) {
 	}
 	renderSystem->PreloadImage( fallbackLevelshot );
 
-	// The GUI buffers this command when it activates. Resolve the shader during
-	// startup/level load so the first in-game menu never parses it on demand.
+	// The GUI buffers these commands when it activates. Resolve them during
+	// startup/level load so returning to the main menu never parses them late.
+	declManager->FindSound( "main_menu" );
 	declManager->FindSound( "main_menu_gameplay" );
+	if ( guiRetainedLoad != NULL ) {
+		UI_RetainedPrecacheImage( fallbackLevelshot );
+	}
 }
 
 static void Session_DrawFallbackLoadingScreen() {
@@ -4288,6 +4292,7 @@ void idSessionLocal::Clear() {
 	cinematicStateValid = false;
 	cinematicActive = false;
 	mapSpawned = false;
+	levelResourcesLoaded = false;
 	openq4::NativeInputBeforeSessionChange();
 	guiActive = NULL;
 	// uiManager owns and frees these, and an engine reload frees them with it.
@@ -4350,8 +4355,14 @@ void idSessionLocal::Clear() {
 	retainedMpPageLeft = 0;
 	retainedMpPageAt = 0;
 	retainedSetupModels.Clear(); retainedSetupNames.Clear();
+	retainedSetupMarineModels.Clear(); retainedSetupMarineNames.Clear();
+	retainedSetupStroggModels.Clear(); retainedSetupStroggNames.Clear();
 	retainedSetupCvar.Clear(); retainedSetupValue.Clear(); retainedSetupLanguage.Clear();
-	retainedSetupCatalog = 0; retainedSetupFirst = 0; retainedSetupDeclCount = -1; retainedSetupRotation = 200;
+	retainedSetupCatalog = 0; retainedSetupFirst = 0; retainedSetupDeclCount = -1; retainedSetupPreviewTeam = -1; retainedSetupRotation = 200;
+	guiRetainedMpPreferences = NULL;
+	retainedMpPreferencesParent = NULL;
+	retainedMpPreferencesParentHandle = NULL;
+	retainedMpPrefsModels.Clear(); retainedMpPrefsMarineModels.Clear(); retainedMpPrefsStroggModels.Clear();
 	guiRetainedSettingsPage = NULL;
 	retainedSettingsDest = 0;
 	retainedSettingsLeft = 0;
@@ -4511,7 +4522,7 @@ called on errors and game exits
 ===============
 */
 void idSessionLocal::Stop() {
-	StopInternal( false );
+	StopInternal( false, false );
 }
 
 /*
@@ -4523,18 +4534,167 @@ world teardown until the destination GUI has received its reveal event.
 ===============
 */
 void idSessionLocal::StopPreservingWipe() {
-	StopInternal( true );
+	StopInternal( true, false );
+}
+
+/*
+===============
+idSessionLocal::StopForShutdown
+
+Stops the active game and network session before configuration flush/engine exit
+without re-priming main-menu resources that Shutdown() is about to destroy.
+===============
+*/
+void idSessionLocal::StopForShutdown() {
+	StopInternal( false, true );
+}
+
+void Session_StopForShutdown( void ) {
+	sessLocal.StopForShutdown();
+}
+
+/*
+===============
+idSessionLocal::ReleaseLevelResources
+
+Reclaims level-owned world, game, renderer, sound, decl, BSE, and GUI resources
+after disconnecting or aborting a map load, leaving front-end menus and
+persistent engine assets intact and ready to present.
+===============
+*/
+void idSessionLocal::ReleaseLevelResources( bool forShutdown ) {
+	const bool declInsideLoad = declManager != NULL && declManager->GetInsideLoad();
+	if ( !levelResourcesLoaded && currentMapName.IsEmpty() && !declInsideLoad ) {
+		return;
+	}
+
+	const int startMsec = Sys_Milliseconds();
+	levelResourcesLoaded = false;
+
+	ClearRetainedLoadingRoster();
+	Session_ReleaseLoadingBackground( !forShutdown );
+
+	currentMapName.Clear();
+	currentFilterString.Clear();
+	lastCheckPoint = -1;
+
+	mapSpawnData.serverInfo.Clear();
+	mapSpawnData.syncedCVars.Clear();
+	for ( int i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
+		mapSpawnData.userInfo[i].Clear();
+		mapSpawnData.persistentPlayerInfo[i].Clear();
+	}
+	memset( &mapSpawnData.mapSpawnUsercmd, 0, sizeof( mapSpawnData.mapSpawnUsercmd ) );
+
+	// Drop retained level screens and loading GUI references before purging.
+	ReleaseRetainedLevelGuis();
+	RetainedUI_ClearModelWorlds();
+
+	// Release game-side level state (mapFile, AAS, multiplayer game state,
+	// unused MD5 animations) while the render world is still intact.
+	if ( game != NULL ) {
+		game->HandleMainMenuCommands( "releaseLevelMemory", NULL );
+	}
+
+	// Free the render world's BSP/proc geometry, portals, light grids, and
+	// level-owned area models before the renderer purges unreferenced models
+	// and images.
+	if ( rw != NULL ) {
+		rw->InitFromMap( NULL );
+	}
+
+	if ( forShutdown ) {
+		// On engine shutdown, avoid re-priming main-menu media that Shutdown()
+		// is about to destroy, while still balancing any interrupted load.
+		if ( declInsideLoad ) {
+			if ( renderSystem != NULL ) {
+				renderSystem->EndLevelLoad();
+			}
+			if ( soundSystem != NULL ) {
+				soundSystem->EndLevelLoad( NULL );
+			}
+			declManager->EndLevelLoad();
+			if ( bse != NULL ) {
+				bse->EndLevelLoad();
+			}
+		}
+		return;
+	}
+
+	if ( renderSystem != NULL ) {
+		renderSystem->ShutdownSpecialEffects();
+	}
+
+	// Run a menu-only level-load purge cycle: mark non-persistent decls, models,
+	// images, and sounds unreferenced, purge gameplay/level GUIs, re-reference
+	// only the surviving front-end/menu GUIs and persistent materials, then free
+	// everything left unreferenced.
+	if ( declManager != NULL ) {
+		declManager->BeginLevelLoad();
+	}
+	if ( renderSystem != NULL ) {
+		renderSystem->BeginLevelLoad();
+	}
+	if ( soundSystem != NULL ) {
+		soundSystem->BeginLevelLoad();
+	}
+	if ( bse != NULL ) {
+		bse->BeginLevelLoad();
+	}
+
+	if ( uiManager != NULL ) {
+		UI_PurgeLevelGuis();
+		UI_ReloadForLevelLoad();
+	}
+
+	if ( declManager != NULL ) {
+		whiteMaterial = declManager->FindMaterial( "_white" );
+		if ( preserveWipeDuringStop && wipeMaterial != NULL ) {
+			wipeMaterial = declManager->FindMaterial( wipeMaterial->GetName() );
+		}
+	}
+
+#ifndef ID_DEDICATED
+	if ( !IsDedicatedServer() ) {
+		PrimeMainMenuGuiResources();
+	}
+#endif
+
+	if ( gameEdit != NULL ) {
+		gameEdit->FlushUnusedAnims();
+	}
+
+	if ( renderSystem != NULL ) {
+		renderSystem->EndLevelLoad();
+	}
+	if ( soundSystem != NULL ) {
+		soundSystem->EndLevelLoad( NULL );
+	}
+	if ( declManager != NULL ) {
+		declManager->EndLevelLoad();
+	}
+	if ( bse != NULL ) {
+		bse->EndLevelLoad();
+	}
+	if ( uiManager != NULL ) {
+		uiManager->EndLevelLoad();
+	}
+
+	FS_ReleaseLevelLoadCache();
+	Sys_ReleaseFreeHeapMemory();
+
+	common->DPrintf( "idSessionLocal::ReleaseLevelResources: completed in %d msec\n", Sys_Milliseconds() - startMsec );
 }
 
 /*
 ===============
 idSessionLocal::StopInternal
 
-idAsyncServer::Kill re-enters Stop after marking the server inactive. Preserve
-the outer stop's wipe policy across that nested call.
+Preserve the outer stop's wipe policy across nested Stop calls, and reclaim
+level resources once the outermost teardown completes.
 ===============
 */
-void idSessionLocal::StopInternal( bool preserveWipe ) {
+void idSessionLocal::StopInternal( bool preserveWipe, bool forShutdown ) {
 	const bool outermostStop = stopDepth == 0;
 	if ( outermostStop ) {
 		preserveWipeDuringStop = preserveWipe;
@@ -4577,15 +4737,30 @@ void idSessionLocal::StopInternal( bool preserveWipe ) {
 
 		if ( sw ) {
 			sw->StopAllSounds();
+			sw->ClearAllSoundEmitters();
 		}
 
 		insideUpdateScreen = false;
 		openq4::NativeInputBeforeSessionChange();
 		insideExecuteMapChange = false;
+		retainedLoadingActive = false;
+		loadingAssetQueueActive = false;
+		loadingAssetQueueTotal = 0;
+		loadingAssetQueueLoaded = 0;
 		ClearRetainedLoadingHold();
 
 		// drop all guis
 		SetGUI( NULL, NULL );
+
+		if ( outermostStop ) {
+			ReleaseLevelResources( forShutdown );
+			if ( !forShutdown && !IsDedicatedServer() && soundSystem != NULL ) {
+				if ( menuSoundWorld != NULL ) {
+					SetPlayingSoundWorld( menuSoundWorld );
+				}
+				soundSystem->SetMute( false );
+			}
+		}
 	}
 	catch( ... ) {
 		// A recoverable drop during MapShutdown must not poison the policy for
@@ -4611,7 +4786,7 @@ void idSessionLocal::Shutdown() {
 	}
 	VideoCapture_Shutdown();
 
-	Stop();
+	StopInternal( false, true );
 	if ( IsRenderDemoRecording() ) {
 		StopRecordingRenderDemo();
 	}
@@ -6022,6 +6197,7 @@ void idSessionLocal::StartPlayingRenderDemo( idStr demoName ) {
 		return;
 	}
 	activeRenderDemoName = demoName;
+	levelResourcesLoaded = true;
 	// A campaign demo's summary gives its duration and level starts up front.
 	ResetRenderDemoPlaybackSession();
 	if ( renderDemoPlayHeader.GetInt( "durationMS", "-1" ) >= 0 ) {
@@ -6892,6 +7068,18 @@ void idSessionLocal::UnloadMap() {
 	UI_RetainedPrefetchClear();
 	CloseSystemSettings();
 	UI_SettingsLevelUnloaded();
+	EndRetainedSummaryChat( true );
+	RetireRetainedMultiplayer( false );
+	retainedPauseStrogg = -1;
+	guiRetainedReleasing = NULL;
+	retainedReleaseUntil = 0;
+	retainedMultiplayerTarget = NULL;
+	retainedMultiplayerUncovered = false;
+	retainedMultiplayerHandoff = -1;
+	retainedMultiplayerHandoffUntil = 0;
+	retainedMpPreferencesParent = NULL;
+	retainedMpPreferencesParentHandle = NULL;
+	ClearRetainedLoadingHold();
 	// A level-load generation owns worker-visible file handles and immutable
 	// staging buffers. Join it before any game, render-world, renderer-module,
 	// or filesystem state used by the outgoing map can be destroyed.
@@ -6943,6 +7131,23 @@ void idSessionLocal::UnloadMap() {
 	// frees them too, but only after the next map has already begun loading
 	if ( rw ) {
 		rw->FreeDefs();
+	}
+
+	// Clear remaining game-world sound emitters and reset transient audio
+	// modifiers (slowmo, underwater, envirosuit, class fades) now that every
+	// game entity and render def referencing them has been destroyed.
+	if ( sw ) {
+		sw->StopAllSounds();
+		sw->ClearAllSoundEmitters();
+		sw->SetSlowmoSpeed( 1.0f );
+		sw->SetEnviroSuit( false );
+		sw->SetUnderwater( false );
+		for ( int c = 0; c < SOUND_MAX_CLASSES; c++ ) {
+			sw->FadeSoundClasses( c, 0.0f, 0.0f );
+		}
+		if ( sw->IsPaused() ) {
+			sw->UnPause();
+		}
 	}
 
 	iamTheDukeActive = false;
@@ -8192,6 +8397,7 @@ void idSessionLocal::ExecuteMapChange( bool noFadeWipe ) {
 		currentFilterString = filterString;
 		lastCheckPoint = -1;
 	}
+	levelResourcesLoaded = true;
 	fileSystem->SetAssetLogName( fullMapName.c_str() );
 	// Reset before BeginLevelLoadCache can publish work.  Preload workers add
 	// their reads to this counter, so resetting after the generation starts can
@@ -8243,11 +8449,25 @@ void idSessionLocal::ExecuteMapChange( bool noFadeWipe ) {
 
 	// cause prints to force screen updates as a pacifier,
 	// and draw the loading gui instead of game draws
+	struct mapChangeLoadScope_t {
+		idSessionLocal &sess;
+		bool presentationActive;
+		explicit mapChangeLoadScope_t( idSessionLocal &owner ) : sess( owner ), presentationActive( false ) {}
+		~mapChangeLoadScope_t() {
+			if ( presentationActive ) {
+				LoadingPresentation_End();
+			}
+			sess.insideExecuteMapChange = false;
+			sess.retainedLoadingActive = false;
+			sess.loadingAssetQueueActive = false;
+		}
+	} mapChangeLoadScope( *this );
 	openq4::NativeInputBeforeSessionChange();
 	insideExecuteMapChange = true;
 	startupLoadingHandoff = false;
 	EndStartView();
 	LoadingPresentation_Begin( "map" );
+	mapChangeLoadScope.presentationActive = true;
 
 	// if this works out we will probably want all the sizes in a def file although this solution will 
 	// work for new maps etc. after the first load. we can also drop the sizes into the default.cfg
@@ -8595,6 +8815,7 @@ void idSessionLocal::ExecuteMapChange( bool noFadeWipe ) {
 	}
 
 	LoadingPresentation_End();
+	mapChangeLoadScope.presentationActive = false;
 
 	// capture the current screen and start a wipe, unless a multiplayer join
 	// keeps the loading screen up for the Welcome card: its fade replaces it
@@ -11014,6 +11235,19 @@ void idSessionLocal::UpdateScreen( bool outOfSequence ) {
 	}
 
 	insideUpdateScreen = true;
+	struct updateScreenGuard_t {
+		bool &inside;
+		bool vrBegan;
+		bool active;
+		~updateScreenGuard_t( void ) {
+			if ( active ) {
+				if ( vrBegan && vrSystem != NULL ) {
+					vrSystem->EndFrame();
+				}
+				inside = false;
+			}
+		}
+	} updateGuard = { insideUpdateScreen, false, true };
 
 	// if this is a long-operation update and we are in windowed mode,
 	// release the mouse capture back to the desktop
@@ -11032,6 +11266,7 @@ void idSessionLocal::UpdateScreen( bool outOfSequence ) {
 	const double presentStart = LoadingPresentation_Now();
 	// a running VR session paces this update on the headset and hands the
 	// renderer this frame's swapchain images
+	updateGuard.vrBegan = true;
 	vrSystem->BeginFrame();
 	renderSystem->BeginFrame( renderSystem->GetScreenWidth(), renderSystem->GetScreenHeight() );
 
@@ -11051,6 +11286,7 @@ void idSessionLocal::UpdateScreen( bool outOfSequence ) {
 	vrSystem->EndFrame();
 
 	insideUpdateScreen = false;
+	updateGuard.active = false;
 
 	// the frames video capture asked for, once the GPU has read them back
 	if ( !outOfSequence ) {
@@ -11490,25 +11726,66 @@ void Session_DeclareMultiplayerMenuGameCVars( void ) {
 		{ "si_itemTimers",			"1",	CVAR_INTEGER | CVAR_SERVERINFO },
 		{ "si_timeouts",			"0",	CVAR_INTEGER | CVAR_SERVERINFO },
 		{ "si_spectatorLock",		"0",	CVAR_INTEGER | CVAR_SERVERINFO },
+		{ "si_autoJoin",			"0",	CVAR_BOOL | CVAR_SERVERINFO },
+		{ "si_ownerAutoJoin",		"1",	CVAR_BOOL | CVAR_SERVERINFO },
 		{ "si_overtime",			"120",	CVAR_INTEGER | CVAR_SERVERINFO },
 		{ "si_mercyLimit",			"0",	CVAR_INTEGER | CVAR_SERVERINFO },
 		{ "si_roundLimit",			"8",	CVAR_INTEGER | CVAR_SERVERINFO },
 		{ "si_maxBrightskin",		"1",	CVAR_FLOAT | CVAR_SERVERINFO },
 		{ "si_forcedModels",		"1",	CVAR_BOOL | CVAR_SERVERINFO },
 		{ "ui_weaponOrder",			"",		CVAR_USERINFO },
-		// MP-17: Player Setup's Player Identity, on unless the player turns it off
+		// MP-17: Player Identity, on unless the player turns it off
 		{ "ui_identity",			"1",	CVAR_BOOL | CVAR_USERINFO },
+		{ "ui_autoJoin",			"0",	CVAR_BOOL | CVAR_USERINFO },
+		{ "ui_autoAction",			"",		CVAR_NOCHEAT },
+		{ "ui_model_marine",		"",		CVAR_USERINFO },
+		{ "ui_model_strogg",		"",		CVAR_USERINFO },
 		{ "g_inactivity",			"0",	CVAR_INTEGER },
+		{ "g_deathCamera",			"0",	CVAR_BOOL | CVAR_NOCHEAT },
+		{ "g_chaseCameraRange",		"96",	CVAR_FLOAT | CVAR_NOCHEAT },
+		{ "g_chaseCameraHeight",	"12",	CVAR_FLOAT | CVAR_NOCHEAT },
+		{ "g_playerLean",			"1",	CVAR_FLOAT },
+		{ "net_clientPredictWeaponSwitch", "1", CVAR_BOOL },
+		{ "g_precachePlayerModels",	"1",	CVAR_BOOL },
+		{ "net_clientLagOMeter",	"0",	CVAR_BOOL | CVAR_NOCHEAT },
 		{ "hud_hitSound",			"1",	CVAR_INTEGER },
+		{ "hud_damageNumbers",		"1",	CVAR_INTEGER },
+		{ "hud_damageNumberStyle",	"1",	CVAR_INTEGER },
+		{ "hud_damageNumberScale",	"1",	CVAR_FLOAT },
+		{ "hud_scorePlums",			"1",	CVAR_BOOL },
+		{ "hud_objectiveMarkers",	"1",	CVAR_BOOL },
+		{ "hud_hordeRadar",			"1",	CVAR_INTEGER },
+		{ "hud_hordeRadarScale",	"1.0",	CVAR_FLOAT },
+		{ "hud_hordeRadarRange",	"1400",	CVAR_FLOAT },
 		{ "hud_crosshairAmmo",		"0",	CVAR_BOOL },
 		{ "hud_crosshairNames",		"1",	CVAR_INTEGER },
 		{ "hud_itemTimers",			"1",	CVAR_BOOL },
 		{ "hud_teamLocations",		"1",	CVAR_BOOL },
 		{ "hud_localClock",			"0",	CVAR_INTEGER },
+		{ "hud_showSpeed",			"0",	CVAR_BOOL },
+		{ "hud_showInput",			"0",	CVAR_BOOL },
 		{ "ui_spectatorSpeed",		"100",	CVAR_INTEGER | CVAR_USERINFO },
 		{ "g_spectatorFollowView",	"0",	CVAR_INTEGER },
 		// the multiplayer announcer: 1 openQ4's, 0 Quake 4's
-		{ "g_announcer",			"1",	CVAR_INTEGER }
+		{ "g_announcer",			"1",	CVAR_INTEGER },
+		{ "g_forceModel",			"",		0 },
+		{ "g_forceMarineModel",		"",		0 },
+		{ "g_forceStroggModel",		"",		0 },
+		{ "g_simpleItems",			"0",	CVAR_INTEGER },
+		{ "g_mpFlatOpponentWeapons","0",	CVAR_BOOL },
+		{ "g_skipPlayerShadowsMP",	"0",	CVAR_BOOL },
+		{ "g_skipItemShadowsMP",	"0",	CVAR_BOOL },
+		{ "cl_player_outline_enemy",	"0",	CVAR_FLOAT },
+		{ "cl_player_outline_team",		"0",	CVAR_FLOAT },
+		{ "cl_player_outline_width",	"2.0",	CVAR_FLOAT },
+		{ "cl_player_rimlight_enemy",	"0",	CVAR_FLOAT },
+		{ "cl_player_rimlight_team",	"0",	CVAR_FLOAT },
+		{ "cl_player_visibility_enemy_color", "1 0.12 0.05", 0 },
+		{ "cl_player_visibility_team_color",  "0.1 0.85 0.25", 0 },
+		{ "cl_player_brightskin_enemy",	"0",	CVAR_FLOAT },
+		{ "cl_player_brightskin_team",	"0",	CVAR_FLOAT },
+		{ "cl_player_brightskin_enemy_color", "1 0.05 0.02", 0 },
+		{ "cl_player_brightskin_team_color",  "0.05 1 0.22", 0 }
 	};
 
 	for ( int i = 0; i < (int)( sizeof( menuGameCVars ) / sizeof( menuGameCVars[0] ) ); i++ ) {

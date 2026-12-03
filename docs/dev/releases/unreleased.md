@@ -656,6 +656,58 @@ the [development roadmap](../roadmap.md) for current scope.
 
 ## Change Log
 
+- **Quake III Arena–style score plums in multiplayer.** Whenever you earn or
+  lose points during a live match—frags, flag captures, returns and carrier
+  bonuses, assault points, Clan Arena points, Freeze Tag thaws, Horde kills, or
+  penalties—the point delta floats upward from where it happened over four
+  seconds and fades out, visible only to you and spectators following your view.
+  Enabled by default (`hud_scorePlums 1`) and toggleable under **Score Plums**
+  on **Multiplayer → Player Setup → HUD** and in-match **Settings → HUD**.
+
+- **Horde co-op wave mode feels sharper, fairer, and more readable.**
+  Opening waves now start calm and relaxed—smaller squads arriving at an
+  unhurried pace under a gently climbing simultaneous enemy cap—before
+  building steady, unmistakable momentum wave by wave through wave 12 and into
+  endless play. A new heading-up octagonal **Tactical Radar** (`hud_hordeRadar`)
+  tracks Strogg, Champions, Bosses, and Marine squadmates across the arena with
+  height indicators (`^`/`v`), rim clamping for distant threats, and adjustable
+  corner placement, scale, and range. Boss waves display a dedicated health bar
+  at the top of the screen with smooth trailing damage drain, a low-health
+  pulse, and visibility for eliminated spectators, while active Wildcard Waves,
+  rally kill progress, and personal Momentum tiers show live HUD badges and
+  bosses, champions, and the last remaining monsters show directional threat
+  markers. Remote players now hear full monster gunfire, shield hums, pain,
+  death, and ambient audio alongside animation sounds. Hitmarkers, hit tones,
+  damage numbers, Vampiric Damage, Instagib, and server-side hitscan lag
+  compensation now work on Horde monsters just like on players, and the Horde
+  scoreboard now displays all fighters and marks who is eliminated. Champions
+  move and attack faster as waves climb, consecutive kills without dying build
+  kill-streak Momentum tiers that boost score and upgrade monster-profiled item
+  drops (filtered to weapons available on the map or in squad inventories, with
+  bosses able to drop powerups), Gauntlet melee kills scatter bonus armour
+  shards, nearby unobstructed drops gently glide toward the closest living
+  fighter, wave clears name the top slayer without blanking flawless bonuses,
+  battered survivors recover some health and base ammo between waves, active
+  powerups pause between waves, and non-weapon pickups respawn more slowly so
+  drops matter. Boss waves deploy reliably—including the Wave 6 Gladiator—
+  interleave escorts if a tight arena delays boss placement, slowly regenerate
+  health after a brief combat lull to prevent passive kiting, and award an
+  extra life to any fighter who deals more than half of a boss's damage and
+  lands the killing blow. Rallies now stay earned and tense: kill targets scale
+  with squad size, wave tier, and repeated rallies (with Champions counting
+  double and boss kills completing an active rally), returning the
+  longest-waiting fallen fighter beside a safe living squadmate with brief
+  post-spawn protection, battle-scarred comeback health, and at most one modest
+  backup weapon so dying never turns into a free weapon farm. Pacing adapts
+  smoothly to live combat pressure, monsters coordinate flanks and spread out
+  intelligently across fighters, co-op bots spread across packs and focus
+  bosses, warmup spawns practice monsters, stray split-monster fragments clean
+  up across waves, deserted bot-only runs end cleanly once every human leaves,
+  Horde stays unranked without PvP ratings or awards reels, built-in **Horde**
+  and **Horde Endless** presets are available in Create Server and the console,
+  and hosts can opt into six Wildcard Wave modifiers (`g_hordeWildcardChance`)
+  or place typed spawn anchors in community maps. See
+  [Horde](../../user/horde.md).
 - **A new multiplayer announcer.** An original openQ4 voice records the
   whole announcer set and voices events Quake 4 left silent or told with the
   wrong line: round numbers, match point, round and match results for players

@@ -2444,6 +2444,63 @@ idUserInterface* idPlayer::GetCursorGUI( void ) {
 
 /*
 ==============
+Player_ShouldServerAutoJoin
+
+openQ4: MMREX auto-join policy on the server.  Bots always auto-join; humans
+auto-join when they opted in via ui_autoJoin, or when the server requests
+si_autoJoin or disallows spectators (si_spectators 0).  In the server-driven
+case the listen server host honors si_ownerAutoJoin (default 1), matching
+MuffMode's g_owner_auto_join.
+==============
+*/
+static bool Player_ShouldServerAutoJoin( const idPlayer *player, const idDict *userInfo ) {
+	if ( player == NULL ) {
+		return false;
+	}
+	if ( player->IsFakeClient() || ( !gameLocal.isClient && botManager.IsBot( player->entityNumber ) ) ) {
+		return true;
+	}
+	if ( userInfo != NULL && userInfo->GetBool( "ui_autoJoin", "0" ) ) {
+		return true;
+	}
+	const bool serverAutoJoin = gameLocal.serverInfo.GetBool( "si_autoJoin", "0" ) ||
+		!gameLocal.serverInfo.GetBool( "si_spectators", "1" );
+	if ( !serverAutoJoin ) {
+		return false;
+	}
+	const bool isListenHost = !gameLocal.isClient && gameLocal.isListenServer &&
+		player->entityNumber == gameLocal.localClientNum;
+	if ( isListenHost && !gameLocal.serverInfo.GetBool( "si_ownerAutoJoin", "1" ) ) {
+		return false;
+	}
+	return true;
+}
+
+/*
+==============
+Player_ShouldLocalClientAutoJoin
+
+openQ4: client-side counterpart of Player_ShouldServerAutoJoin used to suppress
+the initial Welcome menu when client or server auto-join applies.
+==============
+*/
+static bool Player_ShouldLocalClientAutoJoin( void ) {
+	if ( cvarSystem->GetCVarBool( "ui_autoJoin" ) ) {
+		return true;
+	}
+	const bool serverAutoJoin = gameLocal.serverInfo.GetBool( "si_autoJoin", "0" ) ||
+		!gameLocal.serverInfo.GetBool( "si_spectators", "1" );
+	if ( !serverAutoJoin ) {
+		return false;
+	}
+	if ( gameLocal.isListenServer && !gameLocal.serverInfo.GetBool( "si_ownerAutoJoin", "1" ) ) {
+		return false;
+	}
+	return true;
+}
+
+/*
+==============
 idPlayer::Spawn
 
 Prepare any resources used by the player.
@@ -2465,23 +2522,46 @@ void idPlayer::Spawn( void ) {
 		// always start in spectating state waiting to be spawned in
 		// do this before SetClipModel to get the right bounding box
 		spectating = true;
-		initialJoinPending = !gameLocal.isClient && !IsFakeClient();
-		initialJoinSpectateApplied = false;
-		initialJoinMenuPending = IsLocalClient() && !cvarSystem->GetCVarBool( "ui_autoJoin" );
+		idDict *userInfo = GetUserInfo();
+		// openQ4 (MMREX): preserve a player's established join choice across map
+		// changes so finishing a match and loading the next map never kicks
+		// active players back to spectator or re-opens the Welcome menu.
+		const bool alreadyJoinedServer = !gameLocal.isClient && userInfo != NULL && userInfo->GetBool( "ui_joined", "0" );
+		const bool alreadyJoinedLocal = IsLocalClient() && cvarSystem->GetCVarBool( "ui_joined" );
+		const bool autoJoinLocal = IsLocalClient() && Player_ShouldLocalClientAutoJoin();
+		initialJoinPending = !gameLocal.isClient && !IsFakeClient() && !alreadyJoinedServer;
+		initialJoinSpectateApplied = alreadyJoinedServer;
+		initialJoinMenuPending = IsLocalClient() && !alreadyJoinedLocal && !autoJoinLocal;
 		if ( initialJoinPending ) {
-			idDict *userInfo = GetUserInfo();
-			const bool autoJoin = userInfo->GetBool( "ui_autoJoin", "0" );
-			userInfo->SetBool( "ui_joined", autoJoin );
+			const bool autoJoin = Player_ShouldServerAutoJoin( this, userInfo );
 			if ( autoJoin ) {
+				userInfo->SetBool( "ui_joined", true );
 				userInfo->Set( "ui_spectate", "Play" );
-			} else {
+				if ( gameLocal.IsTeamGame() && !botManager.IsBot( entityNumber ) &&
+					!IsFakeClient() && !gameLocal.mpGame.IsArenaCampaignMatch() ) {
+					const int picked = gameLocal.mpGame.AutoJoinTeam();
+					userInfo->Set( "ui_team", picked == TEAM_STROGG ? "Strogg" : "Marine" );
+				}
+			} else if ( userInfo->GetNumKeyVals() > 0 ) {
+				userInfo->SetBool( "ui_joined", false );
 				userInfo->Set( "ui_spectate", "Spectate" );
 				wantSpectate = true;
+			} else {
+				wantSpectate = true;
+			}
+		} else if ( alreadyJoinedServer ) {
+			const bool spec = ( idStr::Icmp( userInfo->GetString( "ui_spectate" ), "Spectate" ) == 0 );
+			wantSpectate = spec;
+			if ( !spec ) {
+				forceRespawn = true;
 			}
 		}
 		if ( initialJoinMenuPending ) {
 			cvarSystem->SetCVarBool( "ui_joined", false );
 			cvarSystem->SetCVarString( "ui_spectate", "Spectate" );
+		} else if ( IsLocalClient() && !alreadyJoinedLocal && autoJoinLocal ) {
+			cvarSystem->SetCVarBool( "ui_joined", true );
+			cvarSystem->SetCVarString( "ui_spectate", "Play" );
 		}
 	} else {
 		initialJoinPending = false;
@@ -2758,6 +2838,9 @@ void idPlayer::PrecacheHudPresentation( void ) {
 	if ( gameLocal.isMultiplayer ) {
 		if ( hud_damageNumbers.GetInteger() > DAMAGENUMBERS_OFF ) {
 			uiManager->PrecacheHudPrimitives( "native/damage-numbers" );
+		}
+		if ( hud_scorePlums.GetBool() ) {
+			uiManager->PrecacheHudPrimitives( "native/score-plums" );
 		}
 	}
 }
@@ -3552,6 +3635,7 @@ void idPlayer::RevokeWarmupArsenal( void ) {
 	inventory.weapons = warmupArsenalRestoreWeapons;
 	warmupArsenalRestoreWeapons = 0;
 	warmupArsenalGranted = false;
+	memset( inventory.clip, -1, sizeof( inventory.clip ) );
 	CacheWeapons();
 	// The warmup weapon may no longer be held, so make sure something valid is
 	// in hand rather than leaving the view model on a revoked slot.
@@ -3571,6 +3655,7 @@ void idPlayer::ServerSpectate( bool spectate ) {
  		Spectate( spectate );
 		gameLocal.mpGame.GetGameState()->Spectate( this );
    		if ( spectate ) {
+			rvStatManager::ResetKillStreak( entityNumber );
   			SetSpectateOrigin( );
  		} 
 	}
@@ -3589,6 +3674,15 @@ Find a spawn point marked, otherwise use normal spawn selection.
 bool idPlayer::SelectSpawnPoint( idVec3 &origin, idAngles &angles ) {
 	idEntity *spot;
 	idStr skin;
+
+	// openQ4 MP-26: mid-wave Horde respawns (rallies and multi-life spawns)
+	// place the fighter beside a safe squadmate or at the safest spawn farthest
+	// from living Strogg, after MMREX's MM_Horde_RespawnBesideSquad.
+	if ( gameLocal.isMultiplayer && gameLocal.isServer && !spectating && !wantSpectate &&
+		 MPGameTypeHasAny( gameLocal.gameType, GTF_HORDE ) &&
+		 gameLocal.mpGame.HordeSelectRespawnPoint( this, origin, angles ) ) {
+		return true;
+	}
 
 	spot = gameLocal.SelectSpawnPoint( this );
 
@@ -3870,9 +3964,18 @@ void idPlayer::SpawnToPoint( const idVec3 &spawn_origin, const idAngles &spawn_a
 				warmupArsenalRestoreWeapons = inventory.weapons;
 				warmupArsenalGranted = true;
 			}
+			// Refill magazines too so warmup spawns never inherit part-empty clips
+			// from a prior life, and give practice armor during WARMUP (not COUNTDOWN).
+			memset( inventory.clip, -1, sizeof( inventory.clip ) );
 			inventory.weapons |= gameLocal.mpGame.GetMapWeaponMask();
 			CacheWeapons();
 			GiveStuffToPlayer( this, "ammo", "" );
+			if ( mpState == WARMUP && !instagib && !MPGameTypeHasAny( gameLocal.gameType, GTF_FULLARSENAL ) ) {
+				const int warmupArmor = Min( 100, inventory.maxarmor );
+				if ( inventory.armor < warmupArmor ) {
+					inventory.armor = warmupArmor;
+				}
+			}
 		}
 	}
 
@@ -4315,8 +4418,10 @@ bool idPlayer::UserInfoChanged( void ) {
 	}
 
 	spec = ( idStr::Icmp( userInfo->GetString( "ui_spectate" ), "Spectate" ) == 0 );
-	// openQ4: someone whose first join is decided by this call (see the lock below)
-	const bool arriving = !gameLocal.isClient && initialJoinPending && !botManager.IsBot( entityNumber );
+	// openQ4: someone whose first join is decided by this call (see the lock below).
+	// Players carrying ui_joined == 1 from the previous map are already established.
+	const bool alreadyJoined = userInfo->GetBool( "ui_joined", "0" );
+	const bool arriving = !gameLocal.isClient && initialJoinPending && !alreadyJoined && !botManager.IsBot( entityNumber );
 	if ( !gameLocal.isClient && initialJoinPending ) {
 		if ( gameLocal.isServer && managedMatch ) {
 			// Managed userinfo has already been reconciled through the authoritative
@@ -4345,7 +4450,11 @@ bool idPlayer::UserInfoChanged( void ) {
 				cmdSystem->BufferCommandText( CMD_EXEC_INSERT,
 					va( "updateUI %d\n", entityNumber ) );
 			}
-		} else if ( userInfo->GetBool( "ui_autoJoin", "0" ) ) {
+		} else if ( alreadyJoined ) {
+			initialJoinPending = false;
+			initialJoinSpectateApplied = true;
+			initialJoinMenuPending = false;
+		} else if ( Player_ShouldServerAutoJoin( this, userInfo ) ) {
 			initialJoinPending = false;
 			initialJoinSpectateApplied = true;
 			initialJoinMenuPending = false;
@@ -4355,6 +4464,17 @@ bool idPlayer::UserInfoChanged( void ) {
 			}
 			if ( IsLocalClient() ) {
 				cvarSystem->SetCVarBool( "ui_joined", true );
+			}
+			if ( gameLocal.IsTeamGame() && !botManager.IsBot( entityNumber ) &&
+				!IsFakeClient() && !gameLocal.mpGame.IsArenaCampaignMatch() ) {
+				const char *pickedTeam = gameLocal.mpGame.AutoJoinTeam() == TEAM_STROGG ? "Strogg" : "Marine";
+				if ( idStr::Icmp( userInfo->GetString( "ui_team" ), pickedTeam ) != 0 ) {
+					userInfo->Set( "ui_team", pickedTeam );
+					if ( IsLocalClient() ) {
+						cvarSystem->SetCVarString( "ui_team", pickedTeam );
+					}
+					modifiedInfo |= true;
+				}
 			}
 			if ( spec ) {
 				userInfo->Set( "ui_spectate", "Play" );
@@ -4367,7 +4487,7 @@ bool idPlayer::UserInfoChanged( void ) {
 					forceRespawn = true;
 				}
 			}
-		} else if ( !userInfo->GetBool( "ui_joined", "0" ) ) {
+		} else if ( !alreadyJoined ) {
 			initialJoinSpectateApplied = true;
 			initialJoinSpectate = true;
 			if ( !spec ) {
@@ -5432,7 +5552,13 @@ void idPlayer::DrawHUD( idUserInterface *_hud ) {
 		// foot) by the view's yaw, which its game code wrote here; retail's HUD
 		// does not read it
 		if ( !gameLocal.isMultiplayer ) {
-			_hud->SetStateFloat( "playerYaw", ( renderView != NULL ? renderView->viewaxis : firstPersonViewAxis ).ToAngles().yaw );
+			float playerYaw = ( renderView != NULL ? renderView->viewaxis : firstPersonViewAxis ).ToAngles().yaw;
+			vrFrameState_t vrFrame;
+			float vrTrackingYaw = 0.0f;
+			if ( GetVRView( vrFrame, vrTrackingYaw ) && vrFrame.head.valid ) {
+				playerYaw = idMath::AngleNormalize360( vrTrackingYaw + VR_PoseHeading( vrFrame.head ) );
+			}
+			_hud->SetStateFloat( "playerYaw", playerYaw );
 		}
 		// Project against the actual presentation camera, after the scene and
 		// below HUD panels and wheels. DrawHUD owns cinematic/GUI/vehicle gates.
@@ -6428,14 +6554,15 @@ bool idPlayer::GivePowerUp( int powerup, int time, bool team ) {
 	bool playClientEffects = ( ( gameLocal.IsServerDemoPlaying() && instance == 0 ) ||
 							   ( gameLocal.GetLocalPlayer() && gameLocal.GetLocalPlayer()->GetInstance() == instance ) );
 
+	const mpGameState_t powerupMatchState = gameLocal.isMultiplayer && gameLocal.mpGame.GetGameState() != NULL
+		? gameLocal.mpGame.GetGameState()->GetMPGameState() : INACTIVE;
+	const bool allowFlagNotice = ( powerupMatchState == GAMEON || powerupMatchState == SUDDENDEATH );
+
 	switch( powerup ) {
 		case POWERUP_CTF_MARINEFLAG: {
 			// shouchard:  added notice for picking up the flag
-			if ( playClientEffects && this == gameLocal.GetLocalPlayer() ) {
-				if ( mphud ) {
-					mphud->SetStateString( "main_notice_text", common->GetLocalizedString( "#str_104419" ) );
-					mphud->HandleNamedEvent( "main_notice" );
-				}
+			if ( playClientEffects && allowFlagNotice && this == gameLocal.GetLocalPlayer() ) {
+				GUIMainNotice( common->GetLocalizedString( "#str_104419" ) );
 			}
 			UpdateTeamPowerups();
 			break;
@@ -6443,11 +6570,8 @@ bool idPlayer::GivePowerUp( int powerup, int time, bool team ) {
 
 		case POWERUP_CTF_STROGGFLAG: {
 			// shouchard:  added notice for picking up the flag
-			if ( playClientEffects && this == gameLocal.GetLocalPlayer() ) {
-				if ( mphud ) {
-					mphud->SetStateString( "main_notice_text", common->GetLocalizedString( "#str_104419" ) );
-					mphud->HandleNamedEvent( "main_notice" );
-				}
+			if ( playClientEffects && allowFlagNotice && this == gameLocal.GetLocalPlayer() ) {
+				GUIMainNotice( common->GetLocalizedString( "#str_104419" ) );
 			}
 			UpdateTeamPowerups();
 			break;
@@ -6455,11 +6579,8 @@ bool idPlayer::GivePowerUp( int powerup, int time, bool team ) {
 
 		case POWERUP_CTF_ONEFLAG: {
 			// shouchard:  added notice for picking up the flag
-			if ( playClientEffects && this == gameLocal.GetLocalPlayer() ) {
-				if ( mphud ) {
-					mphud->SetStateString( "main_notice_text", common->GetLocalizedString( "#str_104419" ) );
-					mphud->HandleNamedEvent( "main_notice" );
-				}
+			if ( playClientEffects && allowFlagNotice && this == gameLocal.GetLocalPlayer() ) {
+				GUIMainNotice( common->GetLocalizedString( "#str_104419" ) );
 			}
 			UpdateTeamPowerups();
 			break;
@@ -6551,9 +6672,8 @@ bool idPlayer::GivePowerUp( int powerup, int time, bool team ) {
 //RITUAL BEGIN
 		case POWERUP_DEADZONE: {
 			if ( playClientEffects && this == gameLocal.GetLocalPlayer() ) {
-				if ( mphud ) {
-					mphud->SetStateString( "main_notice_text", common->GetLocalizedString( "#str_122000" ) ); // Squirrel@Ritual - Localized for 1.2 Patch
-					mphud->HandleNamedEvent( "main_notice" );
+				if ( allowFlagNotice ) {
+					GUIMainNotice( common->GetLocalizedString( "#str_122000" ) ); // Squirrel@Ritual - Localized for 1.2 Patch
 				}
 				gameLocal.mpGame.ScheduleAnnouncerSound( AS_DZ_GET_TO_ZONE, gameLocal.time, gameLocal.gameType == GAME_TOURNEY ? GetInstance() : -1 );
 			}
@@ -6685,6 +6805,25 @@ void idPlayer::UpdatePowerUps( void ) {
 		playWearoffSound = ( hud != NULL );
 	}
 
+	// openQ4 MP-26: pause active timed powerups between Horde waves so inter-wave
+	// celebration and countdown neither drain nor exploit them (after MMREX)
+	const bool hordePaused = gameLocal.isMultiplayer && gameLocal.mpGame.HordePowerupsPaused();
+	if ( hordePaused && gameLocal.isServer && gameLocal.msec > 0 ) {
+		const int maxTime = 0x7fffffff;
+		for ( i = 0; i < POWERUP_MAX; i++ ) {
+			if ( !( inventory.powerups & ( 1 << i ) ) ) {
+				continue;
+			}
+			if ( inventory.powerupEndTime[ i ] > gameLocal.time ) {
+				inventory.powerupEndTime[ i ] = inventory.powerupEndTime[ i ] > maxTime - gameLocal.msec
+					? maxTime : inventory.powerupEndTime[ i ] + gameLocal.msec;
+			}
+		}
+		if ( nextHealthPulse > 0 && nextHealthPulse < maxTime - gameLocal.msec ) {
+			nextHealthPulse += gameLocal.msec;
+		}
+	}
+
 	for ( i = 0; i < POWERUP_MAX; i++ ) {
 		// Do we have this powerup?
 		if ( !(inventory.powerups & ( 1 << i ) ) ) {
@@ -6732,7 +6871,7 @@ void idPlayer::UpdatePowerUps( void ) {
 	}
 
 	// Reneration regnerates faster when less than maxHealth and can regenerate up to maxHealth * 2
-	if ( gameLocal.time > nextHealthPulse ) {
+	if ( !hordePaused && gameLocal.time > nextHealthPulse ) {
 // RITUAL BEGIN
 // squirrel: health regen only applies if you have positive health
 		if( health > 0 ) {
@@ -8985,6 +9124,10 @@ void idPlayer::UpdateFocus( void ) {
 	if ( !gameLocal.isLastPredictFrame ) {
 		return;
 	}
+	// Bots never use interactive world GUIs, crosshairs, or focus brackets.
+	if ( gameLocal.isMultiplayer && botManager.IsBot( entityNumber ) ) {
+		return;
+	}
 	
 	idClipModel*		clipModelList[ MAX_GENTITIES ];
 	idClipModel*		clip;
@@ -10821,7 +10964,11 @@ idPlayer::UpdateGravity
 ==============
 */
 void idPlayer::UpdateGravity( void ) {
-	GetPhysics()->SetGravity( gameLocal.GetCurrentGravity(this) );
+	idVec3 grav = gameLocal.GetCurrentGravity( this );
+	if ( gameLocal.isMultiplayer ) {
+		grav *= gameLocal.mpGame.HordePlayerGravityScale();
+	}
+	GetPhysics()->SetGravity( grav );
 }
 // RAVEN END
 
@@ -12414,6 +12561,13 @@ bool idPlayer::AimAssistTargets( idEntity *ent ) const {
 		}
 		return false;
 	}
+	if ( MPGameTypeHasAny( gameLocal.gameType, GTF_HORDE ) ) {
+		if ( ent->IsType( idAI::GetClassType() ) ) {
+			const idAI *ai = static_cast<const idAI *>( ent );
+			return ai->team != team && !ai->aifl.dead && !ai->aifl.scripted && ai->GetInstance() == instance;
+		}
+		return false;
+	}
 	if ( !ent->IsType( idPlayer::GetClassType() ) ) {
 		return false;
 	}
@@ -12421,7 +12575,7 @@ bool idPlayer::AimAssistTargets( idEntity *ent ) const {
 	if ( other->spectating || other->instance != instance || other->PowerUpActive( POWERUP_INVISIBILITY ) ) {
 		return false;
 	}
-	return !gameLocal.IsTeamGame() || other->team != team;
+	return !gameLocal.PlayersShareSide() || other->team != team;
 }
 
 /*
@@ -12471,22 +12625,22 @@ void idPlayer::UpdateAimAssist( void ) {
 		idVec3 bestCenter = vec3_origin;
 		openq4::AimAssistTarget bestTarget;
 		float bestScore = idMath::INFINITY;
-		for ( idEntity *ent = gameLocal.spawnedEntities.Next(); ent != NULL; ent = ent->spawnNode.Next() ) {
-			if ( ent == this || ent->health <= 0 || ent->IsHidden() || !AimAssistTargets( ent ) ) {
-				continue;
+		auto considerEntity = [&]( idEntity *ent ) {
+			if ( ent == NULL || ent == this || ent->health <= 0 || ent->IsHidden() || !AimAssistTargets( ent ) ) {
+				return;
 			}
 			const idBounds &bounds = ent->GetPhysics()->GetAbsBounds();
 			const idVec3 center = bounds.GetCenter();
 			idVec3 toTarget = center - eye;
 			const float distance = toTarget.Normalize();
 			if ( distance < 8.0f || distance > level.range ) {
-				continue;
+				return;
 			}
 			++considered;
 			const float cosine = toTarget * forward;
 			if ( cosine < 0.9f ) {
 				// more than 25 degrees off the crosshair
-				continue;
+				return;
 			}
 			const idVec3 size = bounds[1] - bounds[0];
 			openq4::AimAssistTarget target;
@@ -12494,7 +12648,7 @@ void idPlayer::UpdateAimAssist( void ) {
 			target.radius = RAD2DEG( idMath::ATan( ( size.x + size.y + size.z ) / 6.0f, distance ) );
 			target.distance = distance;
 			if ( !openq4::AimAssistInReach( level, target ) ) {
-				continue;
+				return;
 			}
 			++inReach;
 			const float score = target.offset - target.radius;
@@ -12503,6 +12657,17 @@ void idPlayer::UpdateAimAssist( void ) {
 				best = ent;
 				bestCenter = center;
 				bestTarget = target;
+			}
+		};
+		if ( !gameLocal.isMultiplayer || MPGameTypeHasAny( gameLocal.gameType, GTF_HORDE ) ) {
+			for ( idActor *enemy = aiManager.GetEnemyTeam( static_cast<aiTeam_t>( team ) ); enemy != NULL; enemy = enemy->teamNode.Next() ) {
+				considerEntity( enemy );
+			}
+		}
+		if ( !MPGameTypeHasAny( gameLocal.gameType, GTF_HORDE ) ) {
+			const int maxPlayers = gameLocal.isMultiplayer ? gameLocal.numClients : MAX_CLIENTS;
+			for ( int c = 0; c < maxPlayers; ++c ) {
+				considerEntity( gameLocal.entities[ c ] );
 			}
 		}
 		if ( best != NULL ) {
@@ -12560,8 +12725,11 @@ void idPlayer::UpdateHud( void ) {
 
 	if ( gameLocal.isMultiplayer && initialJoinMenuPending ) {
 		initialJoinMenuPending = false;
-		// openQ4 MP-22: a demo's recorded player has nothing to join
-		if ( !cvarSystem->GetCVarBool( "ui_autoJoin" ) && gameLocal.GetDemoState() != DEMO_PLAYING ) {
+		// openQ4 MP-22: a demo's recorded player has nothing to join; MMREX:
+		// players who already joined on a previous map or satisfy server/client
+		// auto-join skip the Welcome menu.
+		if ( !cvarSystem->GetCVarBool( "ui_joined" ) && !Player_ShouldLocalClientAutoJoin() &&
+			gameLocal.GetDemoState() != DEMO_PLAYING ) {
 			gameLocal.mpGame.ShowInitialJoinMenu();
 		}
 	}
@@ -12800,7 +12968,9 @@ void idPlayer::Think( void ) {
 		ClearCheatState();
 	}
 
-	aasSensor->Update();
+	if ( ai_showTacticalFeatures.GetInteger() > 0 || ai_debugTactical.GetInteger() > 0 ) {
+		aasSensor->Update();
+	}
 
 	if ( gameLocal.inCinematic && gameLocal.skipCinematic ) {
 		// Keep the cinematic camera timeline advancing during skip without building
@@ -13998,6 +14168,13 @@ void idPlayer::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &di
 	if ( damageDef->dict.GetBool( "ignore_player" ) ) {
 		return;
 	}
+	// openQ4: MMREX-style non-combative countdown/review: block combat and
+	// splash damage while still allowing spawn telefrags to clear overlaps.
+	if ( gameLocal.isMultiplayer && gameLocal.mpGame.GetGameState() != NULL &&
+		gameLocal.mpGame.GetGameState()->CombatDisabled() &&
+		!damageDef->dict.GetBool( "telefrag" ) ) {
+		return;
+	}
 	// Killed() runs synchronously below, so publish the current cause before lethal damage can
 	// enter it. Previously environmental deaths inherited the prior hit and became generic dm0.
 	lastDamageDef = damageDef->Index();
@@ -14034,6 +14211,11 @@ void idPlayer::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &di
 		}
 	}
 
+	// openQ4 MP-26: Horde rally spawn protection and Wildcard wave damage rules
+	if ( gameLocal.isMultiplayer && !gameLocal.isClient && ( damage > 0 || armorSave > 0 ) ) {
+		gameLocal.mpGame.HordeModifyPlayerDamage( this, attacker, damage, armorSave );
+	}
+
 	//
 	// determine knockback
 	//
@@ -14062,6 +14244,9 @@ void idPlayer::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &di
  			kick *= g_knockback.GetFloat() * knockback * attackerPushScale / 200.0f;
 			// openQ4: si_knockback, the server's scale over every push a player takes
 			kick *= rvMPModifiers::KnockbackScale();
+			if ( gameLocal.isMultiplayer ) {
+				kick *= gameLocal.mpGame.HordeKnockbackScale( this, attacker );
+			}
 			
 			physicsObj.SetLinearVelocity( physicsObj.GetLinearVelocity() + kick );
 			if ( gameLocal.isMultiplayer && botManager.IsBot( entityNumber ) ) {
@@ -14103,9 +14288,14 @@ void idPlayer::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &di
 			entityNumber, health, damage, armorSave );
 	}
 
-	// openQ4 MP-26: Horde counts the hits its monsters land
+	// openQ4 MP-26: Horde counts the hits its monsters land and applies Wildcard pull effects
 	if ( gameLocal.isMultiplayer && !gameLocal.isClient && attacker != NULL && attacker->IsType( idAI::GetClassType() ) ) {
-		gameLocal.mpGame.MonsterHurtPlayer( static_cast< idAI * >( attacker ), this, damage + armorSave );
+		idAI *aiAttacker = static_cast< idAI * >( attacker );
+		const int totalHit = damage + armorSave;
+		if ( totalHit > 0 ) {
+			gameLocal.mpGame.MonsterHurtPlayer( aiAttacker, this, totalHit );
+			gameLocal.mpGame.HordeOnMonsterDamagedPlayer( this, aiAttacker, totalHit );
+		}
 		// a benchmark's test target counts the hit and takes none of it
 		if ( gameLocal.mpGame.HordeTestTargetActive() ) {
 			inventory.armor += armorSave;
@@ -14117,8 +14307,14 @@ void idPlayer::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &di
 	// move the world direction vector to local coordinates
 	ClientDamageEffects( damageDef->dict, dir, damage, damageDefName );
 
- 	// inform the attacker that they hit someone
- 	attacker->DamageFeedback( this, inflictor, damage );
+ 	// inform the attacker that they hit someone.
+ 	// openQ4: in MP, pass combined health + armor damage to player attackers so
+ 	// Classic 100%-armor-absorbed hits still report feedback while zero-damage
+ 	// hits (e.g. si_teamDamage 0, spawn protection, godmode) stay silent.
+ 	int feedbackDamage = ( gameLocal.isMultiplayer && attacker->IsType( idPlayer::GetClassType() ) )
+ 		? ( damage + armorSave )
+ 		: damage;
+ 	attacker->DamageFeedback( this, inflictor, feedbackDamage );
 	
 	int debugMethodOfDeath = -1;
 	if ( inflictor->IsType( idProjectile::GetClassType() ) ) {
@@ -14322,7 +14518,7 @@ idPlayer::CanPlayImpactEffect
 */
 bool idPlayer::CanPlayImpactEffect( idEntity* attacker, idEntity* target ) 
 {
-	if ( !gameLocal.isMultiplayer && attacker->IsType( idAI::GetClassType()) && target->IsType( idPlayer::GetClassType())) 
+	if ( !gameLocal.isMultiplayer && attacker != NULL && target != NULL && attacker->IsType( idAI::GetClassType()) && target->IsType( idPlayer::GetClassType())) 
 	{
 		// don't display impact effects when marines on our team shoot us...
 		idPlayer	*player = static_cast<idPlayer *>( target );
@@ -14343,8 +14539,8 @@ idPlayer::AddDamageEffect
 */
 void idPlayer::AddDamageEffect( const trace_t &collision, const idVec3 &velocity, const char *damageDefName, idEntity* inflictor ) {
 	if( gameLocal.isMultiplayer ) {
-		if( ! cvarSystem->GetCVarBool("si_teamDamage") && inflictor && inflictor->IsType( idPlayer::GetClassType() ) &&
-			( gameLocal.IsTeamGame() || MPGameTypeHasAny( gameLocal.gameType, GTF_HORDE ) ) && ((idPlayer*)inflictor)->team == team ) {
+		if( !gameLocal.serverInfo.GetBool( "si_teamDamage" ) && inflictor && inflictor->IsType( idPlayer::GetClassType() ) &&
+			gameLocal.PlayersShareSide() && static_cast<idPlayer *>( inflictor )->team == team ) {
 			return;
 		}
 	}
@@ -15264,12 +15460,18 @@ bool idPlayer::GetVRAimMarker( vrAimMarker_t &marker ) const {
 			const int shotMask = armed ? weapon->GetVRShotClipMask( zoomed ) : MASK_SHOT_RENDERMODEL;
 			idVec3 start = handOrigin;
 			ClearVRShot( bodyEye, handOrigin, start, MASK_SHOT_RENDERMODEL );
-			ClearVRShot( bodyEye, start, start, shotMask );
+			if ( shotMask != MASK_SHOT_RENDERMODEL ) {
+				ClearVRShot( bodyEye, start, start, shotMask );
+			}
 			gameLocal.TracePoint( this, trace, start, start + handAxis[0] * VR_AIM_RANGE,
 				shotMask & ~( MASK_WATER | CONTENTS_PROJECTILE | CONTENTS_TRIGGER ), this );
 			// a beam leaves the drawn weapon's muzzle, or the hand without one
 			if ( !armed || !weapon->GetVRMuzzle( marker.muzzle ) ) {
 				marker.muzzle = handOrigin;
+			}
+			// if the muzzle pokes past the impact surface, collapse the beam to the hit point
+			if ( ( trace.endpos - marker.muzzle ) * handAxis[0] <= 0.0f ) {
+				marker.muzzle = trace.endpos;
 			}
 		}
 		marker.target = trace.endpos;
@@ -15459,7 +15661,7 @@ void idPlayer::FaceVRVehicleSeat( const rvVehicle *vehicle, const rvVehiclePosit
 	idVec3 eyeOrigin;
 	idMat3 eyeAxis;
 	seat->GetEyePosition( eyeOrigin, eyeAxis );
-	const float headYaw = frame.head.valid ? frame.head.axis[ 0 ].ToYaw() : 0.0f;
+	const float headYaw = frame.head.valid ? VR_PoseHeading( frame.head ) : 0.0f;
 	vrVehicleDeltaYaw = idMath::AngleNormalize180( eyeAxis[ 0 ].ToYaw() - frame.bodyYaw - headYaw );
 	vrVehicleYawValid = false;
 	// the seat follows the vehicle's turns from here, not from the first
@@ -15519,12 +15721,17 @@ void idPlayer::UpdateVRVehicleFrame( void ) {
 	}
 
 	// the head turns a vehicle's guns, and with them its facing, and the stick
-	// drives it the way it faces: the engine turned the stick into the weapon
-	// hand's aim, which a vehicle never sees, so turn it back to the head
-	const vrPose_t &aim = frame.aim[ frame.weaponHand == VR_HAND_LEFT ? VR_HAND_LEFT : VR_HAND_RIGHT ];
-	if ( frame.aimMode == VR_AIM_HAND && aim.valid && frame.head.valid ) {
+	// drives it the way it faces: the engine turned the stick from the move
+	// reference into the aim frame, which a vehicle never sees, so undo it
+	const int weaponHand = frame.weaponHand == VR_HAND_LEFT ? VR_HAND_LEFT : VR_HAND_RIGHT;
+	const int offHand = weaponHand == VR_HAND_LEFT ? VR_HAND_RIGHT : VR_HAND_LEFT;
+	const vrPose_t &aim = ( frame.aimMode == VR_AIM_HAND && frame.aim[ weaponHand ].valid ) ? frame.aim[ weaponHand ] : frame.head;
+	const vrPose_t &reference = ( cvarSystem->GetCVarInteger( "vr_moveDirection" ) == 1 && frame.aim[ offHand ].valid ) ? frame.aim[ offHand ] : frame.head;
+	if ( aim.valid && reference.valid && &aim != &reference ) {
+		const float aimYaw = VR_YawDegrees( VR_Vec3( aim.axis[ 0 ].x, aim.axis[ 0 ].y, aim.axis[ 0 ].z ) );
+		const float refYaw = VR_PoseHeading( reference );
 		float s, c;
-		idMath::SinCos( DEG2RAD( aim.axis[ 0 ].ToYaw() - frame.head.axis[ 0 ].ToYaw() ), s, c );
+		idMath::SinCos( DEG2RAD( aimYaw - refYaw ), s, c );
 		const float forward = usercmd.forwardmove;
 		const float left = -static_cast<float>( usercmd.rightmove );
 		usercmd.forwardmove = idMath::ClampChar( idMath::FtoiFast( c * forward - s * left ) );
@@ -15750,7 +15957,7 @@ multiplayer feels each blast once. A hit felt just now keeps its side.
 ===============
 */
 void idPlayer::VRBlastPulse( float scale ) const {
-	if ( vrSystem == NULL || !vrSystem->IsActive() || gameLocal.GetLocalPlayer() != this || health <= 0 ) {
+	if ( vrSystem == NULL || !vrSystem->IsActive() || gameLocal.GetLocalPlayer() != this || health <= 0 || spectating ) {
 		return;
 	}
 	if ( scale < 0.05f || ( vrHitPulseTime > 0 && gameLocal.time - vrHitPulseTime >= 0 && gameLocal.time - vrHitPulseTime < 250 ) ) {
@@ -15784,15 +15991,11 @@ float idPlayer::VRHitSide( const idVec3 &dir, float bodySide ) const {
 	if ( !GetVRView( frame, trackingYaw ) || !frame.head.valid ) {
 		return bodySide;
 	}
-	idVec3 headOrigin;
-	idMat3 headAxis;
-	VR_PoseToWorld( frame.head, firstPersonViewOrigin, trackingYaw, headOrigin, headAxis );
-	idVec3 forward = headAxis[ 0 ];
-	forward.z = 0.0f;
-	if ( forward.Normalize() < 0.001f ) {
-		return bodySide;
-	}
-	const idVec3 left( -forward.y, forward.x, 0.0f );
+	const float headYaw = trackingYaw + VR_PoseHeading( frame.head );
+	float s, c;
+	idMath::SinCos( DEG2RAD( headYaw ), s, c );
+	const idVec3 forward( c, s, 0.0f );
+	const idVec3 left( -s, c, 0.0f );
 	const float ahead = dir * forward;
 	const float across = dir * left;
 	const float sideways = idMath::Sqrt( ahead * ahead + across * across );
@@ -15986,14 +16189,24 @@ bool idPlayer::FindVRTouch( idVec3 &start, idVec3 &end, float &distance, int &ha
 				idVec3 up;
 				dir.OrthogonalBasis( across, up );
 				const float spread = 0.5f;
-				const guiPoint_t side = gameRenderWorld->GuiTrace( handle, tip + across * spread - dir * reach, tip + across * spread + dir * reach );
-				const guiPoint_t above = gameRenderWorld->GuiTrace( handle, tip + up * spread - dir * reach, tip + up * spread + dir * reach );
-				if ( side.x == -1 || above.x == -1 ) {
+				guiPoint_t side = gameRenderWorld->GuiTrace( handle, tip + across * spread - dir * reach, tip + across * spread + dir * reach );
+				float sideSign = 1.0f;
+				if ( side.x == -1 || side.guiId != centre.guiId ) {
+					side = gameRenderWorld->GuiTrace( handle, tip - across * spread - dir * reach, tip - across * spread + dir * reach );
+					sideSign = -1.0f;
+				}
+				guiPoint_t above = gameRenderWorld->GuiTrace( handle, tip + up * spread - dir * reach, tip + up * spread + dir * reach );
+				float upSign = 1.0f;
+				if ( above.x == -1 || above.guiId != centre.guiId ) {
+					above = gameRenderWorld->GuiTrace( handle, tip - up * spread - dir * reach, tip - up * spread + dir * reach );
+					upSign = -1.0f;
+				}
+				if ( side.x == -1 || side.guiId != centre.guiId || above.x == -1 || above.guiId != centre.guiId ) {
 					continue;
 				}
 				const idVec3 hit = tip + dir * ( reach * ( 2.0f * centre.fraction - 1.0f ) );
-				const idVec3 hitSide = tip + across * spread + dir * ( reach * ( 2.0f * side.fraction - 1.0f ) );
-				const idVec3 hitAbove = tip + up * spread + dir * ( reach * ( 2.0f * above.fraction - 1.0f ) );
+				const idVec3 hitSide = tip + across * ( spread * sideSign ) + dir * ( reach * ( 2.0f * side.fraction - 1.0f ) );
+				const idVec3 hitAbove = tip + up * ( spread * upSign ) + dir * ( reach * ( 2.0f * above.fraction - 1.0f ) );
 				idVec3 normal = ( hitSide - hit ).Cross( hitAbove - hit );
 				if ( normal.Normalize() <= 0.0f ) {
 					continue;
@@ -16010,11 +16223,18 @@ bool idPlayer::FindVRTouch( idVec3 &start, idVec3 &end, float &distance, int &ha
 				if ( !VR_TouchInRange( metres ) ) {
 					continue;
 				}
+				// do not reach through a solid wall to press a screen on the far side
+				trace_t occlusion;
+				const idVec3 eyeStart = headKnown ? head : firstPersonViewOrigin;
+				gameLocal.TracePoint( this, occlusion, eyeStart, hit + normal * 1.0f, MASK_SOLID, this );
+				if ( occlusion.fraction < 1.0f && occlusion.c.entityNum != ent->entityNumber ) {
+					continue;
+				}
 				// the cursor goes under the fingertip, where the normal through it meets the face
 				const idVec3 rayStart = tip + normal * reach;
 				const idVec3 rayEnd = tip - normal * reach;
 				const guiPoint_t under = gameRenderWorld->GuiTrace( handle, rayStart, rayEnd );
-				if ( under.x == -1 ) {
+				if ( under.x == -1 || under.guiId != centre.guiId ) {
 					continue;
 				}
 				if ( idMath::Fabs( metres ) < nearest ) {
@@ -16231,6 +16451,9 @@ void idPlayer::GetVRWristStatus( vrWristStatus_t &status ) {
 		&& influenceActive == INFLUENCE_NONE && !disableHud && g_showHud.GetBool() && !arenaPresentation
 		&& !gameDebug.IsHudActive( DBGHUD_ANY );
 	status.strogg = hud != NULL && idStr::FindText( hud->Name(), "strogg", false ) >= 0;
+	if ( gameLocal.isMultiplayer && gameLocal.IsTeamGame() && team == TEAM_STROGG ) {
+		status.strogg = true;
+	}
 	status.health = Max( 0, health );
 	status.maxHealth = Max( 1, inventory.maxHealth );
 	status.armor = Max( 0, inventory.armor );
@@ -16244,7 +16467,7 @@ void idPlayer::GetVRWristStatus( vrWristStatus_t &status ) {
 		}
 	}
 
-	status.hasWeapon = weapon != NULL;
+	status.hasWeapon = weapon != NULL && !IsBodyUnarmed();
 	status.weaponIndex = currentWeapon;
 	status.weaponIcon = NULL;
 	status.weaponName.Clear();
@@ -16535,6 +16758,7 @@ void idPlayer::BeginVRBody( void ) {
 		return;
 	}
 	if ( model != vrBodyRigModel ) {
+		FreeVRBody();
 		vrBodyRigModel = model;
 		if ( vrBodyRest != NULL ) {
 			Mem_Free16( vrBodyRest );
@@ -16610,9 +16834,7 @@ void idPlayer::BeginVRBody( void ) {
 		vrBodyScale = 1.0f;
 		vrBodyAxis = renderEntity.axis;
 		memcpy( vrBodyJoints, animated, numJoints * sizeof( vrBodyJoints[0] ) );
-		idVec3 back = headAxis[0];
-		back.z = 0.0f;
-		back.Normalize();
+		const idVec3 back = VR_TrackingAxis( trackingYaw + VR_PoseHeading( frame.head ) )[ 0 ];
 		const float setback = VR_BodySetback( VR_Vec3( headAxis[0].x, headAxis[0].y, headAxis[0].z ) ) * frame.unitsPerMetre;
 		vrBodyOrigin = idVec3( neckPoint.x, neckPoint.y, neckPoint.z ) - animated[ vrBodyRig.neck ].ToVec3() * vrBodyAxis - back * setback;
 		vrBodyPosed = true;
@@ -16684,7 +16906,12 @@ void idPlayer::FinishVRBody( void ) {
 	if ( !vrBodyPosed ) {
 		return;
 	}
-	const int *parents = animator.ModelDef()->JointParents();
+	const idDeclModelDef *modelDef = animator.ModelDef();
+	const int *parents = modelDef != NULL ? modelDef->JointParents() : NULL;
+	if ( parents == NULL || vrBodyRest == NULL || vrBodyJoints == NULL ) {
+		FreeVRBody();
+		return;
+	}
 	const idMat3 toBody = vrBodyAxis.Transpose();
 	// a seated body keeps its hands on the seat's controls
 	for ( int hand = 0; hand < VR_NUM_HANDS && !vrBodySeated; hand++ ) {
@@ -16716,7 +16943,12 @@ void idPlayer::FinishVRBody( void ) {
 		const idVec3 elbow = VRBody_Elbow( vrBodyRig, vrBodyRest, vrBodyJoints, vrBodyScale, hand, wrist, forearmLength );
 		// a hand out of reach stays on its arm
 		idVec3 along = wrist - elbow;
-		along.Normalize();
+		if ( along.Normalize() < 1.0e-4f ) {
+			along = fingers;
+			if ( along.Normalize() < 1.0e-4f ) {
+				along.Set( 1.0f, 0.0f, 0.0f );
+			}
+		}
 		wrist = elbow + along * forearmLength;
 		VRBody_PoseUpperArm( vrBodyRig, parents, vrBodyRest, vrBodyScale, hand, elbow, wrist, false, vrBodyJoints );
 		VRBody_PoseHand( vrBodyRig, parents, vrBodyRest, vrBodyScale, hand, wrist, fingers, thumbSide, vrBodyJoints );
@@ -17746,7 +17978,7 @@ is pending at a time - a different victim or a different weapon is a different
 number on the screen, so the pending one is published first.
 =============
 */
-void idPlayer::AccumulateHitFeedback( idPlayer *victim, int weapon, int damage, int hitFlags ) {
+void idPlayer::AccumulateHitFeedback( idActor *victim, int weapon, int damage, int hitFlags ) {
 	if ( gameLocal.isClient || !gameLocal.isMultiplayer || victim == NULL || damage <= 0 ) {
 		return;
 	}
@@ -17771,7 +18003,7 @@ in: the whole burst is applied from inside UpdateWeapon above this point.
 =============
 */
 void idPlayer::FlushHitFeedback( void ) {
-	idPlayer *victim = hitFeedbackVictim.GetEntity();
+	idActor *victim = hitFeedbackVictim.GetEntity();
 
 	if ( victim != NULL && hitFeedbackDamage > 0 ) {
 		rvDamageNumbers::ServerSend( victim, this, hitFeedbackWeapon, hitFeedbackDamage, hitFeedbackFlags );
@@ -19810,6 +20042,7 @@ idPlayer::Hide
 */
 void idPlayer::Hide( void ) {
 	idActor::Hide();
+	FreeVRBody();
 	
 	if ( weapon ) {
 		weapon->HideWorldModel( );
@@ -20071,6 +20304,12 @@ void idPlayer::DamageFeedback( idEntity *victim, idEntity *inflictor, int &damag
 		return;
 	}
 
+	// openQ4: never play hit feedback/sounds when no damage was actually taken
+	// (for example shooting teammates with si_teamDamage 0, spawn protection, or godmode).
+	if ( damage <= 0 ) {
+		return;
+	}
+
 	bool armorHit = false;
 
 	if ( gameLocal.isMultiplayer && victim->IsType( idPlayer::GetClassType() ) ) {
@@ -20079,8 +20318,8 @@ void idPlayer::DamageFeedback( idEntity *victim, idEntity *inflictor, int &damag
 			return;
 		}
 		idPlayer *p = static_cast< idPlayer * >( victim );
-		if ( gameLocal.IsTeamGame() && p->team == team ) {
-			// no feedback for team hits
+		if ( gameLocal.PlayersShareSide() && p->team == team ) {
+			// no feedback for team hits (including Horde squadmates)
 			return;
 		}
 		if ( p->inventory.armor > 0 ) {

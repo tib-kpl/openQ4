@@ -26,6 +26,8 @@
 
 #include "RoundGameState.h"
 #include "HordeDirector.h"
+#include "HordeSwarm.h"
+#include "HordeRadar.h"
 
 class idAI;
 
@@ -57,14 +59,54 @@ public:
 	// server: console helpers for testing and hosting (hordeKillAll, hordeSkipWave)
 	void			KillAllMonsters( void );
 
+	// Horde threat markers replicated for the native HUD overlay (bosses and
+	// final remaining monsters, visible through walls and outside PVS).
+	enum {
+		HORDE_MAX_MARKERS = 8,
+		HORDE_MARKER_REGULAR = 0,
+		HORDE_MARKER_CHAMPION = 1,
+		HORDE_MARKER_BOSS = 2,
+	};
+	struct hordeThreatMarker_t {
+		idVec3			origin;
+		int				kind;
+	};
+
+	// gameplay hooks called by Player, Actor, Item and MultiplayerGame
+	bool			PowerupsPaused( void ) const;
+	float			ItemRespawnScale( void ) const;
+	float			PlayerGravityScale( void ) const;
+	void			ModifyPlayerDamage( idPlayer *victim, idEntity *attacker, int &damage, int &armorSave ) const;
+	float			KnockbackScale( idPlayer *victim, idEntity *attacker ) const;
+	void			OnMonsterDamagedPlayer( idPlayer *victim, idAI *attacker, int damage ) const;
+	int				ModifyMonsterDamage( idAI *monster, idEntity *inflictor, idEntity *attacker, int damage, const char *damageDefName ) const;
+	bool			PlayerProtected( int clientNum ) const;
+	bool			SelectRespawnPoint( idPlayer *player, idVec3 &origin, idAngles &angles );
+
 	// replicated for the HUD and scoreboard
 	int				GetWave( void ) const				{ return roundNumber; }
 	int				GetMonstersAlive( void ) const		{ return monstersAlive; }
 	bool			IsWaveSpawning( void ) const		{ return waveSpawning; }
 	int				GetWaveBoss( void ) const			{ return waveBoss; }
 	int				GetWaveTheme( void ) const			{ return waveTheme; }
+	int				GetWaveWildcard( void ) const		{ return waveWildcard; }
+	int				GetBossHealth( void ) const			{ return bossHealth; }
+	int				GetBossMaxHealth( void ) const		{ return bossMaxHealth; }
+	int				GetRallyProgress( void ) const		{ return rallyProgress; }
+	int				GetRallyTarget( void ) const		{ return rallyTarget; }
+	int				GetMomentumTier( int clientNum ) const;
+	int				GetStreakProgress( int clientNum ) const;
+	int				GetStreakStep( void ) const			{ return streakStep; }
+	int				GetMarkerCount( void ) const		{ return markerCount; }
+	const hordeThreatMarker_t &GetMarker( int index ) const { return markers[ index ]; }
+	int				GetRadarCount( void ) const			{ return radarCount; }
+	uint32_t		GetRadarBlip( int index ) const		{ return radarBlips[ index ]; }
+	float			GetAdaptiveSpawnMult( void ) const	{ return lastAdaptiveSpawnMult; }
 	int				GetNudges( void ) const				{ return nudges; }
 	int				GetRecoveries( void ) const			{ return stallRecoveries; }
+	int				GetSwarmYields( void ) const		{ return swarmYields; }
+	int				GetLofRepositions( void ) const		{ return lofRepositions; }
+	int				GetRouteDeferred( void ) const		{ return routeDeferred; }
 	// this wave: monsters spawned, how many of them have hurt a fighter, and
 	// their mean time from arrival to that first hit (ms)
 	int				GetSpawnedThisWave( void ) const	{ return spawnedThisWave; }
@@ -72,11 +114,29 @@ public:
 	int				GetMeanEngageMsec( void ) const		{ return engagedThisWave ? engageMsecSum / engagedThisWave : 0; }
 	// g_hordeTestTarget: fighters are pinned at one spot and cannot be hurt (benchmarks)
 	bool			TestTargetActive( void ) const;
+	// g_hordeSwarmCoord: crowd/swarm coordination active (for A/B benchmarks)
+	bool			SwarmCoordActive( void ) const;
 	// server: the jump pad or teleporter entry a monster should walk into for a
 	// goal it cannot walk to (idAI::MoveToEnemy asks)
 	bool			RouteVia( idAI *monster, const idVec3 &goal, idVec3 &via, int &viaArea );
+	// server: radial surround-ring slot or flanking arc goal around monster's enemy
+	bool			MoveGoal( idAI *monster, idVec3 &goalPos, int &goalArea, bool &isFlank );
+	// server: scores a candidate ranged attack position for crossfire & clear LOF
+	bool			ScoreAttackPos( idAI *monster, const idVec3 &candidate, float &scoreOut );
+	// server: asks a stationary ally plugging a lane to sidestep out of the way
+	bool			RequestYield( idAI *blocker, idAI *mover, const idVec3 &moveDir );
+	// server: true when a melee monster is queued outside a full surround ring or crowd-blocked
+	bool			IsMeleeOverflow( const idAI *monster ) const;
+	// server: deterministic per-monster flank sign (+1 or -1) for consistent passing
+	int				FlankSign( const idAI *monster ) const;
+	// server: telemetry when a ranged monster repositions out of a friendly-blocked lane
+	void			RecordLofReposition( idAI *monster );
 	// waves start here (si_hordeStartWave) instead of at 1
 	virtual int		FirstRoundNumber( void ) const;
+	// openQ4: Horde keeps pre-match COUNTDOWN non-combative, while allowing
+	// fighters to move, pick up supplies, and ready their weapons between waves.
+	virtual bool	WeaponsLocked( void ) const { return rvGameState::WeaponsLocked(); }
+	virtual bool	PickupsDisabled( void ) const { return rvGameState::PickupsDisabled(); }
 	// this wave: times monsters hurt a fighter, the damage, and how many
 	// monster kinds (each boss counted as one) landed a hit
 	int				GetFighterHits( void ) const		{ return fighterHits; }
@@ -125,6 +185,8 @@ private:
 		int					boss;			// bossProfiles index, -1 otherwise
 		bool				champion;
 		bool				counted;		// counts toward the wave
+		bool				warmup;			// reward-free warmup practice monster
+		int					maxHealth;		// initial spawned health (for boss bar)
 		int					deathTime;		// 0 while alive
 		int					lastProgressTime;
 		idVec3				lastProgressOrigin;
@@ -137,28 +199,110 @@ private:
 		idVec3				linkEntry;
 		bool				linkEntrySet;
 		int					strandedTicks;	// retarget checks in a row that found no fighter it can see or reach
+		// strategy targeting & unreachable target memory (after MMREX)
+		horde::strategy_t	strategy;
+		uint32_t			unreachMask;
+		int					unreachTime;
+		// swarm/crowd coordination state
+		horde::swarmRole_t	swarmRole;
+		bool				usesMeleeRing;
+		int					ringSlot;		// [0..MELEE_RING_SLOTS-1] or -1
+		bool				ringOverflow;	// true when inner melee ring was full
+		int					flankSign;		// +1 or -1; flipped on stall/nudge
+		int					lastRetargetTime;
+		int					lastTrackTime;
+		int					lastRecoveryAttemptTime;
+		int					crowdBlockedMsec;
+		bool				lastDamageWasGauntlet;
+	};
+
+	struct hordeFighterCrowd_t {
+		bool				active;
+		idVec3				origin;
+		float				viewYawRad;
+		float				healthFrac;
+		bool				isolated;
+		float				isolation01;
+		float				threat01;
+		float				vuln01;
+		int					lastHurtTime;
+		float				meleeLoad;
+		float				rangedLoad;
+		uint32_t			ringValidMask;
+		idVec3				ringPos[ horde::MELEE_RING_SLOTS ];
+		int					ringSlotCount[ horde::MELEE_RING_SLOTS ];
+		idVec3				ringCacheOrigin;
+		int					ringCacheTime;
+		int					rangedSectorCount[ horde::RANGED_SECTORS ];
+		int					meleeSectorCount[ horde::RANGED_SECTORS ];
+		int					packThreatTime;
+		int					aasArea[ horde::AAS_SIZE_COUNT ];
+		idVec3				aasAreaOrigin;
+		bool				aasAreaValid;
+	};
+
+	// Optional map-authored spawn anchors (info_horde_spawn, info_horde_flying_spawn,
+	// info_horde_boss_spawn), scanned from the map file's entity list.
+	enum hordeAnchorKind_t {
+		ANCHOR_GROUND = 0,
+		ANCHOR_FLYING,
+		ANCHOR_BOSS,
+	};
+	struct hordeSpawnAnchor_t {
+		hordeAnchorKind_t	kind;
+		idVec3				origin;
+		idAngles			angles;
+		idStr				monsterFilter;
+		idStr				bossFilter;
+		int					minWave;
+		int					maxWave;
+		float				weight;
+		float				cooldownSec;
+		float				bossHealthMult;
+		float				bossDamageMult;
+		int					lastUsedTime;
 	};
 
 	void			ReadSettings( void );
 	void			ComputeAvailability( void );
+	void			BuildSpawnAnchors( void );
+	void			BuildBossPlacementCatalog( void );
+	void			BuildMapWeaponAmmoMask( void );
+	uint32_t		LiveAmmoMask( void ) const;
 	float			MapScale( void );
 	int				CountFighters( void ) const;
+	int				CountLiveFighters( void ) const;
+	int				CountHumanFighters( void ) const;
+	bool			HasEliminatedFighter( void ) const;
+	int				EffectiveRallyTarget( void ) const;
+	float			ComputeLiveAdaptiveSpawnMult( void ) const;
 	void			RunDirector( void );
-	bool			SpawnNext( void );
-	idAI *			SpawnMonster( const char *classname, int type, int boss, bool champion );
+	void			RunWarmup( void );
+	bool			SpawnNext( bool relaxed = false );
+	idAI *			SpawnMonster( const char *classname, int type, int boss, bool champion, bool warmup = false, bool insist = false, bool relaxed = false );
 	bool			FindSpawnPoint( const idBounds &bounds, idVec3 &origin, idAngles &angles, bool boss );
+	bool			FindSquadRespawnSpot( idPlayer *player, idVec3 &origin, idAngles &angles ) const;
 	void			PlayArrivalEffect( const idVec3 &origin );
 	void			PinTestTarget( void );
 	// a spawn point from which a monster of this hull can walk (or fly) to a fighter
-	bool			FindReachingSpawnPoint( idAAS *aas, bool flying, idVec3 &origin, idAngles &angles, bool boss, bool insist, int *spotOut = NULL );
+	bool			FindReachingSpawnPoint( idAAS *aas, bool flying, idVec3 &origin, idAngles &angles, bool boss, bool insist,
+						int *spotOut = NULL, const char *monsterClass = NULL, const char *bossId = NULL,
+						float *anchorBossHealthMult = NULL, float *anchorBossDamageMult = NULL, bool relaxed = false );
 	float			SpotHeat( int spot );
-	int				SpotRouteToFighters( idAAS *aas, const idVec3 &origin, bool flying );
+	float			SpotTraffic( int spot );
+	void			RefreshFighterCrowd( void );
+	void			RefreshFighterRing( int clientNum, idPlayer *fighter );
+	void			AssignRingSlots( void );
+	int				SpotRouteToFighters( idAAS *aas, const idVec3 &origin, bool flying,
+						int precomputedFromArea = 0, idPlayer *const *precomputedFighters = NULL,
+						const int *precomputedFighterAreas = NULL, int precomputedNumFighters = -1 );
 	// jump pads and teleporters, as links monster navigation cannot see
 	enum {
 		HORDE_LINK_JUMPPAD,
 		HORDE_LINK_TELEPORTER,
-		HORDE_LINK_MAX_AAS = 4,
-		HORDE_MAX_SPOTS = 128
+		HORDE_LINK_MAX_AAS = 8,
+		HORDE_MAX_SPOTS = 128,
+		HORDE_BOSS_HISTORY_MAX = 4
 	};
 	struct hordeLink_t {
 		int					kind;
@@ -167,6 +311,7 @@ private:
 		idVec3				exit;			// where it comes down or out
 		float				cost;			// AAS travel time for the trip itself
 		idAAS *				aas[ HORDE_LINK_MAX_AAS ];
+		bool				flying[ HORDE_LINK_MAX_AAS ];
 		int					entryArea[ HORDE_LINK_MAX_AAS ];
 		int					exitArea[ HORDE_LINK_MAX_AAS ];
 		int					numAas;
@@ -174,38 +319,77 @@ private:
 	void			BuildLinks( void );
 	bool			LinkAreas( hordeLink_t &link, idAAS *aas, bool flying, int &entryArea, int &exitArea );
 	int				LinkedTravelTime( idAAS *aas, int travelFlags, bool flying, int fromArea, const idVec3 &from,
-						int toArea, const idVec3 &to, int &link );
-	int				RouteTime( idAI *monster, const idVec3 &goal );
+						int toArea, const idVec3 &to, int &link, bool skipDirect = false );
+	int				RouteTime( idAI *monster, const idVec3 &goal, int cachedGoalArea = 0 );
 	// the fighter a monster should hunt (see Horde.cpp); failing that, the nearest one
-	idPlayer *		ChooseTarget( idAI *monster, const int *hunters, bool &reachable );
+	idPlayer *		ChooseTarget( idAI *monster, hordeMonster_t &record, const int *hunters, bool &reachable, int &queriesUsed );
 	bool			SpotIsClear( const idVec3 &origin, const idBounds &bounds ) const;
 	void			UpdateMonsters( void );
+	void			UpdateReplicatedCombatState( void );
+	void			UpdateEliminatedReminders( void );
+	void			ApplyPendingRallyLoadouts( void );
+	void			RegenerateBoss( void );
+	void			RegisterMagnetDrop( idEntity *ent );
+	void			UpdateRewardMagnets( void );
 	void			RecoverStalls( void );
 	void			RemoveMonsters( bool everything );
 	void			GrantLives( void );
 	void			Rally( void );
-	void			DropReward( idAI *monster, const hordeMonster_t &record );
+	void			DropReward( idAI *monster, const hordeMonster_t &record, int momentumTier );
+	void			DropGauntletShards( idAI *monster, const hordeMonster_t &record );
 	void			AnnounceWave( void );
 	static announcerSound_t	BossCue( int boss );
 	hordeMonster_t *FindRecord( idAI *monster );
+	const hordeMonster_t *FindRecord( const idAI *monster ) const;
+
+	enum {
+		HORDE_MAX_MAGNET_DROPS = 48
+	};
+	struct hordeDropMagnet_t {
+		int					spawnId;
+		int					expireTime;
+	};
 
 	// director state (server)
 	horde::settings_t		settings;
+	horde::swarmSettings_t	swarm;
 	horde::availability_t	avail;
 	horde::random_t			rng;
 	horde::championState_t	champions;
 	horde::wavePlan_t		plan;
 	bool					availabilityReady;
+	bool					anchorsBuilt;
+	bool					mapWeaponsScanned;
+	uint32_t				mapWeaponAmmoMask;
+	bool					hadHumanFighterThisRun;
 	bool					runStarted;
 	bool					bossPending;
+	int						bossPendingSince;
 	int						bossFailures;
+	bool					bossInterleaveDefer;
+	int						bossLastDamagedTime;
+	int						lastBossRegenTime;
+	uint64_t				bossDamageTotal;
+	uint64_t				bossDamageByClient[ MAX_CLIENTS ];
+	int						spawnFailureStreak;
+	int						spawnFailureStartTime;
 	int						lastTheme;
 	int						lastBoss;
+	int						bossHistory[ HORDE_BOSS_HISTORY_MAX ];
+	int						bossHistoryCount;
+	float					adaptiveLastWavePressure;
+	float					lastAdaptiveSpawnMult;
 	int						nextSpawnTime;
+	int						nextWarmupSpawnTime;
 	int						lastDamageTime;		// last time any monster was hurt, for stall recovery
+	int						waveStallStage;		// escalating wave-level stall watchdog stage
 	int						stallRecoveries;
 	int						nudges;				// stuck moves dropped this wave
+	int						swarmYields;		// stationary allies that sidestepped for a teammate
+	int						lofRepositions;		// ranged monsters that shifted out of an ally-blocked lane
+	int						routeDeferred;		// periodic retargets deferred to next frame by query budget
 	int						spawnedThisWave;
+	int						spawnSerial;		// monotonic suffix for unique spawned entity names
 	int						engagedThisWave;
 	int						engageMsecSum;
 	bool					testSpotChosen;
@@ -213,8 +397,17 @@ private:
 	bool					linksBuilt;
 	int						linkRoutes;			// times a monster was sent to a jump pad or teleporter
 	idList<hordeLink_t>		links;
+	idList<hordeSpawnAnchor_t> anchors;
 	float					spotHeat[ HORDE_MAX_SPOTS ];
 	int						spotHeatTime[ HORDE_MAX_SPOTS ];
+	float					spotTraffic[ HORDE_MAX_SPOTS ];
+	int						spotTrafficTime[ HORDE_MAX_SPOTS ];
+	int						retargetCursor;		// round-robin start index for budgeted retargets
+	int						nextFlankSign;		// alternates +1/-1 across spawned monsters
+	int						lastBossHealthSyncTime;
+	int						lastMarkerSyncTime;
+	int						lastRadarSyncTime;
+	hordeFighterCrowd_t		fighterCrowd[ MAX_CLIENTS ];
 	int						fighterHits;
 	int						fighterDamage;
 	unsigned int			attackerKinds;		// bit per monsterTypes index, the top bit for bosses
@@ -225,15 +418,36 @@ private:
 	// per player (server)
 	int						waveKills[ MAX_CLIENTS ];
 	int						waveDeaths[ MAX_CLIENTS ];
+	int						killStreak[ MAX_CLIENTS ];
+	int						rallyProtectEndTime[ MAX_CLIENTS ];
+	int						lastElimRemindTime[ MAX_CLIENTS ];
+	int						eliminatedAtTime[ MAX_CLIENTS ];
+	int						ralliedCountThisWave[ MAX_CLIENTS ];
+	bool					pendingRallyLoadout[ MAX_CLIENTS ];
 	int						killsTowardRally;
 	int						ralliesThisWave;
+	int						rallyCursor;
+	hordeDropMagnet_t		magnetDrops[ HORDE_MAX_MAGNET_DROPS ];
+	int						magnetDropCount;
 
 	// replicated
 	int						monstersAlive;
 	bool					waveSpawning;
 	int						waveBoss;			// bossProfiles index on a boss wave, else -1
 	int						waveTheme;
+	int						waveWildcard;
+	int						bossHealth;
+	int						bossMaxHealth;
+	int						rallyProgress;
+	int						rallyTarget;
+	int						streakStep;
+	int						markerCount;
+	hordeThreatMarker_t		markers[ HORDE_MAX_MARKERS ];
+	int						radarCount;
+	uint32_t				radarBlips[ horde::RADAR_MAX_BLIPS ];
 	int						lives[ MAX_CLIENTS ];
+	int						momentumTier[ MAX_CLIENTS ];
+	int						streakProgress[ MAX_CLIENTS ];
 
 	static gameStateType_t type;
 };

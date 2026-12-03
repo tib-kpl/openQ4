@@ -55,23 +55,39 @@ static idStr openQ4_FitBrowserCell( idDeviceContext *dc, const idStr &text, floa
 		return text;
 	}
 	const char *ellipsis = "...";
-	if ( dc->TextWidth( ellipsis, scale, -1, Q4_LIST_WINDOW_TEXT_SPACING ) > width ) {
+	const float ellipsisWidth = dc->TextWidth( ellipsis, scale, -1, Q4_LIST_WINDOW_TEXT_SPACING );
+	if ( ellipsisWidth > width ) {
 		return "";
 	}
-	idStr prefix = text;
-	while ( prefix.Length() > 0 ) {
-		int end = prefix.Length() - 1;
-		while ( end > 0 && ( static_cast<unsigned char>( prefix[end] ) & 0xc0 ) == 0x80 ) {
-			--end;
-		}
-		prefix.CapLength( end );
-		idStr fitted = prefix;
-		fitted += ellipsis;
-		if ( dc->TextWidth( fitted.c_str(), scale, -1, Q4_LIST_WINDOW_TEXT_SPACING ) <= width ) {
-			return fitted;
+	// Collect UTF-8 codepoint boundary offsets once, then binary-search the
+	// longest prefix + ellipsis that fits within width.
+	idList<int> boundaries;
+	boundaries.Append( 0 );
+	const int len = text.Length();
+	for ( int i = 1; i < len; ++i ) {
+		if ( ( static_cast<unsigned char>( text[i] ) & 0xc0 ) != 0x80 ) {
+			boundaries.Append( i );
 		}
 	}
-	return ellipsis;
+	int lo = 0;
+	int hi = boundaries.Num() - 1;
+	idStr best = ellipsis;
+	idStr candidate;
+	while ( lo <= hi ) {
+		const int mid = lo + ( ( hi - lo ) >> 1 );
+		candidate.Clear();
+		if ( boundaries[mid] > 0 ) {
+			candidate.Append( text.c_str(), boundaries[mid] );
+		}
+		candidate += ellipsis;
+		if ( dc->TextWidth( candidate.c_str(), scale, -1, Q4_LIST_WINDOW_TEXT_SPACING ) <= width ) {
+			best = candidate;
+			lo = mid + 1;
+		} else {
+			hi = mid - 1;
+		}
+	}
+	return best;
 }
 
 static const idMaterial *openQ4_ListMaterial( const char *name ) {
@@ -417,9 +433,11 @@ bool idListWindow::ParseInternalVar(const char *_name, idParser *src) {
 
 		ParseString(src, matName);
 		mat = declManager->FindMaterial(matName);
-		mat->SetImageClassifications( 1 );	// just for resource tracking
-		if ( mat && !mat->TestMaterialFlag( MF_DEFAULTED ) ) {
-			mat->SetSort(SS_GUI );
+		if ( mat ) {
+			mat->SetImageClassifications( 1 );	// just for resource tracking
+			if ( !mat->TestMaterialFlag( MF_DEFAULTED ) ) {
+				mat->SetSort(SS_GUI );
+			}
 		}
 		iconMaterials.Set(_name, mat);
 		return true;
@@ -504,8 +522,12 @@ void idListWindow::PostParse() {
 			idVec2 size;
 			size.x = atoi(tok);
 			
-			src.ReadToken(&tok);	//","
-			src.ReadToken(&tok);
+			if (!src.ReadToken(&tok)) {	//","
+				break;
+			}
+			if (!src.ReadToken(&tok)) {
+				break;
+			}
 
 			size.y = atoi(tok);
 			tabSizes.Append(size);
@@ -538,7 +560,7 @@ void idListWindow::PostParse() {
 		} else {
 			r.valign = 0;
 		}
-		if(tabTypes.Num() > 0) {
+		if(i < tabTypes.Num()) {
 			r.type = tabTypes[i];
 		} else {
 			r.type = TAB_TYPE_TEXT;
@@ -548,12 +570,12 @@ void idListWindow::PostParse() {
 		} else {
 			r.textScale = textScale;
 		}
-		if(tabSizes.Num() > 0) {
+		if(i < tabSizes.Num()) {
 			r.iconSize = tabSizes[i];
 		} else {
 			r.iconSize.Zero();
 		}
-		if(tabIconVOffsets.Num() > 0 ) {
+		if(i < tabIconVOffsets.Num()) {
 			r.iconVOffset = tabIconVOffsets[i];
 		} else {
 			r.iconVOffset = 0;
@@ -742,6 +764,8 @@ void idListWindow::Draw(int time, float x, float y) {
 						}
 
 						idRectangle iconRect;
+						iconRect.x = rect.x;
+						iconRect.y = rect.y;
 						iconRect.w = tabInfo[tab].iconSize.x;
 						iconRect.h = tabInfo[tab].iconSize.y;
 

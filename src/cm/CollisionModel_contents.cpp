@@ -275,8 +275,9 @@ bool idCollisionModelManagerLocal::TestTrmInPolygon( cm_traceWork_t *tw, cm_poly
 			edgeNum = p->edges[j];
 			edge = tw->model->edges + abs(edgeNum);
 #if 1
-			CM_SetTrmEdgeSidedness( edge, tw->edges[i].pl, tw->polygonEdgePlueckerCache[j], i );
-			if ( INTSIGNBITSET(edgeNum) ^ ((edge->side >> i) & 1) ^ flip ) {
+			bitNum = i - 1;
+			CM_SetTrmEdgeSidedness( edge, tw->edges[i].pl, tw->polygonEdgePlueckerCache[j], bitNum );
+			if ( INTSIGNBITSET(edgeNum) ^ ((edge->side >> bitNum) & 1) ^ flip ) {
 				break;
 			}
 #else
@@ -352,7 +353,7 @@ bool idCollisionModelManagerLocal::TestTrmInPolygon( cm_traceWork_t *tw, cm_poly
 				trmEdgeNum = tw->polys[j].edges[k];
 				trmEdge = tw->edges + abs(trmEdgeNum);
 #if 1
-				bitNum = abs(trmEdgeNum);
+				bitNum = abs(trmEdgeNum) - 1;
 				CM_SetTrmEdgeSidedness( edge, trmEdge->pl, tw->polygonEdgePlueckerCache[i], bitNum );
 				if ( INTSIGNBITSET(trmEdgeNum) ^ ((edge->side >> bitNum) & 1) ^ flip ) {
 					break;
@@ -473,7 +474,7 @@ int	idCollisionModelManagerLocal::TransformedPointContents( const idVec3 &p, idC
 	// subtract origin offset
 	p_l = p - origin;
 	if ( modelAxis.IsRotated() ) {
-		p_l *= modelAxis;
+		p_l *= modelAxis.Transpose();
 	}
 	return idCollisionModelManagerLocal::PointContents( p_l, model );
 }
@@ -631,6 +632,14 @@ int idCollisionModelManagerLocal::ContentsTrm( trace_t *results, const idVec3 &s
 	results->fraction = ( results->c.contents == 0 );
 	results->endpos = start;
 	results->endAxis = trmAxis;
+	if ( results->c.contents != 0 ) {
+		if ( model_rotated ) {
+			results->c.normal *= modelAxis;
+			results->c.point *= modelAxis;
+		}
+		results->c.point += modelOrigin;
+		results->c.dist = results->c.normal * results->c.point;
+	}
 
 	return results->c.contents;
 }

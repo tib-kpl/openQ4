@@ -86,6 +86,9 @@ void rvCTF_AssaultPoint::ResetIndices( void ) {
 	int assignIndices = 0;
 	index = assignIndices++;
 	rvCTF_AssaultPoint* ap = this;
+	if ( !ap->toStrogg ) {
+		gameLocal.Error( "rvCTF_AssaultPoint::ResetIndices() - break in assault point chain" );
+	}
 	while( !ap->toStrogg->IsType ( rvItemCTFFlag::GetClassType() ) ) {
 		if( !ap->toStrogg->IsType ( rvCTF_AssaultPoint::GetClassType() ) ) {
 			gameLocal.Error( "rvCTF_AssaultPoint::ResetIndices() - non assault point targeted in assault point chain" );
@@ -188,11 +191,11 @@ void rvCTF_AssaultPoint::Event_Touch( idEntity *activator, trace_t *trace ) {
 		gameLocal.ClearForwardSpawns();
 		
 		if( oldOwner == TEAM_MARINE ) {
-			if( static_cast<rvCTF_AssaultPoint*>(toMarine.GetEntity())->IsType( rvCTF_AssaultPoint::Type ) ) {
+			if( toMarine.GetEntity() && static_cast<rvCTF_AssaultPoint*>(toMarine.GetEntity())->IsType( rvCTF_AssaultPoint::Type ) ) {
 				static_cast<rvCTF_AssaultPoint*>(toMarine.GetEntity())->ResetSpawns( oldOwner );
 			}
 		} else if( oldOwner == TEAM_STROGG ) {
-			if( static_cast<rvCTF_AssaultPoint*>(toStrogg.GetEntity())->IsType( rvCTF_AssaultPoint::Type ) ) {
+			if( toStrogg.GetEntity() && static_cast<rvCTF_AssaultPoint*>(toStrogg.GetEntity())->IsType( rvCTF_AssaultPoint::Type ) ) {
 				static_cast<rvCTF_AssaultPoint*>(toStrogg.GetEntity())->ResetSpawns( oldOwner );
 			}
 		}
@@ -200,6 +203,7 @@ void rvCTF_AssaultPoint::Event_Touch( idEntity *activator, trace_t *trace ) {
 		rvItemCTFFlag::ResetFlag ( enemyPowerup );
 
 		gameLocal.mpGame.AddPlayerTeamScore( player, 2 );
+		rvScorePlums::ServerSend( player, GetPhysics()->GetAbsBounds().GetCenter(), 2 );
 
 		((rvCTFGameState*)gameLocal.mpGame.GetGameState())->SetAPOwner( index, owner );
 
@@ -220,11 +224,11 @@ void rvCTF_AssaultPoint::ResetSpawns( int team ) {
 		ActivateTargets( this );
 	} else {
 		if( team == TEAM_MARINE ) {
-			if( static_cast<rvCTF_AssaultPoint*>(toMarine.GetEntity())->IsType( rvCTF_AssaultPoint::Type ) ) {
+			if( toMarine.GetEntity() && static_cast<rvCTF_AssaultPoint*>(toMarine.GetEntity())->IsType( rvCTF_AssaultPoint::Type ) ) {
 				static_cast<rvCTF_AssaultPoint*>(toMarine.GetEntity())->ResetSpawns( team );
 			}
 		} else if( team == TEAM_STROGG ) {
-			if( static_cast<rvCTF_AssaultPoint*>(toStrogg.GetEntity())->IsType( rvCTF_AssaultPoint::Type ) ) {
+			if( toStrogg.GetEntity() && static_cast<rvCTF_AssaultPoint*>(toStrogg.GetEntity())->IsType( rvCTF_AssaultPoint::Type ) ) {
 				static_cast<rvCTF_AssaultPoint*>(toStrogg.GetEntity())->ResetSpawns( team );
 			}
 		}	

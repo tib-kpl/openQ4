@@ -5094,9 +5094,39 @@ void idPhysics_AF::AuxiliaryForces( float timeStep ) {
 		return;
 	}
 
+	// Stack-or-heap aligned-16 scratch helper so wedged ragdolls with high contact
+	// counts cannot overflow the thread stack.
+	struct ScopedAFAligned16 {
+		void *heapPtr;
+		void *ptr;
+		ScopedAFAligned16( void *stackBuf, size_t stackBytes, size_t neededBytes ) : heapPtr( NULL ), ptr( stackBuf ) {
+			if ( neededBytes > stackBytes ) {
+				heapPtr = Mem_Alloc16( neededBytes );
+				ptr = heapPtr;
+			}
+		}
+		~ScopedAFAligned16() {
+			if ( heapPtr != NULL ) {
+				Mem_Free16( heapPtr );
+			}
+		}
+	};
+
+	const size_t forceBytes = static_cast<size_t>( bodies.Num() ) * static_cast<size_t>( numAuxConstraints ) * 8 * sizeof( float );
+	const size_t indexBytes = static_cast<size_t>( bodies.Num() ) * static_cast<size_t>( numAuxConstraints ) * sizeof( int );
+	const int jmkCols = ( numAuxConstraints + 3 ) & ~3;
+	const size_t jmkBytes = static_cast<size_t>( numAuxConstraints ) * static_cast<size_t>( jmkCols ) * sizeof( float );
+
+	alignas( 16 ) byte stackForceBuf[ 16384 ];
+	alignas( 16 ) byte stackIndexBuf[ 4096 ];
+	alignas( 16 ) byte stackJmkBuf[ 16384 ];
+	ScopedAFAligned16 forceScratch( stackForceBuf, sizeof( stackForceBuf ), forceBytes );
+	ScopedAFAligned16 indexScratch( stackIndexBuf, sizeof( stackIndexBuf ), indexBytes );
+	ScopedAFAligned16 jmkScratch( stackJmkBuf, sizeof( stackJmkBuf ), jmkBytes );
+
 	// allocate memory to store the body response to auxiliary constraint forces
-	forcePtr = (float *) _alloca16( bodies.Num() * numAuxConstraints * 8 * sizeof( float ) );
-	index = (int *) _alloca16( bodies.Num() * numAuxConstraints * sizeof( int ) );
+	forcePtr = static_cast<float *>( forceScratch.ptr );
+	index = static_cast<int *>( indexScratch.ptr );
 	for ( i = 0; i < bodies.Num(); i++ ) {
 		body = bodies[i];
 		body->response = forcePtr;
@@ -5142,7 +5172,7 @@ void idPhysics_AF::AuxiliaryForces( float timeStep ) {
 	}
 
 	// NOTE: the rows are 16 byte padded
-	jmk.SetData( numAuxConstraints, ((numAuxConstraints+3)&~3), MATX_ALLOCA( numAuxConstraints * ((numAuxConstraints+3)&~3) ) );
+	jmk.SetData( numAuxConstraints, jmkCols, static_cast<float *>( jmkScratch.ptr ) );
 	tmp.SetData( 6, VECX_ALLOCA( 6 ) );
 
 	// create constraint matrix for auxiliary constraints using a mass matrix adjusted for the primary constraints
@@ -6583,12 +6613,16 @@ void idPhysics_AF::DebugDraw( void ) {
 	idVec3 center;
 	idMat3 axis;
 
+	idPlayer *localPlayer = gameLocal.GetLocalPlayer();
+
 	if ( af_highlightConstraint.GetString()[0] ) {
 		constraint = GetConstraint( af_highlightConstraint.GetString() );
 		if ( constraint ) {
 			constraint->GetCenter( center );
-			axis = gameLocal.GetLocalPlayer()->viewAngles.ToMat3();
-			gameRenderWorld->DebugCone( colorYellow, center, (axis[2] - axis[1]) * 4.0f, 0.0f, 1.0f, 0 );
+			if ( localPlayer != NULL ) {
+				axis = localPlayer->viewAngles.ToMat3();
+				gameRenderWorld->DebugCone( colorYellow, center, (axis[2] - axis[1]) * 4.0f, 0.0f, 1.0f, 0 );
+			}
 
 			if ( af_showConstrainedBodies.GetBool() ) {
 				cvarSystem->SetCVarString( "cm_drawColor", colorCyan.ToString( 0 ) );
@@ -6633,26 +6667,29 @@ void idPhysics_AF::DebugDraw( void ) {
 		}
 	}
 
-	if ( af_showBodyNames.GetBool() ) {
+	if ( af_showBodyNames.GetBool() && localPlayer != NULL ) {
+		axis = localPlayer->viewAngles.ToMat3();
 		for ( i = 0; i < bodies.Num(); i++ ) {
 			body = bodies[i];
-			gameRenderWorld->DrawText( body->GetName().c_str(), body->GetWorldOrigin(), 0.08f, colorCyan, gameLocal.GetLocalPlayer()->viewAngles.ToMat3(), 1 );
+			gameRenderWorld->DrawText( body->GetName().c_str(), body->GetWorldOrigin(), 0.08f, colorCyan, axis, 1 );
 		}
 	}
 
-	if ( af_showMass.GetBool() ) {
+	if ( af_showMass.GetBool() && localPlayer != NULL ) {
+		axis = localPlayer->viewAngles.ToMat3();
 		for ( i = 0; i < bodies.Num(); i++ ) {
 			body = bodies[i];
-			gameRenderWorld->DrawText( va( "\n%1.2f", 1.0f / body->GetInverseMass() ), body->GetWorldOrigin(), 0.08f, colorCyan, gameLocal.GetLocalPlayer()->viewAngles.ToMat3(), 1 );
+			gameRenderWorld->DrawText( va( "\n%1.2f", 1.0f / body->GetInverseMass() ), body->GetWorldOrigin(), 0.08f, colorCyan, axis, 1 );
 		}
 	}
 
-	if ( af_showTotalMass.GetBool() ) {
-		axis = gameLocal.GetLocalPlayer()->viewAngles.ToMat3();
+	if ( af_showTotalMass.GetBool() && localPlayer != NULL && bodies.Num() > 0 ) {
+		axis = localPlayer->viewAngles.ToMat3();
 		gameRenderWorld->DrawText( va( "\n%1.2f", totalMass ), bodies[0]->GetWorldOrigin() + axis[2] * 8.0f, 0.15f, colorCyan, axis, 1 );
 	}
 
-	if ( af_showInertia.GetBool() ) {
+	if ( af_showInertia.GetBool() && localPlayer != NULL ) {
+		axis = localPlayer->viewAngles.ToMat3();
 		for ( i = 0; i < bodies.Num(); i++ ) {
 			body = bodies[i];
 			idMat3 &I = body->inertiaTensor;
@@ -6660,7 +6697,7 @@ void idPhysics_AF::DebugDraw( void ) {
 										I[0].x, I[0].y, I[0].z,
 										I[1].x, I[1].y, I[1].z,
 										I[2].x, I[2].y, I[2].z ),
-										body->GetWorldOrigin(), 0.05f, colorCyan, gameLocal.GetLocalPlayer()->viewAngles.ToMat3(), 1 );
+										body->GetWorldOrigin(), 0.05f, colorCyan, axis, 1 );
 		}
 	}
 
@@ -6683,17 +6720,18 @@ void idPhysics_AF::DebugDraw( void ) {
 		}
 	}
 
-	if ( af_showConstraintNames.GetBool() ) {
+	if ( af_showConstraintNames.GetBool() && localPlayer != NULL ) {
+		axis = localPlayer->viewAngles.ToMat3();
 		for ( i = 0; i < primaryConstraints.Num(); i++ ) {
 			constraint = primaryConstraints[i];
 			constraint->GetCenter( center );
-			gameRenderWorld->DrawText( constraint->GetName().c_str(), center, 0.08f, colorCyan, gameLocal.GetLocalPlayer()->viewAngles.ToMat3(), 1 );
+			gameRenderWorld->DrawText( constraint->GetName().c_str(), center, 0.08f, colorCyan, axis, 1 );
 		}
 		if ( !af_showPrimaryOnly.GetBool() ) {
 			for ( i = 0; i < auxiliaryConstraints.Num(); i++ ) {
 				constraint = auxiliaryConstraints[i];
 				constraint->GetCenter( center );
-				gameRenderWorld->DrawText( constraint->GetName().c_str(), center, 0.08f, colorCyan, gameLocal.GetLocalPlayer()->viewAngles.ToMat3(), 1 );
+				gameRenderWorld->DrawText( constraint->GetName().c_str(), center, 0.08f, colorCyan, axis, 1 );
 			}
 		}
 	}

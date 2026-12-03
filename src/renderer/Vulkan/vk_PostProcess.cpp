@@ -68,6 +68,7 @@
 #include "vk_ExecutorHooks.h"
 #include "vk_HDRScene.h"
 #include "vk_Image.h"
+#include "vk_RayTracing.h"
 #include "shaders/post_shaders_spv.h"
 #include "shaders/hdr_luminance_spv.h"
 #include "shaders/volumetric_shaders_spv.h"
@@ -161,7 +162,9 @@ enum vkPostPassKind_t {
 	VK_POST_VOLUMETRIC_INJECT,
 	VK_POST_VOLUMETRIC_COMPOSITE,
 	VK_POST_DOF,
-	VK_POST_STEREO
+	VK_POST_STEREO,
+	// Kinds 20-28 are reserved for vk_HDRScene.cpp (within the 1-31 post range).
+	VK_POST_HDR_RESOLVE = 29
 };
 
 // scene shader modules, created the first time a pass needs one
@@ -183,6 +186,7 @@ enum vkPostSceneModule_t {
 	VK_POST_MODULE_MOTION_VECTORS_REACTIVE_FRAG,
 	VK_POST_MODULE_SKY_MASK,
 	VK_POST_MODULE_DOF,
+	VK_POST_MODULE_HDR_RESOLVE,
 	VK_POST_SCENE_MODULE_COUNT
 };
 
@@ -209,7 +213,8 @@ static const vkPostModuleSource_t vkPostSceneModuleSources[ VK_POST_SCENE_MODULE
 	{ vk_post_motionvectors_reactive_vert_spv, vk_post_motionvectors_reactive_vert_spv_size, "post reactive coverage vertex" },
 	{ vk_post_motionvectors_reactive_frag_spv, vk_post_motionvectors_reactive_frag_spv_size, "post reactive coverage fragment" },
 	{ vk_post_skymask_frag_spv, vk_post_skymask_frag_spv_size, "post portal-sky mask fragment" },
-	{ vk_post_dof_frag_spv, vk_post_dof_frag_spv_size, "post depth of field fragment" }
+	{ vk_post_dof_frag_spv, vk_post_dof_frag_spv_size, "post depth of field fragment" },
+	{ vk_post_hdr_resolve_frag_spv, vk_post_hdr_resolve_frag_spv_size, "post HDR MSAA resolve fragment" }
 };
 
 // RB_BLOOM_MAX_LEVELS and RB_BLOOM_BASE_WEIGHTS (draw_common.cpp)
@@ -260,6 +265,8 @@ typedef struct vkPostSceneState_s {
 	bool				moduleFailed[ VK_POST_SCENE_MODULE_COUNT ];
 
 	idImage *			sceneCopy;			// the scene each pass reads, RGBA16F
+	idImage *			sceneResolveImage;	// reversible Karis HDR MSAA resolve target
+	idRenderTexture *	sceneResolveTarget;
 	idImage *			hdrOutputScene;		// the tone-mapped main view, for HDR display output
 	idImage *			finalDepth;			// depth after the post-fog passes
 	int					finalDepthFrame;
@@ -358,6 +365,8 @@ bool VK_PostProcess_HDRSceneRequested( void ) {
 		&& ( r_hdrToneMap.GetBool() || r_hdrDebugView.GetInteger() > 0 );
 }
 
+static int vkHDRSyncedFrame = -1;
+
 static void VK_Post_ResetHDRExposure( void ) {
 	++vkHDR.generation;
 	if ( vkHDR.generation == 0 ) {
@@ -365,6 +374,7 @@ static void VK_Post_ResetHDRExposure( void ) {
 	}
 	vkHDR.haveSample = false;
 	vkHDR.queuedFrame = vkHDR.completedFrame = -1;
+	vkHDRSyncedFrame = -1;
 	HDRExposure_Reset( vkHDR.adaptation );
 }
 
@@ -452,11 +462,33 @@ static vkTemporalMotionSlot_t vkTemporalMotionStoredSlot;
 static int vkTemporalMotionActiveSlot = 0;
 static bool vkTemporalMotionStoredSlotInitialized = false;
 
+static void VK_Post_ResetMotionViewState( vkPostMotionViewState_t &state ) {
+	state.renderWorld = NULL;
+	state.mapName.Clear();
+	state.videoRestartCount = 0;
+	state.viewportWidth = 0;
+	state.viewportHeight = 0;
+	state.renderTime = 0;
+	state.fovX = 0.0f;
+	state.fovY = 0.0f;
+	state.viewOrigin.Zero();
+	state.viewAxis[ 0 ].Zero();
+	state.viewAxis[ 1 ].Zero();
+	state.viewAxis[ 2 ].Zero();
+	memset( state.reconstructInfo, 0, sizeof( state.reconstructInfo ) );
+	memset( state.projectInfo, 0, sizeof( state.projectInfo ) );
+	memset( state.depthProjection, 0, sizeof( state.depthProjection ) );
+	memset( state.projectionMatrix, 0, sizeof( state.projectionMatrix ) );
+	memset( state.worldModelViewMatrix, 0, sizeof( state.worldModelViewMatrix ) );
+	memset( state.neutralProjectOffset, 0, sizeof( state.neutralProjectOffset ) );
+	state.forceUpdate = false;
+}
+
 static void VK_PostProcess_SelectTemporalMotionSlot( int slot ) {
 	slot = slot == 1 ? 1 : 0;
 	vkTemporalMotionSlot_t &other = vkTemporalMotionStoredSlot;
 	if ( !vkTemporalMotionStoredSlotInitialized ) {
-		memset( &other.viewHistory, 0, sizeof( other.viewHistory ) );
+		VK_Post_ResetMotionViewState( other.viewHistory );
 		other.generation = 0;
 		other.viewIdentity = 0;
 		other.frame = -1;
@@ -587,6 +619,7 @@ static void VK_Post_MotionBlurRecordDisabled( const char *reason ) {
 }
 
 void VK_PostProcess_ResetTemporalMotion( void ) {
+	VK_Post_ResetMotionViewState( vkTemporalMotionViewHistory );
 	vkTemporalMotionEntityHistory.Clear();
 	vkTemporalMotionNextEntityHistory.Clear();
 	vkTemporalMotionGeneration = 0;
@@ -636,6 +669,7 @@ void VK_PostProcess_Shutdown( void ) {
 		}
 	}
 	VK_Post_ShutdownDepthOfField();
+	delete vkPostScene.sceneResolveTarget;
 	delete vkPostScene.motionVectorTarget;
 	delete vkPostScene.ssaoFieldTarget;
 	delete vkPostScene.ssaoOcclusionTarget;
@@ -975,6 +1009,12 @@ static void VK_Post_SynchronizeHDRExposure( const viewDef_t *viewDef, bool scene
 	if ( !VK_Post_IsMainSceneView( viewDef ) || R_SubmittedTakingScreenshot() || viewDef->temporalCaptureFrame ) {
 		return;
 	}
+	// In a stereo VR frame both eyes share one adapted exposure; running the
+	// camera-cut check again on the second eye would compare its canted view
+	// axis/origin against the first eye's and reset exposure every frame.
+	if ( tr.vrFrame.active && tr.vrFrame.stereo && vkHDRSyncedFrame == backEnd.frameCount ) {
+		return;
+	}
 	const bool requested = !r_skipPostProcess.GetBool() && r_hdrToneMap.GetBool() && r_hdrAutoExposure.GetBool();
 	const idRenderTexture *target = VK_Exec_ActiveRenderTexture();
 	const idImage *scene = target != NULL && target->GetNumColorImages() > 0 ? target->GetColorImage( 0 ) : NULL;
@@ -1032,10 +1072,16 @@ static void VK_Post_SynchronizeHDRExposure( const viewDef_t *viewDef, bool scene
 	vkHDR.fovY = viewDef->renderView.fov_y;
 	vkHDR.viewTime = viewDef->floatTime;
 	vkHDR.cameraValid = true;
+	vkHDRSyncedFrame = backEnd.frameCount;
 }
 
 // RB_SSAORequestedForCurrentView
 static bool VK_Post_SSAORequested( const viewDef_t *viewDef ) {
+	const int rtMode = VK_RayTracing_ActiveMode();
+	if ( rtMode == 2 || ( rtMode == 1 && r_rtAO.GetBool() ) ) {
+		// Path tracing computes GI occlusion directly; Hybrid RTAO replaces SSAO cleanly.
+		return false;
+	}
 	return !r_skipPostProcess.GetBool() && r_ssao.GetBool()
 		&& VK_Post_IsMainSceneView( viewDef )
 		&& r_ssaoRadius.GetFloat() > 0.0f && r_ssaoIntensity.GetFloat() > 0.0f;
@@ -1149,11 +1195,64 @@ static idImage *VK_Post_EnsureImage( idImage *&image, const char *name, void ( *
 	return image;
 }
 
-// Copies the view rectangle of the active target into the scene copy.
+static bool VK_Post_EnsureColorTarget( idImage *&image, idRenderTexture *&target, const char *name,
+		int width, int height, textureFilter_t filter, const char *label );
+static bool VK_Post_DrawTarget( VkPipeline pipeline, const VkDescriptorSet *imageSets,
+		int numSets, int uniformOffset );
+static VkShaderModule VK_Post_SceneModule( int index );
+
+// Copies the view rectangle of the active target into the scene copy. When the
+// active target is a multisampled FP16 HDR surface, resolve with the reversible
+// Karis filter (matching OpenGL's R_GL_ResolveHDRMSAATexture) so bright PBR
+// specular edges do not blow out MSAA coverage before tone mapping.
 static idImage *VK_Post_CaptureScene( const viewDef_t *viewDef ) {
+	idRenderTexture *sceneTarget = VK_Exec_ActiveRenderTexture();
+	const int sceneCubeFace = VK_Exec_ActiveCubeFace();
+	const int width = VK_Post_ViewWidth( viewDef );
+	const int height = VK_Post_ViewHeight( viewDef );
+	if ( sceneTarget != NULL && sceneCubeFace == 0 && sceneTarget->GetNumColorImages() > 0
+			&& width > 0 && height > 0 ) {
+		idImage *srcColor = sceneTarget->GetColorImage( 0 );
+		if ( srcColor != NULL && srcColor->GetOpts().numMSAASamples > 1
+				&& srcColor->GetOpts().format == FMT_RGBA16F ) {
+			const vkImageEntry_t *srcEntry = VK_Image_GetEntry( srcColor->GetDeviceHandle() );
+			const VkShaderModule fragModule = VK_Post_EnsureModules()
+				? VK_Post_SceneModule( VK_POST_MODULE_HDR_RESOLVE ) : VK_NULL_HANDLE;
+			if ( srcEntry != NULL && ( srcEntry->usage & VK_IMAGE_USAGE_SAMPLED_BIT ) != 0
+					&& fragModule != VK_NULL_HANDLE
+					&& VK_Post_EnsureColorTarget( vkPostScene.sceneResolveImage, vkPostScene.sceneResolveTarget,
+						"_vkPostSceneResolve", width, height, TF_LINEAR, "HDR MSAA resolve" ) ) {
+				const int fbHeight = VK_Exec_ActiveFramebufferHeight();
+				const bool sceneLowerOrigin = VK_Exec_ActiveLowerOrigin();
+				const VkDescriptorSet sourceSet = VK_Exec_ImageDescriptor( srcColor->GetDeviceHandle(), true );
+				bool drawn = false;
+				if ( sourceSet != VK_NULL_HANDLE
+						&& VK_Exec_SetRenderTarget( vkPostScene.sceneResolveTarget, 0,
+							r_vkPostDepthTransitionReference.GetBool() ) ) {
+					const float block[ 4 ] = {
+						static_cast<float>( viewDef->viewport.x1 ),
+						static_cast<float>( sceneLowerOrigin ? viewDef->viewport.y1
+							: ( fbHeight - 1 - viewDef->viewport.y1 ) ),
+						sceneLowerOrigin ? 1.0f : -1.0f,
+						static_cast<float>( srcColor->GetOpts().numMSAASamples )
+					};
+					const int uniformOffset = VK_Exec_InteractionUniformAlloc( block, sizeof( block ) );
+					const VkPipeline pipeline = VK_Exec_PostPipeline( VK_POST_HDR_RESOLVE,
+						vkPost.fullscreenVert, fragModule, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+					drawn = VK_Post_DrawTarget( pipeline, &sourceSet, 1, uniformOffset );
+				}
+				const bool restored = VK_Exec_SetRenderTarget( sceneTarget, sceneCubeFace );
+				if ( drawn && restored ) {
+					extern void R_CountMSAAResolve( bool depth );
+					R_CountMSAAResolve( false );
+					return vkPostScene.sceneResolveImage;
+				}
+			}
+		}
+	}
 	idImage *image = VK_Post_EnsureImage( vkPostScene.sceneCopy, "_vkPostScene", VK_Post_FloatColorImage );
 	if ( image == NULL || !VK_Exec_CopyRender( image, viewDef->viewport.x1, viewDef->viewport.y1,
-			VK_Post_ViewWidth( viewDef ), VK_Post_ViewHeight( viewDef ), 0, false ) ) {
+			width, height, 0, false ) ) {
 		return NULL;
 	}
 	return image;
@@ -1521,7 +1620,13 @@ void VK_PostProcess_PlanPortalSkyMask( const emptyCommand_t *cmds ) {
 	vkPortalSkyPairCount = 0;
 	vkPortalSkyMaskPlanned = r_vkPortalSkyMask.GetInteger() != 0 && !r_skipPostProcess.GetBool();
 	const idRenderTexture *target = NULL;
+	int vrTarget = -2;
 	for ( const emptyCommand_t *cmd = cmds; cmd != NULL; cmd = (const emptyCommand_t *)cmd->next ) {
+		if ( cmd->commandId == RC_VR_TARGET ) {
+			vrTarget = ( (const vrTargetCommand_t *)cmd )->target;
+			target = NULL;
+			continue;
+		}
 		if ( cmd->commandId == RC_SET_RENDERTEXTURE ) {
 			target = ( (const setRenderTargetCommand_t *)cmd )->renderTexture;
 			continue;
@@ -1534,11 +1639,17 @@ void VK_PostProcess_PlanPortalSkyMask( const emptyCommand_t *cmds ) {
 				|| vkPortalSkyPairCount >= VK_PORTAL_SKY_MASK_MAX ) {
 			continue;
 		}
-		// The owner is the next main view; another target in between, or a
-		// main view that does not match, leaves this backdrop whole.
+		// The owner is the next main view on the same target and VR eye; another
+		// target in between, or a main view that does not match, leaves this backdrop whole.
 		const idRenderTexture *laterTarget = target;
+		int laterVRTarget = vrTarget;
 		for ( const emptyCommand_t *next = (const emptyCommand_t *)cmd->next; next != NULL;
 				next = (const emptyCommand_t *)next->next ) {
+			if ( next->commandId == RC_VR_TARGET ) {
+				laterVRTarget = ( (const vrTargetCommand_t *)next )->target;
+				laterTarget = NULL;
+				continue;
+			}
 			if ( next->commandId == RC_SET_RENDERTEXTURE ) {
 				laterTarget = ( (const setRenderTargetCommand_t *)next )->renderTexture;
 				continue;
@@ -1550,7 +1661,8 @@ void VK_PostProcess_PlanPortalSkyMask( const emptyCommand_t *cmds ) {
 			if ( mainView == NULL || !VK_Post_IsMainSceneView( mainView ) ) {
 				continue;
 			}
-			if ( laterTarget == target && mainView->renderWorld == portal->renderWorld
+			if ( laterVRTarget == vrTarget && laterTarget == target
+					&& mainView->renderWorld == portal->renderWorld
 					&& mainView->viewport.Equals( portal->viewport ) ) {
 				vkPortalSkyPairs[ vkPortalSkyPairCount ].portal = portal;
 				vkPortalSkyPairs[ vkPortalSkyPairCount ].mainView = mainView;
@@ -1842,7 +1954,10 @@ static bool VK_Post_DrawSSAO( const viewDef_t *viewDef ) {
 	const idImage *color = target != NULL && target->GetNumColorImages() == 1 ? target->GetColorImage( 0 ) : NULL;
 	const bool field = VK_Post_SSAOFieldValid( viewDef );
 	const bool debug = r_ssaoDebug.GetBool();
-	const bool composable = !field && !r_vkSSAOReferenceComposition.GetBool() && color != NULL
+	// Mode 2 (post_ssao.frag ApplyMain) already handles ssaoMultiply > 0.5, so
+	// native PBR views can multiply-blend into the MSAA target without forcing
+	// a mid-frame color resolve just like classic views.
+	const bool composable = !r_vkSSAOReferenceComposition.GetBool() && color != NULL
 		&& ( color->GetOpts().format == FMT_RGBA8 || color->GetOpts().format == FMT_RGBA16F );
 	const bool multiply = composable && !debug;
 	// the world-only snapshot when the prepass took one at this size,
@@ -2412,6 +2527,7 @@ static bool VK_Post_RenderMotionVectors( const viewDef_t *viewDef, const vkPostM
 				scissor.extent.height = (uint32_t)( y2 - y1 );
 			}
 			vkCmdSetScissorClamped( cmd, 0, 1, &scissor );
+			vkSurfaceWinding_t winding( cmd, surf );
 
 			switch ( surf->material->GetCullType() ) {
 				case CT_TWO_SIDED:
@@ -2848,6 +2964,7 @@ static bool VK_Post_DepthOfField( const viewDef_t *viewDef, idRenderTexture *sce
 		if ( !VK_Post_DofStep( next, fragModule, block, NULL, depthImage,
 				vkPostDof.images[ vkPostDof.focusCurrent ], NULL ) ) {
 			VK_Post_ForgetDofFocus();
+			VK_Exec_SetRenderTarget( sceneTarget, sceneCubeFace );
 			return false;
 		}
 		vkPostDof.focusCurrent = next;

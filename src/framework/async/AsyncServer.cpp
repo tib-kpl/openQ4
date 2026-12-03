@@ -430,24 +430,84 @@ void idAsyncServer::Kill( void ) {
 		return;
 	}
 
-	// drop all clients
-	for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
-		DropClient( i, "#str_07135" );
+	// If Kill was invoked directly (e.g., Common::Quit), let session->Stop()
+	// orchestrate the single ordered teardown: unload/seal the map while the
+	// roster is still intact, then re-enter Kill to notify remote clients and
+	// release server network state.
+	if ( session != NULL && !sessLocal.IsInStop() ) {
+		session->Stop();
+		return;
 	}
 
-	// send some empty messages to the zombie clients to make sure they disconnect
-	for ( j = 0; j < 4; j++ ) {
-		for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
-			if ( clients[i].clientState == SCS_ZOMBIE ) {
-				if ( clients[i].channel.UnsentFragmentsLeft() ) {
-					clients[i].channel.SendNextFragment( serverPort, serverTime );
-				} else {
-					SendEmptyToClient( i, true );
+	// Notify connected remote clients that the server is shutting down without
+	// calling game->ServerClientDisconnect on an already shut-down map.
+	bool hasRemoteZombies = false;
+	for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
+		serverClient_t &client = clients[ i ];
+		if ( client.clientState <= SCS_ZOMBIE ) {
+			continue;
+		}
+		const serverClientState_t priorState = client.clientState;
+		client.clientState = SCS_ZOMBIE;
+		client.pendingUserInfo = 0;
+		if ( priorState >= SCS_PUREWAIT && i != localClientNum &&
+			 client.channel.GetRemoteAddress().type != NA_BOT ) {
+			idBitMsg	msg;
+			byte		msgBuf[MAX_MESSAGE_SIZE];
+			msg.Init( msgBuf, sizeof( msgBuf ) );
+			msg.WriteByte( SERVER_RELIABLE_MESSAGE_DISCONNECT );
+			msg.WriteLong( i );
+			msg.WriteString( "#str_07135" );
+			if ( !client.channel.SendReliableMessage( msg ) ) {
+				// Reliable queue was full: tell the client out-of-band with its
+				// connection key so it does not hang until server timeout.
+				const netadr_t to = client.channel.GetRemoteAddress();
+				idBitMsg	outMsg;
+				byte		oobBuf[ 64 ];
+				PrintOOB( to, SERVER_PRINT_MISC, "#str_07135" );
+				outMsg.Init( oobBuf, sizeof( oobBuf ) );
+				outMsg.WriteShort( CONNECTIONLESS_MESSAGE_ID );
+				outMsg.WriteString( "disconnect" );
+				outMsg.WriteLong( client.channel.GetKey() );
+				serverPort.SendPacket( to, outMsg.GetData(), outMsg.GetSize() );
+				client.channel.ClearReliableMessages();
+				client.channel.SendReliableMessage( msg );
+			}
+			hasRemoteZombies = true;
+		}
+	}
+
+	// Flush disconnect packets / remaining fragments only when remote clients
+	// actually need them.
+	if ( hasRemoteZombies ) {
+		for ( j = 0; j < 4; j++ ) {
+			for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
+				if ( clients[i].clientState == SCS_ZOMBIE &&
+					 i != localClientNum &&
+					 clients[i].channel.GetRemoteAddress().type != NA_BOT ) {
+					if ( clients[i].channel.UnsentFragmentsLeft() ) {
+						clients[i].channel.SendNextFragment( serverPort, serverTime );
+					} else {
+						SendEmptyToClient( i, true );
+					}
 				}
 			}
+			Sys_Sleep( 10 );
 		}
-		Sys_Sleep( 10 );
 	}
+
+	// Release all client slots, channels, challenges, and transient server state.
+	for ( i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
+		ClearClient( i );
+	}
+	AsyncServer_ClearChallenges( challenges );
+	memset( userCmds, 0, sizeof( userCmds ) );
+	localClientNum = -1;
+	gameInitId = GAME_INIT_ID_INVALID;
+	serverId = 0;
+	serverReloadingEngine = false;
+	nextHeartbeatTime = 0;
+	nextAsyncStatsTime = 0;
 
 	// reset any pureness
 	fileSystem->ClearPureChecksums();
@@ -455,8 +515,14 @@ void idAsyncServer::Kill( void ) {
 	active = false;
 	ClearRconSecurityState( true );
 
-	// shutdown any current game
-	session->Stop();
+	// Dedicated servers keep their UDP port open so remote rcon can restart
+	// them; listen servers release the socket when returning to the menu.
+	if ( !sessLocal.IsDedicatedServer() ) {
+		// openQ4: shutting down a listen server clears the per-session join choice
+		// so the next fresh server starts cleanly; map changes keep ui_joined intact.
+		cvarSystem->SetCVarBool( "ui_joined", false );
+		ClosePort();
+	}
 }
 
 /*
@@ -826,6 +892,9 @@ idAsyncServer::IsClientInGame
 ==================
 */
 bool idAsyncServer::IsClientInGame( int clientNum ) const {
+	if ( clientNum < 0 || clientNum >= MAX_ASYNC_CLIENTS ) {
+		return false;
+	}
 	return ( clients[clientNum].clientState >= SCS_INGAME );
 }
 
@@ -835,6 +904,9 @@ idAsyncServer::GetClientPing
 ==================
 */
 int idAsyncServer::GetClientPing( int clientNum ) const {
+	if ( clientNum < 0 || clientNum >= MAX_ASYNC_CLIENTS ) {
+		return 99999;
+	}
 	const serverClient_t &client = clients[clientNum];
 
 	if ( client.clientState < SCS_CONNECTED ) {
@@ -850,6 +922,9 @@ idAsyncServer::GetClientPrediction
 ==================
 */
 int idAsyncServer::GetClientPrediction( int clientNum ) const {
+	if ( clientNum < 0 || clientNum >= MAX_ASYNC_CLIENTS ) {
+		return 99999;
+	}
 	const serverClient_t &client = clients[clientNum];
 
 	if ( client.clientState < SCS_CONNECTED ) {
@@ -865,6 +940,9 @@ idAsyncServer::GetClientTimeSinceLastPacket
 ==================
 */
 int idAsyncServer::GetClientTimeSinceLastPacket( int clientNum ) const {
+	if ( clientNum < 0 || clientNum >= MAX_ASYNC_CLIENTS ) {
+		return 99999;
+	}
 	const serverClient_t &client = clients[clientNum];
 
 	if ( client.clientState < SCS_CONNECTED ) {
@@ -880,6 +958,9 @@ idAsyncServer::GetClientTimeSinceLastInput
 ==================
 */
 int idAsyncServer::GetClientTimeSinceLastInput( int clientNum ) const {
+	if ( clientNum < 0 || clientNum >= MAX_ASYNC_CLIENTS ) {
+		return 99999;
+	}
 	const serverClient_t &client = clients[clientNum];
 
 	if ( client.clientState < SCS_CONNECTED ) {
@@ -895,6 +976,9 @@ idAsyncServer::GetClientOutgoingRate
 ==================
 */
 int idAsyncServer::GetClientOutgoingRate( int clientNum ) const {
+	if ( clientNum < 0 || clientNum >= MAX_ASYNC_CLIENTS ) {
+		return -1;
+	}
 	const serverClient_t &client = clients[clientNum];
 
 	if ( client.clientState < SCS_CONNECTED ) {
@@ -910,6 +994,9 @@ idAsyncServer::GetClientIncomingRate
 ==================
 */
 int idAsyncServer::GetClientIncomingRate( int clientNum ) const {
+	if ( clientNum < 0 || clientNum >= MAX_ASYNC_CLIENTS ) {
+		return -1;
+	}
 	const serverClient_t &client = clients[clientNum];
 
 	if ( client.clientState < SCS_CONNECTED ) {
@@ -925,6 +1012,9 @@ idAsyncServer::GetClientOutgoingCompression
 ==================
 */
 float idAsyncServer::GetClientOutgoingCompression( int clientNum ) const {
+	if ( clientNum < 0 || clientNum >= MAX_ASYNC_CLIENTS ) {
+		return 0.0f;
+	}
 	const serverClient_t &client = clients[clientNum];
 
 	if ( client.clientState < SCS_CONNECTED ) {
@@ -940,6 +1030,9 @@ idAsyncServer::GetClientIncomingCompression
 ==================
 */
 float idAsyncServer::GetClientIncomingCompression( int clientNum ) const {
+	if ( clientNum < 0 || clientNum >= MAX_ASYNC_CLIENTS ) {
+		return 0.0f;
+	}
 	const serverClient_t &client = clients[clientNum];
 
 	if ( client.clientState < SCS_CONNECTED ) {
@@ -955,6 +1048,9 @@ idAsyncServer::GetClientIncomingPacketLoss
 ==================
 */
 float idAsyncServer::GetClientIncomingPacketLoss( int clientNum ) const {
+	if ( clientNum < 0 || clientNum >= MAX_ASYNC_CLIENTS ) {
+		return 0.0f;
+	}
 	const serverClient_t &client = clients[clientNum];
 
 	if ( client.clientState < SCS_CONNECTED ) {
@@ -4447,7 +4543,7 @@ void idAsyncServer::ProcessDownloadRequestMessage( const netadr_t from, const id
 
 	// read the checksums, build path names and pass that to the game code
 	dlPakChecksum = msg.ReadLong();
-	while ( dlPakChecksum ) {
+	while ( dlPakChecksum && !msg.IsReadOverflowed() ) {
 		if ( numPaks >= MAX_PURE_PAKS ) {
 			common->Warning( "client requested too many download paks" );
 			return;
@@ -4461,6 +4557,10 @@ void idAsyncServer::ProcessDownloadRequestMessage( const netadr_t from, const id
 		pakNames.Append( pakbuf );
 		numPaks++;
 		dlPakChecksum = msg.ReadLong();
+	}
+	if ( msg.IsReadOverflowed() ) {
+		common->Warning( "client download request message truncated" );
+		return;
 	}
 
 	for ( i = 0; i < pakNames.Num(); i++ ) {
@@ -4575,6 +4675,10 @@ idAsyncServer::ServerSetBotUserCommand
 ===============
 */
 int idAsyncServer::ServerSetBotUserCommand(int clientNum, int frameNum, const usercmd_t& cmd) {
+	(void)frameNum;
+	if ( clientNum < 0 || clientNum >= MAX_ASYNC_CLIENTS ) {
+		return -1;
+	}
 	usercmd_t realcmd;
 
 	// Ensure this client is a bot.
@@ -4582,8 +4686,8 @@ int idAsyncServer::ServerSetBotUserCommand(int clientNum, int frameNum, const us
 		return -1;
 
 	realcmd = cmd;
-	realcmd.gameTime = gameFrame;
-	realcmd.duplicateCount = gameTime;
+	realcmd.gameTime = gameTime;
+	realcmd.duplicateCount = 0;
 
 	int index = gameFrame & (MAX_USERCMD_BACKUP - 1);
 	userCmds[index][clientNum] = realcmd;

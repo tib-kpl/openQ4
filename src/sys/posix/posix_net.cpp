@@ -38,6 +38,7 @@ If you have questions concerning this license or the applicable additional terms
 #include <sys/ioctl.h>
 #include <sys/uio.h>
 #include <errno.h>
+#include <poll.h>
 #include <sys/select.h>
 #include <net/if.h>
 // getifaddrs is the only portable way to see IPv6 interface addresses; there is
@@ -811,10 +812,13 @@ void Sys_InitNetworking(void)
 		return;
 	}
 	ifindex = 0;
-	while ( ifindex < ifc.ifc_len ) {
-		common->Printf( "found interface %s - ", ifc.ifc_buf + ifindex );
+	if ( ifc.ifc_len < 0 ) {
+		ifc.ifc_len = 0;
+	}
+	while ( ifindex + static_cast<int>( sizeof( ifreq ) ) <= ifc.ifc_len ) {
 		// find the type - ignore interfaces for which we can find we can't get IP and mask ( not configured )
 		ifr = (ifreq*)( ifc.ifc_buf + ifindex );
+		common->Printf( "found interface %.*s - ", static_cast<int>( sizeof( ifr->ifr_name ) ), ifr->ifr_name );
 		if ( ioctl( s, SIOCGIFADDR, ifr ) < 0 ) {
 			common->Printf( "SIOCGIFADDR failed: %s\n", strerror( errno ) );			
 		} else {
@@ -1241,7 +1245,10 @@ static bool Net_SendDatagram( int ipv4Socket, int ipv6Socket, const netadr_t &to
 		return false;
 	}
 
-	const int ret = sendto( socketFd, data, size, 0, reinterpret_cast<struct sockaddr *>( &addr ), addrLen );
+	ssize_t ret;
+	do {
+		ret = sendto( socketFd, data, size, 0, reinterpret_cast<struct sockaddr *>( &addr ), addrLen );
+	} while ( ret == -1 && errno == EINTR );
 	if ( ret == -1 ) {
 		common->Printf( "idPort::SendPacket ERROR: to %s: %s\n", Sys_NetAdrToString( to ), strerror( errno ) );
 		return false;
@@ -1326,7 +1333,10 @@ static bool Net_GetPacketFromSocket( int socketFd, const char *context, netadr_t
 		message.msg_iov = &iov;
 		message.msg_iovlen = 1;
 
-		const ssize_t ret = recvmsg( socketFd, &message, 0 );
+		ssize_t ret;
+		do {
+			ret = recvmsg( socketFd, &message, 0 );
+		} while ( ret == -1 && errno == EINTR );
 
 		if ( ret == -1 ) {
 			if ( errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNREFUSED ) {
@@ -1423,10 +1433,6 @@ idPort::GetPacketBlocking
 ==================
 */
 bool idPort::GetPacketBlocking( netadr_t &net_from, void *data, int &size, int maxSize, int timeout ) {
-	fd_set				set;
-	struct timeval		tv;
-	int					ret;
-	
 	size = 0;
 	memset( &net_from, 0, sizeof( net_from ) );
 	net_from.type = NA_BAD;
@@ -1438,64 +1444,39 @@ bool idPort::GetPacketBlocking( netadr_t &net_from, void *data, int &size, int m
 		return false;
 	}
 
-	if ( timeout < 0 ) {
-		return GetPacket( net_from, data, size, maxSize );
+	if ( GetPacket( net_from, data, size, maxSize ) ) {
+		return true;
 	}
-
-	FD_ZERO( &set );
-	int maxSocket = -1;
-	if ( netSocket ) {
-		FD_SET( netSocket, &set );
-		maxSocket = netSocket;
-	}
-	if ( netSocket6 ) {
-		FD_SET( netSocket6, &set );
-		if ( netSocket6 > maxSocket ) {
-			maxSocket = netSocket6;
-		}
-	}
-
-	tv.tv_sec = timeout / 1000;
-	tv.tv_usec = ( timeout % 1000 ) * 1000;
-	ret = select( maxSocket + 1, &set, NULL, NULL, &tv );
-	if ( ret == -1 ) {
-		if ( errno == EINTR ) {
-			common->DPrintf( "idPort::GetPacketBlocking: select EINTR\n" );
-			return false;
-		} else {
-			common->Error( "idPort::GetPacketBlocking: select failed: %s\n", strerror( errno ) );
-		}
-	}
-
-	if ( ret == 0 ) {
-		// timed out
+	if ( timeout <= 0 ) {
 		return false;
 	}
 
-	// Callers re-enter this in a loop, so it needs the same rotation GetPacket
-	// uses: reading IPv4 first every time lets a flood on one family keep the
-	// other from ever being serviced.
-	const bool ipv6First = ( packetsRead & 1 ) != 0;
-	const int firstSocket = ipv6First ? netSocket6 : netSocket;
-	const int secondSocket = ipv6First ? netSocket : netSocket6;
-	const char *firstContext = ipv6First ? "idPort::GetPacketBlocking IPv6" : "idPort::GetPacketBlocking IPv4";
-	const char *secondContext = ipv6First ? "idPort::GetPacketBlocking IPv4" : "idPort::GetPacketBlocking IPv6";
+	struct pollfd fds[2];
+	nfds_t nfds = 0;
+	if ( netSocket ) {
+		fds[nfds].fd = netSocket;
+		fds[nfds].events = POLLIN;
+		fds[nfds].revents = 0;
+		nfds++;
+	}
+	if ( netSocket6 ) {
+		fds[nfds].fd = netSocket6;
+		fds[nfds].events = POLLIN;
+		fds[nfds].revents = 0;
+		nfds++;
+	}
 
-	if ( firstSocket && FD_ISSET( firstSocket, &set ) ) {
-		if ( Net_GetPacketFromSocket( firstSocket, firstContext, net_from, data, size, maxSize ) ) {
-			packetsRead++;
-			bytesRead += size;
-			return true;
+	const int ret = poll( fds, nfds, timeout );
+	if ( ret == -1 ) {
+		if ( errno == EINTR ) {
+			common->DPrintf( "idPort::GetPacketBlocking: poll EINTR\n" );
+			return false;
+		} else {
+			common->Error( "idPort::GetPacketBlocking: poll failed: %s\n", strerror( errno ) );
 		}
 	}
-	if ( secondSocket && FD_ISSET( secondSocket, &set ) ) {
-		if ( Net_GetPacketFromSocket( secondSocket, secondContext, net_from, data, size, maxSize ) ) {
-			packetsRead++;
-			bytesRead += size;
-			return true;
-		}
-	}
-	return false;
+
+	return GetPacket( net_from, data, size, maxSize );
 }
 
 /*

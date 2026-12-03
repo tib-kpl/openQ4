@@ -218,6 +218,7 @@ typedef enum {
 	RETAINED_SUBPAGE_CREATE_SERVER,	// Multiplayer's Create Server
 	RETAINED_SUBPAGE_JOIN_GAME,		// Multiplayer's Join Game, the server browser
 	RETAINED_SUBPAGE_DEMOS,			// Multiplayer's Demos, the demo library
+	RETAINED_SUBPAGE_MP_PREFERENCES,	// Multiplayer's Preferences
 	RETAINED_SUBPAGE_SETTINGS_CONTROLS,	// Settings' CONTROLS
 	RETAINED_SUBPAGE_SETTINGS_GAME,	// Settings' GAME OPTIONS
 	RETAINED_SUBPAGE_SETTINGS_AUDIO,	// Settings' AUDIO
@@ -269,6 +270,10 @@ public:
 	// Arena's result handoff keeps the completed fade held while Stop tears
 	// down the live world and the result GUI is prepared.
 	void				StopPreservingWipe();
+	// Stops the active game and network session for process exit without
+	// re-priming main-menu resources that Shutdown() is about to destroy.
+	void				StopForShutdown();
+	bool				IsInStop() const { return stopDepth > 0; }
 
 	virtual void		UpdateScreen( bool outOfSequence = true );
 
@@ -486,6 +491,11 @@ public:
 	bool				OpenRetainedPlayerSetup( idUserInterface *gui );
 	bool				PublishRetainedPlayerSetup( idUserInterface *gui, bool rebuild = false );
 	void				HandleRetainedPlayerSetupRequest( idUserInterface *gui, const char *payload );
+	bool				RetainedMpPreferencesAvailable() const;
+	bool				OpenRetainedMpPreferences();
+	void				ReturnRetainedMpPreferences();
+	void				PublishRetainedMpPreferences( idUserInterface *gui );
+	void				HandleRetainedMpPreferencesRequest( idUserInterface *gui, const char *request );
 	// The right stick (section 13.5), its deflection -1..1 held for `seconds`:
 	// y scrolls the view's detail area and x turns Player Setup's preview, as
 	// its Rotation row does. Whether anything moved.
@@ -735,6 +745,7 @@ public:
 	idStr				currentMapName;			// for checking reload on same level
 	idStr				currentFilterString;		// for checking reload on same filtered level
 	bool				mapSpawned;				// cleared on Stop()
+	bool				levelResourcesLoaded;	// true once a map or render demo began loading media; cleared on ReleaseLevelResources()
 
 	int					numClients;				// from serverInfo
 
@@ -955,10 +966,16 @@ public:
 	int					retainedMpPageLeft;		// the stock Multiplayer page it last left for, which Back returns from
 	int					retainedMpPageAt;		// presentation time that page takes over
 	idStrList			retainedSetupModels, retainedSetupNames;
+	idStrList			retainedSetupMarineModels, retainedSetupMarineNames;
+	idStrList			retainedSetupStroggModels, retainedSetupStroggNames;
 	idStr				retainedSetupCvar, retainedSetupValue, retainedSetupLanguage;
 	unsigned int		retainedSetupCatalog;
-	int					retainedSetupFirst, retainedSetupDeclCount;
+	int					retainedSetupFirst, retainedSetupDeclCount, retainedSetupPreviewTeam;
 	float				retainedSetupRotation;
+	idUserInterface *	guiRetainedMpPreferences;	// the retained Multiplayer Preferences page (NULL until it loads)
+	idUserInterface *	retainedMpPreferencesParent;
+	HandleGuiCommand_t	retainedMpPreferencesParentHandle;
+	idStrList			retainedMpPrefsModels, retainedMpPrefsMarineModels, retainedMpPrefsStroggModels;
 	idUserInterface *	guiRetainedSettingsPage;	// the retained SETTINGS page (NULL until it loads)
 	int					retainedSettingsDest;		// the stock settings panel it is leaving for (0: none)
 	int					retainedSettingsLeft;		// the stock panel it last left for, which Back returns from
@@ -1058,7 +1075,9 @@ public:
 
 	//=====================================
 	void				Clear();
-	void				StopInternal( bool preserveWipe );
+	void				StopInternal( bool preserveWipe, bool forShutdown = false );
+	void				ReleaseLevelResources( bool forShutdown );
+	void				ReleaseRetainedLevelGuis();
 
 	void				DrawCmdGraph();
 	void				Draw();

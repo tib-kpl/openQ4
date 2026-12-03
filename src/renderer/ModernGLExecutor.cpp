@@ -5051,7 +5051,28 @@ static void R_ModernGLExecutor_SetClassicStage( const modernGLSubmitCommand_t &c
 	if ( !transformed && dirty < 0 ) {
 		return;
 	}
-	const GLint location = glGetUniformLocation( command.program, "uClassicStage[0]" );
+	struct classicStageLocEntry_t {
+		GLuint program;
+		GLint location;
+	};
+	static idList<classicStageLocEntry_t> locCache;
+	static int locCacheGen = -1;
+	if ( locCacheGen != tr.glContextGeneration ) {
+		locCache.Clear();
+		locCacheGen = tr.glContextGeneration;
+	}
+	GLint location = -2;
+	for ( int i = 0; i < locCache.Num(); ++i ) {
+		if ( locCache[i].program == command.program ) {
+			location = locCache[i].location;
+			break;
+		}
+	}
+	if ( location == -2 ) {
+		location = glGetUniformLocation( command.program, "uClassicStage[0]" );
+		classicStageLocEntry_t entry = { command.program, location };
+		locCache.Append( entry );
+	}
 	if ( !transformed ) {
 		memset( &stage, 0, sizeof( stage ) );
 		rg_modernClassicStagePrograms.RemoveIndex( dirty );
@@ -5879,24 +5900,34 @@ static int R_ModernGLExecutor_HiZMipSize( int size, int level ) {
 	return size;
 }
 
-static bool R_ModernGLExecutor_AttachHiZReductionMip( const renderGraphResourceHandle_t &sceneHiZ, int mipLevel ) {
+static unsigned int rg_modernGLExecutorHiZValidatedRevision = 0;
+static GLuint rg_modernGLExecutorHiZValidatedTexture = 0;
+static int rg_modernGLExecutorHiZValidatedLevels = 0;
+
+static bool R_ModernGLExecutor_AttachHiZReductionMip( const renderGraphResourceHandle_t &sceneHiZ, int mipLevel, bool validateCompleteness = true ) {
 	if ( rg_modernGLExecutorHiZFBO == 0 || sceneHiZ.texture == 0 || sceneHiZ.target != GL_TEXTURE_2D ) {
 		return false;
 	}
 	if ( rg_modernGLExecutorLowOverheadReady && glNamedFramebufferTexture != NULL && glNamedFramebufferDrawBuffer != NULL && glNamedFramebufferReadBuffer != NULL && glCheckNamedFramebufferStatus != NULL ) {
 		glNamedFramebufferTexture( rg_modernGLExecutorHiZFBO, GL_DEPTH_ATTACHMENT, sceneHiZ.texture, mipLevel );
-		glNamedFramebufferDrawBuffer( rg_modernGLExecutorHiZFBO, GL_NONE );
-		glNamedFramebufferReadBuffer( rg_modernGLExecutorHiZFBO, GL_NONE );
-		return glCheckNamedFramebufferStatus( rg_modernGLExecutorHiZFBO, GL_FRAMEBUFFER ) == GL_FRAMEBUFFER_COMPLETE;
+		if ( validateCompleteness ) {
+			glNamedFramebufferDrawBuffer( rg_modernGLExecutorHiZFBO, GL_NONE );
+			glNamedFramebufferReadBuffer( rg_modernGLExecutorHiZFBO, GL_NONE );
+			return glCheckNamedFramebufferStatus( rg_modernGLExecutorHiZFBO, GL_FRAMEBUFFER ) == GL_FRAMEBUFFER_COMPLETE;
+		}
+		return true;
 	}
 	if ( glFramebufferTexture2D == NULL || glCheckFramebufferStatus == NULL ) {
 		return false;
 	}
 	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, rg_modernGLExecutorHiZFBO );
 	glFramebufferTexture2D( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, sceneHiZ.texture, mipLevel );
-	glDrawBuffer( GL_NONE );
-	glReadBuffer( GL_NONE );
-	return glCheckFramebufferStatus( GL_FRAMEBUFFER ) == GL_FRAMEBUFFER_COMPLETE;
+	if ( validateCompleteness ) {
+		glDrawBuffer( GL_NONE );
+		glReadBuffer( GL_NONE );
+		return glCheckFramebufferStatus( GL_FRAMEBUFFER ) == GL_FRAMEBUFFER_COMPLETE;
+	}
+	return true;
 }
 
 static void R_ModernGLExecutor_DetachHiZReductionMip( void ) {
@@ -6050,20 +6081,38 @@ static void R_ModernGLExecutor_BuildHiZPyramid( modernGLExecutorStats_t &stats )
 	if ( rg_modernGLExecutorHiZReduceTextureLocation >= 0 ) {
 		glUniform1i( rg_modernGLExecutorHiZReduceTextureLocation, 0 );
 	}
+	if ( rg_modernGLExecutorHiZReduceSourceMipLocation >= 0 ) {
+		// Sampling is pinned to BASE_LEVEL == MAX_LEVEL == (level - 1) below to avoid
+		// a GL rendering feedback loop against the attached mip `level`; texelFetch
+		// lod 0 therefore addresses `level - 1`.
+		glUniform1i( rg_modernGLExecutorHiZReduceSourceMipLocation, 0 );
+	}
+	const unsigned int allocRev = R_RenderGraphResources_AllocationRevision();
+	const bool needValidate = ( rg_modernGLExecutorHiZValidatedRevision != allocRev )
+		|| ( rg_modernGLExecutorHiZValidatedTexture != sceneHiZ->texture )
+		|| ( rg_modernGLExecutorHiZValidatedLevels != sceneHiZ->mipLevels );
 	for ( int level = 1; level < sceneHiZ->mipLevels; ++level ) {
 		const int mipWidth = R_ModernGLExecutor_HiZMipSize( sceneHiZ->width, level );
 		const int mipHeight = R_ModernGLExecutor_HiZMipSize( sceneHiZ->height, level );
-		if ( !R_ModernGLExecutor_AttachHiZReductionMip( *sceneHiZ, level ) ) {
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, level - 1 );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, level - 1 );
+		if ( !R_ModernGLExecutor_AttachHiZReductionMip( *sceneHiZ, level, needValidate ) ) {
+			glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0 );
+			glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, Max( 0, sceneHiZ->mipLevels - 1 ) );
 			R_ModernGLExecutor_DetachHiZReductionMip();
 			R_ModernGLExecutor_RestoreAfterHiZBuild( stats, "modern visibility hiz build failed" );
 			return;
 		}
 		R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, rg_modernGLExecutorHiZFBO );
 		R_GLStateCache().SetViewport( 0, 0, mipWidth, mipHeight );
-		if ( rg_modernGLExecutorHiZReduceSourceMipLocation >= 0 ) {
-			glUniform1i( rg_modernGLExecutorHiZReduceSourceMipLocation, level - 1 );
-		}
 		glDrawArrays( GL_TRIANGLE_STRIP, 0, 4 );
+	}
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0 );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, Max( 0, sceneHiZ->mipLevels - 1 ) );
+	if ( needValidate ) {
+		rg_modernGLExecutorHiZValidatedRevision = allocRev;
+		rg_modernGLExecutorHiZValidatedTexture = sceneHiZ->texture;
+		rg_modernGLExecutorHiZValidatedLevels = sceneHiZ->mipLevels;
 	}
 	R_ModernGLExecutor_DetachHiZReductionMip();
 	R_ModernGLExecutor_RestoreAfterHiZBuild( stats, "modern visibility hiz build" );
@@ -10590,21 +10639,23 @@ static void R_ModernGLExecutor_BlitVisibleDepthToTarget(
 	// particular, the first gameplay handoff can still target it while the
 	// game creates its post-process target; treating it as single-sample
 	// permits an illegal scaled depth blit during that transition.
-	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, targetFramebuffer );
-	GLint targetSamples = 0;
-	glGetIntegerv( GL_SAMPLES, &targetSamples );
-
-	// SSAO and other legacy post-process depth consumers still rely on the same
-	// depth blit path that CopyDepthbuffer() uses for MSAA scene targets. Only
-	// skip here when a multisample blit would need to rescale, which OpenGL does
-	// not allow.
-	if ( ( sceneDepth->samples > 1 || targetSamples > 1 )
-		&& ( Max( 1, sceneDepth->width ) != targetWidth || Max( 1, sceneDepth->height ) != targetHeight ) ) {
-		return;
+	// Only query GL_SAMPLES when dimensions actually differ and the source
+	// is single-sample, avoiding an unshadowed driver round-trip on the
+	// common 1:1 depth-copy path.
+	if ( Max( 1, sceneDepth->width ) != targetWidth || Max( 1, sceneDepth->height ) != targetHeight ) {
+		if ( sceneDepth->samples > 1 ) {
+			return;
+		}
+		R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, targetFramebuffer );
+		GLint targetSamples = 0;
+		glGetIntegerv( GL_SAMPLES, &targetSamples );
+		if ( targetSamples > 1 ) {
+			return;
+		}
 	}
 
-	glBindFramebuffer( GL_READ_FRAMEBUFFER, sceneDepth->framebuffer );
-	glBindFramebuffer( GL_DRAW_FRAMEBUFFER, targetFramebuffer );
+	R_GLStateCache().BindFramebuffer( GL_READ_FRAMEBUFFER, sceneDepth->framebuffer );
+	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, targetFramebuffer );
 	glReadBuffer( GL_NONE );
 	glDrawBuffer( GL_NONE );
 	glBlitFramebuffer(

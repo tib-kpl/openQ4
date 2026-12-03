@@ -1198,6 +1198,7 @@ Cmd_AASExtractTactical_f
 void Cmd_AASExtractTactical_f( const idCmdArgs &args ) {
 	if (gameLocal.GetLocalPlayer())
 	{
+		gameLocal.GetLocalPlayer()->aasSensor->Update();
 		gameLocal.GetLocalPlayer()->aasSensor->SearchDebug();
 	}
 }
@@ -2438,9 +2439,9 @@ void Cmd_TestVRHaptics_f( const idCmdArgs &args ) {
 	vrFrameState_t frame;
 	float trackingYaw = player->viewAngles.yaw;
 	float facing = trackingYaw;
+	const bool room = kind.Icmp( "hit" ) == 0 && args.Argc() > 4 && idStr::Icmp( args.Argv( 4 ), "room" ) == 0;
 	if ( player->GetVRView( frame, trackingYaw ) ) {
 		facing = trackingYaw;
-		const bool room = kind.Icmp( "hit" ) == 0 && args.Argc() > 4 && idStr::Icmp( args.Argv( 4 ), "room" ) == 0;
 		if ( frame.head.valid && !room ) {
 			idVec3 headOrigin;
 			idMat3 headAxis;
@@ -2454,7 +2455,7 @@ void Cmd_TestVRHaptics_f( const idCmdArgs &args ) {
 		const idVec3 toward = idAngles( 0.0f, yaw, 0.0f ).ToForward();
 		const float damage = args.Argc() > 3 ? static_cast<float>( atof( args.Argv( 3 ) ) ) : 10.0f;
 		gameLocal.Printf( "testVRHaptics: a hit from %s degrees right of %s\n", args.Argv( 2 ),
-			args.Argc() > 4 ? "the room's forward" : "the head" );
+			room ? "the room's forward" : "the head" );
 		// the damage travels from the source to the player: against toward
 		player->Damage( gameLocal.world, gameLocal.world, -toward, "damage_moverCrush", Max( 1.0f, damage ), INVALID_JOINT );
 		return;
@@ -4058,6 +4059,19 @@ static void Cmd_TestHudOverlays_f(const idCmdArgs& args) {
 	gameLocal.mpGame.damageNumbers.Add(origin+axis[0]*distance,args.Argc()>1?atoi(args.Argv(1)):75,1,0);
 	gameLocal.lagometer.Update(20,2);
 	rvHitMarker::Trigger(75,0,HITMARKER_PRECISE);
+}
+
+static void Cmd_TestScorePlum_f( const idCmdArgs &args ) {
+	idPlayer *player = gameLocal.GetLocalPlayer();
+	if ( player == NULL || !gameLocal.CheatsOk() ) {
+		return;
+	}
+	idVec3 origin;
+	idMat3 axis;
+	player->GetViewPos( origin, axis );
+	const int score = args.Argc() > 1 ? atoi( args.Argv( 1 ) ) : 1;
+	const float distance = args.Argc() > 2 ? Max( 16.0f, static_cast<float>( atof( args.Argv( 2 ) ) ) ) : 160.0f;
+	gameLocal.mpGame.scorePlums.Add( origin + axis[ 0 ] * distance, score );
 }
 
 /*
@@ -6026,12 +6040,16 @@ static void Cmd_HordeStatus_f( const idCmdArgs &args ) {
 		champions += ai->GetHordeMarker() == idAI::HORDE_MARKER_CHAMPION ? 1 : 0;
 		bosses += ai->GetHordeMarker() == idAI::HORDE_MARKER_BOSS ? 1 : 0;
 	}
-	gameLocal.Printf( "HORDE_STATUS time=%d client=%d wave=%d round_state=%d alive=%d spawning=%d boss=%d theme=%d entities=%d living=%d champions=%d bosses=%d hunting=%d dormant=%d nearest=%d nudges=%d moved=%d hits=%d hurt=%d attacker_kinds=%d spawned=%d engaged=%d engage_msec=%d\n",
+	gameLocal.Printf( "HORDE_STATUS time=%d client=%d wave=%d round_state=%d alive=%d spawning=%d boss=%d theme=%d wildcard=%d boss_hp=%d/%d markers=%d radar=%d rally=%d/%d sounds=%d adaptive=%.2f entities=%d living=%d champions=%d bosses=%d hunting=%d dormant=%d nearest=%d nudges=%d moved=%d hits=%d hurt=%d attacker_kinds=%d spawned=%d engaged=%d engage_msec=%d yields=%d lof_repos=%d route_deferred=%d\n",
 		gameLocal.time, gameLocal.isClient ? 1 : 0, horde->GetWave(), horde->GetRoundState(), horde->GetMonstersAlive(),
-		horde->IsWaveSpawning() ? 1 : 0, horde->GetWaveBoss(), horde->GetWaveTheme(), monsters, living, champions, bosses, hunting, dormant,
+		horde->IsWaveSpawning() ? 1 : 0, horde->GetWaveBoss(), horde->GetWaveTheme(), horde->GetWaveWildcard(),
+		horde->GetBossHealth(), horde->GetBossMaxHealth(), horde->GetMarkerCount(), horde->GetRadarCount(),
+		horde->GetRallyProgress(), horde->GetRallyTarget(), idAI::hordeBroadcastSoundCount, horde->GetAdaptiveSpawnMult(),
+		monsters, living, champions, bosses, hunting, dormant,
 		nearest < idMath::INFINITY ? int( nearest ) : -1, horde->GetNudges(), horde->GetRecoveries(),
 		horde->GetFighterHits(), horde->GetFighterDamage(), horde->GetAttackerKinds(),
-		horde->GetSpawnedThisWave(), horde->GetEngagedThisWave(), horde->GetMeanEngageMsec() );
+		horde->GetSpawnedThisWave(), horde->GetEngagedThisWave(), horde->GetMeanEngageMsec(),
+		horde->GetSwarmYields(), horde->GetLofRepositions(), horde->GetRouteDeferred() );
 	// how Horde monsters' attacks fared while they saw their target (server)
 	if ( !gameLocal.isClient ) {
 		static const char *const statusKey[] = { "unused", "ok", "disabled", "timer", "exttimer", "minrange", "maxrange", "chance",
@@ -6162,6 +6180,7 @@ void idGameLocal::InitConsoleCommands( void ) {
 	cmdSystem->AddCommand( "testHitMaterials", Cmd_TestHitMaterials_f, CMD_FL_GAME|CMD_FL_CHEAT, "sample a posed entity's material types and hitscan effects", idGameLocal::ArgCompletion_EntityName );
 	cmdSystem->AddCommand( "testWeaponScope", Cmd_TestWeaponScope_f, CMD_FL_GAME|CMD_FL_CHEAT, "report the current scope and optionally set its zoom state", idCmdSystem::ArgCompletion_Boolean );
 	cmdSystem->AddCommand("testHudOverlays",Cmd_TestHudOverlays_f,CMD_FL_GAME|CMD_FL_CHEAT,"stages damage numbers, hit feedback and one network graph sample without input");
+	cmdSystem->AddCommand("testScorePlum",Cmd_TestScorePlum_f,CMD_FL_GAME|CMD_FL_CHEAT,"stages a multiplayer score plum in front of the view (usage: testScorePlum [score] [distance])");
 	cmdSystem->AddCommand( "testSave",				Cmd_TestSave_f,				CMD_FL_GAME|CMD_FL_CHEAT,	"writes out a test savegame" );
 	cmdSystem->AddCommand( "testModel",				idTestModel::TestModel_f,			CMD_FL_GAME|CMD_FL_CHEAT,	"tests a model", idTestModel::ArgCompletion_TestModel );
 	cmdSystem->AddCommand( "testSkin",				idTestModel::TestSkin_f,			CMD_FL_GAME|CMD_FL_CHEAT,	"tests a skin on an existing testModel", idCmdSystem::ArgCompletion_Decl<DECL_SKIN> );

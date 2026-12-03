@@ -18,6 +18,7 @@
 #include "mp/Buying.h"
 #include "mp/Modifiers.h"
 #include "mp/HitFeedback.h"
+#include "mp/ScorePlums.h"
 #include "mp/HitSounds.h"
 #include "mp/Locations.h"
 #include "mp/TeamInfo.h"
@@ -351,6 +352,33 @@ enum announcerSound_t {
 	AS_HORDE_BACK_IN_FIGHT,
 	AS_HORDE_LAST_LIFE,
 	AS_HORDE_OUT_UNTIL_NEXT,
+	AS_MATCH_BEGINS_IN,
+	AS_ROUND_BEGINS_IN,
+	AS_WAVE_BEGINS_IN,
+	AS_BEGINS_IN,
+	AS_PLAY_RESUMES_IN,
+	AS_PREPARE_YOUR_TEAM,
+	AS_HORDE_FIGHT,
+	AS_HORDE_FIGHT_INCOMING,
+	AS_HORDE_FIGHT_LOCK_AND_LOAD,
+	AS_HORDE_FIGHT_HERE_THEY_COME,
+	AS_HORDE_FIGHT_HOLD_THE_LINE,
+	AS_HORDE_FIGHT_WEAPONS_FREE,
+	AS_HORDE_FIGHT_STAND_YOUR_GROUND,
+	AS_HORDE_FIGHT_SURVIVE,
+	AS_HORDE_FIGHT_GIVE_THEM_HELL,
+	AS_HORDE_WILDCARD_CLONE_ARMY,
+	AS_HORDE_WILDCARD_GLASS_CANNON,
+	AS_HORDE_WILDCARD_LOW_GRAVITY,
+	AS_HORDE_WILDCARD_PINBALL_NIGHT,
+	AS_HORDE_WILDCARD_GAUNTLET_STORM,
+	AS_HORDE_WILDCARD_GET_OVER_HERE,
+	AS_HORDE_EXTRA_LIFE,
+	AS_HORDE_MOMENTUM,
+	AS_HORDE_TEAMMATE_RALLIED,
+	AS_FIRST_FRAG,
+	AS_OVERTIME_RESPAWN,
+	AS_ROUND_OVER,
 	// openQ4 END
 	AS_NUM_SOUNDS
 };
@@ -516,11 +544,35 @@ public:
 	void			MonsterHurtPlayer( idAI *monster, idPlayer *victim, int damage );
 	// openQ4 MP-26: Horde's benchmark target is on (g_hordeTestTarget)
 	bool			HordeTestTargetActive( void ) const;
+	// openQ4 MP-26: Horde's swarm/crowd coordination is active (g_hordeSwarmCoord)
+	bool			HordeSwarmCoordActive( void ) const;
 	// openQ4 MP-26: the jump pad or teleporter entry a monster should walk to
 	// for a goal it cannot walk to; false when Horde knows none
 	bool			HordeRouteVia( idAI *monster, const idVec3 &goal, idVec3 &via, int &viaArea );
+	// openQ4 MP-26: radial surround-ring or flank approach goal around enemy
+	bool			HordeMoveGoal( idAI *monster, idVec3 &goalPos, int &goalArea, bool &isFlank );
+	// openQ4 MP-26: score a candidate ranged firing position for crossfire & clear LOF
+	bool			HordeScoreAttackPos( idAI *monster, const idVec3 &candidate, float &scoreOut );
+	// openQ4 MP-26: ask a stationary ally blocking a lane to sidestep
+	bool			HordeRequestYield( idAI *blocker, idAI *mover, const idVec3 &moveDir );
+	// openQ4 MP-26: true when a melee monster is overflowed / crowd-blocked
+	bool			HordeIsMeleeOverflow( const idAI *monster ) const;
+	// openQ4 MP-26: deterministic per-monster flank sign (+1 or -1)
+	int				HordeFlankSign( const idAI *monster ) const;
+	// openQ4 MP-26: record ranged line-of-fire reposition telemetry
+	void			HordeRecordLofReposition( idAI *monster );
 	// openQ4 MP-26: something hit a server monster (Horde's g_hordeDebugDamage log)
 	void			MonsterDamaged( idAI *monster, idEntity *attacker, int damage, const char *damageDefName );
+	// openQ4 MP-26: Horde gameplay modifiers, economy, protection, and powerup pause
+	bool			HordePowerupsPaused( void ) const;
+	float			HordeItemRespawnScale( void ) const;
+	float			HordePlayerGravityScale( void ) const;
+	void			HordeModifyPlayerDamage( idPlayer *victim, idEntity *attacker, int &damage, int &armorSave ) const;
+	float			HordeKnockbackScale( idPlayer *victim, idEntity *attacker ) const;
+	void			HordeOnMonsterDamagedPlayer( idPlayer *victim, idAI *attacker, int damage ) const;
+	int				HordeModifyMonsterDamage( idAI *monster, idEntity *inflictor, idEntity *attacker, int damage, const char *damageDefName ) const;
+	bool			HordePlayerProtected( int clientNum ) const;
+	bool			HordeSelectRespawnPoint( idPlayer *player, idVec3 &origin, idAngles &angles );
 	// openQ4 MP-26: the Horde state while Horde is the gametype, else NULL
 	rvHordeGameState *	GetHordeState( void ) const;
 
@@ -688,6 +740,7 @@ public:
 	// left standing, whose round it was - never reached the player it was about.
 	// to == -1 broadcasts.
 	void			AnnounceTo( int to, announcerSound_t sound );
+	void			AnnounceMercyRule( int winningTeam );
 	void			AnnounceToTeam( int team, announcerSound_t sound );
 	void			ReceiveAnnouncer( const idBitMsg &msg );
 	// openQ4: the cue's sound in the chosen announcer (g_announcer), or NULL when
@@ -882,6 +935,7 @@ public:
 	void			ServerStartPackedVote( int clientNum, const voteStruct_t &voteData );
 	void			ExecutePackedVote( void );
 	const char *	LocalizeGametype( void );
+	idStr			BuildCountdownBanner( void );
 // RAVEN END
 
 	void			WantKilled( int clientNum );
@@ -904,6 +958,9 @@ public:
 // shouchard:  fixing a bug in multiplayer where round timer sounds (5 minute
 //             warning, etc.) don't go away at the end of the round.
 	void			ClearAnnouncerSounds( void );
+	void			FlushMatchPhaseAnnouncerSounds( mpGameState_t newState );
+	void			UpdateDuelQueueAnnouncements( void );
+	void			ResetFirstFragAnnounced( void ) { firstFragAnnounced = false; }
 // shouchard:  server admin stuff
 	typedef struct 
 	{
@@ -981,6 +1038,7 @@ public:
 
 	void			ClearMap ( void );
 	void			PrepareForMapShutdown( void );
+	void			ShutdownMapResources( void );
 
 	void			EnableDamage( bool enable = true );
 
@@ -1105,7 +1163,7 @@ public:
 	int				QuadHogClient( void ) const { return quadHogClient; }
 	bool			QuadHogFragScores( idPlayer *killer, idPlayer *dead ) const;
 	// Vampiric Damage: an attacker drains the health a hit took.
-	void			ApplyVampiricDamage( idPlayer *attacker, idPlayer *victim, int damage, int healthBefore );
+	void			ApplyVampiricDamage( idPlayer *attacker, idActor *victim, int damage, int healthBefore );
 	bool			ArenaCampaignLocksPlayers( void ) const;
 	bool			ArenaCampaignAllowsFreeLook( void ) const;
 	// The local view is an Arena presentation shot rather than gameplay: the
@@ -1919,6 +1977,11 @@ private:
 	int				nextVoteRejectNoticeTime[ MAX_CLIENTS ];
 	int				votesCalledThisMap[ MAX_CLIENTS ];	// g_voteLimit: votes a connection started on this map
 	mpMatchPauseState_t	announcedPauseState;		// the pause state the casual centre print last described
+	int				announcedResumeSecond;		// last resume-countdown second announced (0 when none)
+	int				announcedDuelContenders[ 2 ];	// server-side contender tracker for AS_NEW_CHALLENGER
+	int				announcedDuelNextUp;		// server-side queue front tracker for AS_UP_NEXT
+	bool			announcedDuelSeeded;		// suppress challenger noise on initial warmup fill
+	bool			firstFragAnnounced;			// server-side tracker for AS_FIRST_FRAG per live match
 	bool			casualTeamLocked[ TEAM_MAX ];	// openQ4 MP-12: lock/unlock on a casual server; cleared with the map
 	int				disconnectPauseSide;		// g_pauseOnDisconnect: the side that lost a player
 	int				disconnectPauseHumans;		// playing humans left on that side when its pause began
@@ -2042,6 +2105,8 @@ public:
 	// openQ4: live damage numbers for the local view.  Client side only, but
 	// a listen server host stages into the same slab.
 	rvDamageNumbers			damageNumbers;
+	// openQ4: Quake III Arena style score plums for the local view.
+	rvScorePlums			scorePlums;
 	// openQ4 (MP-15): landmark place names, team mates beyond the snapshot and
 	// the item timers the server admits this client to
 	rvMapLocations			locations;
@@ -2132,6 +2197,12 @@ private:
 	// openQ4: last ready tally computed by AllPlayersReady, for the warmup HUD
 	int				readyPlayerCount;
 	int				eligiblePlayerCount;
+	int				countdownCancelGraceTime;
+
+	bool			TeamsImbalancedForMatchStart( const int teamCounts[ TEAM_MAX ] ) const;
+	void			CancelMatchCountdown( const char *localizedReason );
+	void			UpdateMatchCountdownQualification( void );
+	void			ResetCountdownCancelGrace( void ) { countdownCancelGraceTime = 0; }
 
 	void			UpdateLeader( idPlayer* oldLeader );
 

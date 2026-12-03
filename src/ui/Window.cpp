@@ -853,12 +853,17 @@ idWindow::idWindow(idDeviceContext *d, idUserInterfaceLocal *ui) {
 	CommonInit();
 }
 
+static idWindow *s_lastEval = NULL;
+
 /*
 ================
 idWindow::CleanUp
 ================
 */
 void idWindow::CleanUp() {
+	if ( s_lastEval == this ) {
+		s_lastEval = NULL;
+	}
 	if ( gui != NULL ) {
 		idWindow *desktop = gui->GetDesktop();
 		if ( desktop != NULL && desktop != this ) {
@@ -887,6 +892,13 @@ void idWindow::CleanUp() {
 	for (i = 0; i < SCRIPT_COUNT; i++) {
 		delete scripts[i];
 	}
+	for (i = 0; i < numOps && i < static_cast<int>( ops.size() ); i++) {
+		if (ops[i].b == -2) {
+			delete[] reinterpret_cast<char *>(ops[i].a);
+			ops[i].a = 0;
+			ops[i].b = -1;
+		}
+	}
 	CommonInit();
 }
 
@@ -896,6 +908,9 @@ idWindow::~idWindow
 ================
 */
 idWindow::~idWindow() {
+	if ( s_lastEval == this ) {
+		s_lastEval = NULL;
+	}
 	UI_LegacyObservationDestroyed(this);
 	CleanUp();
 }
@@ -1826,7 +1841,7 @@ void idWindow::Transition() {
 			}
 			else if (valp) {
 				*valp = data->interp.GetEndValue()[0];
-			} else {
+			} else if ( r ) {
 				*r = data->interp.GetEndValue();
 			}
 		} else {
@@ -1839,7 +1854,7 @@ void idWindow::Transition() {
 				}
 				else if (valp) {
 					*valp = data->interp.GetCurrentValue(gui->GetTime())[0];
-				} else {
+				} else if ( r ) {
 					*r = data->interp.GetCurrentValue( gui->GetTime() );
 				}
 			} else {
@@ -1912,14 +1927,13 @@ idWindow::EvalRegs
 */
 float idWindow::EvalRegs(int test, bool force) {
 	static float regs[MAX_EXPRESSION_REGISTERS];
-	static idWindow *lastEval = NULL;
-	UI_LegacyObservationCache(this,&lastEval);
+	UI_LegacyObservationCache(this,&s_lastEval);
 
-	if (!force && test >= 0 && test < MAX_EXPRESSION_REGISTERS && lastEval == this) {
+	if (!force && test >= 0 && test < MAX_EXPRESSION_REGISTERS && s_lastEval == this) {
 		return regs[test];
 	}
 
-	lastEval = this;
+	s_lastEval = this;
 
 	if (expressionRegisters.Num()) {
 		regList.SetToRegs(regs);
@@ -2088,8 +2102,10 @@ void idWindow::DrawBackground(const idRectangle &drawRect) {
 
 		float scalex, scaley;
 		if ( flags & WIN_NATURALMAT ) {
-			scalex = drawRect.w / background->GetImageWidth();
-			scaley = drawRect.h / background->GetImageHeight();
+			const int imgW = background->GetImageWidth();
+			const int imgH = background->GetImageHeight();
+			scalex = ( imgW > 0 ) ? ( drawRect.w / imgW ) : matScalex;
+			scaley = ( imgH > 0 ) ? ( drawRect.h / imgH ) : matScaley;
 		} else {
 			scalex = matScalex;
 			scaley = matScaley;

@@ -2746,6 +2746,13 @@ bool idEntity::StartSoundShader( const idSoundShader *shader, const s_channelTyp
 		return true;
 	}
 
+	// openQ4 MP-26: broadcast non-frame-command monster weapon/pain/death/shield/voice
+	// sounds to remote Horde clients (rate-limited per channel bucket on idAI).
+	if ( gameLocal.isServer && !broadcast && gameLocal.isMultiplayer &&
+		!gameLocal.inFrameCommandPresentation && IsType( idAI::GetClassType() ) ) {
+		broadcast = static_cast< idAI * >( this )->HordeShouldBroadcastSound( channel );
+	}
+
 	if ( gameLocal.isServer && broadcast ) {
 		idBitMsg	msg;
 		byte		msgBuf[MAX_EVENT_PARAM_SIZE];
@@ -2782,6 +2789,12 @@ bool idEntity::StartSoundShader( const idSoundShader *shader, const s_channelTyp
 
 	UpdateSound();
 
+	// openQ4: tag multiplayer map ambient speakers and humming lights so s_mpAmbientVolume
+	// scales map ambience independently of combat and movement cues.
+	if ( gameLocal.isMultiplayer && ( IsType( idSound::GetClassType() ) || IsType( idLight::GetClassType() ) ) ) {
+		soundShaderFlags |= SSF_MP_AMBIENT;
+	}
+
 	idSoundEmitter *emitter = soundSystem->EmitterForIndex( SOUNDWORLD_GAME, refSound.referenceSoundHandle );
 	if ( emitter ) {
 		emitter->UpdateEmitter( refSound.origin, refSound.velocity, refSound.listenerId, &refSound.parms );
@@ -2806,6 +2819,11 @@ idEntity::StopSound
 void idEntity::StopSound( const s_channelType channel, bool broadcast ) {
 	if ( !gameLocal.isNewFrame ) {
 		return;
+	}
+
+	if ( gameLocal.isServer && !broadcast && gameLocal.isMultiplayer &&
+		!gameLocal.inFrameCommandPresentation && IsType( idAI::GetClassType() ) ) {
+		broadcast = static_cast< idAI * >( this )->HordeShouldBroadcastStopSound( channel );
 	}
 
 	if ( gameLocal.isServer && broadcast ) {
@@ -4684,11 +4702,16 @@ idEntity::CanPlayImpactEffect
 ================
 */
 bool idEntity::CanPlayImpactEffect ( idEntity* owner, idEntity* ent ) {
+	if ( !ent ) {
+		return false;
+	}
 	if( gameLocal.isMultiplayer ) {
-		if( gameLocal.IsTeamGame() && !cvarSystem->GetCVarBool("si_teamDamage") && owner->IsType( idPlayer::GetClassType() ) && ent->IsType( idPlayer::GetClassType() ) && ((idPlayer*)owner)->team == ((idPlayer*)ent)->team ) {
-			return false;		 
+		if ( owner && gameLocal.PlayersShareSide() && !gameLocal.serverInfo.GetBool( "si_teamDamage" ) &&
+			owner->IsType( idPlayer::GetClassType() ) && ent->IsType( idPlayer::GetClassType() ) &&
+			static_cast<idPlayer *>( owner )->team == static_cast<idPlayer *>( ent )->team ) {
+			return false;
 		}
- 
+
 		// default to blood
 		return true;
 	} else {
@@ -5333,7 +5356,7 @@ idEntity::Event_GetLastBlocker
 void idEntity::Event_GetLastBlocker(idThread *thread) {
 	int	whichEntNum = GetLastBlocker();
 
-	if (whichEntNum < 0 || whichEntNum == ENTITYNUM_WORLD) {
+	if (whichEntNum < 0 || whichEntNum >= ENTITYNUM_WORLD) {
 		thread->ReturnEntity(this);
 		return;
 	}
@@ -7532,8 +7555,9 @@ bool idAnimatedEntity::GetJointTransformForAnim( jointHandle_t jointHandle, int 
 		return false;
 	}
 
-	frame = ( idJointMat * )_alloca16( numJoints * sizeof( idJointMat ) );
-	gameEdit->ANIM_CreateAnimFrame( animator.ModelHandle(), anim->MD5Anim( 0 ), renderEntity.numJoints, frame, frameTime, animator.ModelDef()->GetVisualOffset(), animator.RemoveOrigin() );
+	OPENQ4_ALLOC16_SCRATCH( idJointMat, frameScratch, numJoints );
+	frame = frameScratch;
+	gameEdit->ANIM_CreateAnimFrame( animator.ModelHandle(), anim->MD5Anim( 0 ), numJoints, frame, frameTime, animator.ModelDef()->GetVisualOffset(), animator.RemoveOrigin() );
 
 	offset = frame[ jointHandle ].ToVec3();
 	axis = frame[ jointHandle ].ToMat3();

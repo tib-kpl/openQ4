@@ -8,7 +8,7 @@ costs. The page carries one tooltip card (Document.h's TooltipSpec): the
 section 7 small popover, a compact cut plate whose black body sits inside
 one marine.rail.card rail with an 8 dp cut at its top-trailing and
 bottom-leading corners, a second rail inside the top cut, and the text in
-the settings rows' 14 dp face, wrapping at 300 dp.
+a 13 dp face, a step under the settings rows' 14, wrapping at 280 dp.
 
 The runtime decides when it shows: 300 ms after the pointer comes to rest
 on a row, at once when the pointer moves on from one row's tooltip to the
@@ -40,12 +40,12 @@ ENTER_MS = 100                             # section 8's tooltip token
 LEAVE = "tooltip.leave"
 LEAVE_MS = 80                              # section 8's popover.leave: linear opacity
 DRIFT = 4.0                                # dp the card travels into place
-MAX_W = 300.0                              # dp: the text's widest line at 100 % text
-PAD_X, PAD_TOP, PAD_BOTTOM = 11.0, 7.0, 8.0   # dp
+MAX_W = 280.0                              # dp: the text's widest line at 100 % text
+PAD_X, PAD_TOP, PAD_BOTTOM = 10.0, 6.0, 7.0   # dp
 CUT, NICK = 8.0, 2.0                       # dp: the major and minor corner cuts
 BODY = [0, 0, 0, 0.94]                     # the card's body (section 6)
 TEXT_TINT = [1, 1, 1, 0.9]
-FACE = ("lowpixel", 14, 18)                # the settings rows' labels: face, size, line height (dp)
+FACE = ("lowpixel", 13, 16)                # a step under the settings rows' 14/18 labels: face, size, line height (dp)
 # The control roles every row must explain; buttons explain themselves by
 # their labels unless the table names them.
 VALUE_ROLES = ("toggle", "slider", "choice", "number", "text")
@@ -65,9 +65,6 @@ TOOLTIPS = {
     "game_language": "#str_233009",
     "game_console": "#str_233010",
     "game_screenshotformat": "#str_233011",
-    "game_simpleitems": "#str_233012",
-    "game_opponentweapons": "#str_233013",
-    "game_forcemodel": "#str_233014",
     "game_videoformat": "#str_233015",
     "game_videoquality": "#str_233016",
     "game_videofps": "#str_233017",
@@ -193,6 +190,7 @@ TOOLTIPS = {
     "settings_volumetric_detail": "#str_233598",
     "settings_ssr": "#str_233599",
     "settings_ssgi": "#str_233600",
+    "settings_ray_tracing": "#str_234119",
     "settings_dynamic_resolution": "#str_233601",
     "settings_dynamic_minimum": "#str_233602",
     "settings_gpu_skinning": "#str_233603",
@@ -369,10 +367,75 @@ TOOLTIPS = {
     "create-hordedifficulty": "#str_233989",
     "create-hordeawakening": "#str_233984",
     "create_reset": "#str_233997",
+    # Multiplayer Preferences (guis/menu/mp_preferences.rui).
+    "mpprefs_weaponorder": "#str_234055",
+    "mpprefs_autojoin": "#str_234056",
+    "mpprefs_deathcamera": "#str_234057",
+    "mpprefs_playerlean": "#str_234058",
+    "mpprefs_predictswitch": "#str_234059",
+    "mpprefs_precachemodels": "#str_234060",
+    "mpprefs_autodemo": "#str_234061",
+    "mpprefs_autoss": "#str_234062",
+    "mpprefs_autostats": "#str_234063",
+    "mpprefs_identity": "#str_234064",
+    "mpprefs_downloads": "#str_234065",
+    "mpprefs_maxrate": "#str_234066",
+    "mpprefs_lagometer": "#str_234067",
+    "mpprefs_followview": "#str_234068",
+    "mpprefs_spectatorspeed": "#str_234069",
+    "mpprefs_chaserange": "#str_234070",
+    "mpprefs_chaseheight": "#str_234071",
+    "mpprefs_announcer": "#str_234072",
+    "mpprefs_announcervolume": "#str_234073",
+    "mpprefs_ambientvolume": "#str_234074",
+    "mpprefs_hitsound": "#str_234075",
+    "mpprefs_voicecapture": "#str_234076",
+    "mpprefs_voicesend": "#str_234077",
+    "mpprefs_voicereceive": "#str_234078",
+    "mpprefs_voicevolume": "#str_234079",
+    "mpprefs_voicemic": "#str_234080",
+    "mpprefs_voiceecho": "#str_234081",
+    "mpprefs_objectivemarkers": "#str_234082",
+    "mpprefs_crosshairnames": "#str_234083",
+    "mpprefs_crosshairammo": "#str_234084",
+    "mpprefs_itemtimers": "#str_234085",
+    "mpprefs_teamlocations": "#str_234086",
+    "mpprefs_localclock": "#str_234087",
+    "mpprefs_showspeed": "#str_234088",
+    "mpprefs_showinput": "#str_234089",
+    "mpprefs_horderadar": "#str_234090",
+    "mpprefs_radarscale": "#str_234091",
+    "mpprefs_radarrange": "#str_234092",
+    "mpprefs_damagenumbers": "#str_234093",
+    "mpprefs_damagenumberstyle": "#str_234094",
+    "mpprefs_damagenumberscale": "#str_234095",
+    "mpprefs_scoreplums": "#str_234096",
+    "mpprefs_chattime": "#str_234097",
+    "mpprefs_chatlines": "#str_234098",
+    "mpprefs_chatalpha": "#str_234099",
+    "mpprefs_chatscale": "#str_234100",
+    "mpprefs_forcemodel": "#str_234101",
+    "mpprefs_forcemarine": "#str_234102",
+    "mpprefs_forcestrogg": "#str_234103",
+    "mpprefs_enemy_outline": "#str_234104",
+    "mpprefs_enemy_rimlight": "#str_234105",
+    "mpprefs_enemy_color": "#str_234106",
+    "mpprefs_enemy_brightskin": "#str_234107",
+    "mpprefs_enemy_brightskin_color": "#str_234108",
+    "mpprefs_outline_width": "#str_234109",
+    "mpprefs_opponentweapons": "#str_233013",
+    "mpprefs_team_outline": "#str_234110",
+    "mpprefs_team_rimlight": "#str_234111",
+    "mpprefs_team_color": "#str_234112",
+    "mpprefs_team_brightskin": "#str_234113",
+    "mpprefs_team_brightskin_color": "#str_234114",
+    "mpprefs_simpleitems": "#str_233012",
+    "mpprefs_playershadows": "#str_234115",
+    "mpprefs_itemshadows": "#str_234116",
 }
 LABEL = "#str_233000"                      # Menu Tooltips, the ACCESSIBILITY tab's row that turns them off
 # The pages whose rows explain themselves; their modals' buttons are left out.
-PAGES = ("game", "system", "audio", "controls", "createserver")
+PAGES = ("game", "system", "audio", "controls", "createserver", "mp_preferences")
 
 
 def _f(fraction: float, dp: float = 0.0) -> dict:

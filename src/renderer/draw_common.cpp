@@ -1243,8 +1243,9 @@ static idImage *rbSceneColorImage = NULL;
 static idImage *rbSceneDepthStencilImage = NULL;
 static idRenderTexture *rbSceneRenderTexture = NULL;
 static int rbSceneRenderTextureSamples = -1;
-// the frame whose first view cleared the scene target (RB_BeginSceneRenderTargetFrame)
+// the frame and default target whose first view cleared the scene target (RB_BeginSceneRenderTargetFrame)
 static int rbSceneRenderTargetClearedFrame = -1;
+static const idRenderTexture *rbSceneRenderTargetClearedTarget = NULL;
 // window-view multisampling (see RB_WindowView_Begin)
 static idImage *rbWindowViewColorImage = NULL;
 static idImage *rbWindowViewDepthImage = NULL;
@@ -1259,6 +1260,7 @@ static unsigned int rbWindowViewMirroredFramebuffer = 0;
 static int rbSceneRenderTargetPreserveFarDepthFrame = -1;
 static const viewDef_t *rbSceneRenderTargetPreserveFarDepthView = NULL;
 static int rbSceneRenderTargetPortalSkyFrame = -1;
+static const idRenderTexture *rbSceneRenderTargetPortalSkyTarget = NULL;
 static idScreenRect rbSceneRenderTargetPortalSkyViewport;
 static int rbSceneRenderTargetPortalSkyWidth = 0;
 static int rbSceneRenderTargetPortalSkyHeight = 0;
@@ -1271,8 +1273,10 @@ static idScreenRect rbPortalSkyBackdropViewport;
 static idImage *rbPortalSkyBackdropImage = NULL;
 static idImage *rbSceneRenderTargetPreserveDepthImage = NULL;
 static int rbSceneRenderTargetPreserveDepthFrame = -1;
+static const idRenderTexture *rbSceneRenderTargetPreserveDepthTarget = NULL;
 static int rbSceneRenderTargetPreserveDepthWidth = 0;
 static int rbSceneRenderTargetPreserveDepthHeight = 0;
+static void RB_InvalidateStoredTemporalHistory( void );
 
 /*
 The finished depth of the view being drawn, copied once after its last depth
@@ -1389,6 +1393,7 @@ static float rbHDRLastAverageLuminance = 1.0f;
 static float rbHDRLastTargetExposure = 1.0f;
 static float rbHDRLastAdaptationTime = -1.0f;
 static bool rbHDRExposureInitialized = false;
+static int rbHDRExposureUpdatedFrame = -1;
 
 static void RB_ClearTemporalDepthStamps( void ) {
 	memset( rbTemporalDepthStamps, 0, sizeof( rbTemporalDepthStamps ) );
@@ -2158,13 +2163,15 @@ static void RB_MarkPortalSkyBackdropForSceneTarget( const viewDef_t *viewDef ) {
 		return;
 	}
 	rbSceneRenderTargetPortalSkyFrame = backEnd.frameCount;
+	rbSceneRenderTargetPortalSkyTarget = R_GetDefaultRenderTarget();
 	rbSceneRenderTargetPortalSkyViewport = viewDef->viewport;
 	rbSceneRenderTargetPortalSkyWidth = viewDef->renderView.width;
 	rbSceneRenderTargetPortalSkyHeight = viewDef->renderView.height;
 }
 
 static bool RB_HasPortalSkyBackdropForSceneTarget( const viewDef_t *viewDef ) {
-	if ( viewDef == NULL || rbSceneRenderTargetPortalSkyFrame != backEnd.frameCount ) {
+	if ( viewDef == NULL || rbSceneRenderTargetPortalSkyFrame != backEnd.frameCount
+			|| rbSceneRenderTargetPortalSkyTarget != R_GetDefaultRenderTarget() ) {
 		return false;
 	}
 	return viewDef->viewport.Equals( rbSceneRenderTargetPortalSkyViewport )
@@ -2301,6 +2308,7 @@ static idImage *RB_EnsureSceneRenderTargetPreserveDepthImage( int viewportWidth,
 
 static void RB_CaptureSceneRenderTargetPreserveDepthImage( void ) {
 	rbSceneRenderTargetPreserveDepthFrame = -1;
+	rbSceneRenderTargetPreserveDepthTarget = NULL;
 	rbSceneRenderTargetPreserveDepthWidth = 0;
 	rbSceneRenderTargetPreserveDepthHeight = 0;
 
@@ -2324,6 +2332,7 @@ static void RB_CaptureSceneRenderTargetPreserveDepthImage( void ) {
 		viewportWidth,
 		viewportHeight );
 	rbSceneRenderTargetPreserveDepthFrame = backEnd.frameCount;
+	rbSceneRenderTargetPreserveDepthTarget = R_GetDefaultRenderTarget();
 	rbSceneRenderTargetPreserveDepthWidth = viewportWidth;
 	rbSceneRenderTargetPreserveDepthHeight = viewportHeight;
 	RB_NoteFinishedDepthCopy( depthImage, viewportWidth, viewportHeight );
@@ -2396,6 +2405,7 @@ static bool RB_EnsureSceneRenderTexture( const viewDef_t *sceneTargetView ) {
 	if ( recreateRenderTexture ) {
 		rbBackendTemporalHistoryValid = false;
 		rbBackendTemporalHistoryFrame = -1;
+		RB_InvalidateStoredTemporalHistory();
 		if ( rbSceneRenderTexture != NULL ) {
 			tr.DestroyRenderTexture( rbSceneRenderTexture );
 			rbSceneRenderTexture = NULL;
@@ -2403,6 +2413,7 @@ static bool RB_EnsureSceneRenderTexture( const viewDef_t *sceneTargetView ) {
 		rbSceneRenderTexture = tr.CreateRenderTexture( rbSceneColorImage, rbSceneDepthStencilImage );
 		rbSceneRenderTextureSamples = sceneSamples;
 		rbSceneRenderTargetClearedFrame = -1;
+		rbSceneRenderTargetClearedTarget = NULL;
 	}
 
 	return rbSceneRenderTexture != NULL;
@@ -2420,10 +2431,12 @@ window is cleared, so an inline portal sky drawn before its root view stays.
 Called with the target current.
 */
 static void RB_BeginSceneRenderTargetFrame( void ) {
-	if ( rbSceneRenderTargetClearedFrame == backEnd.frameCount ) {
+	const idRenderTexture *defaultTarget = R_GetDefaultRenderTarget();
+	if ( rbSceneRenderTargetClearedFrame == backEnd.frameCount && rbSceneRenderTargetClearedTarget == defaultTarget ) {
 		return;
 	}
 	rbSceneRenderTargetClearedFrame = backEnd.frameCount;
+	rbSceneRenderTargetClearedTarget = defaultTarget;
 	float color[4];
 	if ( !RB_FrameClearColor( color ) ) {
 		return;
@@ -3402,14 +3415,15 @@ static void RB_STD_SSAO( void ) {
 	// Classic views draw the raw AO into the occlusion target and resolve it
 	// with a depth-aware filter that averages its interleaved sample patterns
 	// away; the debug view writes the resolved AO itself. A view with native
-	// PBR's occlusion field (already filtered) applies its classic factor, and
-	// it and the validation reference keep the scene copy.
+	// PBR's occlusion field (already filtered) multiplies its classic factor
+	// into the scene samples the same way so MSAA subsample diversity stays
+	// intact; only the validation reference keeps the scene copy.
 	const bool field = RB_SSAOFieldValid();
 	const bool debug = r_ssaoDebug.GetBool();
 	const bool reference = r_glSSAOReferenceComposition.GetBool();
-	const bool multiply = !field && !reference && !debug;
+	const bool multiply = !reference && !debug;
 	bool sceneCopied = false;
-	if ( ( field || reference ) && !debug ) {
+	if ( reference && !debug ) {
 		sceneImage->CopyFramebuffer(
 			backEnd.viewDef->viewport.x1,
 			backEnd.viewDef->viewport.y1,
@@ -3464,11 +3478,13 @@ static void RB_STD_SSAO( void ) {
 		return;
 	}
 	if ( field ) {
-		// Mode 2 reads the scene copy (or, with the debug view, only the field).
-		const int textureWidth = debug ? depthImage->GetOpts().width : sceneImage->GetOpts().width;
-		const int textureHeight = debug ? depthImage->GetOpts().height : sceneImage->GetOpts().height;
+		// Mode 2 multiplies the field's classic factor directly into the scene
+		// target, or reads the scene copy in reference mode (debug shows only
+		// the field).
+		const int textureWidth = ( multiply || debug ) ? depthImage->GetOpts().width : sceneImage->GetOpts().width;
+		const int textureHeight = ( multiply || debug ) ? depthImage->GetOpts().height : sceneImage->GetOpts().height;
 		RB_DrawSSAOPass( 2.0f, sceneImage, depthImage, finalDepthImage, NULL,
-			rbSSAOFieldImage, viewportWidth, viewportHeight, textureWidth, textureHeight, false );
+			rbSSAOFieldImage, viewportWidth, viewportHeight, textureWidth, textureHeight, multiply );
 		return;
 	}
 
@@ -3894,6 +3910,11 @@ typedef struct rbTemporalSlotState_s {
 static rbTemporalSlotState_t rbTemporalStoredSlot = { { NULL, NULL }, { NULL, NULL }, 0, 0, 0, -1, -1, 0, 0, false,
 	idList<rbMotionBlurEntityHistory_t>(), 0, 0, -1, -1, NULL, false, 0 };
 static int rbTemporalActiveSlot = 0;
+
+static void RB_InvalidateStoredTemporalHistory( void ) {
+	rbTemporalStoredSlot.backendValid = false;
+	rbTemporalStoredSlot.backendFrame = -1;
+}
 
 template<typename T> static void RB_SwapTemporalValue( T &a, T &b ) {
 	const T saved = a;
@@ -5369,10 +5390,18 @@ static float RB_UpdateHDRAutoExposure( idImage *sceneImage, int viewportWidth, i
 		return rbHDRExposureInitialized ? rbHDRAdaptedExposure : 1.0f;
 	}
 
+	// In a stereo VR frame, compute auto-exposure once on the first eye and reuse
+	// the adapted exposure for the second eye: avoids a same-frame PBO readback
+	// GPU stall and prevents left/right binocular brightness rivalry.
+	if ( rbHDRExposureUpdatedFrame == backEnd.frameCount ) {
+		return rbHDRExposureInitialized ? rbHDRAdaptedExposure : 1.0f;
+	}
+
 	RB_InitBloomStages();
 	if ( !R_ValidateGLSLProgram( &rbHDRLuminanceStage ) || !RB_EnsureHDRExposureRenderTextures( viewportWidth, viewportHeight ) ) {
 		return rbHDRExposureInitialized ? rbHDRAdaptedExposure : 1.0f;
 	}
+	rbHDRExposureUpdatedFrame = backEnd.frameCount;
 
 	idRenderTexture *originalRenderTexture = backEnd.renderTexture;
 	idImage *sourceImage = sceneImage;
@@ -6498,6 +6527,7 @@ static void RB_PresentSceneRenderTargetToBackBuffer( const rbSceneScaleState_t &
 	idImage *presentDepthImage = NULL;
 	if ( preserveFarDepth && globalImages != NULL && RB_EnsureSceneDepthAwarePresentProgram() ) {
 		if ( rbSceneRenderTargetPreserveDepthFrame == backEnd.frameCount
+			&& rbSceneRenderTargetPreserveDepthTarget == R_GetDefaultRenderTarget()
 			&& rbSceneRenderTargetPreserveDepthWidth == sourceViewportWidth
 			&& rbSceneRenderTargetPreserveDepthHeight == sourceViewportHeight
 			&& rbSceneRenderTargetPreserveDepthImage != NULL ) {
@@ -8319,7 +8349,8 @@ static bool RB_EnsureDesktopStereoProgram( void ) {
 		"	} else {\n"
 		"		float row = floor( ( 1.0 - uv.y ) * params.y );\n"
 		"		rightEye = mod( row, 2.0 );\n"
-		"		eyeUV.y = 1.0 - ( floor( row * 0.5 ) + 0.5 ) / params.z;\n"
+		"		float eyeRow = min( floor( row * 0.5 ), max( params.z - 1.0, 0.0 ) );\n"
+		"		eyeUV.y = 1.0 - ( eyeRow + 0.5 ) / max( params.z, 1.0 );\n"
 		"	}\n"
 		"	vec3 eye = mix( texture2D( LeftEye, eyeUV ).rgb, texture2D( RightEye, eyeUV ).rgb, rightEye ) * eyes;\n"
 		"	gl_FragColor = vec4( Over( texture2D( ScreenLayer, screenUV ) * screenWeight, eye ), 1.0 );\n"
@@ -9423,9 +9454,12 @@ void RB_ShutdownScenePostProcess( void ) {
 	rbSceneRenderTargetPortalSkyViewport.Clear();
 	rbSceneRenderTargetPortalSkyWidth = 0;
 	rbSceneRenderTargetPortalSkyHeight = 0;
+	rbSceneRenderTargetPortalSkyTarget = NULL;
 	rbSceneRenderTargetPreserveDepthFrame = -1;
+	rbSceneRenderTargetPreserveDepthTarget = NULL;
 	rbSceneRenderTargetPreserveDepthWidth = 0;
 	rbSceneRenderTargetPreserveDepthHeight = 0;
+	rbSceneRenderTargetClearedTarget = NULL;
 	RB_ForgetFinishedDepthCopy();
 
 	RB_ResetMotionBlurHistory();
@@ -9458,6 +9492,7 @@ void RB_ShutdownScenePostProcess( void ) {
 	rbHDRLastTargetExposure = 1.0f;
 	rbHDRLastAdaptationTime = -1.0f;
 	rbHDRExposureInitialized = false;
+	rbHDRExposureUpdatedFrame = -1;
 	if ( rbHDRExposureReadbackPBOs[0] != 0 ) {
 		if ( glDeleteBuffersARB != NULL ) {
 			glDeleteBuffersARB( 2, rbHDRExposureReadbackPBOs );
@@ -15468,7 +15503,10 @@ static bool RB_SurfaceHasLightGridPortalBlend( const drawSurf_t *surf, rbLightGr
 			continue;
 		}
 		portalArea_t &neighborArea = world->portalAreas[ portal->intoArea ];
-		if ( neighborArea.viewCount != tr.viewCount ) {
+		const bool neighborVisible = backEnd.viewDef->visibleAreas != NULL
+			? backEnd.viewDef->visibleAreas[ portal->intoArea ]
+			: ( neighborArea.viewCount == tr.viewCount );
+		if ( !neighborVisible ) {
 			continue;
 		}
 		if ( backEnd.viewDef->connectedAreas != NULL && !backEnd.viewDef->connectedAreas[ portal->intoArea ] ) {
@@ -15767,8 +15805,12 @@ static void RB_UpdateLightGridImageResidency( idRenderWorldLocal *world ) {
 	RB_EnsureLightGridResidencyState( world );
 
 	const int frameIndex = ++rbLightGridResidencyFrame;
+	const bool *visibleAreas = backEnd.viewDef != NULL ? backEnd.viewDef->visibleAreas : NULL;
 	for ( int areaIndex = 0; areaIndex < world->numPortalAreas; areaIndex++ ) {
-		if ( world->portalAreas[areaIndex].viewCount != tr.viewCount ) {
+		const bool areaVisible = visibleAreas != NULL
+			? visibleAreas[areaIndex]
+			: ( world->portalAreas[areaIndex].viewCount == tr.viewCount );
+		if ( !areaVisible ) {
 			continue;
 		}
 		RB_TouchLightGridResidencyAreaAndNeighbors( world, areaIndex, frameIndex );

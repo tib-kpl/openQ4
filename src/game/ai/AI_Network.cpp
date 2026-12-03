@@ -30,16 +30,18 @@
 #pragma hdrstop
 
 #include "../Game_local.h"
+#include "../mp/HordeSnapshot.h"
 #include "AI.h"
+#include "AI_Manager.h"
 
-// snapshot layout (protocol 2.42 entity block for idAI)
-static const int AI_NET_FLAG_DEAD		= BIT( 0 );
-static const int AI_NET_FLAG_HIDDEN		= BIT( 1 );
-static const int AI_NET_FLAG_RAGDOLL	= BIT( 2 );
-static const int AI_NET_FLAG_BITS		= 3;
-static const int AI_NET_MARKER_BITS		= 2;
-static const int AI_NET_ANIM_BITS		= 11;		// 2047 anims per model
-static const int AI_NET_MAX_ANIM		= ( 1 << AI_NET_ANIM_BITS ) - 1;
+// snapshot layout (protocol 2.42 entity block for idAI, shared with HordeSnapshot.h)
+static const int AI_NET_FLAG_DEAD		= horde::AI_NET_FLAG_DEAD_BIT;
+static const int AI_NET_FLAG_HIDDEN		= horde::AI_NET_FLAG_HIDDEN_BIT;
+static const int AI_NET_FLAG_RAGDOLL	= horde::AI_NET_FLAG_RAGDOLL_BIT;
+static const int AI_NET_FLAG_BITS		= horde::AI_NET_FLAG_BITS;
+static const int AI_NET_MARKER_BITS		= horde::AI_NET_MARKER_BITS;
+static const int AI_NET_ANIM_BITS		= horde::AI_NET_ANIM_BITS;
+static const int AI_NET_MAX_ANIM		= horde::AI_NET_MAX_ANIM;
 
 // the channels a monster's animation is mirrored on
 static const int aiNetAnimChannels[ 4 ] = {
@@ -67,15 +69,27 @@ idAI::InitNetworkState
 void idAI::InitNetworkState( void ) {
 	hordeMarker = HORDE_MARKER_NONE;
 	hordeDamageScale = 1.0f;
+	hordeSpeedScale = 1.0f;
 	hordeTargeting = false;
 	hordeLastAttacker = NULL;
 	hordeLastAttackTime = 0;
+	hordeCrowdBlockedSince = 0;
+	hordeFireBlockedSince = 0;
+	hordeNextYieldTime = 0;
+	hordeLastMoveGoalTime = 0;
 	networkReplica = false;
 	netSnapPose = true;
 	netOrigin.Zero();
 	netYaw = 0.0f;
 	netFlags = 0;
 	netPainSoundTime = 0;
+	netLastVoiceSoundTime = 0;
+	netDeathSoundPlayed = false;
+	netDeathSoundSent = false;
+	netAmbientActive = false;
+	for ( int i = 0; i < 4; i++ ) {
+		netSoundBroadcastTime[ i ] = 0;
+	}
 	hordeMarkerOverlay = NULL;
 	for ( int i = 0; i < NET_ANIM_CHANNELS; i++ ) {
 		netAnims[ i ].anim = 0;
@@ -136,6 +150,14 @@ void idAI::SpawnNetworkReplica( void ) {
 
 	// ClientPredictionThink runs only for entities with think flags
 	BecomeActive( TH_THINK | TH_ANIMATE );
+
+	// Start looping ambient sound (e.g., Hover Tank engine hum, Iron Maiden)
+	// locally on the replica instead of streaming events over the network.
+	const char *amb = spawnArgs.GetString( "snd_ambient", "" );
+	if ( amb[ 0 ] != '\0' ) {
+		StartSound( "snd_ambient", SND_CHANNEL_AMBIENT, 0, false, NULL );
+		netAmbientActive = true;
+	}
 }
 
 /*
@@ -155,6 +177,19 @@ idAI::SetHordeDamageScale
 */
 void idAI::SetHordeDamageScale( float damageScale ) {
 	hordeDamageScale = idMath::ClampFloat( 0.1f, 10.0f, damageScale );
+}
+
+/*
+================
+idAI::SetHordeSpeedScale
+================
+*/
+void idAI::SetHordeSpeedScale( float speedScale ) {
+	hordeSpeedScale = idMath::ClampFloat( 0.25f, 2.5f, speedScale );
+	if ( !IsFrozenSolid() ) {
+		const float warmth = 1.0f - freezeFactor;
+		animator.SetPlaybackRateScale( ( warmth * warmth * 0.75f + 0.25f ) * hordeSpeedScale );
+	}
 }
 
 /*
@@ -179,6 +214,77 @@ int idAI::HordeRouteTime( const idVec3 &goal ) const {
 }
 
 int idAI::hordeAttackTally[ 2 ][ 16 ];
+int idAI::hordeBroadcastSoundCount = 0;
+
+/*
+================
+idAI::HordeShouldBroadcastSound
+
+Server-side rate-limited broadcasting for monster sounds triggered outside
+animation frame commands (weapon fire, nailgun, shield loops, pain, death,
+chatter). Ambient loops run locally on client replicas and are never sent.
+================
+*/
+bool idAI::HordeShouldBroadcastSound( s_channelType channel ) {
+	if ( networkReplica || !fl.networkSync || !MPGameTypeHasAny( gameLocal.gameType, GTF_HORDE ) ) {
+		return false;
+	}
+	if ( channel == SND_CHANNEL_AMBIENT ) {
+		return false;
+	}
+	// Death voice sound bypasses cooldown once so kills always sound crisp.
+	if ( ( aifl.dead || health <= 0 ) && ( channel == SND_CHANNEL_VOICE || channel == SND_CHANNEL_VOICE2 ) ) {
+		if ( netDeathSoundSent ) {
+			return false;
+		}
+		netDeathSoundSent = true;
+		hordeBroadcastSoundCount++;
+		return true;
+	}
+
+	int bucket = 3;
+	int cooldown = 350;
+	switch ( channel ) {
+		case SND_CHANNEL_WEAPON:
+			bucket = 0;
+			cooldown = 220;
+			break;
+		case SND_CHANNEL_DAMAGE:
+			bucket = 1;
+			cooldown = 650;
+			break;
+		case SND_CHANNEL_VOICE:
+		case SND_CHANNEL_VOICE2:
+			bucket = 2;
+			cooldown = 450;
+			break;
+		default:
+			bucket = 3;
+			cooldown = 350;
+			break;
+	}
+	if ( gameLocal.time < netSoundBroadcastTime[ bucket ] ) {
+		return false;
+	}
+	netSoundBroadcastTime[ bucket ] = gameLocal.time + cooldown;
+	hordeBroadcastSoundCount++;
+	return true;
+}
+
+/*
+================
+idAI::HordeShouldBroadcastStopSound
+
+Broadcasts stop events for looping monster item/engine sounds (such as a
+Gladiator dropping its shield) so remote replicas silence them promptly.
+================
+*/
+bool idAI::HordeShouldBroadcastStopSound( s_channelType channel ) const {
+	if ( networkReplica || !fl.networkSync || !MPGameTypeHasAny( gameLocal.gameType, GTF_HORDE ) ) {
+		return false;
+	}
+	return channel == SND_CHANNEL_ITEM || channel == SND_CHANNEL_HEART;
+}
 
 /*
 ================
@@ -207,6 +313,7 @@ bool idAI::HordeTeleportTo( const idVec3 &origin, const idAngles &angles ) {
 	}
 	physicsObj.SetOrigin( dest );
 	physicsObj.SetLinearVelocity( vec3_origin );
+	gameLocal.InvalidateMPLagCompensationEntity( this );
 	viewAxis = angles.ToMat3();
 	move.current_yaw = move.ideal_yaw = angles.yaw;
 	UpdateVisuals();
@@ -252,6 +359,217 @@ bool idAI::HordeCanShoot( idEntity *ent, float distance ) const {
 
 /*
 ================
+idAI::HordeLineOfFireBlockedByAlly
+
+Traces the real shot ray (MASK_SHOT_BOUNDINGBOX) from fromPos toward target's
+chest/aim point and returns true when a living same-team AI stands directly in
+the line of fire.
+================
+*/
+bool idAI::HordeLineOfFireBlockedByAlly( const idVec3 &fromPos, const idEntity *target ) const {
+	if ( target == NULL || networkReplica ) {
+		return false;
+	}
+	idVec3 toPos;
+	if ( target->IsType( idActor::GetClassType() ) ) {
+		const idActor *act = static_cast< const idActor * >( target );
+		// Aim at upper chest (midway between origin and eye), matching real shots.
+		toPos = ( act->GetPhysics()->GetOrigin() + act->GetEyePosition() ) * 0.5f;
+		toPos.z += 12.0f;
+	} else {
+		toPos = target->GetPhysics()->GetAbsBounds().GetCenter();
+	}
+
+	trace_t tr;
+	gameLocal.TracePoint( this, tr, fromPos, toPos, MASK_SHOT_BOUNDINGBOX, this );
+	if ( tr.fraction >= 1.0f ) {
+		return false;
+	}
+	idEntity *hit = gameLocal.GetTraceEntity( tr );
+	if ( hit == NULL || hit == target ) {
+		return false;
+	}
+	if ( hit->GetTeamMaster() != NULL && hit->GetTeamMaster()->IsType( idActor::GetClassType() ) ) {
+		hit = hit->GetTeamMaster();
+	}
+	if ( hit == this || hit == target ) {
+		return false;
+	}
+	if ( hit->IsType( idAI::GetClassType() ) ) {
+		const idAI *ally = static_cast< const idAI * >( hit );
+		return ally->team == team && ally->health > 0 && !ally->aifl.dead;
+	}
+	return false;
+}
+
+/*
+================
+idAI::HordeRangedFireBlocked
+
+Returns true when this Horde monster's ranged shot would hit a friendly monster
+instead of its target. Triggers immediate repositioning when standing still, and
+caps holdout duration so a genuinely boxed-in monster never stops firing forever.
+================
+*/
+bool idAI::HordeRangedFireBlocked( void ) {
+	if ( !hordeTargeting || !gameLocal.mpGame.HordeSwarmCoordActive() || !enemy.ent ) {
+		hordeFireBlockedSince = 0;
+		return false;
+	}
+	if ( !HordeLineOfFireBlockedByAlly( GetEyePosition(), enemy.ent ) ) {
+		hordeFireBlockedSince = 0;
+		return false;
+	}
+	if ( hordeFireBlockedSince == 0 ) {
+		hordeFireBlockedSince = gameLocal.time;
+		if ( !move.fl.moving && !aifl.scripted && combat.tacticalCurrent == AITACTICAL_RANGED ) {
+			// Prefer an immediate lateral sidestep perpendicular to the target ray
+			// into a clear lane; fall back to a full crossfire attack-spot search.
+			const idVec3 toEnemy = enemy.ent->GetPhysics()->GetOrigin() - physicsObj.GetOrigin();
+			if ( !HordeYieldStep( toEnemy ) ) {
+				ForceTacticalUpdate();
+			}
+			gameLocal.mpGame.HordeRecordLofReposition( this );
+		}
+	}
+	// Hold fire briefly while moving past an ally (450 ms) or slightly longer
+	// while stationary and stepping clear (1100 ms), so boxed-in shooters never
+	// go silent for seconds at a time.
+	const int holdoutMsec = move.fl.moving ? 450 : 1100;
+	if ( gameLocal.time - hordeFireBlockedSince >= holdoutMsec ) {
+		// Allow this shot and re-evaluate cleanly on the next blocked check.
+		hordeFireBlockedSince = 0;
+		return false;
+	}
+	return true;
+}
+
+/*
+================
+idAI::HordeYieldStep
+
+Cooperative lane yielding: when a stationary Horde monster plugs a corridor or
+doorway for a rushing ally, sidestep laterally into a clear walkable AAS spot
+(preferring a side that keeps sight of our own enemy).
+================
+*/
+bool idAI::HordeYieldStep( const idVec3 &blockerDir ) {
+	if ( networkReplica || aifl.dead || aifl.action || aifl.scripted || move.fl.moving ||
+		combat.tacticalCurrent == AITACTICAL_NONE || move.moveType != MOVETYPE_ANIM || aas == NULL ) {
+		return false;
+	}
+	if ( combat.tacticalCurrent == AITACTICAL_MELEE && enemy.ent != NULL && enemy.range <= combat.meleeRange * 1.25f ) {
+		return false;
+	}
+	if ( gameLocal.time < hordeNextYieldTime ) {
+		return false;
+	}
+	idVec3 fwd = blockerDir;
+	fwd.z = 0.0f;
+	if ( fwd.Normalize() < 0.01f ) {
+		fwd = viewAxis[ 0 ];
+		fwd.z = 0.0f;
+		if ( fwd.Normalize() < 0.01f ) {
+			return false;
+		}
+	}
+	const idVec3 left( -fwd.y, fwd.x, 0.0f );
+	const idVec3 &org = physicsObj.GetOrigin();
+	const idBounds &hull = aas->GetSettings() != NULL ? aas->GetSettings()->boundingBoxes[ 0 ] : physicsObj.GetBounds();
+	const int myArea = PointReachableAreaNum( org );
+	if ( !myArea ) {
+		return false;
+	}
+
+	const int preferredSign = gameLocal.mpGame.HordeFlankSign( this );
+	const float dists[ 2 ] = { 76.0f, 108.0f };
+	idVec3 bestPos;
+	int bestArea = 0;
+	bool bestHasLos = false;
+
+	for ( int sideIdx = 0; sideIdx < 2; sideIdx++ ) {
+		const float sign = ( sideIdx == 0 ) ? float( preferredSign ) : float( -preferredSign );
+		for ( int dIdx = 0; dIdx < 2; dIdx++ ) {
+			idVec3 candidate = org + left * ( sign * dists[ dIdx ] );
+			trace_t floorTr;
+			gameLocal.TraceBounds( this, floorTr, candidate + idVec3( 0.0f, 0.0f, 24.0f ),
+				candidate - idVec3( 0.0f, 0.0f, 48.0f ), hull, MASK_MONSTERSOLID, this );
+			if ( floorTr.fraction <= 0.0f || floorTr.fraction >= 1.0f ) {
+				continue;
+			}
+			candidate = floorTr.endpos + idVec3( 0.0f, 0.0f, 1.0f );
+			if ( idMath::Fabs( candidate.z - org.z ) > 42.0f ) {
+				continue;
+			}
+			const int area = PointReachableAreaNum( candidate );
+			if ( !area ) {
+				continue;
+			}
+			aas->PushPointIntoAreaNum( area, candidate );
+			if ( !aiManager.ValidateDestination( this, candidate, true ) ) {
+				continue;
+			}
+			aasPath_t path;
+			if ( !PathToGoal( path, myArea, org, area, candidate ) ) {
+				continue;
+			}
+			const bool hasLos = enemy.ent != NULL &&
+				CanSeeFrom( candidate - physicsObj.GetGravityNormal() * combat.visStandHeight, enemy.ent, false ) &&
+				!HordeLineOfFireBlockedByAlly( candidate - physicsObj.GetGravityNormal() * combat.visStandHeight, enemy.ent );
+			if ( bestArea == 0 || ( hasLos && !bestHasLos ) ) {
+				bestPos = candidate;
+				bestArea = area;
+				bestHasLos = hasLos;
+				if ( hasLos ) {
+					break;
+				}
+			}
+		}
+		if ( bestArea != 0 && bestHasLos ) {
+			break;
+		}
+	}
+
+	if ( bestArea == 0 ) {
+		hordeNextYieldTime = gameLocal.time + 800;
+		return false;
+	}
+	hordeNextYieldTime = gameLocal.time + 1800;
+	return StartMove( MOVE_TO_POSITION, bestPos, bestArea, NULL, NULL, 16.0f );
+}
+
+/*
+================
+idAI::HordeMarkCrowdBlocked
+================
+*/
+void idAI::HordeMarkCrowdBlocked( bool blocked ) {
+	if ( blocked ) {
+		if ( hordeCrowdBlockedSince == 0 ) {
+			hordeCrowdBlockedSince = gameLocal.time;
+		}
+	} else {
+		hordeCrowdBlockedSince = 0;
+	}
+}
+
+/*
+================
+idAI::HordeCanUseRangedFallback
+================
+*/
+bool idAI::HordeCanUseRangedFallback( void ) const {
+	if ( !hordeTargeting || !gameLocal.mpGame.HordeSwarmCoordActive() ) {
+		return false;
+	}
+	if ( !enemy.ent || !enemy.fl.visible || enemy.range <= combat.meleeRange * 1.35f ) {
+		return false;
+	}
+	return gameLocal.mpGame.HordeIsMeleeOverflow( this );
+}
+
+/*
+================
 idAI::HordeTrackEnemy
 ================
 */
@@ -286,6 +604,8 @@ bool idAI::HordeNudge( void ) {
 		(int)org.x, (int)org.y, (int)org.z, (int)move.moveDest.x, (int)move.moveDest.y, (int)move.moveDest.z,
 		blocker != NULL ? blocker->GetClassname() : "-" );
 	StopMove( MOVE_STATUS_DEST_UNREACHABLE );
+	hordeCrowdBlockedSince = 0;
+	hordeFireBlockedSince = 0;
 	ForceTacticalUpdate();
 	return true;
 }
@@ -323,6 +643,7 @@ idAI::WriteToSnapshot
 ================
 */
 void idAI::WriteToSnapshot( idBitMsgDelta &msg ) const {
+	static_assert( NET_ANIM_CHANNELS == horde::AI_NET_ANIM_CHANNELS, "AI_NET_ANIM_CHANNELS mismatch" );
 	const idVec3 origin = GetPhysics()->GetOrigin();
 	msg.WriteFloat( origin.x );
 	msg.WriteFloat( origin.y );
@@ -405,12 +726,16 @@ void idAI::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 	netYaw = yaw;
 
 	// pain and death are server decisions with sounds of their own; a replica
-	// hears them from the health and life state it is sent
+	// usually receives them via broadcast EVENT_STARTSOUNDSHADER, with this
+	// snapshot delta fallback kept in case a server sound was not broadcast
 	const bool wasDead = ( netFlags & AI_NET_FLAG_DEAD ) != 0;
 	const bool dead = ( flags & AI_NET_FLAG_DEAD ) != 0;
 	if ( !netSnapPose ) {
 		if ( dead && !wasDead ) {
-			StartSound( "snd_death", SND_CHANNEL_VOICE, 0, false, NULL );
+			if ( !netDeathSoundPlayed && ( netLastVoiceSoundTime == 0 || gameLocal.time - netLastVoiceSoundTime > 400 ) ) {
+				StartSound( "snd_death", SND_CHANNEL_VOICE, 0, false, NULL );
+				netDeathSoundPlayed = true;
+			}
 		} else if ( !dead && newHealth < health && gameLocal.time >= netPainSoundTime ) {
 			StartSound( "snd_pain_medium", SND_CHANNEL_VOICE, 0, false, NULL );
 			netPainSoundTime = gameLocal.time + AI_NET_PAIN_SOUND_GAP_MSEC;
@@ -424,12 +749,31 @@ void idAI::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 			idEntity::Hide();
 			physicsObj.SetContents( 0 );
 		}
+		if ( netAmbientActive ) {
+			StopSound( SND_CHANNEL_AMBIENT, false );
+			netAmbientActive = false;
+		}
 	} else if ( IsHidden() && !dead ) {
 		idEntity::Show();
+		physicsObj.SetContents( spawnArgs.GetBool( "big_monster" )
+			? 0
+			: ( use_combat_bbox ? ( CONTENTS_BODY | CONTENTS_SOLID ) : CONTENTS_BODY ) );
+		if ( physicsObj.GetClipModel() ) {
+			physicsObj.GetClipModel()->Link( this, 0, physicsObj.GetOrigin(), physicsObj.GetAxis() );
+		}
+		if ( !netAmbientActive && spawnArgs.GetString( "snd_ambient", "" )[ 0 ] != '\0' ) {
+			StartSound( "snd_ambient", SND_CHANNEL_AMBIENT, 0, false, NULL );
+			netAmbientActive = true;
+		}
 	}
 
-	// a corpse no longer blocks or takes hits on the client either
+	// a corpse no longer blocks, hums, or takes hits on the client either
 	if ( dead && !wasDead ) {
+		if ( netAmbientActive ) {
+			StopSound( SND_CHANNEL_AMBIENT, false );
+			netAmbientActive = false;
+		}
+		StopSound( SND_CHANNEL_ITEM, false );
 		physicsObj.SetContents( 0 );
 		if ( ( flags & AI_NET_FLAG_RAGDOLL ) != 0 ) {
 			StartRagdoll();
@@ -545,6 +889,10 @@ bool idAI::ClientStale( void ) {
 	if ( !networkReplica ) {
 		return idActor::ClientStale();
 	}
+	if ( netAmbientActive ) {
+		StopSound( SND_CHANNEL_AMBIENT, false );
+		netAmbientActive = false;
+	}
 	netSnapPose = true;
 	return idActor::ClientStale();
 }
@@ -558,7 +906,37 @@ void idAI::ClientUnstale( void ) {
 	idActor::ClientUnstale();
 	if ( networkReplica && !aifl.dead && !( netFlags & AI_NET_FLAG_HIDDEN ) ) {
 		UpdateVisuals();
+		if ( !netAmbientActive && spawnArgs.GetString( "snd_ambient", "" )[ 0 ] != '\0' ) {
+			StartSound( "snd_ambient", SND_CHANNEL_AMBIENT, 0, false, NULL );
+			netAmbientActive = true;
+		}
 	}
+}
+
+/*
+================
+idAI::ClientReceiveEvent
+
+Notes server-broadcast pain and death sounds on replicas so the snapshot health
+delta fallback never plays a duplicate sound on top of the authoritative one.
+================
+*/
+bool idAI::ClientReceiveEvent( int event, int time, const idBitMsg &msg ) {
+	if ( networkReplica && event == EVENT_STARTSOUNDSHADER ) {
+		idBitMsg peek = msg;
+		idGameLocal::ReadDecl( peek, DECL_SOUND );
+		const s_channelType ch = (s_channelType)peek.ReadByte();
+		if ( ch == SND_CHANNEL_DAMAGE || ch == SND_CHANNEL_VOICE || ch == SND_CHANNEL_VOICE2 ) {
+			netPainSoundTime = gameLocal.time + AI_NET_PAIN_SOUND_GAP_MSEC;
+		}
+		if ( ch == SND_CHANNEL_VOICE || ch == SND_CHANNEL_VOICE2 ) {
+			netLastVoiceSoundTime = gameLocal.time;
+			if ( aifl.dead || ( netFlags & AI_NET_FLAG_DEAD ) != 0 ) {
+				netDeathSoundPlayed = true;
+			}
+		}
+	}
+	return idActor::ClientReceiveEvent( event, time, msg );
 }
 
 /*

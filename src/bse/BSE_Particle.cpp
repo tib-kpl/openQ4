@@ -706,11 +706,8 @@ void rvParticle::EvaluatePosition(const rvBSE* effect, rvParticleTemplate* pt, i
 
 	// Unlocked particles, resting ones included, stay in the effect frame they were born in.
 	if (effect && !GetLocked()) {
-		const idMat3 initToCurrent = BuildInitToCurrentAxis(effect, mInitAxis);
-		pos = initToCurrent * pos;
-
-		const idVec3 delta = mInitEffectPos - effect->GetCurrentOrigin();
-		pos += effect->GetCurrentAxisTransposed() * delta;
+		const idVec3 worldOffset = (mInitAxis * pos) + (mInitEffectPos - effect->GetCurrentOrigin());
+		pos = effect->GetCurrentAxisTransposed() * worldOffset;
 	}
 
 	mPosition = pos;
@@ -897,8 +894,18 @@ void rvParticle::EmitSmokeParticles(rvBSE* effect, rvSegment* child, rvParticleT
 		return;
 	}
 
+	const float interval = child->AttenuateInterval(effect, childTemplate);
+	if (interval <= BSE_TIME_EPSILON) {
+		return;
+	}
 	const float timeEnd = time + 0.016000001f;
-	while (mLastTrailTime < timeEnd) {
+	if (mLastTrailTime < mStartTime) {
+		const float skip = ceilf((mStartTime - mLastTrailTime) / interval) * interval;
+		mLastTrailTime += skip;
+	}
+	int emitted = 0;
+	const int maxEmitPerStep = 256;
+	while (mLastTrailTime < timeEnd && emitted < maxEmitPerStep) {
 		if (mLastTrailTime >= mStartTime && mLastTrailTime < mEndTime) {
 			// Trail history is timed from the particle's birth, even after a bounce has
 			// restarted its motion.
@@ -915,12 +922,9 @@ void rvParticle::EmitSmokeParticles(rvBSE* effect, rvSegment* child, rvParticleT
 			}
 
 			child->SpawnParticle(effect, childTemplate, mLastTrailTime, position, velocity.ToMat3());
+			++emitted;
 		}
 
-		const float interval = child->AttenuateInterval(effect, childTemplate);
-		if (interval <= BSE_TIME_EPSILON) {
-			break;
-		}
 		mLastTrailTime += interval;
 	}
 }
@@ -1015,7 +1019,8 @@ void rvParticle::RenderMotion(rvBSE* effect, rvParticleTemplate* pt, srfTriangle
 		segmentColor.w *= (1.0f - t);
 		RenderQuadTrail(effect, tri, halfWidth, t, segmentColor, position, segment == 0);
 
-		const float sampleTime = time - t * delta;
+		const float nextT = static_cast<float>(segment + 1) / static_cast<float>(mTrailCount);
+		const float sampleTime = time - nextT * delta;
 		EvaluatePosition(effect, pt, position, sampleTime);
 	}
 
@@ -1121,6 +1126,10 @@ bool rvSpriteParticle::Render(const rvBSE* effect, rvParticleTemplate* pt, const
 	idVec3 right = (view[1] * c - view[2] * s) * size[0];
 	idVec3 up = (view[1] * s + view[2] * c) * size[1];
 
+	if (!HasTriCapacity(tri, 4, 6)) {
+		return false;
+	}
+
 	// No alpha test: a fully faded particle still emits its quad (and so its burn trail).
 	dword rgba = HandleTint(effect, color, override);
 	AppendQuad(
@@ -1157,8 +1166,7 @@ bool rvLineParticle::Render(const rvBSE* effect, rvParticleTemplate* pt, const i
 	idVec3 length(0.0f, 0.0f, 1.0f);
 	pt->mpLengthEnvelope->Evaluate(mLengthEnv, evalTime, mOneOverDuration, length.ToFloatPtr());
 	if (!GetLocked()) {
-		const idMat3 initToCurrent = BuildInitToCurrentAxis(effect, mInitAxis);
-		length = initToCurrent * length;
+		length = effect->GetCurrentAxisTransposed() * (mInitAxis * length);
 	}
 	if (GetGeneratedLine()) {
 		// The length is laid along the direction of travel; without motion it collapses.
@@ -1166,6 +1174,10 @@ bool rvLineParticle::Render(const rvBSE* effect, rvParticleTemplate* pt, const i
 		EvaluateVelocity(effect, velocity, time);
 		velocity.Normalize();
 		length = velocity * length.Length();
+	}
+
+	if (!HasTriCapacity(tri, 4, 6)) {
+		return false;
 	}
 
 	const idVec3 end = pos + length;
@@ -1224,6 +1236,9 @@ bool rvLinkedParticle::Render(const rvBSE* effect, rvParticleTemplate* pt, const
 	dword rgba = HandleTint(effect, color, override);
 
 	const int base = tri->numVerts;
+	if (!HasTriCapacity(tri, 2, (base > 0) ? 6 : 0)) {
+		return false;
+	}
 	SetDrawVert(tri->verts[base + 0], pos + up, mFraction * mTextureScale, 0.0f, rgba);
 	SetDrawVert(tri->verts[base + 1], pos - up, mFraction * mTextureScale, 1.0f, rgba);
 	tri->verts[base + 0].normal = pos;
@@ -1273,6 +1288,9 @@ bool rvOrientedParticle::Render(const rvBSE* effect, rvParticleTemplate* pt, con
 	const idVec3 right = transform[1] * -size[0];
 	const idVec3 up = transform[2] * size[1];
 
+	if (!HasTriCapacity(tri, 4, 6)) {
+		return false;
+	}
 	dword rgba = HandleTint(effect, tint, override);
 	AppendQuad(
 		tri,
@@ -1313,6 +1331,12 @@ bool rvModelParticle::Render(const rvBSE* effect, rvParticleTemplate* pt, const 
 	}
 
 	const srfTriangles_t* src = surf->geometry;
+	if (!src->verts || !src->indexes || src->numVerts <= 0 || src->numIndexes <= 0) {
+		return false;
+	}
+	if (!HasTriCapacity(tri, src->numVerts, src->numIndexes)) {
+		return false;
+	}
 	const int baseVert = tri->numVerts;
 	const int baseIndex = tri->numIndexes;
 	const dword rgba = HandleTint(effect, color, override);
@@ -1559,8 +1583,7 @@ bool rvElectricityParticle::Render(const rvBSE* effect, rvParticleTemplate* pt, 
 	EvaluatePosition(effect, pt, position, time);
 
 	if (!GetLocked()) {
-		const idMat3 initToCurrent = BuildInitToCurrentAxis(effect, mInitAxis);
-		length = initToCurrent * length;
+		length = effect->GetCurrentAxisTransposed() * (mInitAxis * length);
 	}
 
 	if (GetGeneratedLine()) {
@@ -1610,10 +1633,13 @@ bool rvElectricityParticle::Render(const rvBSE* effect, rvParticleTemplate* pt, 
 	}
 
 	const idVec3 endPos = position + length;
-	const idDeclTable* jitterTable = (pt->mElecInfo != NULL)
-		? ResolveElectricityJitterTable(pt->mElecInfo->mJitterTableName, mJitterTable)
-		: ResolveElectricityJitterTable(idStr(), mJitterTable);
-	mJitterTable = jitterTable;
+	const idDeclTable* jitterTable = mJitterTable;
+	if (jitterTable == NULL || jitterTable->IsImplicit()) {
+		jitterTable = (pt->mElecInfo != NULL)
+			? ResolveElectricityJitterTable(pt->mElecInfo->mJitterTableName, mJitterTable)
+			: ResolveElectricityJitterTable(idStr(), mJitterTable);
+		mJitterTable = jitterTable;
+	}
 	RenderBranch(effect, &work, position, endPos, jitterTable);
 
 	idVec3 forkBases[BSE_MAX_FORKS];

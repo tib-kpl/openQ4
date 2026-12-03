@@ -186,12 +186,19 @@ void idForce_Field::Evaluate( int time ) {
 			if ( entity->IsType( rvClientPhysics::GetClassType() ) ) {
 				continue;
 			}
-			if ( entity->IsType( idPlayer::GetClassType() ) ) {
-				if ( ((idPlayer*)entity)->health <= 0 ) {
+			// openQ4: monster corpses in Horde behave like player corpses and are
+			// never launched by jump pads or force fields (neither are gibs/ragdolls).
+			if ( entity->IsType( idActor::GetClassType() ) ) {
+				if ( static_cast< idActor * >( entity )->health <= 0 ) {
 					continue;
 				}
-			}			
-		
+				if ( entity->IsType( idAI::GetClassType() ) && static_cast< idAI * >( entity )->aifl.dead ) {
+					continue;
+				}
+			}
+			if ( ( cm->GetContents() & CONTENTS_CORPSE ) != 0 ) {
+				continue;
+			}
 		}
 
 // ddynerman: multiple clip worlds
@@ -234,7 +241,7 @@ void idForce_Field::Evaluate( int time ) {
 		switch( applyType ) {
 			case FORCEFIELD_APPLY_FORCE: {
 				if ( randomTorque != 0.0f ) {
-					entity->AddForce( gameLocal.world, cm->GetId(), cm->GetOrigin() + torque.Cross( dir ) * randomTorque, dir * magnitude );
+					entity->AddForce( gameLocal.world, cm->GetId(), cm->GetOrigin() + torque.Cross( force ) * randomTorque, force * magnitude );
 				}
 				else {
 					entity->AddForce( gameLocal.world, cm->GetId(), cm->GetOrigin(), force * magnitude );
@@ -251,7 +258,7 @@ void idForce_Field::Evaluate( int time ) {
 			}
 			case FORCEFIELD_APPLY_IMPULSE: {
 				if ( randomTorque != 0.0f ) {
-					entity->ApplyImpulse( gameLocal.world, cm->GetId(), cm->GetOrigin() + torque.Cross( dir ) * randomTorque, dir * magnitude );
+					entity->ApplyImpulse( gameLocal.world, cm->GetId(), cm->GetOrigin() + torque.Cross( force ) * randomTorque, force * magnitude );
 				}
 				else {
 					entity->ApplyImpulse( gameLocal.world, cm->GetId(), cm->GetOrigin(), force * magnitude );

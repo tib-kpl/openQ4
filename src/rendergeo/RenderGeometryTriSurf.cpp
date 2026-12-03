@@ -703,6 +703,10 @@ R_AllocStaticTriSurfSilTraceVerts
 */
 void R_AllocStaticTriSurfSilTraceVerts( srfTriangles_t *tri, int numVerts ) {
 	if ( tri->silTraceVertsAlloc != NULL ) {
+		if ( tri->numAllocedVerts >= numVerts ) {
+			tri->silTraceVerts = tri->silTraceVertsAlloc;
+			return;
+		}
 		silTraceVertexAllocator.Free( reinterpret_cast<rvSilTraceVertT *>( tri->silTraceVertsAlloc ) );
 	}
 
@@ -1603,12 +1607,12 @@ typedef struct {
 } tangentVert_t;
 
 static void	R_DuplicateMirroredVertexes( srfTriangles_t *tri ) {
-	tangentVert_t	*tverts, *vert;
+	tangentVert_t	*vert;
 	int				i, j;
 	int				totalVerts;
 	int				numMirror;
 
-	tverts = (tangentVert_t *)_alloca16( tri->numVerts * sizeof( *tverts ) );
+	OPENQ4_ALLOC16_SCRATCH( tangentVert_t, tverts, tri->numVerts );
 	if ( tri->numVerts > 0 ) {
 		memset( tverts, 0, tri->numVerts * sizeof( *tverts ) );
 	}
@@ -1647,6 +1651,7 @@ static void	R_DuplicateMirroredVertexes( srfTriangles_t *tri ) {
 
 #ifdef USE_TRI_DATA_ALLOCATOR
 	tri->verts = triVertexAllocator.Resize( tri->verts, totalVerts );
+	tri->numAllocedVerts = totalVerts;
 #else
 	idDrawVert *oldVerts = tri->verts;
 	R_AllocStaticTriSurfVerts( tri, totalVerts );
@@ -1715,11 +1720,10 @@ this version only handles bilateral symetry
 */
 void R_DeriveTangentsWithoutNormals( srfTriangles_t *tri ) {
 	int			i, j;
-	faceTangents_t	*faceTangents;
 	faceTangents_t	*ft;
 	idDrawVert		*vert;
 
-	faceTangents = (faceTangents_t *)_alloca16( sizeof(faceTangents[0]) * tri->numIndexes/3 );
+	OPENQ4_ALLOC16_SCRATCH( faceTangents_t, faceTangents, tri->numIndexes / 3 );
 	R_DeriveFaceTangents( tri, faceTangents );
 
 	// clear the tangents
@@ -2013,8 +2017,9 @@ void R_DeriveTangents( srfTriangles_t *tri, bool allocFacePlanes ) {
 
 #if 1
 
+	OPENQ4_ALLOC16_SCRATCH( idPlane, scratchPlanes, !planes ? ( tri->numIndexes / 3 ) : 0 );
 	if ( !planes ) {
-		planes = (idPlane *)_alloca16( ( tri->numIndexes / 3 ) * sizeof( planes[0] ) );
+		planes = scratchPlanes;
 	}
 
 	SIMDProcessor->DeriveTangents( planes, tri->verts, tri->numVerts, tri->indexes, tri->numIndexes );

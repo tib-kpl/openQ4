@@ -49,6 +49,7 @@
 #include "vk_HDRScene.h"
 #include "vk_PBRProbes.h"
 #include "vk_MaterialPrograms.h"
+#include "vk_RayTracing.h"
 #include "VulkanWindowReconcile.h"
 #include <chrono>
 #include <thread>
@@ -58,6 +59,7 @@ backEndState_t	backEnd;
 
 // defined in RenderSystem_init.cpp (shared front-end)
 bool R_GetInitialWindowSize( bool fullScreen, int *width, int *height );
+bool VK_VR_FrameMayOpenWithoutWindow( bool *forced = NULL );
 
 static const renderWindowServices_t *vkBackendServices = NULL;
 static float vkClearColor[ 4 ] = { 0.0f, 0.0f, 0.0f, 1.0f };
@@ -446,6 +448,9 @@ static bool VK_PrepareRenderDevice( void ) {
 			}
 			vkStartupDeviceStage = "renderer resources";
 			ready = VK_GuiExecutor_PrepareStartup();
+			if ( ready ) {
+				VK_RayTracing_Init();
+			}
 		}
 		if ( ready ) {
 			if ( adapterAttempt > 1 ) {
@@ -679,7 +684,7 @@ void GLimp_SwapBuffers( void ) {
 
 	// present whatever the frame holds; a frame with no draws still clears
 	VK_GuiExecutor_SetClearColor( vkClearColor );
-	if ( vkCtx.surfaceExtentZero && !VK_GuiExecutor_FrameIsOpen() && !VK_Device_RecreateSwapchain() ) {
+	if ( vkCtx.surfaceExtentZero && !VK_GuiExecutor_FrameIsOpen() && !VK_VR_FrameMayOpenWithoutWindow() && !VK_Device_RecreateSwapchain() ) {
 		// Minimized: there is nothing to present into. Pace the loop the way a
 		// blocking vsync present would instead of spinning at com_maxfps.
 		std::this_thread::sleep_for( std::chrono::milliseconds( 16 ) );
@@ -696,9 +701,13 @@ void GLimp_SwapBuffers( void ) {
 		}
 	}
 
-	// The frame is closed now: the one point in the loop where a changed
-	// window size can be adopted.
-	(void)VK_PollWindowAndReconcileSwapchain();
+	// The frame is closed now: on window-driven surfaces (Wayland, where the
+	// driver never emits OUT_OF_DATE on resize), adopt a changed window size
+	// immediately after present. Non-window-driven surfaces (Win32/X11) already
+	// updated the UI viewport before present and rely on OUT_OF_DATE/SUBOPTIMAL.
+	if ( vkCtx.surfaceExtentWindowDriven ) {
+		(void)VK_PollWindowAndReconcileSwapchain();
+	}
 }
 
 void GLimp_ActivateContext( void ) {
@@ -1957,6 +1966,7 @@ void R_RenderGraphResources_PrintGfxInfo( void ) {
 	VK_Device_PrintMemoryInfo();
 	common->Printf( "Vulkan images: resident=%d capacity=%d\n", VK_Image_GetResidentCount(), VK_MAX_IMAGES );
 	VK_Device_PrintPipelineInfo();
+	VK_RayTracing_PrintInfo();
 }
 
 void R_RendererVulkanMemoryInfo_f( const idCmdArgs &args ) {
@@ -1964,7 +1974,21 @@ void R_RendererVulkanMemoryInfo_f( const idCmdArgs &args ) {
 	VK_Device_PrintMemoryInfo();
 	common->Printf( "Vulkan images: resident=%d capacity=%d\n", VK_Image_GetResidentCount(), VK_MAX_IMAGES );
 	VK_Device_PrintPipelineInfo();
+	VK_RayTracing_PrintInfo();
 	VK_Exec_PrintResourceInfo( args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "reset" ) == 0 );
+}
+
+void R_RendererVulkanRTInfo_f( const idCmdArgs &args ) {
+	(void)args;
+	R_RenderThread_Sync( "ray tracing info" );
+	VK_RayTracing_PrintInfo();
+}
+
+void R_RTResetAccumulation_f( const idCmdArgs &args ) {
+	(void)args;
+	R_RenderThread_Sync( "ray tracing reset" );
+	VK_RayTracing_ResetAccumulation();
+	common->Printf( "Vulkan RT: temporal/reference accumulation reset\n" );
 }
 
 void R_RenderGraphResources_DumpLatest( void ) {

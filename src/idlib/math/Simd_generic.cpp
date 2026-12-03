@@ -1363,6 +1363,7 @@ void VPCALL idSIMD_Generic::MatX_MultiplyMatX( idMatX &dst, const idMatX &m1, co
 						}
 						return;
 					}
+					break;
 				}
 				case 5: {
 					if ( l == 5 ) {		// 5x6 * 6x5
@@ -1380,6 +1381,7 @@ void VPCALL idSIMD_Generic::MatX_MultiplyMatX( idMatX &dst, const idMatX &m1, co
 						}
 						return;
 					}
+					break;
 				}
 				case 6: {
 					switch( l ) {
@@ -2638,7 +2640,10 @@ void VPCALL idSIMD_Generic::DeriveTangents( idPlane * RESTRICT planes, idDrawVer
 	TIME_THIS_SCOPE("SIMD DeriveTangents");
 	int i;
 
-	bool * RESTRICT used = (bool * RESTRICT )_alloca16( numVerts * sizeof( used[0] ) );
+	if ( numVerts <= 0 || numIndexes <= 0 ) {
+		return;
+	}
+	OPENQ4_ALLOC16_SCRATCH( bool, used, numVerts );
 	memset( used, 0, numVerts * sizeof( used[0] ) );
 
 	idPlane * RESTRICT planesPtr = planes;
@@ -2863,7 +2868,10 @@ idSIMD_Generic::CreateTextureSpaceLightVectors
 void VPCALL idSIMD_Generic::CreateTextureSpaceLightVectors( idVec3 * RESTRICT lightVectors, const idVec3 &lightOrigin, const idDrawVert * RESTRICT verts, const int numVerts, const int * RESTRICT indexes, const int numIndexes ) {
 	TIME_THIS_SCOPE("SIMD CreateTextureSpaceLightVectors");
 
-	bool * RESTRICT used = (bool * RESTRICT )_alloca16( numVerts * sizeof( used[0] ) );
+	if ( numVerts <= 0 || numIndexes <= 0 ) {
+		return;
+	}
+	OPENQ4_ALLOC16_SCRATCH( bool, used, numVerts );
 	memset( used, 0, numVerts * sizeof( used[0] ) );
 
 	for ( int i = numIndexes - 1; i >= 0; i-- ) {
@@ -2898,7 +2906,10 @@ idSIMD_Generic::CreateSpecularTextureCoords
 void VPCALL idSIMD_Generic::CreateSpecularTextureCoords( idVec4 * RESTRICT texCoords, const idVec3 &lightOrigin, const idVec3 &viewOrigin, const idDrawVert * RESTRICT verts, const int numVerts, const int * RESTRICT indexes, const int numIndexes ) {
 	TIME_THIS_SCOPE("SIMD CreateSpecularTextureCoords");
 
-	bool * RESTRICT used = (bool * RESTRICT )_alloca16( numVerts * sizeof( used[0] ) );
+	if ( numVerts <= 0 || numIndexes <= 0 ) {
+		return;
+	}
+	OPENQ4_ALLOC16_SCRATCH( bool, used, numVerts );
 	memset( used, 0, numVerts * sizeof( used[0] ) );
 
 	for ( int i = numIndexes - 1; i >= 0; i-- ) {
@@ -3450,6 +3461,11 @@ void VPCALL idSIMD_Generic::TransformVertsMinMax4Bone( rvSilTraceVertT * RESTRIC
 	curMax[2] = -FLT_MAX;
 
 	vertexOutputData = (byte* RESTRICT ) silTraceVertOutputData;
+	if ( numVerts <= 0 ) {
+		min.x = curMin[0]; min.y = curMin[1]; min.z = curMin[2];
+		max.x = curMax[0]; max.y = curMax[1]; max.z = curMax[2];
+		return;
+	}
 	endVertexInputData = vertexInputData + vertStride*numVerts;
 	do 
 	{
@@ -3520,6 +3536,11 @@ void VPCALL idSIMD_Generic::TransformVertsMinMax1Bone( rvSilTraceVertT * RESTRIC
 	curMax[2] = -FLT_MAX;
 
 	vertexOutputData = (byte* RESTRICT ) silTraceVertOutputData;
+	if ( numVerts <= 0 ) {
+		min.x = curMin[0]; min.y = curMin[1]; min.z = curMin[2];
+		max.x = curMax[0]; max.y = curMax[1]; max.z = curMax[2];
+		return;
+	}
 	endVertexInputData = vertexInputData + vertStride*numVerts;
 	do 
 	{

@@ -8,6 +8,7 @@
 #pragma hdrstop
 
 #include "GameState.h"
+#include "../Projectile.h"
 
 static const int ARENA_CAMPAIGN_ENTRANCE_MIN_MSEC = 3000;
 
@@ -70,6 +71,7 @@ void rvGameState::Clear( void ) {
 	overtimeCount = 0;
 	overtimeAccumulatedMsec = 0;
 	overtimeStartTime = 0;
+	overtimeAnnouncedRespawnSec = 0;
 }
 
 void rvGameState::ShiftMatchTime( int deltaMsec ) {
@@ -122,6 +124,8 @@ bool rvGameState::StartOvertime( void ) {
 	} else {
 		gameLocal.mpGame.CenterPrint( -1, "#str_41310" );
 	}
+	gameLocal.ServerSendChatMessage( -1, "server",
+		va( common->GetLocalizedString( "#str_41327" ), va( "%d", overtimeSeconds ) ) );
 	// openQ4: voiced by the openQ4 announcer only (a fourth period and later get
 	// plain "Overtime"); Quake 4's had no line, and its "Sudden death" would lie
 	gameLocal.mpGame.AnnounceTo( -1, overtimeCount == 2 ? AS_MATCH_OVERTIME_2 :
@@ -141,6 +145,7 @@ void rvGameState::StopOvertime( void ) {
 	overtimeCount = 0;
 	overtimeAccumulatedMsec = 0;
 	overtimeStartTime = 0;
+	overtimeAnnouncedRespawnSec = 0;
 }
 
 /*
@@ -288,6 +293,7 @@ void rvGameState::GameStateChanged( void ) {
 		gameLocal.mpGame.ClearLocalReviewAdvance();
 		const bool arenaCampaign = gameLocal.mpGame.IsArenaCampaignMatch();
 		if( currentState == WARMUP ) {
+			gameLocal.mpGame.FlushMatchPhaseAnnouncerSounds( WARMUP );
 			// openQ4: the Arena presentation is reset on the authoritative WARMUP
 			// edge in NewState, before Run arms the introduction. This hook runs
 			// after Run in the same frame (SendState -> ReceiveState), so clearing
@@ -307,11 +313,15 @@ void rvGameState::GameStateChanged( void ) {
 			if ( arenaCampaign ) {
 				player->GUIMainNotice( "" );
 			} else if( gameLocal.gameType != GAME_TOURNEY ) {
-				player->GUIMainNotice( common->GetLocalizedString( "#str_107706" ), true );		
+				player->GUIMainNotice( gameLocal.mpGame.BuildCountdownBanner().c_str(), true );
+				player->GUIFragNotice( "" );
 			}
 			soundSystem->SetActiveSoundWorld(true);
 			if( gameLocal.gameType != GAME_TOURNEY && previousGameState->currentState != INACTIVE ) {
 				gameLocal.mpGame.RemoveAnnouncerSound( AS_GENERAL_PREPARE_TO_FIGHT );
+				gameLocal.mpGame.RemoveAnnouncerSound( AS_PREPARE_YOUR_TEAM );
+				gameLocal.mpGame.RemoveAnnouncerSound( AS_MATCH_BEGINS_IN );
+				gameLocal.mpGame.RemoveAnnouncerSound( AS_BEGINS_IN );
 				gameLocal.mpGame.RemoveAnnouncerSound( AS_GENERAL_THREE );
 				gameLocal.mpGame.RemoveAnnouncerSound( AS_GENERAL_TWO );
 				gameLocal.mpGame.RemoveAnnouncerSound( AS_GENERAL_ONE );
@@ -320,25 +330,45 @@ void rvGameState::GameStateChanged( void ) {
 				// "Fight" lands as control returns (OnMatchStarted). Its entrance
 				// only calls "prepare to fight", and a round mode, which counts its
 				// first round down from GAMEON itself, gets neither here.
+				// A zero-length countdown (si_warmup 0) moves straight into GAMEON
+				// on the next frame; queuing "Prepare to fight" there would delay
+				// "Fight!" into live play.
+				const announcerSound_t prepCue = gameLocal.IsTeamGame() ? AS_PREPARE_YOUR_TEAM : AS_GENERAL_PREPARE_TO_FIGHT;
 				if ( !arenaCampaign ) {
-					gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_PREPARE_TO_FIGHT, gameLocal.time );
+					if ( nextStateTime > gameLocal.time ) {
+						const int remainingMsec = nextStateTime - gameLocal.time;
+						if ( remainingMsec >= 7500 ) {
+							gameLocal.mpGame.ScheduleAnnouncerSound( prepCue, gameLocal.time );
+							gameLocal.mpGame.ScheduleAnnouncerSound( AS_MATCH_BEGINS_IN, nextStateTime - 5200 );
+						} else if ( remainingMsec >= 5000 && gameLocal.mpGame.AnnouncerShader( AS_MATCH_BEGINS_IN ) != NULL ) {
+							gameLocal.mpGame.ScheduleAnnouncerSound( AS_MATCH_BEGINS_IN, Max( gameLocal.time, nextStateTime - 5200 ) );
+						} else {
+							gameLocal.mpGame.ScheduleAnnouncerSound( prepCue, gameLocal.time );
+						}
+					}
 					gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_THREE, nextStateTime - 3000 );
 					gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_TWO, nextStateTime - 2000 );
 					gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_ONE, nextStateTime - 1000 );
 				} else if ( !gameLocal.IsRoundGameType() ) {
-					gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_PREPARE_TO_FIGHT, gameLocal.time );
+					gameLocal.mpGame.ScheduleAnnouncerSound( prepCue, gameLocal.time );
 				}
 			}
 			if ( arenaCampaign ) {
 				gameLocal.mpGame.BeginArenaCampaignEntrancePresentation();
 			}
 		} else if( currentState == GAMEON ) {
+			gameLocal.mpGame.FlushMatchPhaseAnnouncerSounds( GAMEON );
 			// openQ4: OnMatchStarted, inside NewState( GAMEON ), has already
 			// retired the entrance and armed the Arena spawn-in shot. Clearing the
 			// presentation again on this later edge cancelled the shot outright:
 			// no camera move, no held control and no "Fight".
 			if ( !player->vsMsgState ) {
-				player->GUIMainNotice( "" );
+				const bool showFightBanner = !arenaCampaign &&
+					gameLocal.gameType != GAME_TOURNEY &&
+					!gameLocal.IsRoundGameType() &&
+					previousGameState->currentState != INACTIVE &&
+					previousGameState->currentState != SUDDENDEATH;
+				player->GUIMainNotice( showFightBanner ? common->GetLocalizedString( "#str_41332" ) : "" );
 				player->GUIFragNotice( "" );
 			} else {
 				player->vsMsgState = false;
@@ -374,10 +404,12 @@ void rvGameState::GameStateChanged( void ) {
 				gameLocal.mpGame.AutoActionMatchStarted( true );
 			}
  		} else if( currentState == SUDDENDEATH ) {
+			gameLocal.mpGame.FlushMatchPhaseAnnouncerSounds( SUDDENDEATH );
 			soundSystem->SetActiveSoundWorld( true );
 			gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_SUDDEN_DEATH, gameLocal.time );
-			gameLocal.GetLocalPlayer()->GUIMainNotice( common->GetLocalizedString( "#str_104287" ) );
+			player->GUIMainNotice( common->GetLocalizedString( "#str_104287" ) );
 		} else if( currentState == GAMEREVIEW ) {
+			gameLocal.mpGame.FlushMatchPhaseAnnouncerSounds( GAMEREVIEW );
 			// RITUAL BEGIN
 			gameLocal.mpGame.isBuyingAllowedRightNow = false;
 			// RITUAL END
@@ -391,6 +423,11 @@ void rvGameState::GameStateChanged( void ) {
 		}
 
 		gameLocal.mpGame.ScheduleTimeAnnouncements( );
+	} else if ( overtimeCount != previousGameState->overtimeCount ||
+		overtimeAccumulatedMsec != previousGameState->overtimeAccumulatedMsec ) {
+		// openQ4: overtime keeps currentState == GAMEON, so remote clients
+		// must reschedule time warnings whenever a new overtime period begins.
+		gameLocal.mpGame.ScheduleTimeAnnouncements();
 	}
 }
 
@@ -590,12 +627,15 @@ void rvGameState::Run( void ) {
 
 				NewState( WARMUP );
 
-				// put everyone back in from endgame spectate
+				// put everyone back in from endgame spectate and clear stale ready
+				// flags for the fresh warmup (MMREX UnReadyAll).
 				for ( int i = 0; i < gameLocal.numClients; i++ ) {
 					idEntity *ent = gameLocal.entities[ i ];
 					if ( ent && ent->IsType( idPlayer::GetClassType() ) ) {
-						if ( !static_cast< idPlayer * >( ent )->wantSpectate ) {
-							gameLocal.mpGame.CheckRespawns( static_cast<idPlayer *>( ent ) );
+						idPlayer *p = static_cast< idPlayer * >( ent );
+						p->SetReady( false );
+						if ( !p->wantSpectate ) {
+							gameLocal.mpGame.CheckRespawns( p );
 						}
 					}
 				}
@@ -647,6 +687,19 @@ void rvGameState::Run( void ) {
 			break;
 		}
 		case COUNTDOWN: {
+			gameLocal.mpGame.UpdateMatchCountdownQualification();
+			break;
+		}
+		case GAMEON: {
+			if ( !gameLocal.isClient && IsOvertime() ) {
+				const int respawnDelaySec = gameLocal.mpGame.GetOvertimeRespawnDelay() / 1000;
+				if ( respawnDelaySec > 0 && respawnDelaySec != overtimeAnnouncedRespawnSec ) {
+					overtimeAnnouncedRespawnSec = respawnDelaySec;
+					gameLocal.ServerSendChatMessage( -1, "server",
+						va( common->GetLocalizedString( "#str_41328" ), va( "%d", respawnDelaySec ) ) );
+					gameLocal.mpGame.AnnounceTo( -1, AS_OVERTIME_RESPAWN );
+				}
+			}
 			break;
 		}
 	}
@@ -675,6 +728,7 @@ bool rvGameState::NewState( mpGameState_t newState ) {
 			nextState = INACTIVE;
 			nextStateTime = 0;
 			fragLimitTimeout = 0;
+			gameLocal.mpGame.ResetCountdownCancelGrace();
 			//	asalmon: start the stat manager as soon as the game starts
 			statManager->Init();
 			statManager->BeginGame();
@@ -692,6 +746,7 @@ bool rvGameState::NewState( mpGameState_t newState ) {
 
 			// openQ4: warmup is never in overtime
 			StopOvertime();
+			gameLocal.mpGame.ResetFirstFragAnnounced();
 
 			// openQ4: a fresh Arena warmup (or a countdown that fell back to it)
 			// starts from an empty presentation. This is the authoritative edge:
@@ -718,11 +773,37 @@ bool rvGameState::NewState( mpGameState_t newState ) {
 			// caller and cannot be the sole place that schedules live play.
 			nextState = GAMEON;
 			nextStateTime = gameLocal.time + 1000 * gameLocal.serverInfo.GetInt( "si_countDown" );
+			// openQ4: MMREX-style non-combative countdown. Clear stray warmup
+			// projectiles so nothing detonates after weapons lock, revive any
+			// dead players cleanly, and restore living fighters to full health.
+			if ( nextStateTime > gameLocal.time ) {
+				for ( idEntity *ent = gameLocal.spawnedEntities.Next(); ent != NULL; ent = ent->spawnNode.Next() ) {
+					if ( ent->IsType( idProjectile::GetClassType() ) ) {
+						ent->PostEventMS( &EV_Remove, 0 );
+					}
+				}
+				for ( i = 0; i < gameLocal.numClients; i++ ) {
+					idEntity *ent = gameLocal.entities[ i ];
+					if ( !ent || !ent->IsType( idPlayer::GetClassType() ) ) {
+						continue;
+					}
+					idPlayer *p = static_cast<idPlayer *>( ent );
+					if ( p->wantSpectate ) {
+						continue;
+					}
+					if ( p->health <= 0 ) {
+						p->forceRespawn = true;
+					} else if ( p->health < p->inventory.maxHealth ) {
+						p->health = p->inventory.maxHealth;
+					}
+				}
+			}
 			break;
 		}
 		case GAMEON: {
 			// allow damage in warmup
 			fragLimitTimeout = 0;
+			gameLocal.mpGame.ResetCountdownCancelGrace();
 			//gameLocal.mpGame.EnableDamage( true );
 			gameLocal.LocalMapRestart();
 // RITUAL BEGIN
@@ -775,6 +856,7 @@ bool rvGameState::NewState( mpGameState_t newState ) {
 			fragLimitTimeout = 0;
 			// openQ4: a fresh match never inherits the previous one's overtime
 			StopOvertime();
+			gameLocal.mpGame.ResetFirstFragAnnounced();
 
 			// write server initial reliable messages to give everyone new base
 			for( i = 0; i < MAX_CLIENTS; i++ ) {
@@ -1056,7 +1138,31 @@ rvGameState::WeaponsLocked
 ================
 */
 bool rvGameState::WeaponsLocked( void ) const {
+	if ( currentState == COUNTDOWN || currentState == GAMEREVIEW || currentState == NEXTGAME ) {
+		return true;
+	}
 	return gameLocal.mpGame.ArenaCampaignLocksPlayers();
+}
+
+/*
+================
+rvGameState::CombatDisabled
+================
+*/
+bool rvGameState::CombatDisabled( void ) const {
+	return WeaponsLocked();
+}
+
+/*
+================
+rvGameState::PickupsDisabled
+================
+*/
+bool rvGameState::PickupsDisabled( void ) const {
+	if ( gameLocal.mpGame.ArenaCampaignLocksPlayers() ) {
+		return true;
+	}
+	return currentState == COUNTDOWN || currentState == GAMEREVIEW || currentState == NEXTGAME;
 }
 // openQ4 END
 
@@ -1203,13 +1309,15 @@ void rvDMGameState::Run( void ) {
 				fragLimitTimeout = 0;
 
 			} else if ( gameLocal.mpGame.TimeLimitHit() ) {
-				gameLocal.mpGame.PrintMessageEvent( -1, MSG_TIMELIMIT );
 				if( tiedForFirst ) {
 					fragLimitTimeout = 0;
-					if ( !StartOvertime() ) {
-						NewState( SUDDENDEATH );
+					if ( StartOvertime() ) {
+						break;
 					}
+					gameLocal.mpGame.PrintMessageEvent( -1, MSG_TIMELIMIT );
+					NewState( SUDDENDEATH );
 				} else {
+					gameLocal.mpGame.PrintMessageEvent( -1, MSG_TIMELIMIT );
 					// or just end the game
 					NewState( GAMEREVIEW );
 				}
@@ -1298,18 +1406,18 @@ void rvTeamDMGameState::Run( void ) {
 			} else if ( gameLocal.mpGame.MercyLimitHit() >= 0 ) {
 				// openQ4: mercy rule, carried over from Quake Live
 				int mercyTeam = gameLocal.mpGame.MercyLimitHit();
-				gameLocal.mpGame.CenterPrint( -1, "#str_41317", idMultiplayerGame::CPARM_TEAM, mercyTeam );
-				gameLocal.mpGame.AnnounceTo( -1, AS_MATCH_MERCY_RULE );
-				gameLocal.mpGame.PrintMessageEvent( -1, MSG_FRAGLIMIT, mercyTeam );
+				gameLocal.mpGame.AnnounceMercyRule( mercyTeam );
 				NewState( GAMEREVIEW );
 			} else if ( gameLocal.mpGame.TimeLimitHit() ) {
-				gameLocal.mpGame.PrintMessageEvent( -1, MSG_TIMELIMIT );
 				if( tiedForFirst ) {
 					fragLimitTimeout = 0;
-					if ( !StartOvertime() ) {
-						NewState( SUDDENDEATH );
+					if ( StartOvertime() ) {
+						break;
 					}
+					gameLocal.mpGame.PrintMessageEvent( -1, MSG_TIMELIMIT );
+					NewState( SUDDENDEATH );
 				} else {
+					gameLocal.mpGame.PrintMessageEvent( -1, MSG_TIMELIMIT );
 					// or just end the game
 					NewState( GAMEREVIEW );
 				}
@@ -1614,14 +1722,12 @@ void rvCTFGameState::GameStateChanged( void ) {
 				player->mphud->SetStateInt( "team", flagTeam );
 				player->mphud->HandleNamedEvent( "flagDrop" );
 
-				if ( !player->spectating ) {
+				if ( !player->spectating && ( currentState == GAMEON || currentState == SUDDENDEATH ) ) {
 					if ( flagTeam == player->team ) {
-						player->mphud->SetStateString( "main_notice_text", common->GetLocalizedString( "#str_107723" ) );
+						player->GUIMainNotice( common->GetLocalizedString( "#str_107723" ) );
 					} else {
-						player->mphud->SetStateString( "main_notice_text", common->GetLocalizedString( "#str_104420" ) );
+						player->GUIMainNotice( common->GetLocalizedString( "#str_104420" ) );
 					}
-
-					player->mphud->HandleNamedEvent( "main_notice" );
 				}
 			}
 		} else if( flagStatus[ i ].state == FS_AT_BASE ) {
@@ -1672,11 +1778,8 @@ void rvCTFGameState::GameStateChanged( void ) {
 					}
 				}
 
-				if ( !player->spectating ) {
-					if ( player->mphud ) {
-						player->mphud->SetStateString( "main_notice_text", common->GetLocalizedString( "#str_107722" ) );
-						player->mphud->HandleNamedEvent( "main_notice" );
-					}
+				if ( !player->spectating && ( currentState == GAMEON || currentState == SUDDENDEATH ) ) {
+					player->GUIMainNotice( common->GetLocalizedString( "#str_107722" ) );
 				}
 			} else {
 				if ( flagStatus[ i ].clientNum == gameLocal.localClientNum ) {
@@ -1684,10 +1787,9 @@ void rvCTFGameState::GameStateChanged( void ) {
 						gameLocal.mpGame.ScheduleAnnouncerSound ( AS_CTF_YOU_HAVE_FLAG, gameLocal.time, -1, true );
 					}					
 
-					if ( !player->spectating ) {
+					if ( !player->spectating && ( currentState == GAMEON || currentState == SUDDENDEATH ) ) {
 						// shouchard:  inform the GUI that you've taken the flag
-						player->mphud->SetStateString( "main_notice_text", common->GetLocalizedString( "#str_104419" ) );
-						player->mphud->HandleNamedEvent( "main_notice" );
+						player->GUIMainNotice( common->GetLocalizedString( "#str_104419" ) );
 					}
 				} else if ( !noSounds ) {
 					if ( !player->spectating ) {
@@ -1818,18 +1920,18 @@ void rvCTFGameState::Run( void ) {
 			} else if ( gameLocal.mpGame.MercyLimitHit() >= 0 ) {
 				// openQ4: mercy rule, carried over from Quake Live
 				int mercyTeam = gameLocal.mpGame.MercyLimitHit();
-				gameLocal.mpGame.CenterPrint( -1, "#str_41317", idMultiplayerGame::CPARM_TEAM, mercyTeam );
-				gameLocal.mpGame.AnnounceTo( -1, AS_MATCH_MERCY_RULE );
-				gameLocal.mpGame.PrintMessageEvent( -1, MSG_CAPTURELIMIT, mercyTeam );
+				gameLocal.mpGame.AnnounceMercyRule( mercyTeam );
 				NewState( GAMEREVIEW );
 			} else if ( gameLocal.mpGame.TimeLimitHit() ) {
-				gameLocal.mpGame.PrintMessageEvent( -1, MSG_TIMELIMIT );
 				if( tiedForFirst ) {
 					fragLimitTimeout = 0;
-					if ( !StartOvertime() ) {
-						NewState( SUDDENDEATH );
+					if ( StartOvertime() ) {
+						break;
 					}
+					gameLocal.mpGame.PrintMessageEvent( -1, MSG_TIMELIMIT );
+					NewState( SUDDENDEATH );
 				} else {
+					gameLocal.mpGame.PrintMessageEvent( -1, MSG_TIMELIMIT );
 					// or just end the game
 					NewState( GAMEREVIEW );
 				}
@@ -2314,6 +2416,9 @@ void rvTourneyGameState::GameStateChanged( void ) {
 		if ( round >= 1 && round <= MAX_ROUNDS ) {
 			// play the sound a bit after round restart to let spawn sounds settle
 			gameLocal.mpGame.ScheduleAnnouncerSound( (announcerSound_t)( AS_TOURNEY_PRELIMS + round - 1 ), gameLocal.time + 1500);
+			if ( localPlayer && round <= maxRound && HasBye( localPlayer ) ) {
+				gameLocal.mpGame.ScheduleAnnouncerSound( AS_TOURNEY_BYE, gameLocal.time + 2500 );
+			}
 		}
 	}
 
@@ -2340,9 +2445,9 @@ void rvTourneyGameState::GameStateChanged( void ) {
 			}
 		}
 
-		if( localPlayer->GetArena() == thisArena.GetArenaID() && thisArena.GetState() == AS_SUDDEN_DEATH && thisArena.GetState() != previousArena.GetState() ) {
+		if( localPlayer && localPlayer->GetArena() == thisArena.GetArenaID() && thisArena.GetState() == AS_SUDDEN_DEATH && thisArena.GetState() != previousArena.GetState() ) {
 			gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_SUDDEN_DEATH, gameLocal.time, thisArena.GetArenaID() );
-			gameLocal.GetLocalPlayer()->GUIMainNotice( common->GetLocalizedString( "#str_104287" ) );
+			localPlayer->GUIMainNotice( common->GetLocalizedString( "#str_104287" ) );
 		}
 
 		if( thisArena.GetState() == AS_DONE && thisArena.GetState() != previousArena.GetState() ) {
@@ -2369,22 +2474,38 @@ void rvTourneyGameState::GameStateChanged( void ) {
 
 		if( localPlayer && (thisArena.GetState() == AS_WARMUP) && (thisArena.GetState() != previousArena.GetState()) && localPlayer->GetArena() == thisArena.GetArenaID() ) {
 			gameLocal.mpGame.RemoveAnnouncerSound( AS_GENERAL_PREPARE_TO_FIGHT );
+			gameLocal.mpGame.RemoveAnnouncerSound( AS_MATCH_BEGINS_IN );
 			gameLocal.mpGame.RemoveAnnouncerSound( AS_GENERAL_THREE );
 			gameLocal.mpGame.RemoveAnnouncerSound( AS_GENERAL_TWO );
 			gameLocal.mpGame.RemoveAnnouncerSound( AS_GENERAL_ONE );
 			
-			int warmupEndTime = gameLocal.time + ( gameLocal.serverInfo.GetInt( "si_countdown" ) * 1000 ) + 5000; 
+			int warmupEndTime = thisArena.GetNextStateTime();
+			if ( warmupEndTime <= gameLocal.time ) {
+				warmupEndTime = gameLocal.time + ( gameLocal.serverInfo.GetInt( "si_countdown" ) * 1000 ) + 5000;
+			}
 			gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_PREPARE_TO_FIGHT, gameLocal.time + 5000 );
+			if ( warmupEndTime - ( gameLocal.time + 5000 ) >= 7500 ) {
+				gameLocal.mpGame.ScheduleAnnouncerSound( AS_MATCH_BEGINS_IN, warmupEndTime - 5200 );
+			}
 			gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_THREE, warmupEndTime - 3000 );
 			gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_TWO, warmupEndTime - 2000 );
 			gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_ONE, warmupEndTime - 1000 );
 
 			localPlayer->vsMsgState = true;
-			localPlayer->GUIMainNotice( va( "%s^0 vs. %s^0", thisArena.GetPlayerName( 0 ), thisArena.GetPlayerName( 1 ) ), true );
+			const idStr name0( va( "%s^0", thisArena.GetPlayerName( 0 ) ) );
+			const idStr name1( va( "%s^0", thisArena.GetPlayerName( 1 ) ) );
+			localPlayer->GUIMainNotice( va( common->GetLocalizedString( "#str_41342" ), name0.c_str(), name1.c_str() ), true );
 		}
 
 		if( (thisArena.GetState() == AS_ROUND) && (thisArena.GetState() != previousArena.GetState()) ) {
   			if( localPlayer && localPlayer->GetArena() == thisArena.GetArenaID() ) {
+				gameLocal.mpGame.RemoveAnnouncerSound( AS_GENERAL_PREPARE_TO_FIGHT );
+				gameLocal.mpGame.RemoveAnnouncerSound( AS_MATCH_BEGINS_IN );
+				gameLocal.mpGame.RemoveAnnouncerSound( AS_GENERAL_THREE );
+				gameLocal.mpGame.RemoveAnnouncerSound( AS_GENERAL_TWO );
+				gameLocal.mpGame.RemoveAnnouncerSound( AS_GENERAL_ONE );
+				localPlayer->vsMsgState = false;
+				localPlayer->GUIMainNotice( common->GetLocalizedString( "#str_41332" ) );
   				gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_FIGHT, gameLocal.time );
 				gameLocal.mpGame.ScheduleTimeAnnouncements();
   			}
@@ -2552,12 +2673,13 @@ void rvTourneyGameState::UnpackState( const idBitMsg& inMsg ) {
 				// openQ4: these index tourneyHistory's rounds, of which there are
 				// MAX_ROUNDS. The check used MAX_ARENAS, twice as many, so a server
 				// or demo could write four rows of names past the array.
-				if ( startRound < 1 || startRound > MAX_ROUNDS ||
+				if ( inMsg.IsReadOverflowed() ||
+					 startRound < 1 || startRound > MAX_ROUNDS ||
 					 rnd < 1 || rnd > MAX_ROUNDS ||
 					 maxr < 1 || maxr > MAX_ROUNDS ) {
 					common->Warning( "Ignoring invalid tourney history range %d/%d/%d",
 						startRound, rnd, maxr );
-					break;
+					return;
 				}
 
 				for( int i = startRound - 1; i <= Min( (rnd - 1), (maxr - 1) ); i++ ) {
@@ -2568,6 +2690,9 @@ void rvTourneyGameState::UnpackState( const idBitMsg& inMsg ) {
 						tourneyHistory[ i ][ j ].playerTwoScore = inMsg.ReadChar();
 						tourneyHistory[ i ][ j ].playerOneNum = inMsg.ReadChar();
 						tourneyHistory[ i ][ j ].playerTwoNum = inMsg.ReadChar();
+						if ( inMsg.IsReadOverflowed() ) {
+							return;
+						}
 
 						if( tourneyHistory[ i ][ j ].playerOneNum < 0 || tourneyHistory[ i ][ j ].playerOneNum >= MAX_CLIENTS ) {
 							tourneyHistory[ i ][ j ].playerOneNum = -1;
@@ -2591,7 +2716,8 @@ void rvTourneyGameState::UnpackState( const idBitMsg& inMsg ) {
 				if ( index >= MSG_TOURNEY_ARENAINFO && index < MSG_TOURNEY_ARENAINFO + MAX_ARENAS ) {
 					arenas[ index - MSG_TOURNEY_ARENAINFO ].UnpackState( inMsg );
 				} else {
-					gameLocal.Error( "rvTourneyGameState::UnpackState() - Unknown data identifier '%d'\n", index );
+					gameLocal.Warning( "rvTourneyGameState::UnpackState() - Unknown data identifier '%d'\n", index );
+					return;
 				}
 				break;
 			}
@@ -3587,27 +3713,39 @@ void riDZGameState::Run( void ) {
  			}
  			else
  			{
+				const int mercyTeam = gameLocal.mpGame.MercyLimitHit();
+				if ( mercyTeam >= 0 ) {
+					gameLocal.mpGame.AnnounceMercyRule( mercyTeam );
+					gameLocal.mpGame.OnDeadZoneTeamVictory( mercyTeam );
+					break;
+				}
+
 				/// Check if time limit has been reached
  				if ( gameLocal.mpGame.TimeLimitHit() )
 				{
 					int marineTeamScore = gameLocal.mpGame.GetScoreForTeam( TEAM_MARINE );
 					int stroggTeamScore = gameLocal.mpGame.GetScoreForTeam( TEAM_STROGG );
 
-					gameLocal.mpGame.PrintMessageEvent( -1, MSG_TIMELIMIT );
 					if( marineTeamScore > stroggTeamScore )
 					{
+						gameLocal.mpGame.PrintMessageEvent( -1, MSG_TIMELIMIT );
 						/// Marines win!
 	 					gameLocal.mpGame.OnDeadZoneTeamVictory( TEAM_MARINE );
 					}
 					else if( marineTeamScore < stroggTeamScore )
 					{
+						gameLocal.mpGame.PrintMessageEvent( -1, MSG_TIMELIMIT );
 						/// Strogg win!
 	 					gameLocal.mpGame.OnDeadZoneTeamVictory( TEAM_STROGG );
 					}
 					else
 					{
-						/// Teams are tied and time limit was hit - go to sudden death!
+						/// Teams are tied and time limit was hit - overtime if configured, else sudden death!
 						fragLimitTimeout = 0;
+						if ( StartOvertime() ) {
+							break;
+						}
+						gameLocal.mpGame.PrintMessageEvent( -1, MSG_TIMELIMIT );
 						NewState( SUDDENDEATH );
 					}
 				}

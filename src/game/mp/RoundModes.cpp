@@ -105,6 +105,30 @@ void rvClanArenaGameState::RoundBegin( void ) {
 
 /*
 ================
+rvClanArenaGameState::RoundEnd
+
+openQ4: report the winning side's remaining health pool in chat, matching Quake
+Live's post-round summary so spectators and eliminated players see how close the
+round finished.
+================
+*/
+void rvClanArenaGameState::RoundEnd( int winningTeam ) {
+	rvRoundGameState::RoundEnd( winningTeam );
+
+	if ( gameLocal.isClient || winningTeam < 0 || winningTeam >= TEAM_MAX ) {
+		return;
+	}
+
+	const int remainingHealth = CountTeamHealth( winningTeam );
+	if ( remainingHealth > 0 ) {
+		gameLocal.ServerSendChatMessage( -1, "server",
+			va( common->GetLocalizedString( "#str_41338" ),
+				MPLocalizedTeamName( winningTeam ), va( "%d", remainingHealth ) ) );
+	}
+}
+
+/*
+================
 rvClanArenaGameState::PlayerDamage
 ================
 */
@@ -145,6 +169,7 @@ void rvClanArenaGameState::PlayerDamage( idPlayer* attacker, idPlayer* victim, i
 	if ( award > 0 ) {
 		damageResidue[ index ] -= award * CA_DAMAGE_PER_SCORE;
 		gameLocal.mpGame.AddPlayerScore( attacker, award );
+		rvScorePlums::ServerSend( attacker, victim->GetPhysics()->GetAbsBounds().GetCenter(), award );
 	}
 }
 
@@ -379,6 +404,7 @@ void rvFreezeTagGameState::ThawPlayer( idPlayer* frozen, idPlayer* thawer ) {
 
 	if ( thawer != NULL ) {
 		gameLocal.mpGame.AddPlayerScore( thawer, 1 );
+		rvScorePlums::ServerSend( thawer, frozen->GetPhysics()->GetAbsBounds().GetCenter(), 1 );
 		// "%s thawed %s" - the team wants to know who came back, not just who did it
 		gameLocal.mpGame.CenterPrintTeam( frozen->team, "#str_41353",
 			idMultiplayerGame::CPARM_CLIENT, thawer->entityNumber,

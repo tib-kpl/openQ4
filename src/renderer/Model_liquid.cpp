@@ -51,11 +51,44 @@ idRenderModelLiquid::idRenderModelLiquid() {
 	drop_radius = 4;
 	drop_delay	= 1000;
     shader		= declManager->FindMaterial( NULL );
+	deformInfo	= NULL;
+	page1		= NULL;
+	page2		= NULL;
+	nextDropTime = 0;
 	update_tics	= 33;  // ~30 hz
 	time		= 0;
 	seed		= 0;
 
 	random.SetSeed( 0 );
+}
+
+/*
+====================
+idRenderModelLiquid::~idRenderModelLiquid
+====================
+*/
+idRenderModelLiquid::~idRenderModelLiquid() {
+	if ( deformInfo != NULL ) {
+		R_FreeDeformInfo( deformInfo );
+		deformInfo = NULL;
+	}
+}
+
+/*
+====================
+idRenderModelLiquid::PurgeModel
+====================
+*/
+void idRenderModelLiquid::PurgeModel() {
+	if ( deformInfo != NULL ) {
+		R_FreeDeformInfo( deformInfo );
+		deformInfo = NULL;
+	}
+	pages.Clear();
+	page1 = NULL;
+	page2 = NULL;
+	verts.Clear();
+	idRenderModelStatic::PurgeModel();
 }
 
 /*
@@ -132,15 +165,20 @@ void idRenderModelLiquid::WaterDrop( int x, int y, float *page ) {
 	int		cx, cy;
 	int		left,top,right,bottom;
 	int		square;
+	if ( drop_radius <= 0 || verts_x < 3 || verts_y < 3 ) {
+		return;
+	}
 	int		radsquare = drop_radius * drop_radius;
 	float	invlength = 1.0f / ( float )radsquare;
 	float	dist;
 
 	if ( x < 0 ) {
-		x = 1 + drop_radius + random.RandomInt( verts_x - 2 * drop_radius - 1 );
+		const int xSpan = verts_x - 2 * drop_radius - 1;
+		x = ( xSpan > 0 ) ? ( 1 + drop_radius + random.RandomInt( xSpan ) ) : ( verts_x / 2 );
 	}
 	if ( y < 0 ) {
-		y = 1 + drop_radius + random.RandomInt( verts_y - 2 * drop_radius - 1 );
+		const int ySpan = verts_y - 2 * drop_radius - 1;
+		y = ( ySpan > 0 ) ? ( 1 + drop_radius + random.RandomInt( ySpan ) ) : ( verts_y / 2 );
 	}
 
 	left=-drop_radius; right = drop_radius;
@@ -189,7 +227,7 @@ void idRenderModelLiquid::IntersectBounds( const idBounds &bounds, float displac
 	down	= bounds[ 0 ].z;
 	up		= bounds[ 1 ].z;
 
-	if ( ( right < 1 ) || ( left >= verts_x ) || ( bottom < 1 ) || ( top >= verts_x ) ) {
+	if ( ( right < 1 ) || ( left >= verts_x ) || ( bottom < 1 ) || ( top >= verts_y ) ) {
 		return;
 	}
 
@@ -369,14 +407,14 @@ void idRenderModelLiquid::InitFromFile( const char *fileName ) {
 			size_y = parser.ParseFloat();
 		} else if ( !token.Icmp( "verts_x" ) ) {
 			verts_x = parser.ParseFloat();
-			if ( verts_x < 2 ) {
+			if ( verts_x < 2 || verts_x > 1024 ) {
 				parser.Warning( "Invalid # of verts.  Using default model." );
 				MakeDefaultModel();
 				return;
 			}
 		} else if ( !token.Icmp( "verts_y" ) ) {
 			verts_y = parser.ParseFloat();
-			if ( verts_y < 2 ) {
+			if ( verts_y < 2 || verts_y > 1024 ) {
 				parser.Warning( "Invalid # of verts.  Using default model." );
 				MakeDefaultModel();
 				return;
@@ -449,6 +487,10 @@ void idRenderModelLiquid::InitFromFile( const char *fileName ) {
 
 	// build the information that will be common to all animations of this mesh:
 	// sil edge connectivity and normal / tangent generation information
+	if ( deformInfo != NULL ) {
+		R_FreeDeformInfo( deformInfo );
+		deformInfo = NULL;
+	}
 	deformInfo = R_BuildDeformInfo( verts.Num(), verts.Ptr(), tris.Num(), tris.Ptr(), true );
 
 	bounds.Clear();

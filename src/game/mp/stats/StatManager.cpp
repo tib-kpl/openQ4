@@ -19,6 +19,27 @@ rvStatManager*	statManager = &statManagerLocal;
 comboKillState_t rvStatManager::comboKillState[ MAX_CLIENTS ] = { CKS_NONE };
 int				rvStatManager::lastRailShot[ MAX_CLIENTS ] = { -2 };
 int				rvStatManager::lastRailShotHits[ MAX_CLIENTS ] = { 0 };
+int				rvStatManager::killStreak[ MAX_CLIENTS ] = { 0 };
+
+void rvStatManager::ResetKillStreak( int clientNum ) {
+	if ( clientNum >= 0 && clientNum < MAX_CLIENTS ) {
+		killStreak[ clientNum ] = 0;
+	}
+}
+
+int rvStatManager::IncrementKillStreak( int clientNum ) {
+	if ( clientNum < 0 || clientNum >= MAX_CLIENTS ) {
+		return 0;
+	}
+	return ++killStreak[ clientNum ];
+}
+
+int rvStatManager::GetKillStreak( int clientNum ) {
+	if ( clientNum < 0 || clientNum >= MAX_CLIENTS ) {
+		return 0;
+	}
+	return killStreak[ clientNum ];
+}
 
 inGameAwardInfo_t inGameAwardInfo[ IGA_NUM_AWARDS ] = {
 	//IGA_INVALID
@@ -358,6 +379,7 @@ void rvStatManager::Shutdown( void ) {
 		comboKillState[ q ] = CKS_NONE;
 		lastRailShot[ q ] = -2;
 		lastRailShotHits[ q ] = 0;
+		killStreak[ q ] = 0;
 	}
 }
 
@@ -375,6 +397,7 @@ void rvStatManager::BeginGame( void ) {
 		comboKillState[ q ] = CKS_NONE;
 		lastRailShot[ q ] = -2;
 		lastRailShotHits[ q ] = 0;
+		killStreak[ q ] = 0;
 	}
 }
 
@@ -410,11 +433,13 @@ void rvStatManager::ClientConnect( int clientNum ) {
 	int blockNum;
 	rvStatClientConnect* stat = statAllocator.AllocStatClientConnect( gameLocal.time, clientNum, &blockNum );
 	statQueue.Append( rvPair<rvStat*,int>( (rvStat*)stat, blockNum ) );
+	ResetKillStreak( clientNum );
 }
 
 void rvStatManager::ClientDisconnect( int clientNum ) {
 	// re-init player stats
 	playerStats[ clientNum ] = rvPlayerStat();
+	ResetKillStreak( clientNum );
 }
 
 void rvStatManager::Kill( const idPlayer* victim, const idEntity* killer, int methodOfDeath ) {
@@ -468,7 +493,7 @@ void rvStatManager::WeaponHit( const idActor* attacker, const idEntity* victim, 
 		return;
 	}
 
-	if( victim && victim != attacker ) {
+	if( attacker && victim && victim != attacker ) {
 		if( attacker->IsType( idPlayer::GetClassType() ) ) {
 			// if attacker was a player, track hit and damage dealt
 			int hitBlock;
@@ -507,8 +532,11 @@ void rvStatManager::Damage( const idEntity* attacker, const idEntity* victim, in
 }
 
 void rvStatManager::FlagDropped( const idPlayer* player, const idEntity* attacker ) {
+	if ( !player ) {
+		return;
+	}
 	int blockNum;
-	rvStatFlagDrop* stat = statAllocator.AllocStatFlagDrop( gameLocal.time, player->entityNumber, attacker->entityNumber, player->team, &blockNum );
+	rvStatFlagDrop* stat = statAllocator.AllocStatFlagDrop( gameLocal.time, player->entityNumber, attacker ? attacker->entityNumber : -1, player->team, &blockNum );
 	statQueue.Append( rvPair<rvStat*, int>( (rvStat*)(stat), blockNum ) );
 }
 void rvStatManager::FlagReturned( const idPlayer* player ) {
@@ -555,6 +583,10 @@ int rvStatManager::FreeEvents( int blockNum ) {
 		}
 	}
 
+	if ( blockStart != -1 && blockEnd == -1 ) {
+		blockEnd = statQueue.Num();
+	}
+
 	if( blockStart == -1 || blockEnd == -1 ) {
 // rjohnson: commented out warning - I take it this is not a bad message?
 //		gameLocal.Warning( "rvStatManager::FreeEvents() - Could not find events with block num '%d'\n", blockNum );
@@ -579,8 +611,8 @@ static void StartAwardSound( idPlayer *player, int award ) {
 	const char *name = player->spawnArgs.GetString( va( "snd_award_%s", inGameAwardInfo[ award ].name ), "" );
 	const idSoundShader *shader = idMultiplayerGame::AnnouncerSound( name[ 0 ] ? declManager->FindSound( name, false ) : NULL );
 	if ( shader != NULL ) {
-		// the announcer is never captioned
-		player->StartSoundShader( shader, SND_CHANNEL_ANY, SSF_NO_CAPTION, false, NULL );
+		// the announcer is never captioned and scales with s_announcerVolume
+		player->StartSoundShader( shader, SND_CHANNEL_ANY, SSF_NO_CAPTION | SSF_MP_ANNOUNCER, false, NULL );
 	}
 }
 
@@ -613,7 +645,7 @@ void rvStatManager::ReceiveInGameAward( const idBitMsg& msg ) {
 
 	// openQ4: both bytes index fixed tables below - the award counts and names,
 	// and the per-client icon rows
-	if ( award < 0 || award >= IGA_NUM_AWARDS || client < 0 || client >= MAX_CLIENTS ) {
+	if ( award <= IGA_INVALID || award >= IGA_NUM_AWARDS || client < 0 || client >= MAX_CLIENTS ) {
 		common->Warning( "Ignoring in-game award %d for client %d", (int)award, client );
 		return;
 	}
@@ -669,7 +701,7 @@ void rvStatManager::ReceiveInGameAward( const idBitMsg& msg ) {
 			StartAwardSound( player, award );
 		}
 	}
-	else if ( player && remote && ( player->GetInstance() == remote->GetInstance() ) && (award == IGA_HOLY_SHIT || award == IGA_CAPTURE || award == IGA_HUMILIATION )) {
+	else if ( player && remote && ( player->GetInstance() == remote->GetInstance() ) && (award == IGA_HOLY_SHIT || award == IGA_CAPTURE || award == IGA_HUMILIATION || award == IGA_RAMPAGE )) {
 			StartAwardSound( player, award );
 	}
 	inGameAwardHudTime = gameLocal.time;
@@ -695,8 +727,12 @@ void rvStatManager::CheckAwardQueue() {
 	bool justSound = awardQueue.StackTop().Second();
 	awardQueue.StackPop();
 
+	if ( award <= IGA_INVALID || award >= IGA_NUM_AWARDS ) {
+		return;
+	}
+
 	if ( player ) {
-			if(!justSound || award == IGA_HOLY_SHIT || award == IGA_CAPTURE)
+			if(!justSound || award == IGA_HOLY_SHIT || award == IGA_CAPTURE || award == IGA_HUMILIATION || award == IGA_RAMPAGE)
 			{
 				StartAwardSound( player, award );
 			}
@@ -944,6 +980,7 @@ void rvStatManager::ClearStats( void ) {
 	for ( int q = 0; q < MAX_CLIENTS; ++q ) {
 		lastRailShot[ q ] = -2;
 		lastRailShotHits[ q ] = 0;
+		killStreak[ q ] = 0;
 	}
 #ifdef _XENON
 	lastFullUpdate = -50000;
@@ -951,6 +988,10 @@ void rvStatManager::ClearStats( void ) {
 }
 
 void rvStatManager::CalculateEndGameStats( void ) {
+	// openQ4 MP-26: Horde is co-operative and unranked (no PvP end-game awards).
+	if ( MPGameTypeHasAny( gameLocal.gameType, GTF_HORDE ) ) {
+		return;
+	}
 	int maxKills = idMath::INT_MIN;
 	int maxKillPlayer = -1;
 
@@ -1388,6 +1429,7 @@ void rvPlayerStat::Clear( void ) {
 	memset( weaponHits, 0, sizeof(int) * MAX_WEAPONS );
 	memset( weaponKills, 0, sizeof(int) * MAX_WEAPONS );
 	memset( inGameAwards, 0, sizeof( int ) * (int)IGA_NUM_AWARDS );
+	endGameAwards.Clear();
 
 	kills = deaths = suicides = lastUpdateTime = damageTaken = damageGiven = 0;
 	damageRatio = 0.0f;
@@ -1429,9 +1471,13 @@ void rvPlayerStat::UnpackStats( const idBitMsg& msg ) {
 		inGameAwards[ i ] = msg.ReadByte();
 	}
 
-	endGameAwards.SetNum( msg.ReadByte() );
-	for( int i = 0; i < endGameAwards.Num(); i++ ) {
-		endGameAwards[ i ] = (endGameAward_t)msg.ReadByte();
+	endGameAwards.Clear();
+	const int awardCount = msg.ReadByte();
+	for( int i = 0; i < awardCount && !msg.IsReadOverflowed(); i++ ) {
+		const int award = msg.ReadByte();
+		if ( !msg.IsReadOverflowed() && award > EGA_INVALID && award < EGA_NUM_AWARDS && endGameAwards.Num() < EGA_NUM_AWARDS ) {
+			endGameAwards.Append( (endGameAward_t)award );
+		}
 	}
 
 	deaths = msg.ReadBits( ASYNC_PLAYER_DEATH_BITS );

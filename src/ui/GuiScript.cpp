@@ -74,19 +74,27 @@ Script_Set
 =========================
 */
 void Script_Set(idWindow *window, idList<idGSWinVar> *src) {
+	if ( !window || !src || src->Num() < 2 || (*src)[0].var == NULL || (*src)[1].var == NULL ) {
+		return;
+	}
 	idStr key, val;
 	idWinStr *dest = dynamic_cast<idWinStr*>((*src)[0].var);
 	if (dest) {
 		if (idStr::Icmp(*dest, "cmd") == 0) {
 			dest = dynamic_cast<idWinStr*>((*src)[1].var);
+			if ( !dest ) {
+				return;
+			}
 			int parmCount = src->Num();
 			if (parmCount > 2) {
 				val = dest->c_str();
 				int i = 2;
 				while (i < parmCount) {
-					val += " \"";
-					val += (*src)[i].var->c_str();
-					val += "\"";
+					if ( (*src)[i].var != NULL ) {
+						val += " \"";
+						val += (*src)[i].var->c_str();
+						val += "\"";
+					}
 					i++;
 				}
 				window->AddCommand(val);
@@ -218,14 +226,20 @@ Script_ResetTime
 =========================
 */
 void Script_ResetTime(idWindow *window, idList<idGSWinVar> *src) {
+	if (!window || !src || src->Num() < 1) {
+		return;
+	}
 	idWinStr *parm = dynamic_cast<idWinStr*>((*src)[0].var);
 	drawWin_t *win = NULL;
 	if (parm && src->Num() > 1) {
-		win = window->GetGui()->GetDesktop()->FindChildByName(*parm);
+		if (window->GetGui() && window->GetGui()->GetDesktop()) {
+			win = window->GetGui()->GetDesktop()->FindChildByName(*parm);
+		}
 		parm = dynamic_cast<idWinStr*>((*src)[1].var);
 	}
+	const int resetVal = parm ? atoi(*parm) : 0;
 	if (win && win->win) {
-		win->win->ResetTime(atoi(*parm));
+		win->win->ResetTime(resetVal);
 		win->win->EvalRegs(-1, true);
 		if (gui_debugScript.GetInteger() > 0) {
 			common->Printf("GUI: resetTime window=%s time=%s (caller=%s gui=%s)\n",
@@ -233,7 +247,7 @@ void Script_ResetTime(idWindow *window, idList<idGSWinVar> *src) {
 				window && window->GetGui() ? window->GetGui()->GetSourceFile() : "<null>");
 		}
 	} else {
-		window->ResetTime(atoi(*parm));
+		window->ResetTime(resetVal);
 		window->EvalRegs(-1, true);
 		if (gui_debugScript.GetInteger() > 0) {
 			common->Printf("GUI: resetTime window=%s time=%s (self)\n",
@@ -327,10 +341,13 @@ void Script_Transition(idWindow *window, idList<idGSWinVar> *src) {
 		float dc = 0.0f;
 		if (src->Num() > 4) {
 			idWinStr *acv = dynamic_cast<idWinStr*>((*src)[4].var);
-			idWinStr *dcv = dynamic_cast<idWinStr*>((*src)[5].var);
-			assert(acv && dcv);
-			ac = atof(*acv);
-			dc = atof(*dcv);
+			idWinStr *dcv = (src->Num() > 5) ? dynamic_cast<idWinStr*>((*src)[5].var) : NULL;
+			if (acv) {
+				ac = atof(*acv);
+			}
+			if (dcv) {
+				dc = atof(*dcv);
+			}
 		}
 				
 		if (vec4) {
@@ -376,12 +393,18 @@ Script_EvalRegs
 */
 // jmarshall - Quake 4 gui implementation
 void Script_NamedEvent(idWindow* window, idList<idGSWinVar>* src) {
+	if (!src || src->Num() < 1) {
+		return;
+	}
 	idWinStr* parm = dynamic_cast<idWinStr*>((*src)[0].var);
+	if (!parm) {
+		return;
+	}
 	idStr parmStr = parm->c_str();
 
 	if (gui_debugScript.GetInteger() > 1) {
 		common->Printf("GUI: namedEvent '%s' (caller=%s gui=%s)\n",
-			parm ? parm->c_str() : "<null>",
+			parm->c_str(),
 			window ? window->GetName() : "<null>",
 			window && window->GetGui() ? window->GetGui()->GetSourceFile() : "<null>");
 	}
@@ -406,14 +429,14 @@ void Script_NamedEvent(idWindow* window, idList<idGSWinVar>* src) {
 		} else if ( window ) {
 			childWindow = window->FindChildByName( windowName );
 		}
-		if (childWindow)
+		if (childWindow && childWindow->win)
 		{
 			childWindow->win->RunNamedEvent(varName);
 		}
 		else
 		{
 			if ( cvarSystem->GetCVarBool( "gui_debug" ) ) {
-				common->Warning("GUI: %s: unknown window %s for named event %s\n", window->GetName(), windowName.c_str(), varName.c_str());
+				common->Warning("GUI: %s: unknown window %s for named event %s\n", window ? window->GetName() : "<null>", windowName.c_str(), varName.c_str());
 			}
 		}
 	}
@@ -425,18 +448,24 @@ Script_StopTransitions
 =========================
 */
 void Script_StopTransitions(idWindow* window, idList<idGSWinVar>* src) {
+	if (!window || !src || src->Num() < 1) {
+		return;
+	}
 	idWinStr* parm = dynamic_cast<idWinStr*>((*src)[0].var);
+	if (!parm) {
+		return;
+	}
 	idStr parmStr = parm->c_str();
 
 	drawWin_t* childWindow = window->FindChildByName(parmStr);
-	if (childWindow)
+	if (childWindow && childWindow->win)
 	{
 		childWindow->win->ClearTransitions();
 		if (gui_debugScript.GetInteger() > 1) {
 			common->Printf("GUI: stopTransitions window=%s (caller=%s gui=%s)\n",
-				childWindow->win ? childWindow->win->GetName() : "<null>",
-				window ? window->GetName() : "<null>",
-				window && window->GetGui() ? window->GetGui()->GetSourceFile() : "<null>");
+				childWindow->win->GetName(),
+				window->GetName(),
+				window->GetGui() ? window->GetGui()->GetSourceFile() : "<null>");
 		}
 	}
 }
@@ -447,7 +476,13 @@ Script_ConsoleCmd
 =========================
 */
 void Script_ConsoleCmd(idWindow* window, idList<idGSWinVar>* src) {
+	if (!src || src->Num() < 1) {
+		return;
+	}
 	idWinStr* parm = dynamic_cast<idWinStr*>((*src)[0].var);
+	if (!parm) {
+		return;
+	}
 	idStr parmStr = parm->c_str();
 
 	cmdSystem->BufferCommandText(CMD_EXEC_NOW, parmStr.c_str());
@@ -465,7 +500,13 @@ Script_ResetVideo
 ===================
 */
 void Script_ResetVideo(idWindow* window, idList<idGSWinVar>* src) {
+	if (!window || !src || src->Num() < 1) {
+		return;
+	}
 	idWinStr* parm = dynamic_cast<idWinStr*>((*src)[0].var);
+	if (!parm) {
+		return;
+	}
 	idStr parmStr = parm->c_str();
 	drawWin_t* childWindow = window->FindChildByName(parmStr);
 	if (childWindow)
@@ -475,7 +516,7 @@ void Script_ResetVideo(idWindow* window, idList<idGSWinVar>* src) {
 			childWindow->win->ResetCinematics();
 			childWindow->win->EvalRegs(-1, true);
 		}
-		else
+		else if (childWindow->simp)
 		{
 			childWindow->simp->ResetCinematics();
 		}
@@ -493,6 +534,9 @@ Script_VideoCompleteEvent
 ===================
 */
 void Script_VideoCompleteEvent( idWindow *window, idList<idGSWinVar> *src ) {
+	if ( src == NULL || src->Num() < 2 ) {
+		return;
+	}
 	idWinStr *windowName = dynamic_cast<idWinStr *>( (*src)[0].var );
 	idWinStr *eventName = dynamic_cast<idWinStr *>( (*src)[1].var );
 
@@ -530,7 +574,13 @@ Script_NonInteractive
 ===================
 */
 void Script_NonInteractive(idWindow* window, idList<idGSWinVar>* src) {
+	if ( !window || !window->GetGui() || !src || src->Num() < 1 ) {
+		return;
+	}
 	idWinStr* parm = dynamic_cast<idWinStr*>((*src)[0].var);
+	if ( !parm ) {
+		return;
+	}
 	int val = atoi(parm->c_str());
 
 	// Quake 4 GUI scripts use "nonInteractive 1" to disable input.
@@ -788,6 +838,17 @@ void idGuiScriptList::Execute(idWindow *win) {
 					win->RunScriptList( gs->elseList );
 				}
 			}
+			// Nested script execution may destroy or mutate this list before we resume.
+			if ( !idGuiScriptList::IsValid( this ) ) {
+				return;
+			}
+			if ( i >= list.Num() ) {
+				break;
+			}
+			gs = list[i];
+			if ( !gs ) {
+				continue;
+			}
 		}
 
 		gs->Execute( win );
@@ -870,6 +931,9 @@ void idGuiScript::FixupParms(idWindow *win) {
 			}
 		}
 	} else if (handler == &Script_SetLightColor) {
+		if (parms.Num() < 1) {
+			return;
+		}
 		idWinStr *str = dynamic_cast<idWinStr*>(parms[0].var);
 		if (str) {
 			idWinVar *dest = win->GetWinVarByName(*str, true);
@@ -885,12 +949,16 @@ void idGuiScript::FixupParms(idWindow *win) {
 	} else if (handler == &Script_Transition) {
 		if (parms.Num() < 4) {
 			common->Warning("Window %s in gui %s has a bad transition definition", win->GetName(), win->GetGui()->GetSourceFile()); 
+			return;
 		}
 		idWinStr *str = dynamic_cast<idWinStr*>(parms[0].var);
 		assert(str);
+		if (!str) {
+			return;
+		}
 
 		// 
-		drawWin_t *destowner;
+		drawWin_t *destowner = NULL;
 		idWinVar *dest = win->GetWinVarByName(*str, true, &destowner );
 		// 
 
@@ -907,14 +975,17 @@ void idGuiScript::FixupParms(idWindow *win) {
 		int c;
 		for ( c = 1; c < 3; c ++ ) {
 			str = dynamic_cast<idWinStr*>(parms[c].var);
+			if ( !str ) {
+				continue;
+			}
 
 			idWinVec4 *v4 = new idWinVec4;
 			parms[c].var = v4;
 			parms[c].own = true;
 
-			drawWin_t* owner;
+			drawWin_t* owner = NULL;
 
-			if ( (*str[0]) == '$' ) {
+			if ( str->c_str()[0] == '$' ) {
 				dest = win->GetWinVarByName ( (const char*)(*str) + 1, true, &owner );
 				if ( !dest ) {
 					// The unresolved token stays the operand, and none of it parses as a number,
@@ -932,15 +1003,16 @@ void idGuiScript::FixupParms(idWindow *win) {
 // jmarshall - quake 4 guis
 				if ( owner && destowner) {
 // jmarshall end
-					ownerparent = owner->simp?owner->simp->GetParent():owner->win->GetParent();
-					destparent  = destowner->simp?destowner->simp->GetParent():destowner->win->GetParent();
+					ownerparent = owner->simp ? owner->simp->GetParent() : ( owner->win ? owner->win->GetParent() : NULL );
+					destparent  = destowner->simp ? destowner->simp->GetParent() : ( destowner->win ? destowner->win->GetParent() : NULL );
 
 					// If its the rectangle they are referencing then adjust it 
-					if ( ownerparent && destparent && 
-						(dest == (owner->simp?owner->simp->GetWinVarByName ( "rect" ):owner->win->GetWinVarByName ( "rect" ) ) ) )
+					idWinVar *ownerRect = owner->simp ? owner->simp->GetWinVarByName ( "rect" ) : ( owner->win ? owner->win->GetWinVarByName ( "rect" ) : NULL );
+					idWinRectangle *destRect = dynamic_cast<idWinRectangle*>(dest);
+					if ( ownerparent && destparent && destRect != NULL && dest == ownerRect )
 					{
 						idRectangle rect;
-						rect = *(dynamic_cast<idWinRectangle*>(dest));
+						rect = *destRect;
 						ownerparent->ClientToScreen ( &rect );
 						destparent->ScreenToClient ( &rect );
 						*v4 = rect.ToVec4 ( );

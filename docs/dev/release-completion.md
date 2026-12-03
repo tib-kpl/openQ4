@@ -12,6 +12,210 @@ does not restore the withdrawn release. See
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Experimental Vulkan hardware ray tracing (`Hybrid` and `Path Traced`), 3 December 2026
+
+- **Optional hardware ray tracing on Vulkan GPUs.** Added an opt-in
+  **Ray Tracing** setting (`r_rayTracing`: **Off** [default], **Hybrid**,
+  **Path Traced**) under **Settings → Display → Experimental** (and the stock
+  System menu), localized across all 12 language tables. Presets and Auto-Detect
+  leave ray tracing off by default; `r_rayTracing 0` preserves the unchanged
+  rasterized Vulkan path with zero RT allocations and identical device
+  selection.
+- **Hybrid and full Path Traced modes using stock Quake 4 assets.** **Hybrid**
+  (`r_rayTracing 1`) replaces interaction shadows and ambient occlusion with
+  hardware ray-queried shadows and RTAO while adding ray-traced specular
+  reflections on glossy/metallic and PBR surfaces. **Path Traced**
+  (`r_rayTracing 2`) replaces direct and bounce lighting with a clean-room GPLv3
+  multi-bounce GPU path tracer driven by ReSTIR-DI light importance sampling,
+  SVGF spatiotemporal denoising, and automatic per-map lighting calibration so
+  levels keep Quake 4's authored mood and brightness without replacement packs.
+- **Clean capability gating and session fallback.** On OpenGL, OpenGL ES, or
+  Vulkan GPUs lacking `VK_KHR_acceleration_structure` and `VK_KHR_ray_query`,
+  the **Ray Tracing** setting automatically disables itself and displays the
+  reason; runtime allocation or driver faults fall back cleanly to rasterized
+  Vulkan for that session.
+- Evidence: `openq4-vulkan-device-selection`, `openq4-ui-system-presets`
+  (plus all 7 sibling UI runtime/screen/text-scale tests),
+  `vk_shader_header_pin.py`, `lang_table_encoding.py`,
+  `renderer_vulkan_ray_tracing.py`, 5-cycle validation-clean soaks (`vkErr=0`),
+  converged 64-frame reference PSNR (`39.17 dB` on `mcc_landing`, `34.28 dB` on
+  `airdefense1`), RTX 4060 Laptop 720p/1080p/1440p benchmarks, Intel Iris Xe
+  non-RT fallback, OpenGL fallback, HDR + 4× MSAA, primary rays, `envshot`,
+  render demos, and live MP with bots verified against staged `.install/`.
+  Linux x64 and second-vendor RT GPUs (AMD RDNA 2+ / Intel Arc) remain open
+  under RT-07.
+
+## Clean level memory release on disconnect and map changes, 2 December 2026
+
+- **Level assets now unload when returning to the menu.** Disconnecting from a
+  multiplayer match (as a client, listen server, or dedicated server) or
+  quitting a single-player map to the main menu now releases the map's render
+  world, BSP/area geometry, light-grid textures, models, world textures, OpenAL
+  sound samples and reverb, MD5 animations, gameplay and level GUIs, BSE effect
+  pools, collision models, and game-side map/AAS state while keeping the main
+  menu, console, and UI music responsive.
+- **Single-pass network teardown and synced CVar restoration.** Listen and
+  dedicated server shutdowns now execute one ordered map teardown without double
+  `MapShutdown`, notify connected remote clients cleanly without calling game
+  disconnect hooks on an already shut-down map, and release listen-server UDP
+  sockets while keeping dedicated-server ports open for remote administration.
+  Remote clients automatically restore local `CVAR_NETWORKSYNC` settings on
+  disconnect or quit (preventing remote server rules from leaking into local
+  sessions or `openQ4Config.cfg`) while keeping `reconnect` working.
+- **Hardened map changes, restarts, and error recovery.** Same-map restarts
+  retain fast in-place reloads without purging shared media; different-map
+  changes drop purged `guisurf` world monitors and level light grids cleanly;
+  escaping a render demo or recovering from a failed map load releases partial
+  load state without leaving the loading screen or audio muted; stock
+  `gameover.gui` and `mpmain.gui` `disconnect` actions now route cleanly.
+- Evidence: `session_disconnect_teardown_smoke.py`, `game_mode_switch_smoke.py`,
+  `mp_lan_reconnect_smoke.py`, `mp_map_rotation_smoke.py`,
+  `async_drop_client_contract.py`, `ui_manager_lifecycle.py`,
+  `ui_retained_resource_lifecycle.py`, `arena_restart_in_place.py`,
+  `arena_decided_result.py`, and `repository_path_portability.py` pass against
+  staged `.install/`, alongside live OpenGL, Vulkan, Stock UI, and dedicated
+  server memory/screenshot verification.
+
+## Multiplayer Preferences menu, clean Player Setup, and MP audio volume controls, 2 December 2026
+
+- **Dedicated Multiplayer → Preferences menu.** Multiplayer-specific client
+  options now live together under **Multiplayer → Preferences** (also reachable
+  from the in-match Escape menu via **Settings → Player → Preferences**) across
+  four tabs: **Gameplay** (Combat & Match, Recording & Identity, Network,
+  Spectating, plus the Weapon Order dialog), **Audio** (Announcer, Announcer
+  Volume, Ambient Volume, Hit Sound, and Voice Chat), **HUD** (Match HUD, Horde
+  Radar, Combat Feedback, and Chat), and **Appearance** (Opponents, Teammates,
+  Forced Models, Pickup Style, Opponent Weapon Style, and MP Shadows).
+  Multiplayer-only rows (`g_simpleItems`, `g_mpFlatOpponentWeapons`, Force
+  Model) were moved off **Settings → Game Options**.
+- **Focused Player Setup.** **Multiplayer → Player Setup** is now a single
+  character-profile screen beside the 3D model preview (**Name**, **Clan Tag**,
+  **Model**, **Marine Model**, **Strogg Model**, **Model Rotation**, **Rail
+  Color**, and **Handicap**), with all non-profile preference tabs removed.
+- **Independent MP announcer and ambient volume controls.** Added archived
+  `s_announcerVolume` and `s_mpAmbientVolume` (`0.0`–`1.0`, default `1.0`)
+  tagged via `SSF_MP_ANNOUNCER` and `SSF_MP_AMBIENT` so multiplayer announcer
+  voices stay independent of campaign dialogue volume (`s_dialogueVolume`) and
+  multiplayer map ambience (speakers, light hums, ambient BSE effects) can be
+  adjusted without affecting single-player levels. Both sliders are exposed in
+  **Multiplayer → Preferences → Audio** and the new in-match **Settings →
+  Audio** section.
+- Evidence: `mp_preferences_and_volumes_contract.py`, `ui_retained_gate.py`,
+  `lang_table_encoding.py`, `mp_score_plums_contract.py`, `mp_client_options.py`,
+  `sound_volume_retail_contract.py`, `settings_menu_coverage.py`,
+  `UiPlayerSetupRequestTest`, and `UiRetainedScreensTest` (including the new
+  `CheckMpPreferencesPage` and touch/desktop pointer-reach checks) pass,
+  alongside live in-game multiplayer verification against staged `.install/`.
+
+## Expanded multiplayer announcer samples and 10-frag Rampage medal, 2 December 2026
+
+- **Countdown lead-in callouts (`begins in...`, `Play resumes in`, and `Prepare your team`).**
+  Generated and wired dedicated openQ4 announcer samples for match, round, Horde
+  wave, and timeout/pause resume countdowns (`Match begins in`, `Round begins in`,
+  `Wave begins in`, `Begins in`, and `Play resumes in`) ahead of `3, 2, 1`, plus
+  `Prepare your team` for team-mode match starts. Each cue keeps clean stock
+  Quake 4 fallbacks when `g_announcer 0` is selected.
+- **Randomized Q2REX/MMREX-style Horde wave-start callouts.** Replaced the
+  generic `Fight!` cue at Horde wave start with `oq4_announce_horde_fight`, a
+  multi-sample `no_dups` shader that randomly rotates across 8 Horde-specific
+  bellowed lines (`Incoming!`, `Lock and load!`, `Here they come!`, `Hold the
+  line!`, `Weapons free!`, `Stand your ground!`, `Survive!`, and `Give them
+  hell!`) without immediate repeats.
+- **Horde wildcards, momentum, extra life, rally, First Frag, and 10-frag Rampage medal.**
+  Generated and wired announcer cues for all 6 Horde Wildcard waves (`Clone Army!`,
+  `Glass Cannon!`, `Low Gravity!`, `Pinball Night!`, `Gauntlet Storm!`, `Get over
+  here!`), Horde kill-streak momentum tiers (`Momentum` + number), boss-kill
+  `Extra life!`, squadmate rally alerts (`Teammate back in the fight`), live PvP
+  `First frag!`, overtime `Respawn delay increased`, neutral `Round over`,
+  team competition series wins, and the remaining gametype names (`Horde`,
+  `Overload`, `Harvester`, `Domination`, `Attack and Defend`). Updated
+  `IsAnnouncerLeadIn` so Horde wave-kind cues and `Boss defeated` play out in
+  full without being clipped by immediate follow-up announcements. Refreshed
+  the bellowed `Rampage!` announcer sample (`oq4_mp_announce_award_rampage`) and
+  wired `IGA_RAMPAGE` to award on every 10 player frags without dying (reset on
+  death, suicide, teamkill, spectate, team switch, or match start) with arena-wide
+  audio feedback.
+- Evidence: `voice_generation_lines.py` (244 announcer takes across 237 shaders,
+  192 `announcerSound_t` cues, all 44.1 kHz mono Ogg Vorbis), `mp_match_polish_contract.py`,
+  `mp_match_flow_contract.py`, `mp_casual_match_flow_contract.py`, and
+  `repository_path_portability.py` all pass. Live staged `.install/` runs verified
+  `wave_begins_in`, non-repeating random `oq4_announce_horde_fight` clip picks
+  (`horde_fight_lock_and_load`, `horde_fight_weapons_free`, `horde_fight_hold_the_line`),
+  full non-truncated wildcard -> Horde fight playback (`2250 ms` gap),
+  `prepare_your_team` + `match_begins_in` + `play_resumes_in` in TDM,
+  `round_begins_in` in Clan Arena, `first_frag` in DM, and `g_announcer 0` stock
+  fallback behavior.
+
+## Quake Live-style multiplayer match progression, center text, and pause polish, 2 December 2026
+
+- **Cleaner match-start, round, and timeout center text.** Match countdowns now
+  display the localized gametype/modifier title — or `<Player 1> vs. <Player 2>`
+  in Duel — above `Begins in N` instead of keeping the generic `Warmup` label,
+  and all modes flash `FIGHT!` when live play or a Tourney arena begins.
+  Countdown clocks use ceiling seconds so a 5-second countdown starts at 5
+  rather than flashing 6, duplicate stock countdown lines are removed, and
+  warmup kills and flag pickups no longer clobber persistent match banners or
+  leave flag notices stuck.
+- **Persistent timeout banners and live resume countdowns.** Casual timeouts
+  and pauses now keep their center banner visible for the entire freeze, tick
+  `Play resumes in N seconds` each second with `Prepare to fight` and `3, 2, 1`
+  voice callouts, and flash `Time in!` on resumption. Fixed a `%d` format
+  specifier bug in `#str_42772` and `#str_42777` across all 12 language tables
+  that printed garbage integers on `CenterPrint`, and fixed paused-frame
+  announcer rebasing so timeout, pause, and resume-countdown voices play in real
+  time instead of queueing silently until after resume.
+- **Overtime, DeadZone, round-mode, and announcer refinements.** Tied matches
+  entering overtime no longer emit a misleading `Time limit hit` message,
+  announce the added overtime seconds and escalating overtime respawn-delay
+  increases in chat, and reschedule `1m`/`30s`/`10s` warnings on remote clients.
+  DeadZone now supports both overtime and mercy rule; mercy rule no longer
+  fires a false frag/capture-limit event over `Mercy rule`. Round modes display
+  `MATCH POINT` and `FINAL ROUND` in center text, voice `Time's up` on round
+  timeout, and print Clan Arena's surviving team health summary in chat. Stale
+  announcer cues are flushed cleanly on cancelled countdowns and phase edges,
+  DM/Duel end-of-match audio handles draws and neutral spectators properly, and
+  shipped openQ4 cues (`AS_ONE_CAPTURE_LEFT`, `AS_ROUND_TIMES_UP`,
+  `AS_TOURNEY_BYE`, `AS_VOTE_NEXT_MAP`, `AS_NEW_CHALLENGER`, `AS_UP_NEXT`) are
+  wired.
+- Evidence: `mp_match_polish_contract.py`, `mp_match_flow_contract.py`,
+  `mp_casual_match_flow_contract.py`, `mp_match_summary_contract.py`,
+  `mp_match_pause_contract.py`, `mp_match_commands_contract.py`,
+  `mp_match_termination_policy_contract.py`, `mp_vote_security_contract.py`,
+  `mp_map_database_contract.py`, `arena_campaign_presentation_contract.py`,
+  `arena_campaign.py`, `competitive_match_localization.py`,
+  `key_bind_presentation.py`, and `openq4-arena-sound-test.exe` all pass,
+  alongside live in-game verification across DM (countdown cancel + audio flush),
+  TDM timeout/resume countdown, Duel (`Player vs. Cortez` + `FIGHT!`), and Clan
+  Arena (`ROUND 1`, surviving-health chat summary, and `MATCH POINT`) against
+  staged `.install/`.
+
+## Horde monsters coordinate as a pack, 2 December 2026
+
+- **Smarter crowd movement and firing lines in Horde.** Strogg packs in Horde
+  no longer jam single-file in corridors or waste shots into teammates' backs.
+  With swarm coordination (`g_hordeSwarmCoord`, on by default), melee Strogg
+  fan out along flanking arcs into 8-slot surround rings around their targets,
+  ranged Strogg pick nearby unobstructed crossfire angles and sidestep when a
+  teammate crosses their line of fire, stationary allies yield doorways to
+  rushing teammates, and hybrid melee-ranged Strogg (Grunts, Berserkers, and
+  Light Hover Tanks) fire while wrapping around a crowded melee scrum. Spawn
+  bursts also spread across under-represented pincer angles with per-frame
+  reachability query budgeting (`g_hordeRouteBudget`, default `24`). Single-player
+  campaign AI and savegame formats are unchanged.
+- Evidence: asset-free native contract `openq4-horde-swarm` passes alongside
+  `openq4-horde-director` (`2/2 OK`). Three-seed A/B combat benchmarks
+  (`mp_horde_combat_bench.py`, `g_hordeSwarmCoord=1` vs `0`, 4 waves) improved
+  every headline metric on two maps: on `mp/q4dm4`, DPS `68.0 ± 0.2` →
+  `87.6 ± 9.6` (+28.8%), hits/s `11.11` → `14.92` (+34.3%), engaged `0.82` →
+  `0.87`, engage time `9.0 s` → `7.3 s`, and stuck-moving events cut 95.5%
+  (`44.7` → `2.0` per run); on `mp/q4dm1`, DPS `58.9 ± 6.5` → `80.5 ± 19.6`
+  (+36.7%), hits/s `10.97` → `16.18` (+47.5%), engaged `0.69` → `0.82`, engage
+  time `8.8 s` → `7.6 s`, and blocked samples cut 90.5% (`42/801` → `4/805`).
+  Four-fighter (`3 bots + --client`) smokes pass with 0 failures on `mp/q4dm1`
+  (4 waves, 3 total nudges, 19 client replicas, balanced spread across all four
+  fighters) and `mp/q4dm4` → `mp/q4dm5` starting at wave 5 (Gladiator and Heavy
+  Hover Tank bosses, 0 nudges, 15 client replicas).
+
 ## Bio-Processing no longer crashes after the storage room's second wave (#266), 1 December 2026
 
 - **Crash fixed.** In The Awakening's Bio-Processing level the game could

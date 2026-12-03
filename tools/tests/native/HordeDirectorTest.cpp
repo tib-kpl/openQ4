@@ -40,14 +40,19 @@ static int DrainWave(const settings_t &s, wavePlan_t &plan, random_t &rng, int *
 int main() {
 	const settings_t s;
 
-	// ---- budget: linear to the peak, a 60% share of the step after it ----
-	CHECK(BaseWaveBudget(s, 1) == 14);
-	CHECK(BaseWaveBudget(s, 12) == 58);
-	CHECK(BaseWaveBudget(s, 13) == 60);			// 58 + 4 * 0.6 = 60.4
-	CHECK(BaseWaveBudget(s, 22) == 82);			// 58 + 10 * 2.4
+	// ---- budget: calm opening (waves 1-4), steady linear climb to peak, 60% step past peak ----
+	CHECK(BaseWaveBudget(s, 1) == 6);			// (6 + 5) * 0.55 = 6.05
+	CHECK(BaseWaveBudget(s, 2) == 11);			// (6 + 10) * 0.70 = 11.2
+	CHECK(BaseWaveBudget(s, 3) == 18);			// (6 + 15) * 0.84 = 17.64
+	CHECK(BaseWaveBudget(s, 4) == 24);			// (6 + 20) * 0.94 = 24.44
+	CHECK(BaseWaveBudget(s, 5) == 31);			// (6 + 25) * 1.00 = 31
+	CHECK(BaseWaveBudget(s, 12) == 66);
+	CHECK(BaseWaveBudget(s, 13) == 69);			// 66 + 5 * 0.6 = 69
+	CHECK(BaseWaveBudget(s, 22) == 96);			// 66 + 10 * 3
 	CHECK(BaseWaveBudget(s, 0) == BaseWaveBudget(s, 1));
 	for (int w = 2; w < 200; w++) CHECK(BaseWaveBudget(s, w) >= BaseWaveBudget(s, w - 1));
-	// the late step is smaller than the early one
+	// opening waves step up steadily and the late step is smaller than the mid step
+	CHECK(BaseWaveBudget(s, 1) < BaseWaveBudget(s, 2) && BaseWaveBudget(s, 2) < BaseWaveBudget(s, 3));
 	CHECK(BaseWaveBudget(s, 13) - BaseWaveBudget(s, 12) < BaseWaveBudget(s, 12) - BaseWaveBudget(s, 11));
 
 	// ---- fighter scaling: +40% each, capped at eight fighters ----
@@ -55,8 +60,8 @@ int main() {
 	CHECK(PlayerMultiplier(s, 1) == 1.0f);
 	CHECK(std::abs(PlayerMultiplier(s, 4) - 2.2f) < 1e-5f);
 	CHECK(PlayerMultiplier(s, 8) == PlayerMultiplier(s, 32));
-	CHECK(WaveBudget(s, 12, 4, 1.0f) == 128);	// 58 * 2.2 = 127.6
-	CHECK(WaveBudget(s, 1, 1, 1.0f) == 14);
+	CHECK(WaveBudget(s, 12, 4, 1.0f) == 145);	// 66 * 2.2 = 145.2
+	CHECK(WaveBudget(s, 1, 1, 1.0f) == 6);
 
 	// ---- map scaling: reference diagonal is neutral, clamped to [0.5, 2] ----
 	CHECK(MapMultiplier(s, 3000.0f) == 1.0f);
@@ -65,11 +70,15 @@ int main() {
 	CHECK(MapMultiplier(s, 1.0e9f) == 2.0f);
 	CHECK(MapMultiplier(s, 1.0f) >= 0.5f);
 
-	// ---- alive cap: flat to the peak, +1 a wave after it, never past the late cap ----
-	CHECK(AliveCap(s, 1) == 24);
+	// ---- alive cap: ramps calmly from earlyAliveMin to maxAlive, then +1/wave to lateAliveCap ----
+	CHECK(AliveCap(s, 1) == 6);
+	CHECK(AliveCap(s, 2) == 8);
+	CHECK(AliveCap(s, 5) == 14);
+	CHECK(AliveCap(s, 10) == 24);
 	CHECK(AliveCap(s, 12) == 24);
 	CHECK(AliveCap(s, 13) == 25);
 	CHECK(AliveCap(s, 500) == 32);
+	for (int w = 2; w < 60; w++) CHECK(AliveCap(s, w) >= AliveCap(s, w - 1));
 
 	// ---- boss schedule: 6, 12, 18 ... ----
 	CHECK(!IsBossWave(s, 1) && !IsBossWave(s, 5) && IsBossWave(s, 6) && !IsBossWave(s, 7));
@@ -79,7 +88,13 @@ int main() {
 		CHECK(!IsBossWave(off, 6));
 	}
 
-	// ---- pacing: inside the interval, with a rest after every burst ----
+	// ---- pacing: calm opening waves tightening wave-to-wave, with a rest after every burst ----
+	CHECK(WaveBurstCount(s, 1) == 2 && WaveBurstCount(s, 2) == 3 && WaveBurstCount(s, 4) == 4);
+	CHECK(WaveBurstCount(s, 7) == 5 && WaveBurstCount(s, 10) == 6);
+	CHECK(WaveFirstSpawnDelay(s, 1) > WaveFirstSpawnDelay(s, 2));
+	CHECK(WaveFirstSpawnDelay(s, 2) > WaveFirstSpawnDelay(s, 3));
+	CHECK(WaveFirstSpawnDelay(s, 3) > WaveFirstSpawnDelay(s, 5));
+	for (int w = 2; w <= 15; w++) CHECK(WavePacingScale(w) <= WavePacingScale(w - 1));
 	{
 		random_t rng(1234);
 		for (int i = 1; i < 200; i++) {
@@ -87,6 +102,14 @@ int main() {
 			if (i % s.burstCount == 0) CHECK(d >= s.spawnIntervalMin + s.burstRest && d <= s.spawnIntervalMax + s.burstRest);
 			else CHECK(d >= s.spawnIntervalMin && d <= s.spawnIntervalMax);
 		}
+		random_t rEarly(99), rMid(99), rLate(99);
+		int sumW1 = 0, sumW7 = 0, sumW12 = 0;
+		for (int i = 1; i <= 20; i++) {
+			sumW1 += SpawnInterval(s, rEarly, i, 1.0f, 1);
+			sumW7 += SpawnInterval(s, rMid, i, 1.0f, 7);
+			sumW12 += SpawnInterval(s, rLate, i, 1.0f, 12);
+		}
+		CHECK(sumW1 > sumW7 && sumW7 > sumW12);
 	}
 
 	// ---- determinism: one seed, one run ----
@@ -250,6 +273,178 @@ int main() {
 		availability_t stock; stock.All(false);
 		CHECK(CheapestAvailable(stock, 1, 0) >= 0);
 	}
+
+	// ---- adaptive pacing: coasting speeds up, struggling eases off, bounded ----
+	CHECK(std::abs(ComputeAdaptiveSpawnMult(0.55f, 0.20f, 0.90f) - 1.0f) < 1e-5f);
+	CHECK(ComputeAdaptiveSpawnMult(1.0f, 0.0f, 2.5f) > 1.30f);
+	CHECK(ComputeAdaptiveSpawnMult(1.0f, 0.0f, 2.5f) <= 1.35f + 1e-5f);
+	CHECK(ComputeAdaptiveSpawnMult(0.10f, 0.95f, 0.20f) < 0.75f);
+	CHECK(std::abs(ComputeAdaptiveSpawnMult(0.0f, 1.0f, 0.0f) - 0.65f) < 1e-5f);
+	CHECK(ComputeAdaptiveSpawnMult(0.10f, 0.95f, 0.20f) >= 0.65f - 1e-5f);
+	CHECK(ComputeAdaptiveBudgetMult(1.35f) <= 1.08f + 1e-5f && ComputeAdaptiveBudgetMult(1.35f) > 1.0f);
+	CHECK(ComputeAdaptiveBudgetMult(0.65f) >= 0.92f - 1e-5f && ComputeAdaptiveBudgetMult(0.65f) < 1.0f);
+	CHECK(std::abs(ComputeAdaptiveBudgetMult(1.0f) - 1.0f) < 1e-5f);
+	CHECK(AdaptiveAliveCap(24, 1.35f) == 24);		// coasting never raises alive cap above base
+	CHECK(AdaptiveAliveCap(24, 0.75f) == 18);		// struggling lowers concurrent pressure
+	CHECK(AdaptiveAliveCap(1, 0.65f) == 1);
+	{
+		random_t r1(42), r2(42);
+		const int fast = SpawnInterval(s, r1, 1, 1.35f);
+		const int slow = SpawnInterval(s, r2, 1, 0.65f);
+		CHECK(fast < slow && fast >= 100);
+	}
+
+	// ---- boss damage scaling and repeat-window history ----
+	CHECK(BossDamageMult(s, 0, 6) > 1.1f && BossDamageMult(s, 0, 6) < 1.2f);
+	CHECK(BossDamageMult(s, 0, 60) > BossDamageMult(s, 0, 6));
+	CHECK(std::abs(BossDamageMult(s, 0, 60) - s.bossDamageMult * (1.0f + s.bossDamageWaveCap)) < 1e-4f);
+	{
+		availability_t awk; awk.All(true);
+		random_t rng(99);
+		const int recent[2] = { 2, 4 };	// guardian (12) and valkaryne (12)
+		// tier window 3 at wave 12 has only {2,4}; with repeat window 2 it relaxes oldest-first and picks 4
+		const int pick = SelectBossWithHistory(awk, 12, recent, 2, 2, 3, 6, 6, rng);
+		CHECK(pick == 4);
+	}
+
+	// ---- opt-in wildcard waves: off by default, bounded and clean when enabled ----
+	{
+		availability_t avail; avail.All(false);
+		settings_t ws = s;
+		ws.wildcardChance = 1.0f;
+		random_t rng(321);
+		championState_t champs;
+		RollChampionAllowance(ws, rng, champs);
+		int seenMask = 0;
+		for (int w = 1; w <= 40; w++) {
+			wavePlan_t plan = PlanWave(ws, avail, w, 2, 1.0f, rng, champs, THEME_NONE, -1);
+			if (plan.boss >= 0 || w < 3) {
+				CHECK(plan.wildcard == WILDCARD_NONE);
+			} else {
+				CHECK(plan.wildcard > WILDCARD_NONE && plan.wildcard < WILDCARD_COUNT);
+				CHECK(plan.theme == THEME_NONE);
+				CHECK(!plan.champion);
+				CHECK(plan.featuredLeft == 0);
+				seenMask |= (1 << plan.wildcard);
+				if (plan.wildcard == WILDCARD_CLONE_ARMY) {
+					CHECK(plan.cloneType >= 0 && plan.rosterCount == 1 && plan.roster[0] == plan.cloneType);
+				}
+				int first[4] = {};
+				CHECK(DrainWave(ws, plan, rng, first, 4) >= 1);
+			}
+		}
+		for (int i = WILDCARD_NONE + 1; i < WILDCARD_COUNT; i++) {
+			CHECK((seenMask & (1 << i)) != 0);
+			CHECK(std::strncmp(wildcardInfo[i].banner, "#str_", 5) == 0);
+		}
+	}
+
+	// ---- strategy targeting model: dominance invariant, reachability gate, hysteresis & unreach memory ----
+	for (int st = 0; st < STRAT_COUNT; st++) {
+		const strategyWeights_t w = StrategyWeights(static_cast<strategy_t>(st));
+		const float total = w.prox + w.free + w.threat + w.vuln + w.isolation;
+		const float hi = (std::max)({ w.prox, w.free, w.threat, w.vuln, w.isolation });
+		CHECK(total > 0.0f && hi / total <= 0.351f);
+	}
+	CHECK(StrategyForType(0, -1) == STRAT_SWARM);		// strogg marine
+	CHECK(StrategyForType(8, -1) == STRAT_HUNTER);		// berserker
+	CHECK(StrategyForType(7, -1) == STRAT_ARTILLERY);	// railgun tactical
+	CHECK(StrategyForType(11, -1) == STRAT_BRUISER);	// gladiator
+	CHECK(StrategyForType(-1, 0) == STRAT_BRUISER);		// boss
+	CHECK(ProximityUtility(0.0f, 768.0f) == 1.0f);
+	CHECK(std::abs(ProximityUtility(768.0f, 768.0f) - 0.5f) < 1e-5f);
+	CHECK(LoadUtility(0, 3.0f) == 1.0f && LoadUtility(3, 3.0f) == 0.0f);
+	CHECK(ComparableTargetLoad(2, true, true) == 2 && ComparableTargetLoad(2, false, true) == 3);
+	CHECK(IsolationUtility(0.0f, 0) == 1.0f);			// solo fighter is maximally isolated
+	CHECK(IsolationUtility(512.0f, 1, 1024.0f) == 0.5f);
+	CHECK(VulnerabilityUtility(1.0f, 1.0f, 1.0f, 1.0f, 1.0f, true) < 0.30f);
+	{
+		const strategyWeights_t w = ApplySizeToWeights(StrategyWeights(STRAT_BRUISER), HullBulkForAas(AAS_SIZE_96));
+		const float sharp = GateSharpen(w.gateBias, HullBulkForAas(AAS_SIZE_96), false);
+		const targetTerms_t great = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		const targetTerms_t modest = { 0.5f, 0.5f, 0.4f, 0.3f, 0.3f };
+		const float blockedScore = ComputeGatedTargetScore(great, w, 0.10f, sharp);
+		const float reachableScore = ComputeGatedTargetScore(modest, w, 1.0f, sharp);
+		CHECK(reachableScore > blockedScore);
+		CHECK(!ShouldSwitchTarget(0.53f, 0.50f, 0.05f, 1.0f, 1.0f));
+		CHECK(ShouldSwitchTarget(0.56f, 0.50f, 0.05f, 1.0f, 1.0f));
+		CHECK(ShouldSwitchTarget(0.51f, 0.50f, 0.08f, 0.15f, 0.90f));
+		uint32_t mask = 0;
+		UnreachMaskSet(mask, 2);
+		UnreachMaskSet(mask, 5);
+		CHECK(UnreachMaskTest(mask, 2) && UnreachMaskTest(mask, 5) && !UnreachMaskTest(mask, 3));
+		UnreachMaskClear(mask, 2);
+		CHECK(!UnreachMaskTest(mask, 2) && UnreachMaskTest(mask, 5));
+		CHECK(std::abs(UnreachFactor(true, 0, 12000, 0.12f) - 0.12f) < 1e-5f);
+		CHECK(UnreachFactor(true, 6000, 12000, 0.12f) > 0.5f);
+		CHECK(UnreachFactor(true, 12000, 12000, 0.12f) == 1.0f);
+	}
+
+	// ---- kill-streak momentum & profiled loot tables ----
+	CHECK(PerformanceTier(0, 5, 3) == 0 && PerformanceTier(4, 5, 3) == 0);
+	CHECK(PerformanceTier(5, 5, 3) == 1 && PerformanceTier(15, 5, 3) == 3 && PerformanceTier(50, 5, 3) == 3);
+	CHECK(std::abs(EffectiveDropChance(0.30f, 0.08f, 2) - 0.46f) < 1e-5f);
+	CHECK(MomentumScoreBonus(3, 1) == 3);
+	CHECK(UpgradeDrop(DROP_HEALTH_SMALL) == DROP_HEALTH_LARGE);
+	CHECK(UpgradeDrop(DROP_HEALTH_LARGE) == DROP_HEALTH_MEGA);
+	CHECK(UpgradeDrop(DROP_ARMOR_SHARD) == DROP_ARMOR_SMALL);
+	CHECK(UpgradeDrop(DROP_ARMOR_SMALL) == DROP_ARMOR_LARGE);
+	for (int i = 0; i < NUM_MONSTER_TYPES; i++) {
+		CHECK(monsterDropProfiles[i].items[0] != DROP_NONE);
+		CHECK(DropClassname(monsterDropProfiles[i].items[0]) != nullptr);
+	}
+	{
+		random_t rng(777);
+		int powerups = 0;
+		for (int i = 0; i < 200; i++) {
+			const dropItem_t bd = PickBossDrop(rng, 0.35f);
+			CHECK(bd != DROP_NONE && DropClassname(bd) != nullptr);
+			if (bd >= DROP_POWERUP_QUAD && bd <= DROP_POWERUP_INVIS) powerups++;
+		}
+		CHECK(powerups > 30 && powerups < 120);
+		const dropItem_t cd = PickChampionDrop(3, rng, 1.0f, 0.08f, 0.20f);
+		CHECK(cd != DROP_NONE && DropClassname(cd) != nullptr);
+		// Map-weapon ammo filtering: with only shotgun on map (+ default MG), never drop railgun or DMG ammo
+		const uint32_t sgOnly = DropAmmoBit(DROP_AMMO_SHOTGUN);
+		CHECK(DropAllowedForAmmoMask(DROP_AMMO_MACHINEGUN, sgOnly));
+		CHECK(DropAllowedForAmmoMask(DROP_AMMO_SHOTGUN, sgOnly));
+		CHECK(DropAllowedForAmmoMask(DROP_HEALTH_LARGE, sgOnly));
+		CHECK(!DropAllowedForAmmoMask(DROP_AMMO_DMG, sgOnly));
+		CHECK(!DropAllowedForAmmoMask(DROP_AMMO_RAILGUN, sgOnly));
+		// Upgrade never turns a valid ammo drop into an unavailable map ammo type
+		CHECK(UpgradeDrop(DROP_AMMO_SHOTGUN, sgOnly) == DROP_AMMO_SHOTGUN);
+		for (int i = 0; i < 200; i++) {
+			const dropItem_t rd = PickRegularDrop(s, 7, 10, 3, rng, 1.0f, 0.85f, 0.0f, 1.0f, sgOnly);
+			CHECK(rd != DROP_NONE && DropAllowedForAmmoMask(rd, sgOnly));
+			const dropItem_t chd = PickChampionDrop(3, rng, 1.0f, 0.0f, 1.0f, sgOnly);
+			CHECK(chd != DROP_NONE && DropAllowedForAmmoMask(chd, sgOnly));
+		}
+	}
+
+	// ---- rallying challenge curve, boss extra life, boss regen, gauntlet shards, placement relief ----
+	CHECK(EffectiveRallyKills(0, 5, 4, 0) == 0);
+	CHECK(EffectiveRallyKills(12, 1, 2, 0) == 12);
+	CHECK(EffectiveRallyKills(12, 1, 4, 0) == 16);		// +2 per extra fighter past 2
+	CHECK(EffectiveRallyKills(12, 9, 4, 0) == 18);		// +2 wave tier bonus by wave 9
+	CHECK(EffectiveRallyKills(12, 9, 4, 1) == 27);		// +50% escalation on 2nd rally in same wave
+	CHECK(EffectiveRallyKills(12, 9, 4, 2) == 36);		// +100% escalation on 3rd rally in same wave
+	CHECK(RallyKillCredit(false) == 1 && RallyKillCredit(true) == 2);
+	CHECK(!RallyReady(11, 12, 0, 1) && RallyReady(12, 12, 0, 1) && !RallyReady(12, 12, 1, 1));
+	CHECK(!BossDamageEarnsLife(0, 0));
+	CHECK(!BossDamageEarnsLife(1000, 500));				// strictly greater than 50% required
+	CHECK(BossDamageEarnsLife(1000, 501));
+	CHECK(BossRegenRate(0.0f, 0.00025f, 0.0008f, 0.0065f, 12, 6, 1) == 0.0f);
+	CHECK(BossRegenRate(0.0020f, 0.00025f, 0.0008f, 0.0065f, 12, 6, 1) >
+		  BossRegenRate(0.0020f, 0.00025f, 0.0008f, 0.0065f, 6, 6, 1));
+	CHECK(BossRegenRate(0.0020f, 0.00025f, 0.0008f, 0.0065f, 50, 6, 3) <= 0.0065f + 1e-6f);
+	CHECK(GauntletShardCount(1) == 2 && GauntletShardCount(4) == 2);
+	CHECK(GauntletShardCount(6) == 3 && GauntletShardCount(8) == 4 && GauntletShardCount(20) == 6);
+	CHECK(BossHoldsSpawnSlot(0) && BossHoldsSpawnSlot(5999) && !BossHoldsSpawnSlot(6000));
+	CHECK(!BossPlacementAbandoned(30000, 0) && !BossPlacementAbandoned(10000, 10) && BossPlacementAbandoned(30000, 8));
+	CHECK(SpawnReliefForStall(5000, 20) == SPAWN_RELIEF_NONE);
+	CHECK(SpawnReliefForStall(15000, 4) == SPAWN_RELIEF_NONE);
+	CHECK(SpawnReliefForStall(15000, 8) == SPAWN_RELIEF_RELAXED);
+	CHECK(SpawnReliefForStall(60000, 30) == SPAWN_RELIEF_EXHAUSTED);
 
 	std::printf("horde director contract: ok\n");
 	return 0;

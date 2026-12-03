@@ -2088,10 +2088,23 @@ void idMultiplayerGame::RebaseCompetitivePauseFrame( int deltaMsec ) {
 	// host time and are therefore not shifted here.
 	ShiftCompetitiveDeadline( matchStartedTime, deltaMsec );
 	ShiftCompetitiveDeadline( arenaResultReportTime, deltaMsec );
-	ShiftCompetitiveDeadline( announcerPlayTime, deltaMsec );
+	// openQ4: match-clock warnings follow the frozen match clock, while pause,
+	// timeout, resume-countdown and vote cues must play in real time during a
+	// multiplayer pause (single-player Arena menu pause still freezes ceremony audio).
+	const bool freezeAllAnnouncer = IsArenaCampaignMatch();
+	if ( freezeAllAnnouncer ) {
+		ShiftCompetitiveDeadline( announcerPlayTime, deltaMsec );
+	}
 	for ( announcerSoundNode_t *sound = announcerSoundQueue.Next(); sound != NULL;
 			sound = sound->announcerSoundNode.Next() ) {
-		ShiftCompetitiveDeadline( sound->time, deltaMsec );
+		const bool matchClockCue =
+			sound->soundShader == AS_GENERAL_FIVE_MINUTE ||
+			sound->soundShader == AS_GENERAL_ONE_MINUTE ||
+			sound->soundShader == AS_THIRTY_SECONDS ||
+			sound->soundShader == AS_TEN_SECONDS;
+		if ( freezeAllAnnouncer || matchClockCue ) {
+			ShiftCompetitiveDeadline( sound->time, deltaMsec );
+		}
 	}
 	for ( int side = 0; side < TEAM_MAX; ++side ) {
 		for ( int index = 0; index < MAX_TEAM_POWERUPS; ++index ) {
@@ -6699,6 +6712,8 @@ void idMultiplayerGame::ApplyMatchOperationLegacyMirror( int clientNum,
 		( request.opcode == MP_MATCH_OP_FORCE_READY ||
 			request.opcode == MP_MATCH_OP_FORFEIT || request.opcode == MP_MATCH_OP_ABORT ||
 			request.opcode == MP_MATCH_OP_READY_SET ) ) {
+		const bool cancelledCountdown = ( gameState->GetMPGameState() == COUNTDOWN &&
+			matchSession.GetPhase() == WARMUP );
 		const mpMatchTransitionView &transition = matchSession.GetLastTransition();
 		int forfeitingSide = MP_MATCH_SIDE_NONE;
 		if ( request.opcode == MP_MATCH_OP_FORFEIT && request.hasTeamTarget &&
@@ -6719,6 +6734,12 @@ void idMultiplayerGame::ApplyMatchOperationLegacyMirror( int clientNum,
 		if ( matchSession.GetPhase() == WARMUP ) {
 			gameState->SetNextMPGameState( INACTIVE );
 			gameState->SetNextMPGameStateTime( 0 );
+			if ( cancelledCountdown && request.opcode == MP_MATCH_OP_READY_SET ) {
+				gameLocal.ServerSendChatMessage( -1, "server", "#str_41483" );
+				if ( idPlayer *localPlayer = gameLocal.GetLocalPlayer() ) {
+					localPlayer->GUIFragNotice( common->GetLocalizedString( "#str_41483" ) );
+				}
+			}
 		}
 		// openQ4 MP-12 (match commands): a casual forfeit by command says who
 		// won; one by a side emptying is announced where it is decided
@@ -7800,7 +7821,7 @@ bool idMultiplayerGame::InitializeCompetitiveRules( void ) {
 		imported = imported && draft.SetInteger( MP_RULE_MIN_ACTIVE_HUMANS, 1, failure );
 		imported = imported && draft.SetInteger( MP_RULE_MIN_ACTIVE_PLAYERS,
 			gameLocal.gameType == GAME_DUEL ? 2 :
-				Max( 2, gameLocal.serverInfo.GetInt( "si_minPlayers" ) ), failure );
+				Max( MPGameTypeHasAny( gameLocal.gameType, GTF_HORDE ) ? 1 : 2, gameLocal.serverInfo.GetInt( "si_minPlayers" ) ), failure );
 		imported = imported && draft.SetInteger( MP_RULE_MIN_TEAM_SIZE,
 			Max( 1, gameLocal.serverInfo.GetInt( "si_teamSizeMin" ) ), failure );
 		imported = imported && draft.SetBool( MP_RULE_REQUIRE_BOTH_TEAMS,
@@ -8127,6 +8148,13 @@ bool idMultiplayerGame::ConfigureMatchSessionForRules( mpMatchSession &session,
 		policy.botPolicy = rules.GetBool( MP_RULE_BOTS_CAN_READY ) ?
 			MP_MATCH_BOTS_COUNT_AS_READY : MP_MATCH_BOTS_EXCLUDED;
 		policy.minimumActiveHumans = rules.GetInteger( MP_RULE_MIN_ACTIVE_HUMANS );
+		if ( !rules.GetBool( MP_RULE_MANAGED_MATCH ) && !IsArenaCampaignMatch() &&
+			gameLocal.serverInfo.GetBool( "si_allowNoHumans" ) ) {
+			// openQ4: MMREX g_dm_allow_no_humans parity — permit bot-only matches
+			// to qualify when si_allowNoHumans is enabled while keeping humans in
+			// charge of ready-up whenever any human is playing.
+			policy.minimumActiveHumans = 0;
+		}
 		policy.minimumActiveParticipants = rules.GetInteger( MP_RULE_MIN_ACTIVE_PLAYERS );
 		if ( !rules.GetBool( MP_RULE_MANAGED_MATCH ) && !rules.GetBool( MP_RULE_WARMUP_ENABLED ) ) {
 			// si_minPlayers is a warmup requirement; warmup-free practice keeps
@@ -8575,9 +8603,27 @@ void idMultiplayerGame::ReconcileGameplayPhaseAfterMatchMutation( void ) {
 		matchSession.GetPhase() != WARMUP ) {
 		return;
 	}
+	const mpMatchTransitionView &transition = matchSession.GetLastTransition();
+	const char *reasonToken = "#str_41483";
+	int team[ TEAM_MAX ] = { 0, 0 };
+	NumActualClients( false, team );
+	if ( TeamsImbalancedForMatchStart( team ) ) {
+		reasonToken = "#str_41481";
+	} else if ( transition.reason == MP_MATCH_TRANSITION_REQUIRED_PLAYER_LOST ||
+		( matchSession.EvaluateReadiness().blockers &
+			( MPMatchReadinessBlockerBit( MP_MATCH_BLOCKER_INSUFFICIENT_ACTIVE_HUMANS ) |
+			  MPMatchReadinessBlockerBit( MP_MATCH_BLOCKER_INSUFFICIENT_ACTIVE_PARTICIPANTS ) |
+			  MPMatchReadinessBlockerBit( MP_MATCH_BLOCKER_INSUFFICIENT_ACTIVE_CONTESTANTS_PER_SIDE ) ) ) != 0 ) {
+		reasonToken = "#str_41482";
+	}
+	countdownCancelGraceTime = 0;
 	gameState->NewState( WARMUP );
 	gameState->SetNextMPGameState( INACTIVE );
 	gameState->SetNextMPGameStateTime( 0 );
+	gameLocal.ServerSendChatMessage( -1, "server", reasonToken );
+	if ( idPlayer *localPlayer = gameLocal.GetLocalPlayer() ) {
+		localPlayer->GUIFragNotice( common->GetLocalizedString( reasonToken ) );
+	}
 }
 
 /*
@@ -9535,6 +9581,18 @@ bool idMultiplayerGame::CommitCompetitionSeriesMapEvidence(
 	matchSeriesReport = reportCandidate;
 	matchSeriesLinkedSessionId = matchSession.GetSessionId();
 	matchSeriesAwaitingMapSession = false;
+	if ( gameLocal.IsTeamGame() && matchSeries.GetState() == MP_SERIES_COMPLETE ) {
+		const int compWinner = ( matchSeries.GetWins( 0 ) > matchSeries.GetWins( 1 ) ) ? 0 :
+			( matchSeries.GetWins( 1 ) > matchSeries.GetWins( 0 ) ? 1 : -1 );
+		if ( compWinner >= 0 && compWinner < MP_SERIES_SIDE_COUNT ) {
+			const int teamWinner = matchSeriesGameSideForCompetition[ compWinner ];
+			if ( teamWinner == TEAM_MARINE ) {
+				AnnounceTo( -1, AS_SERIES_MARINES_WIN );
+			} else if ( teamWinner == TEAM_STROGG ) {
+				AnnounceTo( -1, AS_SERIES_STROGG_WIN );
+			}
+		}
+	}
 	return true;
 }
 
@@ -10044,9 +10102,15 @@ bool idMultiplayerGame::ServerReconcileManagedUserInfo( int clientNum,
 		aggregateChanged = bound.WasApplied();
 	}
 
+	const bool serverAutoJoin = gameLocal.serverInfo.GetBool( "si_autoJoin", "0" ) ||
+		!gameLocal.serverInfo.GetBool( "si_spectators", "1" );
+	const bool isListenHost = !gameLocal.isClient && gameLocal.isListenServer &&
+		clientNum == gameLocal.localClientNum;
+	const bool autoJoinAllowed = info.GetBool( "ui_autoJoin", "0" ) ||
+		( serverAutoJoin && ( !isListenHost || gameLocal.serverInfo.GetBool( "si_ownerAutoJoin", "1" ) ) );
 	const bool requestedActive =
 		idStr::Icmp( info.GetString( "ui_spectate" ), "Spectate" ) != 0 ||
-		( player->initialJoinPending && info.GetBool( "ui_autoJoin", "0" ) &&
+		( player->initialJoinPending && autoJoinAllowed &&
 			matchSession.GetPhase() == WARMUP );
 	const int requestedSide = gameLocal.IsTeamGame() ?
 		( idStr::Icmp( info.GetString( "ui_team" ), "Strogg" ) == 0 ?
@@ -10357,9 +10421,41 @@ bool idMultiplayerGame::CanCommitMatchPhaseTransition( mpGameState_t newState ) 
 	return true;
 }
 
+bool idMultiplayerGame::TeamsImbalancedForMatchStart( const int teamCounts[ TEAM_MAX ] ) const {
+	if ( !gameLocal.IsTeamGame() || MPGameTypeHasAny( gameLocal.gameType, GTF_TEAMSWAP ) ||
+		IsArenaCampaignMatch() ) {
+		return false;
+	}
+	if ( !gameLocal.serverInfo.GetBool( "si_autobalance" ) ) {
+		return false;
+	}
+	return idMath::Abs( teamCounts[ TEAM_MARINE ] - teamCounts[ TEAM_STROGG ] ) > 1;
+}
+
 bool idMultiplayerGame::CanEnterMatchCountdown( void ) const {
 	if ( !matchSessionOperational ) {
 		return false;
+	}
+
+	if ( !IsManagedMatch() && !IsArenaCampaignMatch() &&
+		gameLocal.serverInfo.GetBool( "si_warmup" ) &&
+		gameLocal.IsTeamGame() && !MPGameTypeHasAny( gameLocal.gameType, GTF_TEAMSWAP ) &&
+		gameLocal.serverInfo.GetBool( "si_autobalance" ) ) {
+		int teamCounts[ TEAM_MAX ] = { 0, 0 };
+		for ( int i = 0; i < gameLocal.numClients; ++i ) {
+			const idEntity *ent = gameLocal.entities[ i ];
+			if ( !ent || !ent->IsType( idPlayer::GetClassType() ) ) {
+				continue;
+			}
+			const idPlayer *p = static_cast<const idPlayer *>( ent );
+			if ( p->wantSpectate || p->team < 0 || p->team >= TEAM_MAX ) {
+				continue;
+			}
+			teamCounts[ p->team ]++;
+		}
+		if ( TeamsImbalancedForMatchStart( teamCounts ) ) {
+			return false;
+		}
 	}
 
 	const mpSeriesState_t seriesState = matchSeries.GetState();
@@ -10367,6 +10463,115 @@ bool idMultiplayerGame::CanEnterMatchCountdown( void ) const {
 		seriesState != MP_SERIES_COMPLETE && seriesState != MP_SERIES_CANCELLED;
 	return gameLocal.gameType != GAME_DUEL || !liveSeries ||
 		!matchSeriesNeedsBindingRecovery;
+}
+
+void idMultiplayerGame::CancelMatchCountdown( const char *localizedReason ) {
+	if ( gameLocal.isClient || gameState == NULL || gameState->GetMPGameState() != COUNTDOWN ) {
+		return;
+	}
+	countdownCancelGraceTime = 0;
+	SynchronizeAllMatchParticipants();
+	if ( gameState->NewState( WARMUP ) ) {
+		gameState->SetNextMPGameState( INACTIVE );
+		gameState->SetNextMPGameStateTime( 0 );
+		if ( localizedReason != NULL && localizedReason[ 0 ] != '\0' ) {
+			gameLocal.ServerSendChatMessage( -1, "server", localizedReason );
+			if ( idPlayer *localPlayer = gameLocal.GetLocalPlayer() ) {
+				localPlayer->GUIFragNotice( common->GetLocalizedString( localizedReason ) );
+			}
+		}
+	}
+}
+
+void idMultiplayerGame::UpdateMatchCountdownQualification( void ) {
+	if ( gameLocal.isClient || IsArenaCampaignMatch() || IsManagedMatch() ||
+		gameState == NULL || gameState->GetMPGameState() != COUNTDOWN ) {
+		countdownCancelGraceTime = 0;
+		return;
+	}
+	// Do not cancel a zero-length si_warmup 0 pass-through countdown.
+	if ( !gameLocal.serverInfo.GetBool( "si_warmup" ) ||
+		gameState->GetNextMPGameStateTime() <= gameLocal.time ) {
+		countdownCancelGraceTime = 0;
+		return;
+	}
+
+	int team[ TEAM_MAX ] = { 0, 0 };
+	int numClients = NumActualClients( false, team );
+	if ( gameLocal.gameType == GAME_DUEL ) {
+		numClients = 0;
+		for ( int i = 0; i < gameLocal.numClients; ++i ) {
+			idEntity *ent = gameLocal.entities[ i ];
+			if ( ent && ent->IsType( idPlayer::GetClassType() ) ) {
+				idPlayer *p = static_cast<idPlayer *>( ent );
+				if ( IsRankedParticipant( p ) ) {
+					++numClients;
+				}
+			}
+		}
+	}
+
+	// MMREX: team imbalance aborts the countdown immediately.
+	if ( TeamsImbalancedForMatchStart( team ) ) {
+		CancelMatchCountdown( "#str_41481" );
+		return;
+	}
+
+	const int minClients = gameLocal.gameType == GAME_DUEL ? 2 :
+		Max( MPGameTypeHasAny( gameLocal.gameType, GTF_HORDE ) ? 1 : 2,
+			gameLocal.serverInfo.GetInt( "si_minPlayers" ) );
+	bool rosterShort = ( numClients < minClients );
+	if ( !rosterShort && gameLocal.IsTeamGame() && !MPGameTypeHasAny( gameLocal.gameType, GTF_TEAMSWAP ) ) {
+		const int teamSizeMin = Max( 1, gameLocal.serverInfo.GetInt( "si_teamSizeMin" ) );
+		const bool forcePresent = gameLocal.serverInfo.GetBool( "si_teamForcePresent" );
+		if ( !team[ TEAM_MARINE ] || !team[ TEAM_STROGG ] ||
+			( team[ TEAM_MARINE ] < teamSizeMin && ( forcePresent || team[ TEAM_STROGG ] < teamSizeMin ) ) ||
+			( team[ TEAM_STROGG ] < teamSizeMin && ( forcePresent || team[ TEAM_MARINE ] < teamSizeMin ) ) ) {
+			rosterShort = true;
+		}
+	}
+	if ( !rosterShort && !gameLocal.serverInfo.GetBool( "si_allowNoHumans" ) ) {
+		int activeHumans = 0;
+		for ( int i = 0; i < gameLocal.numClients; ++i ) {
+			idEntity *ent = gameLocal.entities[ i ];
+			if ( !ent || !ent->IsType( idPlayer::GetClassType() ) ) {
+				continue;
+			}
+			idPlayer *p = static_cast<idPlayer *>( ent );
+			if ( gameLocal.gameType == GAME_DUEL && !IsRankedParticipant( p ) ) {
+				continue;
+			}
+			if ( MPIsHumanMatchParticipant( p ) && CanPlay( p ) ) {
+				++activeHumans;
+			}
+		}
+		if ( activeHumans == 0 ) {
+			rosterShort = true;
+		}
+	}
+
+	// MMREX: 300ms grace delay on population shortfalls so momentary bot fills
+	// or rapid re-joins do not flap the countdown.
+	if ( rosterShort ) {
+		if ( countdownCancelGraceTime == 0 ) {
+			countdownCancelGraceTime = gameLocal.time + 300;
+			return;
+		}
+		if ( gameLocal.time >= countdownCancelGraceTime ) {
+			CancelMatchCountdown( "#str_41482" );
+		}
+		return;
+	}
+	countdownCancelGraceTime = 0;
+
+	// If ready-up is enabled and the countdown was not referee-forced, cancel
+	// immediately if readiness falls below the threshold (for example a new
+	// human joins or someone unreadies).
+	if ( gameLocal.serverInfo.GetBool( "si_useReady" ) &&
+		matchSession.GetLastTransition().reason != MP_MATCH_TRANSITION_REFEREE_FORCE_READY &&
+		!AllPlayersReady() ) {
+		CancelMatchCountdown( "#str_41483" );
+	}
 }
 
 bool idMultiplayerGame::CommitMatchPhaseTransition( mpGameState_t newState ) {
@@ -10570,6 +10775,40 @@ void idMultiplayerGame::PrepareForMapShutdown( void ) {
 		gameLocal.Warning( "competitive finalization remains pending before map shutdown; "
 			"the durable active-map checkpoint was retained" );
 	}
+	if ( gameLocal.IsMultiplayerMode() ) {
+		matchLog.Close();
+		liveEvents.Close();
+	}
+}
+
+/*
+================
+idMultiplayerGame::ShutdownMapResources
+
+Releases map-bound render lights and GUI references during MapShutdown while
+gameRenderWorld is still valid, preventing stale light handles from freeing
+lights in the next map and preventing dangling GUI pointers across purges.
+================
+*/
+void idMultiplayerGame::ShutdownMapResources( void ) {
+	for ( int i = 0; i < MPLIGHT_MAX; i++ ) {
+		FreeLight( i );
+	}
+	if ( mapList != NULL ) {
+		uiManager->FreeListGUI( mapList );
+		mapList = NULL;
+	}
+	scoreBoard = NULL;
+	buyMenu = NULL;
+	statSummary = NULL;
+	mainGui = NULL;
+	msgmodeGui = NULL;
+	arenaPauseGui = NULL;
+	clientOptionsGui = NULL;
+	currentMenu = 0;
+	bCurrentMenuMsg = false;
+	nextMenu = 0;
+	retainedMenuCovered = false;
 }
 
 void idMultiplayerGame::Shutdown( void ) {
@@ -10816,6 +11055,7 @@ void idMultiplayerGame::Reset() {
 	lastReadyToggleTime = -1;
 	readyPlayerCount = 0;
 	eligiblePlayerCount = 0;
+	countdownCancelGraceTime = 0;
 
 	cvarSystem->SetCVarBool( "s_voiceChatTest", false );
 }
@@ -10896,6 +11136,7 @@ idMultiplayerGame::Clear
 void idMultiplayerGame::Clear() {
 	ResetVoiceState();
 	ResetReviewAdvance();
+	countdownCancelGraceTime = 0;
 
 	int		i;
 	UpdateArenaSoundPause( false );
@@ -10961,6 +11202,12 @@ void idMultiplayerGame::Clear() {
 	memset( votesCalledThisMap, 0, sizeof( votesCalledThisMap ) );
 	memset( casualTeamLocked, 0, sizeof( casualTeamLocked ) );
 	announcedPauseState = MP_MATCH_PAUSE_RUNNING;
+	announcedResumeSecond = 0;
+	announcedDuelContenders[ 0 ] = -1;
+	announcedDuelContenders[ 1 ] = -1;
+	announcedDuelNextUp = -1;
+	announcedDuelSeeded = false;
+	firstFragAnnounced = false;
 	disconnectPauseSide = MP_MATCH_SIDE_NONE;
 	abortCheckAfterPause = false;
 	clientMatchView.Clear();
@@ -11027,6 +11274,7 @@ void idMultiplayerGame::Clear() {
 	memset( &switchThrottle, 0, sizeof( switchThrottle ) );
 	voiceChatThrottle = 0;
 	damageNumbers.Clear();
+	scorePlums.Clear();
 	rvHitSounds::Clear();
 	cosmeticForcedModels = -1;
 	clientOptionsGui = NULL;
@@ -11357,6 +11605,7 @@ void idMultiplayerGame::FlagCaptured( idPlayer *player ) {
 		// openQ4: the Classic ruleset pays Threewave CTF's capture, team and assist bonuses
 		if ( !rvClassicRules::AwardCapture( player ) ) {
 			AddPlayerTeamScore( player, 5 );
+			rvScorePlums::ServerSend( player, player->GetPhysics()->GetAbsBounds().GetCenter(), 5 );
 		}
 		
 // RITUAL BEGIN
@@ -11546,7 +11795,9 @@ void idMultiplayerGame::ReceiveDeathMessage( idPlayer *attacker, int attackerSco
 // RAVEN END
 		}
 
-		if( gameLocal.gameType == GAME_DM || gameLocal.gameType == GAME_DUEL ) {
+		if( ( gameLocal.gameType == GAME_DM || gameLocal.gameType == GAME_DUEL ) &&
+			!ScoringSuppressed() && gameState != NULL &&
+			( gameState->GetMPGameState() == GAMEON || gameState->GetMPGameState() == SUDDENDEATH ) ) {
 			// print rank text next time after we update scores
 
 			// stash the scores on the client so we can print accurate rank info
@@ -11585,8 +11836,8 @@ void idMultiplayerGame::UpdateScoreboard( idUserInterface *scoreBoard ) {
 	}
 
 	// The shipped scoreboard/summary scripts select DM rows only for GAME_DM.
-	// Keep the actual Duel label in servergametype, with the compatible layout.
-	scoreBoard->SetStateInt( "gametype", gameLocal.gameType == GAME_DUEL ? GAME_DM : gameLocal.gameType );
+	// Keep the actual Duel/Horde label in servergametype, with the compatible layout.
+	scoreBoard->SetStateInt( "gametype", ( gameLocal.gameType == GAME_DUEL || gameLocal.gameType == GAME_HORDE ) ? GAME_DM : gameLocal.gameType );
 	ProjectClientManagedMatchContext( scoreBoard );
 
 	//statManager->UpdateInGameHud( scoreBoard, true );
@@ -11632,6 +11883,7 @@ void idMultiplayerGame::PublishRemasteredScoreboard( idUserInterface *scoreBoard
 	static const int panelRows[ 3 ] = { 20, 20, 16 };
 	const bool team = gameLocal.IsTeamGame();
 	const bool tourney = gameLocal.gameType == GAME_TOURNEY;
+	rvHordeGameState *horde = GetHordeState();
 	const bool roundMode = MPGameTypeHasAny( gameLocal.gameType, GTF_ROUND );
 	const bool useReady = gameLocal.serverInfo.GetBool( "si_useReady" ) && !IsArenaCampaignMatch() &&
 		gameState->GetMPGameState() == WARMUP;
@@ -11653,7 +11905,9 @@ void idMultiplayerGame::PublishRemasteredScoreboard( idUserInterface *scoreBoard
 			if ( row == NULL ) {
 				continue;
 			}
-			const bool eliminated = tourney && row->GetTourneyStatus() == PTS_ELIMINATED;
+			const bool eliminated = ( tourney && row->GetTourneyStatus() == PTS_ELIMINATED ) ||
+				( horde != NULL && horde->GetMPGameState() == GAMEON && row->spectating && !row->wantSpectate &&
+					horde->GetLives( row->entityNumber ) <= 0 );
 			if ( tourney && eliminated != ( pass == 1 ) ) {
 				continue;
 			}
@@ -11823,7 +12077,7 @@ void idMultiplayerGame::UpdateDMScoreboard( idUserInterface *scoreBoard ) {
 	scoreBoard->SetStateString( "spectator_scores_sel_0", "-1" );
 	bool useReady = ( gameLocal.serverInfo.GetBool( "si_useReady" ) &&
 		!IsArenaCampaignMatch() && gameLocal.mpGame.GetGameState()->GetMPGameState() == WARMUP );
-	if( gameLocal.gameType == GAME_DM || gameLocal.gameType == GAME_DUEL ) {
+	if( gameLocal.gameType == GAME_DM || gameLocal.gameType == GAME_DUEL || gameLocal.gameType == GAME_HORDE ) {
 		for ( i = 0; i < MAX_CLIENTS; i++ ) {
 			if( i < rankedPlayers.Num() ) {
 				// ranked player
@@ -11860,7 +12114,7 @@ void idMultiplayerGame::UpdateDMScoreboard( idUserInterface *scoreBoard ) {
 				scoreBoard->SetStateString ( 
 					va("spectator_scores_item_%i", i), 
 					va("%s\t%s\t%s\t%s\t%s\t%i\t%i\t", 
-					( player->spectator && player->IsPlayerMuted( unrankedPlayers[ i ] ) ? I_VOICE_DISABLED : I_VOICE_ENABLED ), // mute icon
+					( player->IsPlayerMuted( unrankedPlayers[ i ] ) ? I_VOICE_DISABLED : I_VOICE_ENABLED ), // mute icon
 					( player->IsFriend( unrankedPlayers[ i ] ) ? I_FRIEND_ENABLED : I_FRIEND_DISABLED ),	// friend icon
 					unrankedPlayers[ i ]->GetUserInfo()->GetString( "ui_name" ),							// name
 					unrankedPlayers[ i ]->GetUserInfo()->GetString( "ui_clan" ),							// clan
@@ -11948,7 +12202,7 @@ void idMultiplayerGame::UpdateDMScoreboard( idUserInterface *scoreBoard ) {
 			scoreBoard->SetStateString ( 
 				va("spectator_scores_item_%i", i), 
 				va("%s\t%s\t%s\t%s\t%s\t%i\t%s\t", 
-				( player->spectator && player->IsPlayerMuted( unrankedPlayers[ i ] ) ? I_VOICE_DISABLED : I_VOICE_ENABLED ), // mute icon
+				( player->IsPlayerMuted( unrankedPlayers[ i ] ) ? I_VOICE_DISABLED : I_VOICE_ENABLED ), // mute icon
 				( player->IsFriend( unrankedPlayers[ i ] ) ? I_FRIEND_ENABLED : I_FRIEND_DISABLED ),	// friend icon
 				unrankedPlayers[ i ]->GetUserInfo()->GetString( "ui_name" ),							// name
 				unrankedPlayers[ i ]->GetUserInfo()->GetString( "ui_clan" ),							// clan
@@ -12603,7 +12857,7 @@ const char *idMultiplayerGame::GameTime( void ) {
 		ms = ((rvTourneyGameState*)gameState)->GetArena( gameLocal.GetLocalPlayer()->GetArena() ).GetNextStateTime() - gameLocal.realClientTime;
 	}
 	if ( inCountdown ) {
-		s = ms / 1000 + 1;
+		s = ( ms + 999 ) / 1000;
 		const char *countdownLabel;
 		if ( gameState->GetMPGameState() == COUNTDOWN && IsArenaCampaignMatch() ) {
 			countdownLabel = common->GetLocalizedString( "#str_42079" );
@@ -12739,6 +12993,101 @@ bool idMultiplayerGame::EnoughClientsToPlay() {
 
 /*
 ================
+MPReadyBindingKeys
+
+openQ4: resolve the active ready keybind for warmup prompts.  _impulse17 and
+readyup are treated as equivalent by idKeyInput::BindingsEquivalent, and we
+also fall back to explicit ready / notready / unready bindings when no toggle
+key is bound.
+================
+*/
+static const char *MPReadyBindingKeys( bool isReady, bool forPrompt ) {
+	const char *unbound = common->GetLocalizedString( "#str_07133" );
+	const auto lookup = [&]( const char *cmd ) -> const char * {
+		return forPrompt ? common->KeysFromBindingForPrompt( cmd ) : common->KeysFromBinding( cmd );
+	};
+
+	const char *keys = lookup( "_impulse17" );
+	if ( keys != NULL && keys[ 0 ] != '\0' && idStr::Icmp( keys, unbound ) != 0 ) {
+		return keys;
+	}
+	if ( isReady ) {
+		const char *notReadyKeys = lookup( "notready" );
+		if ( notReadyKeys != NULL && notReadyKeys[ 0 ] != '\0' && idStr::Icmp( notReadyKeys, unbound ) != 0 ) {
+			return notReadyKeys;
+		}
+		const char *unreadyKeys = lookup( "unready" );
+		if ( unreadyKeys != NULL && unreadyKeys[ 0 ] != '\0' && idStr::Icmp( unreadyKeys, unbound ) != 0 ) {
+			return unreadyKeys;
+		}
+	} else {
+		const char *readyKeys = lookup( "ready" );
+		if ( readyKeys != NULL && readyKeys[ 0 ] != '\0' && idStr::Icmp( readyKeys, unbound ) != 0 ) {
+			return readyKeys;
+		}
+	}
+	return keys;
+}
+
+/*
+================
+MPSplitReadyBindingPrompt
+
+openQ4: separate a compact binding prompt into optional held-context button and
+primary button so the retained HUD can draw two graphical chips joined by "+"
+for controller chords (for example View + A) while keeping single keyboard,
+mouse, controller, and unbound prompts on the primary chip.
+================
+*/
+static void MPSplitReadyBindingPrompt( const char *keys, idStr &holdKey, idStr &actionKey ) {
+	holdKey.Clear();
+	actionKey.Clear();
+	if ( keys == NULL || keys[ 0 ] == '\0' ) {
+		return;
+	}
+	idStr text( keys );
+	const int plusPos = text.Find( " + " );
+	if ( plusPos > 0 && plusPos + 3 < text.Length() ) {
+		holdKey = text.Left( plusPos );
+		actionKey = text.Mid( plusPos + 3, text.Length() - plusPos - 3 );
+		holdKey.StripLeading( ' ' );
+		holdKey.StripTrailing( ' ' );
+		actionKey.StripLeading( ' ' );
+		actionKey.StripTrailing( ' ' );
+		return;
+	}
+	actionKey = text;
+}
+
+/*
+================
+MPSplitFormatAroundStringToken
+
+Split a localized format string containing a single %s placeholder into trimmed
+prefix and suffix fragments so a graphical keybind chip can sit in the exact
+localized word-order slot.
+================
+*/
+static void MPSplitFormatAroundStringToken( const char *fmt, idStr &pre, idStr &post ) {
+	pre.Clear();
+	post.Clear();
+	if ( fmt == NULL || fmt[ 0 ] == '\0' ) {
+		return;
+	}
+	idStr text( fmt );
+	const int slot = text.Find( "%s" );
+	if ( slot < 0 ) {
+		pre = text;
+		return;
+	}
+	pre = text.Left( slot );
+	post = text.Mid( slot + 2, text.Length() - slot - 2 );
+	pre.StripTrailing( ' ' );
+	post.StripLeading( ' ' );
+}
+
+/*
+================
 idMultiplayerGame::AllPlayersReady
 ================
 */
@@ -12775,11 +13124,11 @@ bool idMultiplayerGame::AllPlayersReady( idStr* reason ) {
 	}
 	if ( numClients < minClients ) { 
 		if( reason ) {
-			// stupid english plurals
-			if( minClients == 2 ) {
+			const int missing = minClients - numClients;
+			if( missing == 1 ) {
 				*reason = common->GetLocalizedString( "#str_107674" );
 			} else {
-				*reason = va( common->GetLocalizedString( "#str_107732" ), minClients - numClients );
+				*reason = va( common->GetLocalizedString( "#str_107732" ), missing );
 			}
 			
 		}
@@ -12794,7 +13143,7 @@ bool idMultiplayerGame::AllPlayersReady( idStr* reason ) {
 		bool forcePresent = gameLocal.serverInfo.GetBool( "si_teamForcePresent" );
 		int shortTeam = -1;
 
-		if ( !team[ TEAM_MARINE ] || !team[ TEAM_STROGG ] ) {
+		if ( !team[ TEAM_MARINE ] && !team[ TEAM_STROGG ] && teamSizeMin <= 1 ) {
 			if( reason ) {
 				*reason = common->GetLocalizedString( "#str_107675" );
 			}
@@ -12802,7 +13151,11 @@ bool idMultiplayerGame::AllPlayersReady( idStr* reason ) {
 			return false;
 		}
 
-		if ( team[ TEAM_MARINE ] < teamSizeMin && ( forcePresent || team[ TEAM_STROGG ] < teamSizeMin ) ) {
+		if ( !team[ TEAM_MARINE ] ) {
+			shortTeam = TEAM_MARINE;
+		} else if ( !team[ TEAM_STROGG ] ) {
+			shortTeam = TEAM_STROGG;
+		} else if ( team[ TEAM_MARINE ] < teamSizeMin && ( forcePresent || team[ TEAM_STROGG ] < teamSizeMin ) ) {
 			shortTeam = TEAM_MARINE;
 		} else if ( team[ TEAM_STROGG ] < teamSizeMin && ( forcePresent || team[ TEAM_MARINE ] < teamSizeMin ) ) {
 			shortTeam = TEAM_STROGG;
@@ -12815,6 +13168,15 @@ bool idMultiplayerGame::AllPlayersReady( idStr* reason ) {
 					va( "%d", missing ), MPLocalizedTeamName( shortTeam ) );
 			}
 
+			return false;
+		}
+
+		// openQ4: MMREX team-balance qualifying gate — when si_autobalance is
+		// active, do not leave warmup while teams differ by more than one player.
+		if ( TeamsImbalancedForMatchStart( team ) ) {
+			if ( reason ) {
+				*reason = common->GetLocalizedString( "#str_41480" );
+			}
 			return false;
 		}
 	}
@@ -12865,38 +13227,64 @@ bool idMultiplayerGame::AllPlayersReady( idStr* reason ) {
 	readyPlayerCount = readyCount;
 	eligiblePlayerCount = eligibleCount;
 
+	int requiredReadyCount = eligibleCount;
 	if ( eligibleCount > 0 ) {
 		float required = gameLocal.serverInfo.GetFloat( "si_warmupReadyPercentage" );
 
 		// a duel needs both players; there is no majority to fall back on
 		if ( MPGameTypeHasAny( gameLocal.gameType, GTF_DUEL ) || required >= 1.0f ) {
+			requiredReadyCount = eligibleCount;
 			notReady = ( readyCount < eligibleCount );
 		} else if ( required <= 0.0f ) {
+			requiredReadyCount = 0;
 			notReady = false;
 		} else {
+			requiredReadyCount = Max( 1, idMath::Ftoi( ceilf( (float)eligibleCount * required - 0.0001f ) ) );
 			notReady = ( (float)readyCount / (float)eligibleCount < required );
 		}
+	} else if ( gameLocal.serverInfo.GetBool( "si_allowNoHumans" ) && numClients >= minClients ) {
+		// openQ4: MMREX g_dm_allow_no_humans parity — bot-only rosters qualify
+		// automatically when no humans are playing.
+		requiredReadyCount = 0;
+		notReady = false;
 	} else {
 		notReady = true;
 	}
 
 	if( notReady ) {
 		if( reason ) {
-			if( gameLocal.GetLocalPlayer() && gameLocal.GetLocalPlayer()->IsReady() ) {
-				// Tourney has a different hud layout, so needs a different "you are (not)ready" string
-				if( gameLocal.gameType == GAME_TOURNEY ) {
-					*reason = va( common->GetLocalizedString( "#str_110018" ), common->KeysFromBindingForPrompt( "_impulse17" ) );
+			idPlayer *local = gameLocal.GetLocalPlayer();
+			if( local != NULL ) {
+				if ( !gameLocal.serverInfo.GetBool( "si_useReady" ) ) {
+					*reason = common->GetLocalizedString( "#str_41318" );
+				} else if ( local->wantSpectate ) {
+					*reason = common->GetLocalizedString( "#str_41324" );
+				} else if ( gameLocal.gameType == GAME_DUEL && !IsRankedParticipant( local ) ) {
+					int queuePos = 0;
+					if ( gameState != NULL && gameState->IsType( rvDuelGameState::GetClassType() ) ) {
+						queuePos = static_cast< rvDuelGameState * >( gameState )->GetQueuePosition( local->entityNumber );
+					}
+					if ( queuePos > 0 ) {
+						*reason = va( common->GetLocalizedString( "#str_41329" ), va( "%d", queuePos ) );
+					} else {
+						*reason = common->GetLocalizedString( "#str_41343" );
+					}
 				} else {
-					// The stock non-tourney HUD fits two normal-height lines in a
-					// 40-pixel window.  A large prompt keycap raises both line skips
-					// and clips the second line completely.
-					*reason = va( common->GetLocalizedString( "#str_107711" ), common->KeysFromBinding( "_impulse17" ) );
-				}
-			} else if( gameLocal.GetLocalPlayer() ) {
-				if( gameLocal.gameType == GAME_TOURNEY ) {
-					*reason = va( common->GetLocalizedString( "#str_110017" ), common->KeysFromBindingForPrompt( "_impulse17" ) );
-				} else {
-					*reason = va( common->GetLocalizedString( "#str_107710" ), common->KeysFromBinding( "_impulse17" ) );
+					const bool readyNow = local->IsReady();
+					const idStr statusLine = ( eligibleCount > 1 && requiredReadyCount > 0 ) ?
+						idStr( va( common->GetLocalizedString( "#str_41484" ), va( "%d", readyCount ), va( "%d", requiredReadyCount ) ) ) :
+						idStr( common->GetLocalizedString( "#str_41478" ) );
+					const char *actionFmt = common->GetLocalizedString( readyNow ? "#str_41479" : "#str_41323" );
+					// openQ4: Quake Live style warmup reminder: neutral status line
+					// paired with a color-coded ready/unready action line (green when
+					// ready, red when not ready).  Tourney uses a single-line slot.
+					if ( gameLocal.gameType == GAME_TOURNEY ) {
+						const char *readyKey = MPReadyBindingKeys( readyNow, true );
+						*reason = va( "%s - %s%s", statusLine.c_str(), readyNow ? "^2" : "^1", va( actionFmt, readyKey ) );
+					} else {
+						const char *readyKey = MPReadyBindingKeys( readyNow, false );
+						*reason = va( "%s\n%s%s", statusLine.c_str(), readyNow ? "^2" : "^1", va( actionFmt, readyKey ) );
+					}
 				}
 			}
 		}
@@ -13289,8 +13677,18 @@ idMultiplayerGame::HordeTestTargetActive
 ================
 */
 bool idMultiplayerGame::HordeTestTargetActive( void ) const {
-	const rvHordeGameState *horde = GetHordeState();
+	rvHordeGameState *horde = GetHordeState();
 	return horde != NULL && horde->TestTargetActive();
+}
+
+/*
+================
+idMultiplayerGame::HordeSwarmCoordActive
+================
+*/
+bool idMultiplayerGame::HordeSwarmCoordActive( void ) const {
+	rvHordeGameState *horde = GetHordeState();
+	return horde != NULL && horde->SwarmCoordActive();
 }
 
 /*
@@ -13305,6 +13703,68 @@ bool idMultiplayerGame::HordeRouteVia( idAI *monster, const idVec3 &goal, idVec3
 
 /*
 ================
+idMultiplayerGame::HordeMoveGoal
+================
+*/
+bool idMultiplayerGame::HordeMoveGoal( idAI *monster, idVec3 &goalPos, int &goalArea, bool &isFlank ) {
+	rvHordeGameState *horde = GetHordeState();
+	return horde != NULL && horde->MoveGoal( monster, goalPos, goalArea, isFlank );
+}
+
+/*
+================
+idMultiplayerGame::HordeScoreAttackPos
+================
+*/
+bool idMultiplayerGame::HordeScoreAttackPos( idAI *monster, const idVec3 &candidate, float &scoreOut ) {
+	rvHordeGameState *horde = GetHordeState();
+	return horde != NULL && horde->ScoreAttackPos( monster, candidate, scoreOut );
+}
+
+/*
+================
+idMultiplayerGame::HordeRequestYield
+================
+*/
+bool idMultiplayerGame::HordeRequestYield( idAI *blocker, idAI *mover, const idVec3 &moveDir ) {
+	rvHordeGameState *horde = GetHordeState();
+	return horde != NULL && horde->RequestYield( blocker, mover, moveDir );
+}
+
+/*
+================
+idMultiplayerGame::HordeIsMeleeOverflow
+================
+*/
+bool idMultiplayerGame::HordeIsMeleeOverflow( const idAI *monster ) const {
+	rvHordeGameState *horde = GetHordeState();
+	return horde != NULL && horde->IsMeleeOverflow( monster );
+}
+
+/*
+================
+idMultiplayerGame::HordeFlankSign
+================
+*/
+int idMultiplayerGame::HordeFlankSign( const idAI *monster ) const {
+	rvHordeGameState *horde = GetHordeState();
+	return horde != NULL ? horde->FlankSign( monster ) : 1;
+}
+
+/*
+================
+idMultiplayerGame::HordeRecordLofReposition
+================
+*/
+void idMultiplayerGame::HordeRecordLofReposition( idAI *monster ) {
+	rvHordeGameState *horde = GetHordeState();
+	if ( horde != NULL ) {
+		horde->RecordLofReposition( monster );
+	}
+}
+
+/*
+================
 idMultiplayerGame::MonsterDamaged
 ================
 */
@@ -13313,6 +13773,100 @@ void idMultiplayerGame::MonsterDamaged( idAI *monster, idEntity *attacker, int d
 	if ( horde != NULL ) {
 		horde->MonsterDamaged( monster, attacker, damage, damageDefName );
 	}
+}
+
+/*
+================
+idMultiplayerGame::HordePowerupsPaused
+================
+*/
+bool idMultiplayerGame::HordePowerupsPaused( void ) const {
+	rvHordeGameState *horde = GetHordeState();
+	return horde != NULL && horde->PowerupsPaused();
+}
+
+/*
+================
+idMultiplayerGame::HordeItemRespawnScale
+================
+*/
+float idMultiplayerGame::HordeItemRespawnScale( void ) const {
+	rvHordeGameState *horde = GetHordeState();
+	return horde != NULL ? horde->ItemRespawnScale() : 1.0f;
+}
+
+/*
+================
+idMultiplayerGame::HordePlayerGravityScale
+================
+*/
+float idMultiplayerGame::HordePlayerGravityScale( void ) const {
+	rvHordeGameState *horde = GetHordeState();
+	return horde != NULL ? horde->PlayerGravityScale() : 1.0f;
+}
+
+/*
+================
+idMultiplayerGame::HordeModifyPlayerDamage
+================
+*/
+void idMultiplayerGame::HordeModifyPlayerDamage( idPlayer *victim, idEntity *attacker, int &damage, int &armorSave ) const {
+	rvHordeGameState *horde = GetHordeState();
+	if ( horde != NULL ) {
+		horde->ModifyPlayerDamage( victim, attacker, damage, armorSave );
+	}
+}
+
+/*
+================
+idMultiplayerGame::HordeKnockbackScale
+================
+*/
+float idMultiplayerGame::HordeKnockbackScale( idPlayer *victim, idEntity *attacker ) const {
+	rvHordeGameState *horde = GetHordeState();
+	return horde != NULL ? horde->KnockbackScale( victim, attacker ) : 1.0f;
+}
+
+/*
+================
+idMultiplayerGame::HordeOnMonsterDamagedPlayer
+================
+*/
+void idMultiplayerGame::HordeOnMonsterDamagedPlayer( idPlayer *victim, idAI *attacker, int damage ) const {
+	rvHordeGameState *horde = GetHordeState();
+	if ( horde != NULL ) {
+		horde->OnMonsterDamagedPlayer( victim, attacker, damage );
+	}
+}
+
+/*
+================
+idMultiplayerGame::HordeModifyMonsterDamage
+================
+*/
+int idMultiplayerGame::HordeModifyMonsterDamage( idAI *monster, idEntity *inflictor, idEntity *attacker, int damage, const char *damageDefName ) const {
+	rvHordeGameState *horde = GetHordeState();
+	return horde != NULL ? horde->ModifyMonsterDamage( monster, inflictor, attacker, damage, damageDefName ) : damage;
+}
+
+/*
+================
+idMultiplayerGame::HordePlayerProtected
+================
+*/
+bool idMultiplayerGame::HordePlayerProtected( int clientNum ) const {
+	rvHordeGameState *horde = GetHordeState();
+	return horde != NULL && horde->PlayerProtected( clientNum );
+}
+
+/*
+================
+idMultiplayerGame::HordeSelectRespawnPoint
+================
+*/
+bool idMultiplayerGame::HordeSelectRespawnPoint( idPlayer *player, idVec3 &origin, idAngles &angles ) {
+	rvHordeGameState *horde = GetHordeState();
+	return horde != NULL && horde->SelectRespawnPoint( player, origin, angles );
 }
 
 /*
@@ -13409,29 +13963,39 @@ void idMultiplayerGame::PlayerDeath( idPlayer *dead, idPlayer *killer, int metho
 		idPlayer::NoteSpectatorAutoFollowKill( killer != NULL ? killer->entityNumber : -1, dead->entityNumber );
 	}
 
+	const idVec3 plumOrigin = dead != NULL ? dead->GetPhysics()->GetAbsBounds().GetCenter() : vec3_origin;
+
 	if ( killer ) {
 		if ( gameLocal.IsTeamGame() ) {
 			if ( killer == dead || killer->team == dead->team ) {
 				// suicide or teamkill
+				idPlayer *penalized = ( killer == dead ) ? dead : killer;
 
 				// in flag games, we subtract suicides from team-score rather than player score, which is the true
 				// kill count
 				if( gameLocal.IsFlagGameType() ) {
-					AddPlayerTeamScore( killer == dead ? dead : killer, -1 );
+					AddPlayerTeamScore( penalized, -1 );
 				} else {
-					AddPlayerScore( killer == dead ? dead : killer, -1 );
+					AddPlayerScore( penalized, -1 );
 				}
+				rvScorePlums::ServerSend( penalized, plumOrigin, -1 );
 
 			} else {
 				// mark a kill
+				int killPoints = 1;
 				AddPlayerScore( killer, 1 );
-			}
-			
-			// additional CTF points (openQ4: the Classic ruleset pays Threewave CTF's frag bonuses instead)
-			if( gameLocal.IsFlagGameType() && !rvClassicRules::AwardFragBonuses( dead, killer ) ) {
-				if( dead->PowerUpActive( killer->team ? POWERUP_CTF_STROGGFLAG : POWERUP_CTF_MARINEFLAG ) ) {
-					AddPlayerTeamScore( killer, 2 );
+
+				// additional CTF points (openQ4: the Classic ruleset pays Threewave CTF's frag bonuses instead)
+				if( gameLocal.IsFlagGameType() ) {
+					int ctfBonus = 0;
+					if ( rvClassicRules::AwardFragBonuses( dead, killer, &ctfBonus ) ) {
+						killPoints += ctfBonus;
+					} else if( dead->PowerUpActive( killer->team ? POWERUP_CTF_STROGGFLAG : POWERUP_CTF_MARINEFLAG ) ) {
+						AddPlayerTeamScore( killer, 2 );
+						killPoints += 2;
+					}
 				}
+				rvScorePlums::ServerSend( killer, plumOrigin, killPoints );
 			}
 			if( gameLocal.gameType == GAME_TDM ) {
 				if ( killer == dead || killer->team == dead->team ) {
@@ -13446,7 +14010,9 @@ void idMultiplayerGame::PlayerDeath( idPlayer *dead, idPlayer *killer, int metho
 			if( gameLocal.gameType != GAME_TOURNEY || ((rvTourneyGameState*)gameState)->GetArena( killer->GetArena() ).GetState() != AS_WARMUP ) {
 				// openQ4: under Quad Hog only the hog's frags and the frag on the hog score
 				if ( QuadHogFragScores( killer, dead ) ) {
-					AddPlayerScore( killer, ( killer == dead ) ? -1 : 1 );
+					const int delta = ( killer == dead ) ? -1 : 1;
+					AddPlayerScore( killer, delta );
+					rvScorePlums::ServerSend( killer, plumOrigin, delta );
 				}
 				if ( HasModifier( MPMOD_QUADHOG ) ) {
 					common->DPrintf( "Quad Hog: client %d killed client %d, hog %d: %s\n", killer->entityNumber, dead->entityNumber,
@@ -13469,6 +14035,7 @@ void idMultiplayerGame::PlayerDeath( idPlayer *dead, idPlayer *killer, int metho
 		} else {
 			AddPlayerScore( dead, -1 );
 		}
+		rvScorePlums::ServerSend( dead, plumOrigin, -1 );
 
 		if( gameLocal.gameType == GAME_TOURNEY ) {
 			AddPlayerTeamScore( dead, -1 );
@@ -13479,6 +14046,18 @@ void idMultiplayerGame::PlayerDeath( idPlayer *dead, idPlayer *killer, int metho
 	}
 	
 	SendDeathMessage( killer, dead, methodOfDeath, killer ? killer->PowerUpActive( POWERUP_QUADDAMAGE ) : false );
+
+	// openQ4: call first frag of a live PvP match (Quake Live / MMREX parity)
+	if ( !firstFragAnnounced && killer != NULL && killer != dead &&
+		!MPGameTypeHasAny( gameLocal.gameType, GTF_HORDE ) &&
+		!( gameLocal.IsTeamGame() && killer->team == dead->team ) &&
+		gameState != NULL &&
+		( gameState->GetMPGameState() == GAMEON || gameState->GetMPGameState() == SUDDENDEATH ) &&
+		( gameLocal.gameType != GAME_TOURNEY ||
+			static_cast< rvTourneyGameState * >( gameState )->GetArena( killer->GetArena() ).GetState() != AS_WARMUP ) ) {
+		firstFragAnnounced = true;
+		AnnounceTo( -1, AS_FIRST_FRAG );
+	}
 
 	statManager->Kill( dead, killer, methodOfDeath );
 
@@ -13496,12 +14075,11 @@ void idMultiplayerGame::PlayerDeath( idPlayer *dead, idPlayer *killer, int metho
 
 // RAVEN BEGIN
 // shouchard:  hack for CTF drop messages for listen servers
-	if ( dead == gameLocal.GetLocalPlayer() && 
+	if ( dead == gameLocal.GetLocalPlayer() &&
+		gameState != NULL &&
+		( gameState->GetMPGameState() == GAMEON || gameState->GetMPGameState() == SUDDENDEATH ) &&
 		dead->PowerUpActive( dead->team ? POWERUP_CTF_MARINEFLAG : POWERUP_CTF_STROGGFLAG ) ) {
-		if ( dead->mphud ) {
-			dead->mphud->SetStateString( "main_notice_text", common->GetLocalizedString( "#str_104420" ) );
-			dead->mphud->HandleNamedEvent( "main_notice" );
-		}
+		dead->GUIMainNotice( common->GetLocalizedString( "#str_104420" ) );
 	}
 // RAVEN END
 }
@@ -15337,6 +15915,14 @@ void idMultiplayerGame::CommonRun( void ) {
 					ScheduleAnnouncerSound( AS_GENERAL_ONE_FRAG, gameLocal.time );	
 				}
 			}
+
+			// openQ4: match point capture warning in CTF modes (openQ4 announcer only)
+			if ( gameLocal.IsFlagGameType() && oldHighScore != teamScore[ rankedTeams[ 0 ].First() ] ) {
+				const int captureLimit = gameLocal.serverInfo.GetInt( "si_captureLimit" );
+				if ( captureLimit > 1 && teamScore[ rankedTeams[ 0 ].First() ] == captureLimit - 1 ) {
+					ScheduleAnnouncerSound( AS_ONE_CAPTURE_LEFT, gameLocal.time );
+				}
+			}
 		}
 
 		if( ( gameLocal.gameType == GAME_DM || gameLocal.gameType == GAME_DUEL ) && rankedPlayers[ 0 ].Second() != oldHighScore && gameLocal.serverInfo.GetInt( "si_fragLimit" ) > 0 ) {
@@ -15353,14 +15939,18 @@ void idMultiplayerGame::CommonRun( void ) {
 	}
 
 	if ( rankTextPlayer ) {
-		bool tied = false;
-		int rank = GetPlayerRank( rankTextPlayer, tied );
-		const int score = playerState[ rankTextPlayer->entityNumber ].fragCount;
-		const idStr rankText = GetPlayerRankText( rank, tied, score );
+		const bool liveMatch = !ScoringSuppressed() && gameState != NULL &&
+			( gameState->GetMPGameState() == GAMEON || gameState->GetMPGameState() == SUDDENDEATH );
 		idPlayer *local = gameLocal.GetLocalPlayer();
-		local->GUIMainNotice( rankText.c_str() );
-		if ( local->mphud ) {
-			OQ4_PublishRankNotice( local->mphud, rankText.c_str(), rank, tied, score );
+		if ( liveMatch && local != NULL ) {
+			bool tied = false;
+			int rank = GetPlayerRank( rankTextPlayer, tied );
+			const int score = playerState[ rankTextPlayer->entityNumber ].fragCount;
+			const idStr rankText = GetPlayerRankText( rank, tied, score );
+			local->GUIMainNotice( rankText.c_str() );
+			if ( local->mphud ) {
+				OQ4_PublishRankNotice( local->mphud, rankText.c_str(), rank, tied, score );
+			}
 		}
 		rankTextPlayer = NULL;
 	}
@@ -17866,6 +18456,11 @@ void idMultiplayerGame::Run( void ) {
 		if ( adminPassword != NULL && adminPassword->GetString()[ 0 ] != '\0' ) {
 			InitializeAdminAuthentication();
 		}
+		if ( !IsManagedMatch() && gameState->GetMPGameState() == WARMUP && si_allowNoHumans.IsModified() ) {
+			si_allowNoHumans.ClearModified();
+			gameLocal.serverInfo.SetBool( "si_allowNoHumans", si_allowNoHumans.GetBool() );
+			ConfigureMatchSessionFromCompetitiveRules();
+		}
 	}
 	CommonRun();
 	PublishMVDMarkers();
@@ -17948,6 +18543,7 @@ void idMultiplayerGame::Run( void ) {
 	UpdateTeamPowerups();
 //RITUAL END
 	gameState->Run();
+	UpdateDuelQueueAnnouncements();
 
 	gameState->SendState( serverReliableSender.To( -1 ) );
 
@@ -21634,7 +22230,7 @@ idUserInterface* idMultiplayerGame::StartMenu( void ) {
 			if ( gameLocal.gameType == GAME_HORDE ) {
 				// openQ4: Horde is won or lost together.  The rank branch below
 				// told the top scorer they won a run everyone had lost.
-				const rvHordeGameState *horde = GetHordeState();
+				rvHordeGameState *horde = GetHordeState();
 				ScheduleAnnouncerSound( ( horde != NULL && horde->GetRoundWinner() == TEAM_MARINE ) ?
 					AS_HORDE_VICTORY : AS_HORDE_DEFEAT, gameLocal.time );
 			} else if ( gameLocal.IsTeamGame() ) {
@@ -21645,7 +22241,7 @@ idUserInterface* idMultiplayerGame::StartMenu( void ) {
 				// heard the result of whatever team it last played on
 				if ( marineScore == stroggScore ) {
 					ScheduleAnnouncerSound( AS_MATCH_DRAWN, gameLocal.time );
-				} else if ( player->spectating && player->wantSpectate ) {
+				} else if ( player == NULL || ( player->spectating && player->wantSpectate ) ) {
 					ScheduleAnnouncerSound( winningTeam == TEAM_MARINE ? AS_MATCH_MARINES_WIN : AS_MATCH_STROGG_WIN, gameLocal.time );
 				} else if( player->team == winningTeam ) {
 					ScheduleAnnouncerSound( AS_GENERAL_YOU_WIN, gameLocal.time );
@@ -21653,10 +22249,16 @@ idUserInterface* idMultiplayerGame::StartMenu( void ) {
 					ScheduleAnnouncerSound( AS_GENERAL_YOU_LOSE, gameLocal.time );
 				}
 			} else if ( gameLocal.gameType != GAME_TOURNEY ) {
-				if( player->GetRank() == 0 ) {
-					ScheduleAnnouncerSound( AS_GENERAL_YOU_WIN, gameLocal.time );
-				} else {
-					ScheduleAnnouncerSound( AS_GENERAL_YOU_LOSE, gameLocal.time );
+				// openQ4: a tie is a draw for everyone, and neutral spectators or
+				// queued Duel observers should never be told "You lose"
+				if ( ScoreIsTied() ) {
+					ScheduleAnnouncerSound( AS_MATCH_DRAWN, gameLocal.time );
+				} else if ( player != NULL && !( player->spectating && player->wantSpectate ) && IsRankedParticipant( player ) ) {
+					if( player->GetRank() == 0 ) {
+						ScheduleAnnouncerSound( AS_GENERAL_YOU_WIN, gameLocal.time );
+					} else {
+						ScheduleAnnouncerSound( AS_GENERAL_YOU_LOSE, gameLocal.time );
+					}
 				}
 			}
 			lastVOAnnounce = gameLocal.time;
@@ -21668,6 +22270,9 @@ idUserInterface* idMultiplayerGame::StartMenu( void ) {
 	} else if ( currentMenu == 4 ) {
 		//if( mpClientGameState.gameState.currentState == COUNTDOWN ) {
 			idPlayer* player = gameLocal.GetLocalPlayer();
+			if ( player == NULL || buyMenu == NULL ) {
+				return NULL;
+			}
 			buyMenu->SetStateString( "field_credits", va("%i", (int)player->buyMenuCash) );
 			buyMenu->SetStateInt( "price_shotgun", player->GetItemCost("weapon_shotgun") );
 			buyMenu->SetStateInt( "price_hyperblaster", player->GetItemCost("weapon_hyperblaster") );
@@ -21754,11 +22359,13 @@ void idMultiplayerGame::DisableMenu( void ) {
 		}
 	}
 
-	mainGui->DeleteStateVar( va( "sa_playerList_item_%d", 0 ) );
-	mainGui->SetStateString( "sa_playerList_sel_0", "-1" );
+	if ( mainGui != NULL ) {
+		mainGui->DeleteStateVar( va( "sa_playerList_item_%d", 0 ) );
+		mainGui->SetStateString( "sa_playerList_sel_0", "-1" );
 
-	mainGui->DeleteStateVar( va( "sa_banList_item_%d", 0 ) );
-	mainGui->SetStateString( "sa_banList_sel_0", "-1" );
+		mainGui->DeleteStateVar( va( "sa_banList_item_%d", 0 ) );
+		mainGui->SetStateString( "sa_banList_sel_0", "-1" );
+	}
 
 	// asalmon: Need to refresh stats periodically if the player is looking at stats
 	currentStatClient = -1;
@@ -22042,6 +22649,10 @@ const char* idMultiplayerGame::HandleGuiCommands( const char *_menuCommand ) {
 		} else if (	!idStr::Icmp( cmd, "quit" )	) {
 			cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "quit\n"	);
 			return NULL;
+		} else if ( !idStr::Icmp( cmd, "exec" ) && args.Argc() - icmd >= 1 && !idStr::Icmp( args.Argv( icmd ), "disconnect" ) ) {
+			// Stock mpmain.gui emits "exec disconnect play main_menu_selection"; let the
+			// next token run the disconnect branch without logging "'exec' unknown".
+			continue;
 		} else if (	!idStr::Icmp( cmd, "disconnect"	) )	{
 			cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "disconnect\n" );
 			return NULL;
@@ -22845,7 +23456,8 @@ bool idMultiplayerGame::Draw( int clientNum ) {
 	}
 
 	if ( player->spectating ) {
-		viewPlayer = static_cast<idPlayer *>( gameLocal.entities[ player->spectator ] );
+		idEntity *specEnt = ( player->spectator >= 0 && player->spectator < MAX_CLIENTS ) ? gameLocal.entities[ player->spectator ] : NULL;
+		viewPlayer = ( specEnt && specEnt->IsType( idPlayer::GetClassType() ) ) ? static_cast<idPlayer *>( specEnt ) : NULL;
 		if ( viewPlayer == NULL ) {
 			return false;
 		}
@@ -23115,7 +23727,7 @@ void idMultiplayerGame::UpdateHud( idUserInterface* _mphud ) {
 	}
 	_mphud->SetStateBool( "infinity", ( !timeLimit && !inCountdownState ) || inNonTimedState );
 
-	if( gameLocal.gameType == GAME_DM || gameLocal.gameType == GAME_DUEL ) {
+	if( gameLocal.gameType == GAME_DM || gameLocal.gameType == GAME_DUEL || gameLocal.gameType == GAME_HORDE ) {
 		if( rankedPlayers.Num() ) {
 			_mphud->SetStateString( "player1_name", rankedPlayers[ 0 ].First()->GetUserInfo()->GetString( "ui_name" ) );
 			_mphud->SetStateString( "player1_score", va( "%d", GetScore( rankedPlayers[ 0 ].First() ) ) );
@@ -23224,7 +23836,12 @@ void idMultiplayerGame::UpdateHud( idUserInterface* _mphud ) {
 		// line 1 - why we aren't playing
 		if( localPlayer->wantSpectate ) {
 			if( localPlayer->spectator != localPlayer->entityNumber ) {
-				spectateText0 = va( common->GetLocalizedString( "#str_107672" ), gameLocal.GetClientByNum( localPlayer->spectator )->GetUserInfo()->GetString( "ui_name" ) );
+				idPlayer *followed = gameLocal.GetClientByNum( localPlayer->spectator );
+				if ( followed != NULL ) {
+					spectateText0 = va( common->GetLocalizedString( "#str_107672" ), followed->GetUserInfo()->GetString( "ui_name" ) );
+				} else if( localPlayer->spectating ) {
+					spectateText0 = common->GetLocalizedString( "#str_107673" );
+				}
 			} else if( localPlayer->spectating ) {
 				spectateText0 = common->GetLocalizedString( "#str_107673" );
 			}
@@ -23234,7 +23851,7 @@ void idMultiplayerGame::UpdateHud( idUserInterface* _mphud ) {
 				// grab the reason we aren't playing yet
 				AllPlayersReady( &spectateText0 );
 			} else if( gameState->GetMPGameState() == COUNTDOWN ) {
-				spectateText0 = va( common->GetLocalizedString( "#str_107671" ), Max( ((gameState->GetNextMPGameStateTime() - gameLocal.time) / 1000) + 1, 0 ) );
+				spectateText0 = va( common->GetLocalizedString( "#str_107671" ), Max( ( gameState->GetNextMPGameStateTime() - gameLocal.time + 999 ) / 1000, 0 ) );
 			} else if( gameState->GetMPGameState() != GAMEREVIEW && localPlayer->GetTourneyStatus() == PTS_ELIMINATED ) { 
 				spectateText0 = common->GetLocalizedString( "#str_107687" );
 			} else if( gameState->GetMPGameState() != GAMEREVIEW && localPlayer->GetTourneyStatus() == PTS_ADVANCED ) {
@@ -23276,7 +23893,12 @@ void idMultiplayerGame::UpdateHud( idUserInterface* _mphud ) {
 		// non-tourney spectate text
 		if( localPlayer->spectating ) {
 			if( localPlayer->spectator != localPlayer->entityNumber ) {
-				spectateText0 = va( common->GetLocalizedString( "#str_107672" ), gameLocal.GetClientByNum( localPlayer->spectator )->GetUserInfo()->GetString( "ui_name" ) );
+				idPlayer *followed = gameLocal.GetClientByNum( localPlayer->spectator );
+				if ( followed != NULL ) {
+					spectateText0 = va( common->GetLocalizedString( "#str_107672" ), followed->GetUserInfo()->GetString( "ui_name" ) );
+				} else if( localPlayer->spectating ) {
+					spectateText0 = common->GetLocalizedString( "#str_107673" );
+				}
 			} else if( localPlayer->spectating ) {
 				spectateText0 = common->GetLocalizedString( "#str_107673" );
 			}
@@ -23293,9 +23915,9 @@ void idMultiplayerGame::UpdateHud( idUserInterface* _mphud ) {
 		}
 
 		if( gameState->GetMPGameState() == WARMUP ) {
-			AllPlayersReady( &spectateText1 );
-		} else if( gameState->GetMPGameState() == COUNTDOWN ) {
-			spectateText1 = va( common->GetLocalizedString( "#str_107671" ), Max( ((gameState->GetNextMPGameStateTime() - gameLocal.time) / 1000) + 1, 0 ) );
+			if ( !( localPlayer->spectating && localPlayer->wantSpectate ) ) {
+				AllPlayersReady( &spectateText1 );
+			}
 		}
 	}
 
@@ -23307,11 +23929,66 @@ void idMultiplayerGame::UpdateHud( idUserInterface* _mphud ) {
 		spectateText2.Clear();
 	}
 
+	idStr warmupStatus;
+	idStr warmupReady;
+	idStr warmupReadyPre;
+	idStr warmupReadyPost;
+	idStr warmupKeyHold;
+	idStr warmupKeyReady;
+	bool warmupIsReady = false;
+	idStr tourneyLabel = spectateText0;
+	if ( !IsArenaCampaignMatch() && gameState->GetMPGameState() == WARMUP &&
+		!( localPlayer->spectating && localPlayer->wantSpectate ) ) {
+		if ( gameLocal.gameType != GAME_TOURNEY && spectateText1.Length() > 0 ) {
+			const int nl = spectateText1.Find( '\n' );
+			if ( nl >= 0 ) {
+				warmupStatus = spectateText1.Left( nl );
+				warmupReady = spectateText1.Mid( nl + 1, spectateText1.Length() - nl - 1 );
+				// Strip leading stock color escape (^1 / ^2) because the retained HUD
+				// colors warm-ready directly from oq4_warmup_is_ready.
+				if ( warmupReady.Length() >= 2 && warmupReady[ 0 ] == '^' &&
+					( warmupReady[ 1 ] == '1' || warmupReady[ 1 ] == '2' ) ) {
+					warmupReady = warmupReady.Right( warmupReady.Length() - 2 );
+				}
+				warmupIsReady = localPlayer->IsReady();
+				MPSplitReadyBindingPrompt( MPReadyBindingKeys( warmupIsReady, false ), warmupKeyHold, warmupKeyReady );
+				MPSplitFormatAroundStringToken(
+					common->GetLocalizedString( warmupIsReady ? "#str_41479" : "#str_41323" ),
+					warmupReadyPre, warmupReadyPost );
+			} else {
+				warmupStatus = spectateText1;
+			}
+		} else if ( gameLocal.gameType == GAME_TOURNEY && !localPlayer->wantSpectate &&
+			gameLocal.serverInfo.GetBool( "si_useReady" ) ) {
+			const int sep = spectateText0.Find( " - " );
+			if ( sep > 0 ) {
+				tourneyLabel = spectateText0.Left( sep );
+				warmupReady = spectateText0.Mid( sep + 3, spectateText0.Length() - sep - 3 );
+				if ( warmupReady.Length() >= 2 && warmupReady[ 0 ] == '^' &&
+					( warmupReady[ 1 ] == '1' || warmupReady[ 1 ] == '2' ) ) {
+					warmupReady = warmupReady.Right( warmupReady.Length() - 2 );
+				}
+				warmupIsReady = localPlayer->IsReady();
+				MPSplitReadyBindingPrompt( MPReadyBindingKeys( warmupIsReady, false ), warmupKeyHold, warmupKeyReady );
+				MPSplitFormatAroundStringToken(
+					common->GetLocalizedString( warmupIsReady ? "#str_41479" : "#str_41323" ),
+					warmupReadyPre, warmupReadyPost );
+			}
+		}
+	}
+
 	_mphud->SetStateString( "spectatetext0", spectateText0 );
 	_mphud->SetStateString( "spectatetext1", spectateText1 );
 	_mphud->SetStateString( "spectatetext2", spectateText2 );
+	_mphud->SetStateString( "oq4_warmup_status", warmupStatus );
+	_mphud->SetStateString( "oq4_warmup_ready", warmupReady );
+	_mphud->SetStateString( "oq4_warmup_ready_pre", warmupReadyPre );
+	_mphud->SetStateString( "oq4_warmup_ready_post", warmupReadyPost );
+	_mphud->SetStateString( "oq4_key_ready_hold", warmupKeyHold );
+	_mphud->SetStateString( "oq4_key_ready", warmupKeyReady );
+	_mphud->SetStateBool( "oq4_warmup_is_ready", warmupIsReady );
 	_mphud->SetStateString( "oq4_tourney_label", state == COUNTDOWN ? "" :
-		tourneyRoundName != NULL ? tourneyRoundName : spectateText0.c_str() );
+		tourneyRoundName != NULL ? tourneyRoundName : tourneyLabel.c_str() );
 
 	if( gameLocal.gameType == GAME_TOURNEY ) {
 		gameLocal.mpGame.tourneyGUI.UpdateScores();
@@ -24765,15 +25442,44 @@ void idMultiplayerGame::AnnounceTo( int to, announcerSound_t sound ) {
 
 /*
 ================
+idMultiplayerGame::AnnounceMercyRule
+
+openQ4: single truthful mercy-rule announcement across TDM, CTF, DeadZone and
+round modes - centre banner, persistent chat line (surviving GAMEREVIEW) and
+AS_MATCH_MERCY_RULE without a misleading frag/capture limit line over it.
+================
+*/
+void idMultiplayerGame::AnnounceMercyRule( int winningTeam ) {
+	if ( gameLocal.isClient || winningTeam < 0 || winningTeam >= TEAM_MAX ) {
+		return;
+	}
+	CenterPrint( -1, "#str_41317", CPARM_TEAM, winningTeam );
+	gameLocal.ServerSendChatMessage( -1, "server",
+		va( common->GetLocalizedString( "#str_41317" ), MPLocalizedTeamName( winningTeam ) ) );
+	AnnounceTo( -1, AS_MATCH_MERCY_RULE );
+}
+
+/*
+================
 idMultiplayerGame::IsAnnouncerLeadIn
 
-openQ4: "Round" and "Wave" lead into a number sent straight after them.  A sent
-cue may be cut short by the next one; these must not be, or the number would
-cut the word.
+openQ4: cues that immediately precede a paired follow-up ("Round"/"Wave"/
+"Momentum" before a number, Horde wave-kind cues before AS_HORDE_FIGHT, and
+"Boss defeated" before "Extra life!").  A sent cue may be cut short by the
+next one; these must play out in full before the follow-up starts.
 ================
 */
 bool idMultiplayerGame::IsAnnouncerLeadIn( int sound ) {
-	return ( sound == AS_ROUND_WORD || sound == AS_HORDE_WAVE_WORD );
+	return ( sound == AS_ROUND_WORD ||
+		sound == AS_HORDE_WAVE_WORD ||
+		sound == AS_HORDE_MOMENTUM ||
+		sound == AS_HORDE_BOSS_WAVE ||
+		sound == AS_HORDE_BOSS_DEFEATED ||
+		sound == AS_HORDE_CHAMPION ||
+		sound == AS_HORDE_SWARM ||
+		sound == AS_HORDE_CLOSING_IN ||
+		sound == AS_HORDE_HEAVY_ASSAULT ||
+		( sound >= AS_HORDE_WILDCARD_CLONE_ARMY && sound <= AS_HORDE_WILDCARD_GET_OVER_HERE ) );
 }
 
 /*
@@ -24835,6 +25541,31 @@ void idMultiplayerGame::ReceiveAnnouncer( const idBitMsg &msg ) {
 	ScheduleAnnouncerSound( (announcerSound_t)sound, gameLocal.time, -1, !IsAnnouncerLeadIn( sound ) );
 }
 
+static idStr MPFormatLocalizedTemplate( const char *tmpl, const char *p1, const char *p2 ) {
+	idStr out;
+	if ( tmpl == NULL ) {
+		return out;
+	}
+	const char *parms[2] = { p1 != NULL ? p1 : "", p2 != NULL ? p2 : "" };
+	int parmIdx = 0;
+	for ( const char *s = tmpl; *s != '\0'; ++s ) {
+		if ( s[0] == '%' && s[1] != '\0' ) {
+			if ( s[1] == '%' ) {
+				out.Append( '%' );
+				++s;
+				continue;
+			}
+			if ( s[1] == 's' && parmIdx < 2 ) {
+				out.Append( parms[parmIdx++] );
+				++s;
+				continue;
+			}
+		}
+		out.Append( *s );
+	}
+	return out;
+}
+
 /*
 ================
 idMultiplayerGame::ReceiveCenterPrint
@@ -24851,13 +25582,18 @@ void idMultiplayerGame::ReceiveCenterPrint( const idBitMsg &msg ) {
 	parm1 = msg.ReadShort();
 	type2 = msg.ReadBits( 2 );
 	parm2 = msg.ReadShort();
+	if ( msg.IsReadOverflowed() ) {
+		return;
+	}
 
 	idPlayer *local = gameLocal.GetLocalPlayer();
 	if ( local == NULL ) {
 		return;
 	}
 
-	local->GUIMainNotice( va( common->GetLocalizedString( strId ), MPFormatCenterPrintParm( type1, parm1 ), MPFormatCenterPrintParm( type2, parm2 ) ), persist );
+	const char *localized = common->GetLocalizedString( strId );
+	const idStr notice = MPFormatLocalizedTemplate( localized, MPFormatCenterPrintParm( type1, parm1 ), MPFormatCenterPrintParm( type2, parm2 ) );
+	local->GUIMainNotice( notice.c_str(), persist );
 }
 // openQ4 END
 
@@ -25359,20 +26095,41 @@ the timeout, that play resumes, and when it has.
 */
 void idMultiplayerGame::AnnounceCasualPauseTransitions( void ) {
 	const mpMatchPauseView &pause = matchSession.GetPause();
-	if ( pause.state == announcedPauseState ) {
-		return;
-	}
+	const bool stateChanged = ( pause.state != announcedPauseState );
 	const mpMatchPauseState_t previous = announcedPauseState;
-	announcedPauseState = pause.state;
-	if ( pause.state == MP_MATCH_PAUSE_RUNNING && abortCheckAfterPause ) {
+	if ( stateChanged ) {
+		announcedPauseState = pause.state;
+		announcedResumeSecond = 0;
+	}
+	if ( stateChanged && pause.state == MP_MATCH_PAUSE_RUNNING && abortCheckAfterPause ) {
 		// the disconnect pause is over: did anyone come back?
 		abortCheckAfterPause = false;
 		disconnectPauseSide = MP_MATCH_SIDE_NONE;
 		CheckAbortGame();
 	}
-	// openQ4: the announcer calls the pause and the resumption, in managed
-	// matches too (only the openQ4 announcer has lines for them)
-	if ( pause.state == MP_MATCH_PAUSED ) {
+
+	int resumeSeconds = 0;
+	bool resumeSecondChanged = false;
+	if ( pause.state == MP_MATCH_RESUME_COUNTDOWN ) {
+		const int64_t remainingMs = ( pause.resumeDeadline.IsValid() && matchSession.GetEngineTime().IsValid() )
+			? ( pause.resumeDeadline.Milliseconds() - matchSession.GetEngineTime().Milliseconds() )
+			: matchSession.GetResumeCountdownMsec();
+		resumeSeconds = remainingMs > 0 ? static_cast<int>( ( remainingMs + 999 ) / 1000 ) : 0;
+		if ( resumeSeconds > 0 && resumeSeconds != announcedResumeSecond ) {
+			announcedResumeSecond = resumeSeconds;
+			resumeSecondChanged = true;
+		}
+	}
+	if ( !stateChanged && !resumeSecondChanged ) {
+		return;
+	}
+
+	const mpGameState_t livePhase = gameState != NULL ? gameState->GetMPGameState() : INACTIVE;
+	const bool liveMatch = ( livePhase == GAMEON || livePhase == SUDDENDEATH );
+
+	// openQ4: the announcer calls the pause, the resume countdown and the
+	// resumption, in managed matches too (only the openQ4 announcer has lines for them)
+	if ( stateChanged && pause.state == MP_MATCH_PAUSED ) {
 		const int side = (int)pause.ownerSide;
 		if ( pause.kind == MP_MATCH_PAUSE_KIND_TEAM_TIMEOUT ) {
 			AnnounceTo( -1, ( gameLocal.IsTeamGame() && side == TEAM_MARINE ) ? AS_TIMEOUT_MARINES :
@@ -25383,7 +26140,18 @@ void idMultiplayerGame::AnnounceCasualPauseTransitions( void ) {
 		} else {
 			AnnounceTo( -1, AS_MATCH_PAUSED );
 		}
-	} else if ( pause.state == MP_MATCH_PAUSE_RUNNING && previous != MP_MATCH_PAUSE_PENDING ) {
+	} else if ( resumeSecondChanged ) {
+		if ( stateChanged && resumeSeconds >= 5 ) {
+			AnnounceTo( -1, AS_PLAY_RESUMES_IN );
+		}
+		if ( resumeSeconds == 3 ) {
+			AnnounceTo( -1, AS_GENERAL_THREE );
+		} else if ( resumeSeconds == 2 ) {
+			AnnounceTo( -1, AS_GENERAL_TWO );
+		} else if ( resumeSeconds == 1 ) {
+			AnnounceTo( -1, AS_GENERAL_ONE );
+		}
+	} else if ( stateChanged && pause.state == MP_MATCH_PAUSE_RUNNING && previous != MP_MATCH_PAUSE_PENDING && liveMatch ) {
 		AnnounceTo( -1, AS_MATCH_RESUMED );
 	}
 	if ( IsManagedMatch() ) {
@@ -25394,25 +26162,28 @@ void idMultiplayerGame::AnnounceCasualPauseTransitions( void ) {
 			if ( pause.kind == MP_MATCH_PAUSE_KIND_TEAM_TIMEOUT &&
 				gameLocal.gameType == GAME_DUEL && CompetitionSideSlot( pause.ownerSide ) >= 0 ) {
 				// a Duel seat's timeout names its player
-				CenterPrint( -1, "#str_42770", CPARM_CLIENT, CompetitionSideSlot( pause.ownerSide ) );
+				CenterPrint( -1, "#str_42770", CPARM_CLIENT, CompetitionSideSlot( pause.ownerSide ), true );
 			} else if ( pause.kind == MP_MATCH_PAUSE_KIND_TEAM_TIMEOUT &&
 				pause.ownerSide >= 0 && pause.ownerSide < TEAM_MAX ) {
-				CenterPrint( -1, "#str_42770", CPARM_TEAM, pause.ownerSide );
+				CenterPrint( -1, "#str_42770", CPARM_TEAM, pause.ownerSide, true );
 			} else if ( pause.kind == MP_MATCH_PAUSE_KIND_TECHNICAL &&
 				pause.reason == MP_MATCH_PAUSE_REASON_PLAYER_DISCONNECT &&
 				disconnectPauseSide >= 0 && disconnectPauseSide < TEAM_MAX ) {
-				CenterPrint( -1, "#str_42780", CPARM_TEAM, disconnectPauseSide );
+				CenterPrint( -1, "#str_42780", CPARM_TEAM, disconnectPauseSide, true );
 			} else {
-				CenterPrint( -1, "#str_42771" );
+				CenterPrint( -1, "#str_42771", true );
 			}
 			break;
 		case MP_MATCH_RESUME_COUNTDOWN:
-			CenterPrint( -1, "#str_42772", CPARM_INT, ( matchSession.GetResumeCountdownMsec() + 999 ) / 1000 );
+			if ( resumeSecondChanged ) {
+				CenterPrint( -1, "#str_42772", CPARM_INT, resumeSeconds, true );
+			}
 			break;
 		case MP_MATCH_PAUSE_RUNNING:
-			// a request that never took hold is not a resumption
-			if ( previous != MP_MATCH_PAUSE_PENDING ) {
-				CenterPrint( -1, "#str_42773" );
+			// a request that never took hold is not a resumption; also do not flash
+			// "Time in!" when a pause clears because the match aborted or ended
+			if ( previous != MP_MATCH_PAUSE_PENDING && liveMatch ) {
+				CenterPrint( -1, "#str_42773", false );
 			}
 			break;
 		default:
@@ -25985,9 +26756,7 @@ void idMultiplayerGame::ServerSetPlayerReady( int clientNum, bool isReady ) {
 	player->SetReady( isReady );
 	SynchronizeMatchParticipant( clientNum );
 	if ( gameState->GetMPGameState() == COUNTDOWN && matchSession.GetPhase() == WARMUP ) {
-		gameState->NewState( WARMUP );
-		gameState->SetNextMPGameState( INACTIVE );
-		gameState->SetNextMPGameStateTime( 0 );
+		CancelMatchCountdown( "#str_41483" );
 	}
 
 	if ( !player->wantSpectate ) {
@@ -26090,7 +26859,11 @@ void idMultiplayerGame::ReadyUp_f( const idCmdArgs &args ) {
 		SendReady( true );
 		return;
 	}
-	SendReady( idStr::Icmp( cvarSystem->GetCVarString( "ui_ready" ), "Ready" ) != 0 );
+	idPlayer *local = gameLocal.GetLocalPlayer();
+	const bool currentlyReady = ( local != NULL && gameLocal.serverInfo.GetBool( "si_useReady" ) )
+		? local->IsReady()
+		: ( idStr::Icmp( cvarSystem->GetCVarString( "ui_ready" ), "Ready" ) == 0 );
+	SendReady( !currentlyReady );
 }
 // openQ4 END
 
@@ -27353,6 +28126,8 @@ void idMultiplayerGame::CheckAbortGame( mpParticipantId departedParticipant,
 	} else if ( decision.kind == MP_MATCH_TERMINATION_FORFEIT ) {
 		if ( gameLocal.IsTeamGame() && forfeitWinner >= 0 ) {
 			CenterPrint( -1, "#str_41316", CPARM_TEAM, forfeitWinner );
+			gameLocal.ServerSendChatMessage( -1, "server",
+				va( common->GetLocalizedString( "#str_41316" ), MPLocalizedTeamName( forfeitWinner ) ) );
 			AnnounceTo( -1, AS_MATCH_FORFEIT );
 		}
 		if ( !IsManagedMatch() || gameLocal.gameType != GAME_DUEL ) {
@@ -27548,6 +28323,7 @@ void idMultiplayerGame::SwitchToTeam( int clientNum, int oldteam, int newteam ) 
 	// second obituary feed.  The victim already gets told directly.
 	if ( !gameLocal.isClient && newteam >= 0 &&
 		 !MPGameTypeHasAny( gameLocal.gameType, GTF_TEAMSWAP ) ) {
+		rvStatManager::ResetKillStreak( clientNum );
 		// clients might not have userinfo of joining client at this point, so
 		// send down the player's name
 		idPlayer *p = static_cast<idPlayer *>( gameLocal.entities[ clientNum ] );
@@ -27943,7 +28719,10 @@ void idMultiplayerGame::ToggleReady( void ) {
 		}
 	}	
 
-	ready = ( idStr::Icmp( cvarSystem->GetCVarString( "ui_ready" ), "Ready" ) == 0 );
+	idPlayer *local = gameLocal.GetLocalPlayer();
+	ready = ( local != NULL && gameLocal.serverInfo.GetBool( "si_useReady" ) )
+		? local->IsReady()
+		: ( idStr::Icmp( cvarSystem->GetCVarString( "ui_ready" ), "Ready" ) == 0 );
 	SendReady( !ready );
 }
 
@@ -28145,6 +28924,9 @@ void idMultiplayerGame::VoiceChat( const idCmdArgs &args, bool team ) {
 
 	voc = args.Argv( 1 );
 	spawnArgs = gameLocal.FindEntityDefDict( "player_marine", false );
+	if ( spawnArgs == NULL ) {
+		return;
+	}
 	keyval = spawnArgs->MatchPrefix( "snd_voc_", NULL );
 	index = 0;
 	while ( keyval ) {
@@ -28180,6 +28962,9 @@ void idMultiplayerGame::ProcessVoiceChat( int clientNum, bool team, int index ) 
 	idStr				text_key;
 	idPlayer			*p;
 
+	if ( clientNum < 0 || clientNum >= MAX_CLIENTS || index < 0 ) {
+		return;
+	}
 	p = static_cast< idPlayer * >( gameLocal.entities[ clientNum ] );
 // RAVEN BEGIN
 // jnewquist: Use accessor for static class type 
@@ -28194,6 +28979,9 @@ void idMultiplayerGame::ProcessVoiceChat( int clientNum, bool team, int index ) 
 
 	// lookup the sound def
 	spawnArgs = gameLocal.FindEntityDefDict( "player_marine", false );
+	if ( spawnArgs == NULL ) {
+		return;
+	}
 	keyval = spawnArgs->MatchPrefix( "snd_voc_", NULL );
 	while ( index > 0 && keyval ) {
 		keyval = spawnArgs->MatchPrefix( "snd_voc_", keyval );
@@ -28339,6 +29127,99 @@ void idMultiplayerGame::ClearAnnouncerSounds( void ) {
 	}
 
 	announcerPlayTime = 0;
+	currentSoundOverride = false;
+	lastAnnouncerSound = AS_NUM_SOUNDS;
+}
+
+/*
+================
+idMultiplayerGame::FlushMatchPhaseAnnouncerSounds
+
+openQ4: drop stale countdown ticks, time warnings and lower-priority chatter
+when a major match phase changes (such as a cancelled countdown returning to
+warmup, live play starting, or review opening) without cutting authoritative
+end-of-match or forfeit/mercy lines already queued for the new phase.
+================
+*/
+void idMultiplayerGame::FlushMatchPhaseAnnouncerSounds( mpGameState_t newState ) {
+	RemoveAnnouncerSound( AS_GENERAL_PREPARE_TO_FIGHT );
+	RemoveAnnouncerSound( AS_PREPARE_YOUR_TEAM );
+	RemoveAnnouncerSound( AS_MATCH_BEGINS_IN );
+	RemoveAnnouncerSound( AS_ROUND_BEGINS_IN );
+	RemoveAnnouncerSound( AS_WAVE_BEGINS_IN );
+	RemoveAnnouncerSound( AS_BEGINS_IN );
+	RemoveAnnouncerSound( AS_PLAY_RESUMES_IN );
+	RemoveAnnouncerSound( AS_GENERAL_THREE );
+	RemoveAnnouncerSound( AS_GENERAL_TWO );
+	RemoveAnnouncerSound( AS_GENERAL_ONE );
+
+	if ( newState == WARMUP || newState == SUDDENDEATH || newState == GAMEREVIEW ) {
+		RemoveAnnouncerSound( AS_GENERAL_FIVE_MINUTE );
+		RemoveAnnouncerSound( AS_GENERAL_ONE_MINUTE );
+		RemoveAnnouncerSound( AS_THIRTY_SECONDS );
+		RemoveAnnouncerSound( AS_TEN_SECONDS );
+	}
+	if ( newState == WARMUP || newState == GAMEON || newState == GAMEREVIEW ) {
+		RemoveAnnouncerSound( AS_DM_YOU_HAVE_TAKEN_LEAD );
+		RemoveAnnouncerSound( AS_DM_YOU_LOST_LEAD );
+		RemoveAnnouncerSound( AS_DM_YOU_TIED_LEAD );
+		RemoveAnnouncerSound( AS_TEAM_MARINES_LEAD );
+		RemoveAnnouncerSound( AS_TEAM_STROGG_LEAD );
+		RemoveAnnouncerSound( AS_TEAM_TEAMS_TIED );
+		RemoveAnnouncerSound( AS_GENERAL_ONE_FRAG );
+		RemoveAnnouncerSound( AS_GENERAL_TWO_FRAGS );
+		RemoveAnnouncerSound( AS_GENERAL_THREE_FRAGS );
+		RemoveAnnouncerSound( AS_ONE_CAPTURE_LEFT );
+	}
+}
+
+/*
+================
+idMultiplayerGame::UpdateDuelQueueAnnouncements
+
+openQ4: voice the shipped AS_NEW_CHALLENGER / AS_UP_NEXT cues when Duel seats
+or the front of the waiting queue turn over after initial seeding.
+================
+*/
+void idMultiplayerGame::UpdateDuelQueueAnnouncements( void ) {
+	if ( gameLocal.isClient || gameLocal.gameType != GAME_DUEL ||
+		gameState == NULL || !gameState->IsType( rvDuelGameState::GetClassType() ) ) {
+		return;
+	}
+
+	const rvDuelGameState *duel = static_cast< const rvDuelGameState * >( gameState );
+	const int seat0 = duel->GetContender( 0 );
+	const int seat1 = duel->GetContender( 1 );
+	const int nextUp = duel->GetQueueFront();
+
+	if ( !announcedDuelSeeded ) {
+		announcedDuelContenders[ 0 ] = seat0;
+		announcedDuelContenders[ 1 ] = seat1;
+		announcedDuelNextUp = nextUp;
+		if ( seat0 >= 0 && seat1 >= 0 ) {
+			announcedDuelSeeded = true;
+		}
+		return;
+	}
+
+	const bool challengerEntered =
+		( seat0 >= 0 && seat1 >= 0 ) &&
+		( ( seat0 != announcedDuelContenders[ 0 ] && seat0 != announcedDuelContenders[ 1 ] ) ||
+		  ( seat1 != announcedDuelContenders[ 0 ] && seat1 != announcedDuelContenders[ 1 ] ) );
+
+	if ( challengerEntered && gameState->GetMPGameState() == WARMUP ) {
+		AnnounceTo( -1, AS_NEW_CHALLENGER );
+	}
+
+	if ( nextUp >= 0 && nextUp != announcedDuelNextUp &&
+		!botManager.IsBot( nextUp ) &&
+		nextUp != seat0 && nextUp != seat1 ) {
+		AnnounceTo( nextUp, AS_UP_NEXT );
+	}
+
+	announcedDuelContenders[ 0 ] = seat0;
+	announcedDuelContenders[ 1 ] = seat1;
+	announcedDuelNextUp = nextUp;
 }
 
 /*
@@ -28999,6 +29880,33 @@ const announcerSoundInfo_t idMultiplayerGame::announcerSoundInfo[] = {
 	AS_OQ4( "horde_back_in_fight", AS_NO_FALLBACK ),					// AS_HORDE_BACK_IN_FIGHT
 	AS_OQ4( "horde_last_life", AS_NO_FALLBACK ),						// AS_HORDE_LAST_LIFE
 	AS_OQ4( "horde_out_until_next", AS_NO_FALLBACK ),					// AS_HORDE_OUT_UNTIL_NEXT
+	AS_OQ4( "match_begins_in", AS_NO_FALLBACK ),						// AS_MATCH_BEGINS_IN
+	AS_OQ4( "round_begins_in", AS_NO_FALLBACK ),						// AS_ROUND_BEGINS_IN
+	AS_OQ4( "wave_begins_in", AS_NO_FALLBACK ),							// AS_WAVE_BEGINS_IN
+	AS_OQ4( "begins_in", AS_NO_FALLBACK ),								// AS_BEGINS_IN
+	AS_OQ4( "play_resumes_in", AS_GENERAL_PREPARE_TO_FIGHT ),			// AS_PLAY_RESUMES_IN
+	AS_OQ4( "prepare_your_team", AS_GENERAL_PREPARE_TO_FIGHT ),			// AS_PREPARE_YOUR_TEAM
+	AS_OQ4( "horde_fight", AS_GENERAL_FIGHT ),							// AS_HORDE_FIGHT
+	AS_OQ4( "horde_fight_incoming", AS_GENERAL_FIGHT ),					// AS_HORDE_FIGHT_INCOMING
+	AS_OQ4( "horde_fight_lock_and_load", AS_GENERAL_FIGHT ),			// AS_HORDE_FIGHT_LOCK_AND_LOAD
+	AS_OQ4( "horde_fight_here_they_come", AS_GENERAL_FIGHT ),			// AS_HORDE_FIGHT_HERE_THEY_COME
+	AS_OQ4( "horde_fight_hold_the_line", AS_GENERAL_FIGHT ),			// AS_HORDE_FIGHT_HOLD_THE_LINE
+	AS_OQ4( "horde_fight_weapons_free", AS_GENERAL_FIGHT ),				// AS_HORDE_FIGHT_WEAPONS_FREE
+	AS_OQ4( "horde_fight_stand_your_ground", AS_GENERAL_FIGHT ),		// AS_HORDE_FIGHT_STAND_YOUR_GROUND
+	AS_OQ4( "horde_fight_survive", AS_GENERAL_FIGHT ),					// AS_HORDE_FIGHT_SURVIVE
+	AS_OQ4( "horde_fight_give_them_hell", AS_GENERAL_FIGHT ),			// AS_HORDE_FIGHT_GIVE_THEM_HELL
+	AS_OQ4( "horde_wildcard_clone_army", AS_NO_FALLBACK ),				// AS_HORDE_WILDCARD_CLONE_ARMY
+	AS_OQ4( "horde_wildcard_glass_cannon", AS_NO_FALLBACK ),			// AS_HORDE_WILDCARD_GLASS_CANNON
+	AS_OQ4( "horde_wildcard_low_gravity", AS_NO_FALLBACK ),				// AS_HORDE_WILDCARD_LOW_GRAVITY
+	AS_OQ4( "horde_wildcard_pinball_night", AS_NO_FALLBACK ),			// AS_HORDE_WILDCARD_PINBALL_NIGHT
+	AS_OQ4( "horde_wildcard_gauntlet_storm", AS_NO_FALLBACK ),			// AS_HORDE_WILDCARD_GAUNTLET_STORM
+	AS_OQ4( "horde_wildcard_get_over_here", AS_NO_FALLBACK ),			// AS_HORDE_WILDCARD_GET_OVER_HERE
+	AS_OQ4( "horde_extra_life", AS_NO_FALLBACK ),						// AS_HORDE_EXTRA_LIFE
+	AS_OQ4( "horde_momentum", AS_NO_FALLBACK ),							// AS_HORDE_MOMENTUM
+	AS_OQ4( "horde_teammate_rallied", AS_NO_FALLBACK ),					// AS_HORDE_TEAMMATE_RALLIED
+	AS_OQ4( "first_frag", AS_NO_FALLBACK ),								// AS_FIRST_FRAG
+	AS_OQ4( "overtime_respawn", AS_NO_FALLBACK ),						// AS_OVERTIME_RESPAWN
+	AS_OQ4( "round_over", AS_NO_FALLBACK ),								// AS_ROUND_OVER
 };
 
 #undef AS_STOCK
@@ -29237,14 +30145,15 @@ void idMultiplayerGame::ScheduleTimeAnnouncements( void ) {
 			endGameTime = matchStartedTime + matchLength;
 		}
 
-		if( timeLimit > 5 ) {
+		const int effectiveLength = ( gameLocal.gameType == GAME_TOURNEY ) ? ( timeLimit * 60000 ) : matchLength;
+		if( effectiveLength > 5 * 60000 ) {
 			ScheduleAnnouncerSound( AS_GENERAL_FIVE_MINUTE, endGameTime - (5 * 60000) );
 		}
-		if( timeLimit > 1 ) {
+		if( effectiveLength > 60000 ) {
 			ScheduleAnnouncerSound( AS_GENERAL_ONE_MINUTE, endGameTime - (60000) );
 		}
 		// openQ4: the last seconds (the openQ4 announcer only)
-		if( timeLimit > 0 ) {
+		if( effectiveLength > 0 ) {
 			ScheduleAnnouncerSound( AS_THIRTY_SECONDS, endGameTime - 30000 );
 			ScheduleAnnouncerSound( AS_TEN_SECONDS, endGameTime - 10000 );
 		}
@@ -29328,8 +30237,8 @@ void idMultiplayerGame::PlayAnnouncerSounds( void ) {
 			// openQ4: developer trace of what the announcer said, for headless tests
 			common->DPrintf( "announcer: cue %d plays %s\n", (int)snd->soundShader,
 				announcerShader != NULL ? announcerShader->GetName() : "nothing" );
-			// openQ4: the announcer is never captioned
-			gameLocal.GetLocalPlayer()->StartSoundShader( announcerShader, SND_CHANNEL_MP_ANNOUNCER, SSF_NO_CAPTION, false, &length );
+			// openQ4: the announcer is never captioned and scales with s_announcerVolume
+			gameLocal.GetLocalPlayer()->StartSoundShader( announcerShader, SND_CHANNEL_MP_ANNOUNCER, SSF_NO_CAPTION | SSF_MP_ANNOUNCER, false, &length );
 			currentSoundOverride = snd->allowOverride;
 			lastAnnouncerSound = snd->soundShader;
 
@@ -29888,7 +30797,8 @@ counted when review began.
 void idMultiplayerGame::RunIntermissionAwards( void ) {
 	static const int INTERMISSION_AWARD_FIRST_MS = 2500;
 	static const int INTERMISSION_AWARD_GAP_MS = 2000;
-	if ( !IntermissionAnnounces() || gameState == NULL || gameState->GetMPGameState() != GAMEREVIEW ) {
+	if ( !IntermissionAnnounces() || MPGameTypeHasAny( gameLocal.gameType, GTF_HORDE ) ||
+		gameState == NULL || gameState->GetMPGameState() != GAMEREVIEW ) {
 		return;
 	}
 	if ( intermissionAwardsMatch != identityMatchStamp ) {
@@ -30225,7 +31135,7 @@ mega health does, so the cap is twice the limit; the Classic ruleset drains
 only its own mega health, so there the limit is the cap.
 ================
 */
-void idMultiplayerGame::ApplyVampiricDamage( idPlayer *attacker, idPlayer *victim, int damage, int healthBefore ) {
+void idMultiplayerGame::ApplyVampiricDamage( idPlayer *attacker, idActor *victim, int damage, int healthBefore ) {
 	if ( gameLocal.isClient || !HasModifier( MPMOD_VAMPIRIC ) ) {
 		return;
 	}
@@ -30235,7 +31145,7 @@ void idMultiplayerGame::ApplyVampiricDamage( idPlayer *attacker, idPlayer *victi
 	if ( attacker->health <= 0 || attacker->spectating ) {
 		return;
 	}
-	if ( gameLocal.IsTeamGame() && attacker->team == victim->team ) {
+	if ( victim->IsType( idPlayer::GetClassType() ) && gameLocal.IsTeamGame() && attacker->team == victim->team ) {
 		return;
 	}
 	const int taken = Min( damage, healthBefore );
@@ -30625,6 +31535,35 @@ const char *idMultiplayerGame::LocalizeGametype( void ) {
 	}
 
 	return( localisedGametype.c_str() );
+}
+
+/*
+================
+idMultiplayerGame::BuildCountdownBanner
+
+openQ4: Quake Live replaces the generic "Warmup" label with the match title
+during countdown - the two contenders in Duel, or the localized gametype and
+modifier title in every other mode.
+================
+*/
+idStr idMultiplayerGame::BuildCountdownBanner( void ) {
+	if ( gameLocal.gameType == GAME_DUEL && gameState != NULL &&
+		gameState->IsType( rvDuelGameState::GetClassType() ) ) {
+		const rvDuelGameState *duel = static_cast< const rvDuelGameState * >( gameState );
+		const int seat0 = duel->GetContender( 0 );
+		const int seat1 = duel->GetContender( 1 );
+		if ( seat0 >= 0 && seat0 < gameLocal.numClients &&
+			seat1 >= 0 && seat1 < gameLocal.numClients ) {
+			const char *raw0 = gameLocal.userInfo[ seat0 ].GetString( "ui_name" );
+			const char *raw1 = gameLocal.userInfo[ seat1 ].GetString( "ui_name" );
+			if ( raw0[ 0 ] != '\0' && raw1[ 0 ] != '\0' ) {
+				const idStr name0( va( "%s^0", raw0 ) );
+				const idStr name1( va( "%s^0", raw1 ) );
+				return idStr( va( common->GetLocalizedString( "#str_41342" ), name0.c_str(), name1.c_str() ) );
+			}
+		}
+	}
+	return idStr( LocalizeGametype() );
 }
 
 int idMultiplayerGame::VerifyTeamSwitch( int wantTeam, idPlayer *player ) {

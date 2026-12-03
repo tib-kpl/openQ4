@@ -651,8 +651,16 @@ void Sys_CreateThread(xthread_t function, void* parms, xthreadPriority priority,
 		0,		// DWORD cbStack,
 		(LPTHREAD_START_ROUTINE)function,	// LPTHREAD_START_ROUTINE lpStartAddr,
 		parms,	// LPVOID lpvThreadParm,
-		0,		//   DWORD fdwCreate,
+		CREATE_SUSPENDED,		//   DWORD fdwCreate,
 		&threadId);
+	if (temp == NULL) {
+		info.threadHandle = 0;
+		info.threadId = 0;
+		info.stopRequested = false;
+		info.name = name;
+		common->Warning("Sys_CreateThread: CreateThread failed (%lu)\n", GetLastError());
+		return;
+	}
 	info.threadHandle = reinterpret_cast<uintptr_t>(temp);
 	info.threadId = static_cast<uint32_t>( threadId );
 	info.stopRequested = false;
@@ -678,6 +686,7 @@ void Sys_CreateThread(xthread_t function, void* parms, xthreadPriority priority,
 		Sys_LeaveCriticalSection();
 		common->DPrintf("WARNING: MAX_THREADS reached\n");
 	}
+	ResumeThread(temp);
 }
 
 /*
@@ -708,7 +717,9 @@ Sys_RequestThreadStop
 ==================
 */
 void Sys_RequestThreadStop( xthreadInfo& info ) {
+	Sys_EnterCriticalSection();
 	info.stopRequested = true;
+	Sys_LeaveCriticalSection();
 	if ( win32.backgroundDownloadSemaphore ) {
 		Sys_TriggerEvent();
 	}
@@ -720,7 +731,10 @@ Sys_IsThreadStopRequested
 ==================
 */
 bool Sys_IsThreadStopRequested( const xthreadInfo& info ) {
-	return info.stopRequested;
+	Sys_EnterCriticalSection();
+	const bool stopRequested = info.stopRequested;
+	Sys_LeaveCriticalSection();
+	return stopRequested;
 }
 
 /*
@@ -750,12 +764,14 @@ Sys_DestroyThread
 */
 void Sys_DestroyThread(xthreadInfo& info) {
 	Sys_RequestThreadStop( info );
-	WaitForSingleObject(reinterpret_cast<HANDLE>(info.threadHandle), INFINITE);
-	CloseHandle(reinterpret_cast<HANDLE>(info.threadHandle));
-	info.threadHandle = 0;
+	if ( info.threadHandle != 0 ) {
+		WaitForSingleObject(reinterpret_cast<HANDLE>(info.threadHandle), INFINITE);
+		CloseHandle(reinterpret_cast<HANDLE>(info.threadHandle));
+		info.threadHandle = 0;
+	}
+	Sys_RemoveThreadInfo( info );
 	info.threadId = 0;
 	info.stopRequested = false;
-	Sys_RemoveThreadInfo( info );
 }
 
 /*
@@ -818,6 +834,23 @@ void Sys_LeaveCriticalSection(int index) {
 	LeaveCriticalSection(&win32.criticalSections[index]);
 }
 
+static HANDLE Sys_EnsureBackgroundDownloadEvent(void) {
+	HANDLE h = win32.backgroundDownloadSemaphore;
+	if (!h) {
+		HANDLE created = CreateEvent(NULL, FALSE, FALSE, NULL);
+		if (created) {
+			HANDLE prev = InterlockedCompareExchangePointer(&win32.backgroundDownloadSemaphore, created, NULL);
+			if (prev != NULL) {
+				CloseHandle(created);
+				h = prev;
+			} else {
+				h = created;
+			}
+		}
+	}
+	return h;
+}
+
 /*
 ==================
 Sys_WaitForEvent
@@ -825,11 +858,10 @@ Sys_WaitForEvent
 */
 void Sys_WaitForEvent(int index) {
 	assert(index == 0);
-	if (!win32.backgroundDownloadSemaphore) {
-		win32.backgroundDownloadSemaphore = CreateEvent(NULL, TRUE, FALSE, NULL);
+	HANDLE h = Sys_EnsureBackgroundDownloadEvent();
+	if (h) {
+		WaitForSingleObject(h, INFINITE);
 	}
-	WaitForSingleObject(win32.backgroundDownloadSemaphore, INFINITE);
-	ResetEvent(win32.backgroundDownloadSemaphore);
 }
 
 /*
@@ -839,7 +871,10 @@ Sys_TriggerEvent
 */
 void Sys_TriggerEvent(int index) {
 	assert(index == 0);
-	SetEvent(win32.backgroundDownloadSemaphore);
+	HANDLE h = Sys_EnsureBackgroundDownloadEvent();
+	if (h) {
+		SetEvent(h);
+	}
 }
 
 
@@ -1020,8 +1055,15 @@ static void Sys_CreateParentDirectories( const char *filePath ) {
 		return;
 	}
 	*lastSeparator = '\0';
-	for ( char *p = dir + 2; *p != '\0'; p++ ) {
-		if ( *p == '\\' && p[-1] != ':' ) {
+	if ( dir[0] == '\0' ) {
+		return;
+	}
+	char *start = ( dir[0] != '\0' && dir[1] == ':' ) ? ( dir + 2 ) : dir;
+	if ( *start == '\\' ) {
+		start++;
+	}
+	for ( char *p = start; *p != '\0'; p++ ) {
+		if ( *p == '\\' && p > dir && p[-1] != ':' ) {
 			*p = '\0';
 			CreateDirectoryA( dir, NULL );
 			*p = '\\';
@@ -2350,6 +2392,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
 	for (int i = 0; i < MAX_CRITICAL_SECTIONS; i++) {
 		InitializeCriticalSection(&win32.criticalSections[i]);
+	}
+	if (!win32.backgroundDownloadSemaphore) {
+		win32.backgroundDownloadSemaphore = CreateEvent(NULL, FALSE, FALSE, NULL);
 	}
 
 	// get the initial time base

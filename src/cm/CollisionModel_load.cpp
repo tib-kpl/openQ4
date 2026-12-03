@@ -734,6 +734,10 @@ void idCollisionModelManagerLocal::AddToMapModelReferenceCounts( const char *map
 		if ( idStr::IcmpnPath( model->name.c_str(), name.c_str(), name.Length() ) != 0 ) {
 			continue;
 		}
+		const char nextChar = model->name[name.Length()];
+		if ( nextChar != '\0' && nextChar != '/' && nextChar != '\\' ) {
+			continue;
+		}
 		model->refCount += add;
 	}
 }
@@ -786,8 +790,19 @@ int idCollisionModelManagerLocal::PurgeGeneratedCacheModels( void ) {
 idCollisionModelManagerLocal::FreeMap
 ================
 */
-void idCollisionModelManagerLocal::FreeMap(const char* mapName) {
-	AddToMapModelReferenceCounts( mapName, -1 );
+void idCollisionModelManagerLocal::FreeMap(const char* freeMapName) {
+	AddToMapModelReferenceCounts( freeMapName, -1 );
+	if ( freeMapName != NULL && freeMapName[0] != '\0' && loaded ) {
+		idStr normalizedFree = freeMapName;
+		idStr normalizedLoaded = mapName;
+		normalizedFree.StripFileExtension();
+		normalizedLoaded.StripFileExtension();
+		if ( normalizedLoaded.IcmpPath( normalizedFree ) == 0 ) {
+			FreeProcClipModels();
+			loaded = false;
+			mapName.Clear();
+		}
+	}
 }
 
 /*
@@ -1789,37 +1804,76 @@ cm_polygon_t *idCollisionModelManagerLocal::TryMergePolygons( idCollisionModelLo
 	}
 	// set edges for new polygon
 	newNumEdges = 0;
+	auto appendEdge = [&]( int edgeVal ) -> bool {
+		if ( newNumEdges >= CM_MAX_POLYGON_EDGES ) {
+			return false;
+		}
+		newEdges[newNumEdges++] = edgeVal;
+		return true;
+	};
+	bool edgesOk = true;
 	if ( !keep2 ) {
-		newEdges[newNumEdges++] = newEdgeNum2;
+		edgesOk = appendEdge( newEdgeNum2 );
 	}
-	if ( p1AfterShare < p1BeforeShare ) {
-		for ( i = p1AfterShare + (!keep2); i <= p1BeforeShare - (!keep1); i++ ) {
-			newEdges[newNumEdges++] = p1->edges[i];
+	if ( edgesOk ) {
+		if ( p1AfterShare < p1BeforeShare ) {
+			for ( i = p1AfterShare + (!keep2); i <= p1BeforeShare - (!keep1); i++ ) {
+				if ( !appendEdge( p1->edges[i] ) ) {
+					edgesOk = false;
+					break;
+				}
+			}
+		}
+		else {
+			for ( i = p1AfterShare + (!keep2); i < p1->numEdges; i++ ) {
+				if ( !appendEdge( p1->edges[i] ) ) {
+					edgesOk = false;
+					break;
+				}
+			}
+			for ( i = 0; edgesOk && i <= p1BeforeShare - (!keep1); i++ ) {
+				if ( !appendEdge( p1->edges[i] ) ) {
+					edgesOk = false;
+					break;
+				}
+			}
 		}
 	}
-	else {
-		for ( i = p1AfterShare + (!keep2); i < p1->numEdges; i++ ) {
-			newEdges[newNumEdges++] = p1->edges[i];
+	if ( edgesOk && !keep1 ) {
+		edgesOk = appendEdge( newEdgeNum1 );
+	}
+	if ( edgesOk ) {
+		if ( p2AfterShare < p2BeforeShare ) {
+			for ( i = p2AfterShare + (!keep1); i <= p2BeforeShare - (!keep2); i++ ) {
+				if ( !appendEdge( p2->edges[i] ) ) {
+					edgesOk = false;
+					break;
+				}
+			}
 		}
-		for ( i = 0; i <= p1BeforeShare - (!keep1); i++ ) {
-			newEdges[newNumEdges++] = p1->edges[i];
+		else {
+			for ( i = p2AfterShare + (!keep1); i < p2->numEdges; i++ ) {
+				if ( !appendEdge( p2->edges[i] ) ) {
+					edgesOk = false;
+					break;
+				}
+			}
+			for ( i = 0; edgesOk && i <= p2BeforeShare - (!keep2); i++ ) {
+				if ( !appendEdge( p2->edges[i] ) ) {
+					edgesOk = false;
+					break;
+				}
+			}
 		}
 	}
-	if ( !keep1 ) {
-		newEdges[newNumEdges++] = newEdgeNum1;
-	}
-	if ( p2AfterShare < p2BeforeShare ) {
-		for ( i = p2AfterShare + (!keep1); i <= p2BeforeShare - (!keep2); i++ ) {
-			newEdges[newNumEdges++] = p2->edges[i];
+	if ( !edgesOk ) {
+		if ( !keep1 && newEdgeNum1 != 0 ) {
+			model->edges[abs(newEdgeNum1)].numUsers--;
 		}
-	}
-	else {
-		for ( i = p2AfterShare + (!keep1); i < p2->numEdges; i++ ) {
-			newEdges[newNumEdges++] = p2->edges[i];
+		if ( !keep2 && newEdgeNum2 != 0 ) {
+			model->edges[abs(newEdgeNum2)].numUsers--;
 		}
-		for ( i = 0; i <= p2BeforeShare - (!keep2); i++ ) {
-			newEdges[newNumEdges++] = p2->edges[i];
-		}
+		return NULL;
 	}
 
 	newp = AllocPolygon( model, newNumEdges );
@@ -4494,7 +4548,7 @@ bool idCollisionModelManagerLocal::TrmFromModel_r( idTraceModel &trm, cm_node_t 
 
 			p->checkcount = checkCount;
 
-			if ( trm.numPolys >= MAX_TRACEMODEL_POLYS ) {
+			if ( trm.numPolys >= MAX_TRACEMODEL_POLYS || p->numEdges > MAX_TRACEMODEL_POLYEDGES ) {
 				return false;
 			}
 			// copy polygon properties

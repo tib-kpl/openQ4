@@ -253,6 +253,7 @@ extern idCVar	hud_inputColor;
 extern idCVar	hud_damageNumbers;
 extern idCVar	hud_damageNumberStyle;
 extern idCVar	hud_damageNumberScale;
+extern idCVar	hud_scorePlums;
 extern idCVar	hud_hitMarker;
 extern idCVar	hud_hitMarkerScale;
 extern idCVar	hud_crosshairHitFlash;
@@ -598,6 +599,8 @@ extern idCVar	g_refPassword;
 extern idCVar	g_matchEvidence;
 extern idCVar	g_matchSeriesRecoveryId;
 extern idCVar	si_spectators;
+extern idCVar	si_autoJoin;
+extern idCVar	si_ownerAutoJoin;
 extern idCVar	si_minPlayers;
 // RAVEN BEGIN
 // shouchard:  CTF
@@ -625,6 +628,7 @@ extern idCVar	si_warmupReadyPercentage;
 extern idCVar	si_teamSizeMin;
 extern idCVar	si_teamForcePresent;
 extern idCVar	si_warmupWeapons;
+extern idCVar	si_allowNoHumans;
 extern idCVar	si_instagib;
 extern idCVar	si_quadHog;
 extern idCVar	si_vampiric;

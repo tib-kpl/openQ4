@@ -17,6 +17,7 @@
 
 #include <math.h>
 #include <stdint.h>
+#include <vector>
 
 #include "../renderer/Model_local.h"
 #include "../renderer/tr_local.h"
@@ -582,7 +583,7 @@ bool rvSegment::Check(rvBSE* effect, float time, float offset) {
 			// in) carry a global shader, which heard from across a Horde arena
 			// gave every arrival away from everywhere; in multiplayer they fall
 			// off from the effect like every other sound.
-			const int localFlag = (game != NULL && game->IsMultiplayer()) ? SSF_LOCAL_ONLY : 0;
+			const int localFlag = (game != NULL && game->IsMultiplayer()) ? (SSF_LOCAL_ONLY | (effect->GetAmbient() ? SSF_MP_AMBIENT : 0)) : 0;
 			if (!st->GetSoundLooping()) {
 				emitter->StartSound(st->mSoundShader, channel, rvRandom::flrand(0.0f, 1.0f), localFlag, false);
 			}
@@ -703,8 +704,10 @@ void rvSegment::CalcCounts(rvBSE* effect, float time) {
 			count = static_cast<int>(idMath::Ceil(mCount.y));
 			loopCount = count;
 			if (!st->GetInfiniteDuration() && effectMinDuration > BSE_TIME_EPSILON && effectMinDuration < particleMaxDuration) {
-				const int extraLoops = static_cast<int>(idMath::Ceil(particleMaxDuration / effectMinDuration)) + 1;
-				loopCount = count * extraLoops + 1;
+				const int64_t extraLoops = static_cast<int64_t>(idMath::Ceil(particleMaxDuration / effectMinDuration)) + 1;
+				const int64_t totalLoops = static_cast<int64_t>(count) * extraLoops + 1;
+				const int particleCap = GetSegmentParticleCap();
+				loopCount = static_cast<int>(Min<int64_t>(totalLoops, static_cast<int64_t>(particleCap)));
 			}
 		}
 		break;
@@ -1112,19 +1115,19 @@ void rvSegment::Render(rvBSE* effect, const renderEffect_s* owner, idRenderModel
 		}
 	}
 	else {
-		idList<openq4::bse::DrawParticle<rvParticle>> drawList;
-		drawList.SetGranularity(64);
+		static thread_local std::vector<openq4::bse::DrawParticle<rvParticle>> drawList;
+		drawList.clear();
 		for (rvParticle* p = mUsedHead; p; p = p->GetNext()) {
 			if (prefetchBytes > 0 && p->GetNext()) {
 				BSE_PrefetchBytes(p->GetNext(), prefetchBytes);
 			}
-			drawList.Append({p, depthSort ? p->UpdateViewDist(view[0]) : 0.0f,
-				static_cast<std::size_t>(drawList.Num())});
+			drawList.push_back({p, depthSort ? p->UpdateViewDist(view[0]) : 0.0f,
+				drawList.size()});
 		}
-		const int drawCount = drawList.Num();
+		const int drawCount = static_cast<int>(drawList.size());
 
-		if (depthSort) {
-			openq4::bse::SortParticleDepth(drawList.Ptr(), drawCount);
+		if (depthSort && drawCount > 1) {
+			openq4::bse::SortParticleDepth(drawList.data(), drawCount);
 		}
 
 		if (inverseOrder) {

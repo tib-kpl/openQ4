@@ -158,6 +158,19 @@ typedef struct vkDeviceContext_s {
 	// Metal only exposes the packed 16-bit formats on Apple GPUs, so this is
 	// probed and the image path widens to RGBA8 when it is missing.
 	bool				packed565Supported;
+	// --- Vulkan ray tracing (RT-01 / RT-02) ---
+	bool				bufferDeviceAddressEnabled;
+	bool				descriptorIndexingEnabled;
+	bool				scalarBlockLayoutEnabled;
+	bool				rayTracingSupported;
+	bool				rayTracingPipelineSupported;
+	bool				rayTracingMaintenance1Supported;
+	bool				rayTracingPositionFetchSupported;
+	uint32_t			rtMinScratchAlignment;
+	uint64_t			rtMaxInstanceCount;
+	uint64_t			rtMaxPrimitiveCount;
+	uint32_t			rtMaxBindlessImages;
+	char				rayTracingUnavailableReason[ 128 ];
 	VkDevice			device;
 	uint32_t			graphicsQueueFamily;	// also the present family (required)
 	uint32_t			graphicsTimestampValidBits;
@@ -173,6 +186,14 @@ typedef struct vkDeviceContext_s {
 	VkImage				swapchainImages[ VK_MAX_SWAPCHAIN_IMAGES ];
 	VkImageView			swapchainViews[ VK_MAX_SWAPCHAIN_IMAGES ];
 	bool				swapchainTransferSrc;
+	bool				swapchainTransferDst;
+	// True when the device exposes a HOST_VISIBLE | DEVICE_LOCAL heap large
+	// enough (>512 MiB, i.e. ReBAR or UMA) for direct host-mapped geometry
+	// rings and resident static geometry without starving a 256 MiB PCIe BAR.
+	bool				largeHostVisibleDeviceLocal;
+	// Throttle repeated VK_SUBOPTIMAL_KHR extent-query IPC round-trips when a
+	// surface stays persistently suboptimal at an unchanged extent (X11/Win32).
+	int					suboptimalUnchangedCheckMs;
 	// A hidden window (r_hiddenWindow) is never displayed, so its frames skip
 	// the presentation engine: each renders into its frame slot's offscreen
 	// image, which screenshots read as they read a swapchain image, and is
@@ -420,6 +441,9 @@ void	VK_Device_FlushUploadBatch( void );
 // waits out the last submitted batch and releases its staging buffers; must
 // run before deferred destroys are flushed and before wait-idle teardown
 void	VK_Device_WaitUploadBatch( void );
+// non-blocking poll: retires a finished upload batch without stalling the CPU
+// when the previous frame's upload is still executing on the GPU
+void	VK_Device_PollUploadBatch( void );
 
 // queues GPU objects for destruction once the current frame slot's fence
 // has cycled; any handle may be VK_NULL_HANDLE

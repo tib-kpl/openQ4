@@ -405,7 +405,11 @@ int main() {
 	Require( withOptional.hasPortabilitySubset && withOptional.hasSampleLocations, "optional extension beyond old cap lost" );
 	Reset( "admission without optional extensions" );
 	const auto withoutOptional = Select( 0 );
-	Require( !withoutOptional.hasPortabilitySubset && !withoutOptional.hasSampleLocations, "optional extension invented" );
+	Require( !withoutOptional.hasPortabilitySubset && !withoutOptional.hasSampleLocations && !withoutOptional.hasShaderViewportIndexLayer && !withoutOptional.hasShaderOutputLayer, "optional extension invented" );
+	Reset( "Vulkan 1.2 core shaderOutputLayer without legacy viewport-layer extension" );
+	devices[0].features12.shaderOutputLayer = VK_TRUE;
+	const auto withCoreLayer = Select( 0 );
+	Require( withCoreLayer.hasShaderOutputLayer && !withCoreLayer.hasShaderViewportIndexLayer, "Vulkan 1.2 shaderOutputLayer feature lost" );
 	Reset( "automatic selection resumes after a failed adapter", 3 ); Select( 1, -1, VK_ERROR_FEATURE_NOT_PRESENT, 1 );
 	Require( devices[0].propertiesCalls == 1 && devices[2].propertiesCalls == 1, "ranked resume requires complete inventory" );
 	Reset( "resume skips an unsuitable next device", 3 ); devices[1].dynamicRendering = VK_FALSE;
@@ -544,6 +548,40 @@ int main() {
 		!catalog.devices[0].usable && catalog.devices[1].usable,"unsupported GPU selectable");
 	Reset("catalog cannot persist an absent UUID"); devices[0].identity=0;
 	Require(VK_QueryDeviceCatalog(api,VK_NULL_HANDLE,catalog)==VK_SUCCESS && !catalog.devices[0].usable,"absent UUID selectable");
+	Reset( "ray tracing extensions probed without affecting device selection order" );
+	devices[0].properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+	devices[0].localBytes = 2ull * 1024 * 1024 * 1024;
+	devices[1].properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+	devices[1].localBytes = 8ull * 1024 * 1024 * 1024;
+	{
+		const char *rtExts[] = {
+			VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
+			VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME,
+			VK_KHR_RAY_QUERY_EXTENSION_NAME,
+			VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME,
+		};
+		for ( const char *extName : rtExts ) {
+			VkExtensionProperties ep = {};
+			std::strcpy( ep.extensionName, extName );
+			devices[0].extensions.push_back( ep );
+		}
+		devices[0].features12.bufferDeviceAddress = VK_TRUE;
+		devices[0].features12.descriptorIndexing = VK_TRUE;
+		devices[0].features12.runtimeDescriptorArray = VK_TRUE;
+		devices[0].features12.descriptorBindingPartiallyBound = VK_TRUE;
+		devices[0].features12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+		devices[0].features12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+		devices[0].features12.scalarBlockLayout = VK_TRUE;
+	}
+	// Discrete GPU (index 1, without RT) still beats integrated GPU (index 0, with RT): Rule 1 unchanged device selection.
+	const auto nonRtDiscrete = Select( 1 );
+	Require( !nonRtDiscrete.hasAccelerationStructure && !nonRtDiscrete.hasRayQuery && !nonRtDiscrete.hasDeferredHostOperations,
+		"non-RT discrete GPU falsely reported RT extensions" );
+	// Explicitly forcing device 0 reports all probed RT extensions and Vulkan 1.2 prerequisites.
+	const auto rtIntegrated = Select( 0, 0 );
+	Require( rtIntegrated.hasAccelerationStructure && rtIntegrated.hasDeferredHostOperations && rtIntegrated.hasRayQuery
+		&& rtIntegrated.hasRayTracingPipeline && rtIntegrated.hasBufferDeviceAddress && rtIntegrated.hasDescriptorIndexing
+		&& rtIntegrated.hasScalarBlockLayout, "RT extensions or Vulkan 1.2 prerequisites not reported" );
 	++passed;
 	const int probeCases = passed - rendererCases;
 

@@ -306,8 +306,11 @@ byte *R_MipMapWithAlphaSpecularity( const byte *in, int width, int height ) {
 	}
 
 	// convert the incoming texture to centered floating point
+	if ( (int64)width * height * 4 * (int64)sizeof( *fbuf ) > 0x7FFFFFFF ) {
+		common->FatalError( "R_MipMapWithAlphaSpecularity called with oversize %i,%i", width, height );
+	}
 	c = width * height;
-	fbuf = (float *)_alloca( c * 4 * sizeof( *fbuf ) );
+	fbuf = (float *)R_StaticAlloc( c * 4 * sizeof( *fbuf ) );
 	in_p = in;
 	fbuf_p = fbuf;
 	for ( i = 0 ; i < c ; i++, in_p+=4, fbuf_p += 4 ) {
@@ -328,7 +331,10 @@ byte *R_MipMapWithAlphaSpecularity( const byte *in, int width, int height ) {
 		newHeight = 1;
 	}
 	out = (byte *)R_StaticAlloc( newWidth * newHeight * 4 );
-    if (!out) return NULL;
+    if (!out) {
+		R_StaticFree( fbuf );
+		return NULL;
+	}
 	out_p = out;
 
 	in_p = in;
@@ -367,6 +373,7 @@ byte *R_MipMapWithAlphaSpecularity( const byte *in, int width, int height ) {
 		}
 	}
 
+	R_StaticFree( fbuf );
 	return out;
 }
 
@@ -444,7 +451,8 @@ byte * R_MipMapWithGamma( const byte *in, int width, int height ) {
 		}
 		return out;
 	}
-	for (i=0 ; i<height ; i++, in_p+=row) {
+	for (i=0 ; i<height ; i++) {
+		in_p = in + ( i * 2 ) * row;
 		for (j=0 ; j<width ; j++, out_p+=4, in_p+=8) {
 			out_p[0] = idMath::Ftob( 255.0f * idMath::Pow( 0.25f * ( mip_gammaTable[in_p[0]] + mip_gammaTable[in_p[4]] + mip_gammaTable[in_p[row+0]] + mip_gammaTable[in_p[row+4]] ), 1.0f / 2.2f ) );
 			out_p[1] = idMath::Ftob( 255.0f * idMath::Pow( 0.25f * ( mip_gammaTable[in_p[1]] + mip_gammaTable[in_p[5]] + mip_gammaTable[in_p[row+1]] + mip_gammaTable[in_p[row+5]] ), 1.0f / 2.2f ) );
@@ -522,7 +530,8 @@ byte * R_MipMap( const byte *in, int width, int height ) {
 		return out;
 	}
 
-	for (i=0 ; i<height ; i++, in_p+=row) {
+	for (i=0 ; i<height ; i++) {
+		in_p = in + ( i * 2 ) * row;
 		for (j=0 ; j<width ; j++, out_p+=4, in_p+=8) {
 			out_p[0] = (in_p[0] + in_p[4] + in_p[row+0] + in_p[row+4])>>2;
 			out_p[1] = (in_p[1] + in_p[5] + in_p[row+1] + in_p[row+5])>>2;
@@ -581,13 +590,15 @@ void R_HorizontalFlip( byte *data, int width, int height ) {
 
 void R_VerticalFlip( byte *data, int width, int height ) {
 	int		i, j;
-	int		temp;
+	int		*pixels = (int *)data;
 
-	for ( i = 0 ; i < width ; i++ ) {
-		for ( j = 0 ; j < height / 2 ; j++ ) {
-			temp = *( (int *)data + j * width + i );
-			*( (int *)data + j * width + i ) = *( (int *)data + ( height - 1 - j ) * width + i );
-			*( (int *)data + ( height - 1 - j ) * width + i ) = temp;
+	for ( j = 0 ; j < height / 2 ; j++ ) {
+		int *topRow = pixels + j * width;
+		int *botRow = pixels + ( height - 1 - j ) * width;
+		for ( i = 0 ; i < width ; i++ ) {
+			const int temp = topRow[i];
+			topRow[i] = botRow[i];
+			botRow[i] = temp;
 		}
 	}
 }

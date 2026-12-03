@@ -104,6 +104,7 @@ public:
 	// Legacy implementation/editor access only; not part of the game interface.
 	idWindow *					GetDesktop() const { return desktop; }
 	void						SetBindHandler( idWindow *win ) { bindHandler = win; }
+	void						ClearBindHandler( idWindow *win ) { if ( bindHandler == win ) { bindHandler = NULL; } }
 	bool						Active() const override { return active; }
 	bool						ControllerNavigation() const { return controllerNavigation; }
 	void						SetControllerNavigation( bool enabled ) { controllerNavigation = enabled; }
@@ -275,6 +276,7 @@ public:
 	virtual void				EndLevelLoad();
 	virtual void				Reload( bool all );
 	void						ReloadForLevelLoad();
+	void						PurgeLevelGuis();
 	virtual void				ListGuis() const;
 	virtual bool				CheckGui( const char *qpath ) const;
 	virtual idUserInterface *	Alloc( void ) const;

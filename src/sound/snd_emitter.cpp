@@ -44,6 +44,8 @@ extern idCVar s_noSound;
 extern idCVar s_volume;
 extern idCVar s_musicVolume;
 extern idCVar s_dialogueVolume;
+extern idCVar s_announcerVolume;
+extern idCVar s_mpAmbientVolume;
 extern idCVar s_constantAmplitude;
 extern idCVar s_speakerFraction;
 extern idCVar s_radioChatterFraction;
@@ -222,7 +224,7 @@ static float SoundChannelSampleAmplitude( idSoundChannel* chan, const int curren
 	if( shakeData != NULL && shakeData[0] != '\0' )
 	{
 		const int shakeDataLength = idStr::Length( shakeData );
-		int shakeIndex = SOUND_SHADER_SHAKE_RATE_HZ * relativeTime / 1000;
+		int shakeIndex = static_cast<int>( ( static_cast<int64>( SOUND_SHADER_SHAKE_RATE_HZ ) * relativeTime ) / 1000 );
 		if( ( chan->parms.soundShaderFlags & SSF_LOOPING ) != 0 )
 		{
 			shakeIndex %= shakeDataLength;
@@ -955,8 +957,19 @@ void idSoundChannel::UpdateVolume( int currentTime )
 	{
 		volumeScale *= SoundSanitizeUnitValue( s_musicVolume.GetFloat(), 1.0f );
 	}
+	else if( ( parms.soundShaderFlags & SSF_MP_ANNOUNCER ) != 0 )
+	{
+		// Multiplayer announcer lines live under sound/vo/, so scale them here
+		// before dialogue classification to keep announcer volume independent of
+		// campaign s_dialogueVolume.
+		volumeScale *= SoundSanitizeUnitValue( s_announcerVolume.GetFloat(), 1.0f );
+	}
 	else
 	{
+		if( ( parms.soundShaderFlags & SSF_MP_AMBIENT ) != 0 )
+		{
+			volumeScale *= SoundSanitizeUnitValue( s_mpAmbientVolume.GetFloat(), 1.0f );
+		}
 		// Classify the sample actually playing, including a leadin/loop change.
 		// This also survives save/restore and localized fallback without storing
 		// a new flag in saves or changing retail attenuation/voice priority.
@@ -2088,7 +2101,7 @@ float idSoundEmitterLocal::CurrentAmplitude()
 				shakeDataLength++;
 			}
 
-			int shakeIndex = SOUND_SHADER_SHAKE_RATE_HZ * relativeTime / 1000;
+			int shakeIndex = static_cast<int>( ( static_cast<int64>( SOUND_SHADER_SHAKE_RATE_HZ ) * relativeTime ) / 1000 );
 			if( ( chan->parms.soundShaderFlags & SSF_LOOPING ) != 0 )
 			{
 				shakeIndex %= shakeDataLength;
@@ -2134,7 +2147,13 @@ emitter (retail Quake4.exe 1.4.2, FindAmplitude at 0x10173eb0).
 */
 float idSoundEmitterLocal::ShakeAmplitudeForPosition( const int currentTime, const idVec3& listenerPosition )
 {
-	const float distance = ( listenerPosition - origin ).Length();
+	if( channels.Num() == 0 )
+	{
+		return 0.0f;
+	}
+
+	bool haveDistance = false;
+	float distance = 0.0f;
 	float high = 0.0f;
 	for( int i = 0; i < channels.Num(); ++i )
 	{
@@ -2147,6 +2166,11 @@ float idSoundEmitterLocal::ShakeAmplitudeForPosition( const int currentTime, con
 		float volume = chan->parms.volume * chan->parms.shakes;
 		if( ( chan->parms.soundShaderFlags & SSF_GLOBAL ) == 0 )
 		{
+			if( !haveDistance )
+			{
+				distance = ( listenerPosition - origin ).Length();
+				haveDistance = true;
+			}
 			SoundWorldApplyDistanceFalloff( volume, distance, chan->parms.minDistance, chan->parms.maxDistance );
 		}
 		if( FLOAT_IS_NAN( volume ) || volume <= 0.0f )
@@ -2171,6 +2195,10 @@ float idSoundEmitterLocal::ShakeAmplitudeForPosition( const int currentTime, con
 		{
 			high = Max( high, Max( 0, shakeData[index] - 'a' ) * SOUND_SHADER_SCREEN_SHAKE_SCALE * volume );
 		}
+	}
+	if( high <= 0.0f )
+	{
+		return 0.0f;
 	}
 	return idMath::ATan( high / 32767.0f, 1.0f ) / DEG2RAD( 45.0f );
 }

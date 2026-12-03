@@ -301,6 +301,7 @@ idAsyncClient::idAsyncClient
 idAsyncClient::idAsyncClient( void ) {
 	guiNetMenu = NULL;
 	resumeReconnectTime = 0;
+	hasSavedSyncedCVars = false;
 	Clear();
 }
 
@@ -445,10 +446,27 @@ void idAsyncClient::Clear( void ) {
 
 /*
 ==================
+idAsyncClient::RestoreSyncedCVars
+==================
+*/
+void idAsyncClient::RestoreSyncedCVars( void ) {
+	if ( !hasSavedSyncedCVars ) {
+		return;
+	}
+	if ( cvarSystem != NULL ) {
+		cvarSystem->SetCVarsFromDictByFlags( savedSyncedCVars, CVAR_NETWORKSYNC );
+	}
+	savedSyncedCVars.Clear();
+	hasSavedSyncedCVars = false;
+}
+
+/*
+==================
 idAsyncClient::Shutdown
 ==================
 */
 void idAsyncClient::Shutdown( void ) {
+	RestoreSyncedCVars();
 	guiNetMenu = NULL;
 	backgroundDownload.url.url.Clear();
 	dlList.Clear();
@@ -668,6 +686,10 @@ void idAsyncClient::DisconnectFromServer( void ) {
 		// if we were actually connected, clear the pure list
 		fileSystem->ClearPureChecksums();
 
+		if ( game != NULL ) {
+			game->ResetRconGuiStatus();
+		}
+
 		// send reliable disconnect to server
 		msg.Init( msgBuf, sizeof( msgBuf ) );
 		msg.WriteByte( CLIENT_RELIABLE_MESSAGE_DISCONNECT );
@@ -686,11 +708,54 @@ void idAsyncClient::DisconnectFromServer( void ) {
 	}
 
 	if ( clientState != CS_PURERESTART ) {
+		if ( clientState >= CS_CONNECTED ) {
+			// openQ4: leaving a server resets the per-session join choice so the
+			// next fresh connection presents the Welcome screen cleanly, whereas
+			// map changes on the same server keep ui_joined intact (MMREX).
+			cvarSystem->SetCVarBool( "ui_joined", false );
+		}
 		channel.Shutdown();
 		clientState = CS_DISCONNECTED;
 	}
 
 	active = false;
+	RestoreSyncedCVars();
+
+	// Reset transient per-connection state while preserving serverAddress for reconnect.
+	clientPrediction = 0;
+	clientPredictTime = 0;
+	memset( connectCandidates, 0, sizeof( connectCandidates ) );
+	connectCandidateCount = 0;
+	connectCandidateIndex = 0;
+	connectChallengesSent = 0;
+	connectInfoRequests = 0;
+	connectProtocolKnown = false;
+	connectChallengeDeferred = false;
+	deferredServerInfo = false;
+	serverId = 0;
+	serverChallenge = 0;
+	serverMessageSequence = 0;
+	resumeProbeTime = -1;
+	snapshotGameFrame = 0;
+	snapshotGameTime = 0;
+	snapshotSequence = 0;
+	gameInitId = GAME_INIT_ID_INVALID;
+	gameFrame = 0;
+	gameTimeResidual = 0;
+	gameTime = 0;
+	predictionMargin.Clear();
+	usercmdsSentThisFrame = 0;
+	memset( userCmds, 0, sizeof( userCmds ) );
+	backgroundDownload.completed = true;
+	backgroundDownload.url.expectedSize = 0;
+	backgroundDownload.url.url.Clear();
+	dlList.Clear();
+	dlRequest = -1;
+	dlCount = -1;
+	memset( dlChecksums, 0, sizeof( int ) * MAX_PURE_PAKS );
+	currentDlSize = 0;
+	totalDlSize = 0;
+	guiNetMenu = NULL;
 }
 
 /*
@@ -1922,6 +1987,13 @@ void idAsyncClient::ProcessReliableServerMessages( void ) {
 					AsyncClient_StopAfterProtocolError();
 					return;
 				}
+				if ( !hasSavedSyncedCVars ) {
+					const idDict *localSynced = cvarSystem->MoveCVarsToDict( CVAR_NETWORKSYNC );
+					if ( localSynced != NULL ) {
+						savedSyncedCVars = *localSynced;
+						hasSavedSyncedCVars = true;
+					}
+				}
 				cvarSystem->SetCVarsFromDictByFlags( info, CVAR_NETWORKSYNC );
 				if ( !idAsyncNetwork::AreCheatsEnabled() ) {
 					cvarSystem->ResetFlaggedVariables( CVAR_CHEAT );
@@ -2387,7 +2459,9 @@ void idAsyncClient::ProcessPrintMessage( const netadr_t from, const idBitMsg &ms
 			return;
 		}
 	}
-	guiNetMenu->SetStateString( "status", string );
+	if ( guiNetMenu != NULL ) {
+		guiNetMenu->SetStateString( "status", string );
+	}
 	// openQ4: a server sends a denial or a bad-challenge notice only in answer to a
 	// connection request. An out-of-band packet needs nothing but the server's address
 	// on it, so past the handshake these are printed and not obeyed: one forged packet
@@ -2397,7 +2471,9 @@ void idAsyncClient::ProcessPrintMessage( const netadr_t from, const idBitMsg &ms
 		if ( game_opcode == ALLOW_BADPASS ) {
 			retpass = session->MessageBox( MSG_PROMPT, common->GetLanguageDict()->GetString ( "#str_04321" ), string, true, "passprompt_ok" );
 			ClearPendingPackets();
-			guiNetMenu->SetStateString( "status",  common->GetLanguageDict()->GetString ( "#str_04322" ));
+			if ( guiNetMenu != NULL ) {
+				guiNetMenu->SetStateString( "status",  common->GetLanguageDict()->GetString ( "#str_04322" ));
+			}
 			if ( retpass ) {
 				// #790
 				cvarSystem->SetCVarString( "password", "" );
@@ -3477,13 +3553,18 @@ void idAsyncClient::ProcessDownloadInfoMessage( const netadr_t from, const idBit
 			sys->OpenURL( buf, true );
 		}
 	} else if ( infoType == SERVER_DL_LIST ) {
+		// Copy the pending request metadata before disconnecting because
+		// disconnect invokes Clear(), which resets dlCount and dlChecksums.
+		const int requestedDlCount = dlCount;
+		int requestedChecksums[ MAX_PURE_PAKS ];
+		memcpy( requestedChecksums, dlChecksums, sizeof( requestedChecksums ) );
 		cmdSystem->BufferCommandText( CMD_EXEC_NOW, "disconnect" );
 		if ( dlList.Num() ) {
 			common->Warning( "tried to process a download list while already busy downloading things" );
 			return;
 		}
-		if ( dlCount < 0 || dlCount > MAX_PURE_PAKS ) {
-			common->Warning( "bad download count %d from pending request", dlCount );
+		if ( requestedDlCount < 0 || requestedDlCount > MAX_PURE_PAKS ) {
+			common->Warning( "bad download count %d from pending request", requestedDlCount );
 			return;
 		}
 		// read the URLs, check against what we requested, prompt for download
@@ -3492,7 +3573,7 @@ void idAsyncClient::ProcessDownloadInfoMessage( const netadr_t from, const idBit
 		do {
 			pakIndex++;
 			pakDl = msg.ReadByte();
-			if ( pakDl != SERVER_PAK_END && pakIndex >= dlCount ) {
+			if ( pakDl != SERVER_PAK_END && pakIndex >= requestedDlCount ) {
 				common->Warning( "server sent more download entries than requested" );
 				dlList.Clear();
 				return;
@@ -3522,7 +3603,7 @@ void idAsyncClient::ProcessDownloadInfoMessage( const netadr_t from, const idBit
 					return;
 				}
 				// checksums are not transmitted, we read them from the dl request we sent
-				entry.checksum = dlChecksums[ pakIndex ];
+				entry.checksum = requestedChecksums[ pakIndex ];
 				totalDlSize += entry.size;
 				dlList.Append( entry );
 				common->Printf( "download %s from %s ( 0x%x )\n", entry.filename.c_str(), entry.url.c_str(), entry.checksum );
@@ -3534,8 +3615,8 @@ void idAsyncClient::ProcessDownloadInfoMessage( const netadr_t from, const idBit
 				entry.checksum = 0;
 				dlList.Append( entry );
 				// first pak is game pak, only fail it if we actually requested it
-				if ( pakIndex != 0 || dlChecksums[ 0 ] != 0 ) {
-					common->Printf( "no download offered for %s ( 0x%x )\n", entry.filename.c_str(), dlChecksums[ pakIndex ] );
+				if ( pakIndex != 0 || requestedChecksums[ 0 ] != 0 ) {
+					common->Printf( "no download offered for %s ( 0x%x )\n", entry.filename.c_str(), requestedChecksums[ pakIndex ] );
 					gotAllFiles = false;
 				}
 			} else if ( pakDl != SERVER_PAK_END ) {
@@ -3544,12 +3625,11 @@ void idAsyncClient::ProcessDownloadInfoMessage( const netadr_t from, const idBit
 				return;
 			}			
 		} while ( pakDl != SERVER_PAK_END );
-		if ( dlList.Num() < dlCount ) {
-			common->Printf( "%d files were ignored by the server\n", dlCount - dlList.Num() );
+		if ( dlList.Num() < requestedDlCount ) {
+			common->Printf( "%d files were ignored by the server\n", requestedDlCount - dlList.Num() );
 			gotAllFiles = false;
 		}
 		sizeStr.BestUnit( "%.2f", totalDlSize, MEASURE_SIZE );
-		cmdSystem->BufferCommandText( CMD_EXEC_NOW, "disconnect" );
 		if ( totalDlSize == 0 ) {
 			// was no downloadable stuff for us
 			// "Can't connect to the pure server: no downloads offered"

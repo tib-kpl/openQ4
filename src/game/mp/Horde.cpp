@@ -12,13 +12,14 @@
 #include "../ai/AI.h"
 #include "../ai/AAS.h"
 #include "Horde.h"
+#include "HordeSnapshot.h"
 
 gameStateType_t rvHordeGameState::type = GS_HORDE;
 
 // server tuning; the run-shaping values (waves, lives, The Awakening) are
 // serverinfo in gamesys/SysCvar.cpp so clients can show them
-static idCVar g_hordePointsBase(		"g_hordePointsBase",		"10",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: wave budget before the per-wave step", 1, 200 );
-static idCVar g_hordePointsPerWave(		"g_hordePointsPerWave",		"4",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: budget points added each wave up to the content peak", 0, 100 );
+static idCVar g_hordePointsBase(		"g_hordePointsBase",		"6",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: wave budget before the per-wave step", 1, 200 );
+static idCVar g_hordePointsPerWave(		"g_hordePointsPerWave",		"5",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: budget points added each wave up to the content peak", 0, 100 );
 static idCVar g_hordeContentPeak(		"g_hordeContentPeak",		"12",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: wave after which the budget grows more slowly", 1, 99 );
 static idCVar g_hordeMaxAlive(			"g_hordeMaxAlive",			"24",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: most counted monsters alive at once before the content peak", 1, 48 );
 static idCVar g_hordeLateMaxAlive(		"g_hordeLateMaxAlive",		"32",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: ceiling the alive cap grows to past the content peak", 1, 64 );
@@ -26,7 +27,7 @@ static idCVar g_hordeChampions(			"g_hordeChampions",			"1",	CVAR_GAME | CVAR_BO
 static idCVar g_hordeBossWaves(			"g_hordeBossWaves",			"1",	CVAR_GAME | CVAR_BOOL | CVAR_ARCHIVE, "Horde: a boss leads every sixth wave from wave 6" );
 static idCVar g_hordeBossForce(			"g_hordeBossForce",			"",		CVAR_GAME, "Horde: boss profile id every boss wave uses when it can (gladiator, hovertank, guardian, makron, valkaryne, painlord)" );
 static idCVar g_hordeThemedWaves(		"g_hordeThemedWaves",		"1",	CVAR_GAME | CVAR_BOOL | CVAR_ARCHIVE, "Horde: occasional swarm, melee and heavy waves" );
-static idCVar g_hordeRallyKills(		"g_hordeRallyKills",		"10",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: monster kills that bring an eliminated fighter back, 0 to disable", 0, 200 );
+static idCVar g_hordeRallyKills(		"g_hordeRallyKills",		"12",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: base monster kills that bring an eliminated fighter back (scales with squad size, wave tier, and repeated rallies; 0 disables)", 0, 200 );
 static idCVar g_hordeDropChance(		"g_hordeDropChance",		"0.3",	CVAR_GAME | CVAR_FLOAT | CVAR_ARCHIVE, "Horde: chance a regular kill drops an item", 0.0f, 1.0f );
 static idCVar g_hordeSpawnMinDist(		"g_hordeSpawnMinDist",		"384",	CVAR_GAME | CVAR_FLOAT | CVAR_ARCHIVE, "Horde: closest a monster spawns to a living fighter", 64.0f, 4096.0f );
 static idCVar g_hordeCorpseTime(		"g_hordeCorpseTime",		"6",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: seconds a monster corpse stays", 1, 60 );
@@ -39,6 +40,41 @@ static idCVar g_hordeDebugDamage(		"g_hordeDebugDamage",		"0",	CVAR_GAME | CVAR_
 static idCVar g_hordeRetargetTime(		"g_hordeRetargetTime",		"6",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: seconds between monsters choosing which fighter to hunt", 1, 60 );
 static idCVar g_hordeSeed(				"g_hordeSeed",				"0",	CVAR_GAME | CVAR_INTEGER, "Horde: director seed, 0 for a new one each run" );
 static idCVar g_hordeBuildNav(			"g_hordeBuildNav",			"1",	CVAR_GAME | CVAR_BOOL | CVAR_ARCHIVE, "Horde: compile and cache the monster navigation a map lacks while it loads" );
+static idCVar g_hordeSwarmCoord(		"g_hordeSwarmCoord",		"1",	CVAR_GAME | CVAR_BOOL | CVAR_ARCHIVE, "Horde: swarm/crowd coordination (surround rings, ranged crossfire, crowd steering, yielding, and role-weighted targeting)" );
+static idCVar g_hordeRouteBudget(		"g_hordeRouteBudget",		"24",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: max AAS reachability queries per server frame during periodic retargeting", 4, 256 );
+// MMREX-inspired Horde refinements: adaptive pacing, strategy targeting, wildcards, momentum, profiled loot, anchors, markers
+static idCVar g_hordeAdaptivePacing(	"g_hordeAdaptivePacing",	"1",	CVAR_GAME | CVAR_BOOL | CVAR_ARCHIVE, "Horde: adapt spawn cadence and alive cap smoothly to live combat pressure" );
+static idCVar g_hordeTargetModel(		"g_hordeTargetModel",		"1",	CVAR_GAME | CVAR_BOOL | CVAR_ARCHIVE, "Horde: strategy-driven bounded utility targeting with reachability gating and switch hysteresis" );
+static idCVar g_hordeTargetSpreadWeight("g_hordeTargetSpreadWeight","512",	CVAR_GAME | CVAR_FLOAT | CVAR_ARCHIVE, "Horde: target spreading strength across living fighters (512 = baseline)", 0.0f, 4096.0f );
+static idCVar g_hordeTargetAggression(	"g_hordeTargetAggression",	"1.0",	CVAR_GAME | CVAR_FLOAT | CVAR_ARCHIVE, "Horde: weight multiplier on fighter threat (powerups, weapons, streaks, firing)", 0.0f, 2.0f );
+static idCVar g_hordeTargetOpportunism(	"g_hordeTargetOpportunism",	"1.0",	CVAR_GAME | CVAR_FLOAT | CVAR_ARCHIVE, "Horde: weight multiplier on fighter vulnerability (low health/armor, hurt, last life)", 0.0f, 2.0f );
+static idCVar g_hordeWildcardChance(	"g_hordeWildcardChance",	"0.0",	CVAR_GAME | CVAR_FLOAT | CVAR_ARCHIVE, "Horde: opt-in chance (0..1) of a bounded Wildcard modifier wave (0 = off)", 0.0f, 1.0f );
+static idCVar g_hordeWildcardBossWaves(	"g_hordeWildcardBossWaves",	"0",	CVAR_GAME | CVAR_BOOL | CVAR_ARCHIVE, "Horde: allow Wildcard modifiers to coincide with boss waves" );
+static idCVar g_hordeChampionForce(		"g_hordeChampionForce",		"0",	CVAR_GAME | CVAR_BOOL, "Horde: force a champion monster on every eligible non-boss, non-wildcard wave" );
+static idCVar g_hordeWarmupCap(			"g_hordeWarmupCap",			"4",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: max reward-free practice monsters alive during warmup (0 = disabled)", 0, 16 );
+static idCVar g_hordeItemRespawnScale(	"g_hordeItemRespawnScale",	"3.0",	CVAR_GAME | CVAR_FLOAT | CVAR_ARCHIVE, "Horde: multiplier on map pickup respawn times (excluding weapons)", 1.0f, 10.0f );
+static idCVar g_hordeDropProfileBias(	"g_hordeDropProfileBias",	"0.85",	CVAR_GAME | CVAR_FLOAT | CVAR_ARCHIVE, "Horde: probability a regular drop pulls from the killed monster's tailored drop profile", 0.0f, 1.0f );
+static idCVar g_hordeChampionDropChance("g_hordeChampionDropChance","1.0",	CVAR_GAME | CVAR_FLOAT | CVAR_ARCHIVE, "Horde: base chance a champion drops a rich reward", 0.0f, 1.0f );
+static idCVar g_hordeBossPowerupChance(	"g_hordeBossPowerupChance",	"0.35",	CVAR_GAME | CVAR_FLOAT | CVAR_ARCHIVE, "Horde: chance a defeated boss drops a timed powerup instead of rich supplies", 0.0f, 1.0f );
+static idCVar g_hordeStreakStep(		"g_hordeStreakStep",		"5",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: monster kills per kill-streak momentum tier", 1, 50 );
+static idCVar g_hordeStreakMaxTier(		"g_hordeStreakMaxTier",		"3",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: maximum kill-streak momentum tier (0 = disable momentum)", 0, 10 );
+static idCVar g_hordeStreakScoreBonus(	"g_hordeStreakScoreBonus",	"1",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: bonus score points per kill per active momentum tier", 0, 10 );
+static idCVar g_hordeStreakDropBonus(	"g_hordeStreakDropBonus",	"0.08",	CVAR_GAME | CVAR_FLOAT | CVAR_ARCHIVE, "Horde: extra item drop probability per active momentum tier", 0.0f, 0.5f );
+static idCVar g_hordeStreakUpgradeChance("g_hordeStreakUpgradeChance","0.20",CVAR_GAME | CVAR_FLOAT | CVAR_ARCHIVE, "Horde: per-tier chance a dropped item upgrades one step up its value ladder", 0.0f, 1.0f );
+static idCVar g_hordeMomentumMessages(	"g_hordeMomentumMessages",	"1",	CVAR_GAME | CVAR_BOOL | CVAR_ARCHIVE, "Horde: show center-print notices when reaching a new momentum tier" );
+static idCVar g_hordeWaveSurvivalBonus(	"g_hordeWaveSurvivalBonus",	"2",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: bonus points awarded for a flawless wave (kills with zero deaths)", 0, 50 );
+static idCVar g_hordeRalliesPerWave(	"g_hordeRalliesPerWave",	"1",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: maximum eliminated fighters rallied back in one wave", 0, 16 );
+static idCVar g_hordeRallyProtection(	"g_hordeRallyProtection",	"2.0",	CVAR_GAME | CVAR_FLOAT | CVAR_ARCHIVE, "Horde: seconds of damage immunity granted to a rallied fighter", 0.0f, 15.0f );
+static idCVar g_hordeMarkThreshold(		"g_hordeMarkThreshold",		"3",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: mark remaining monsters on the HUD once spawning ends and at most this many survive (0 = bosses only)", 0, 16 );
+static idCVar g_hordeMapSpawnChance(	"g_hordeMapSpawnChance",	"0.75",	CVAR_GAME | CVAR_FLOAT | CVAR_ARCHIVE, "Horde: probability of using map-authored info_horde_spawn anchors when eligible", 0.0f, 1.0f );
+static idCVar g_hordeMapSpawnCooldown(	"g_hordeMapSpawnCooldown",	"3.0",	CVAR_GAME | CVAR_FLOAT | CVAR_ARCHIVE, "Horde: default cooldown in seconds before reusing a map-authored spawn anchor", 0.0f, 30.0f );
+static idCVar g_hordeInterWaveHeal(		"g_hordeInterWaveHeal",		"25",	CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "Horde: health restored to battered surviving fighters between waves (capped at max health, 0 disables)", 0, 100 );
+static idCVar g_hordeRallyLoadout(		"g_hordeRallyLoadout",		"1",	CVAR_GAME | CVAR_BOOL | CVAR_ARCHIVE, "Horde: grant rallied fighters one modest wave-appropriate backup weapon in later waves" );
+static idCVar g_hordeRallyHealthFraction("g_hordeRallyHealthFraction","0.75",CVAR_GAME | CVAR_FLOAT | CVAR_ARCHIVE, "Horde: fraction of max health a rallied fighter returns with (0.25..1.0)", 0.25f, 1.0f );
+static idCVar g_hordeSquadRespawn(		"g_hordeSquadRespawn",		"1",	CVAR_GAME | CVAR_BOOL | CVAR_ARCHIVE, "Horde: respawn rallied and multi-life fighters beside a safe living squadmate when available" );
+static idCVar g_hordeBossRegen(			"g_hordeBossRegen",			"1",	CVAR_GAME | CVAR_BOOL | CVAR_ARCHIVE, "Horde: allow bosses to slowly regenerate health after a brief combat damage lull" );
+static idCVar g_hordeRewardMagnet(		"g_hordeRewardMagnet",		"1",	CVAR_GAME | CVAR_BOOL | CVAR_ARCHIVE, "Horde: gently pull unobstructed nearby monster drops toward the closest living fighter" );
+static idCVar g_hordeGauntletShards(	"g_hordeGauntletShards",	"1",	CVAR_GAME | CVAR_BOOL | CVAR_ARCHIVE, "Horde: Gauntlet melee kills scatter 2-6 armor shards scaled by monster cost" );
 
 // gameState packet tags; clear of rvRoundGameState's (0-4)
 typedef enum {
@@ -47,15 +83,24 @@ typedef enum {
 	MSG_HORDE_BOSS,
 	MSG_HORDE_THEME,
 	MSG_HORDE_LIVES,
+	MSG_HORDE_WILDCARD,
+	MSG_HORDE_BOSS_HEALTH,
+	MSG_HORDE_MARKERS,
+	MSG_HORDE_RALLY,
+	MSG_HORDE_STREAK,
+	MSG_HORDE_RADAR,
 } msgHorde_t;
 
 static const int HORDE_MONSTER_TEAM			= 1;
 static const int HORDE_DROP_REMOVE_MSEC		= 30000;
 static const int HORDE_BOSS_RETRY_MSEC		= 1000;
-static const int HORDE_BOSS_MAX_FAILURES	= 3;
 static const int HORDE_SPAWN_ATTEMPTS		= 24;
 static const int HORDE_NUDGE_MSEC			= 4000;
+static const int HORDE_NUDGE_SWARM_MSEC		= 2500;
 static const int HORDE_REACH_TRIES			= 6;
+static const int HORDE_RING_REFRESH_MSEC	= 350;
+static const int HORDE_PACK_THREAT_MSEC		= 3000;
+static const float HORDE_ISOLATED_DIST		= 512.0f;
 static const float HORDE_MAX_RANGE			= 2000.0f;
 static const float HORDE_FOV				= 200.0f;
 // spawn placement (FindReachingSpawnPoint, after MMREX's Horde)
@@ -96,15 +141,105 @@ static const int HORDE_THREAT_MSEC			= 4000;
 static const int HORDE_STRANDED_HIDDEN		= 3;
 static const int HORDE_STRANDED_ANYWHERE	= 10;
 static const float HORDE_SPAWN_SCATTER		= 160.0f;
+static const int HORDE_UNREACH_WINDOW_MSEC	= 12000;
+static const float HORDE_STICKY_CLOSE_DIST	= 256.0f;
+static const int HORDE_ELIM_REMIND_MSEC		= 20000;
+static const int HORDE_BOSS_HP_SYNC_MSEC	= 150;
+static const int HORDE_MARKER_SYNC_MSEC		= 500;
+static const int HORDE_RADAR_SYNC_MSEC		= 250;
+static const int HORDE_WARMUP_SPAWN_MSEC	= 2500;
 
-// items a kill may drop, all multiplayer pickups
-static const char * const hordeDrops[] = {
-	"item_health_small_mp", "item_health_small_mp", "item_armor_shard_mp", "item_armor_small_mp",
-	"ammo_machinegun_mp", "ammo_shotgun_mp", "ammo_nailgun_mp", "ammo_hyperblaster_mp", "ammo_grenadelauncher_mp",
-};
-static const char * const hordeRichDrops[] = {
-	"item_health_large_mp", "item_armor_large_mp", "ammo_rocketlauncher_mp", "ammo_railgun_mp", "ammo_lightninggun_mp",
-};
+static bool HordeFilterMatches( const idStr &filter, const char *candidate ) {
+	if ( filter.IsEmpty() ) {
+		return true;
+	}
+	if ( candidate == NULL || !candidate[ 0 ] ) {
+		return false;
+	}
+	const char *p = filter.c_str();
+	while ( *p ) {
+		while ( *p == ' ' || *p == '\t' || *p == ',' || *p == ';' ) {
+			p++;
+		}
+		if ( !*p ) {
+			break;
+		}
+		const char *start = p;
+		while ( *p && *p != ' ' && *p != '\t' && *p != ',' && *p != ';' ) {
+			p++;
+		}
+		idStr token( start, 0, int( p - start ) );
+		if ( token.Icmp( candidate ) == 0 || token == "*" ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static float HordeWeaponThreat01( const idPlayer *p ) {
+	if ( p == NULL ) {
+		return 0.15f;
+	}
+	const int weaponIdx = p->GetCurrentWeapon();
+	const int entNum = p->entityNumber;
+	struct weaponThreatCache_t {
+		int		weaponIdx;
+		int		spawnArgCount;
+		int		cacheTime;
+		float	threat;
+	};
+	static weaponThreatCache_t cache[ MAX_CLIENTS ];
+	if ( entNum >= 0 && entNum < MAX_CLIENTS ) {
+		weaponThreatCache_t &slot = cache[ entNum ];
+		const int argCount = p->spawnArgs.GetNumKeyVals();
+		if ( slot.weaponIdx == weaponIdx && slot.spawnArgCount == argCount &&
+			 slot.cacheTime > 0 && gameLocal.time >= slot.cacheTime && ( gameLocal.time - slot.cacheTime ) < 2000 ) {
+			return slot.threat;
+		}
+		float threat = 0.20f;
+		const char *name = p->spawnArgs.GetString( va( "def_weapon%d", weaponIdx ), "" );
+		if ( name == NULL || !name[ 0 ] ) {
+			threat = 0.25f;
+		} else if ( idStr::FindText( name, "dmg", false ) >= 0 ) {
+			threat = 1.00f;
+		} else if ( idStr::FindText( name, "railgun", false ) >= 0 || idStr::FindText( name, "rocket", false ) >= 0 ) {
+			threat = 0.85f;
+		} else if ( idStr::FindText( name, "lightning", false ) >= 0 || idStr::FindText( name, "hyperblaster", false ) >= 0 ) {
+			threat = 0.70f;
+		} else if ( idStr::FindText( name, "nailgun", false ) >= 0 || idStr::FindText( name, "grenade", false ) >= 0 ||
+			idStr::FindText( name, "shotgun", false ) >= 0 ) {
+			threat = 0.55f;
+		} else if ( idStr::FindText( name, "machinegun", false ) >= 0 ) {
+			threat = 0.35f;
+		}
+		slot.weaponIdx = weaponIdx;
+		slot.spawnArgCount = argCount;
+		slot.cacheTime = gameLocal.time;
+		slot.threat = threat;
+		return threat;
+	}
+	const char *name = p->spawnArgs.GetString( va( "def_weapon%d", weaponIdx ), "" );
+	if ( name == NULL || !name[ 0 ] ) {
+		return 0.25f;
+	}
+	if ( idStr::FindText( name, "dmg", false ) >= 0 ) {
+		return 1.00f;
+	}
+	if ( idStr::FindText( name, "railgun", false ) >= 0 || idStr::FindText( name, "rocket", false ) >= 0 ) {
+		return 0.85f;
+	}
+	if ( idStr::FindText( name, "lightning", false ) >= 0 || idStr::FindText( name, "hyperblaster", false ) >= 0 ) {
+		return 0.70f;
+	}
+	if ( idStr::FindText( name, "nailgun", false ) >= 0 || idStr::FindText( name, "grenade", false ) >= 0 ||
+		idStr::FindText( name, "shotgun", false ) >= 0 ) {
+		return 0.55f;
+	}
+	if ( idStr::FindText( name, "machinegun", false ) >= 0 ) {
+		return 0.35f;
+	}
+	return 0.20f;
+}
 
 /*
 ================
@@ -152,6 +287,9 @@ static idPlayer *HordeFighter( idEntity *ent ) {
 	return p;
 }
 
+static idBounds HordeProbeBounds( idAAS *aas );
+static bool HordeDropToFloor( const idBounds &bounds, idVec3 &point );
+
 /*
 ================
 rvHordeGameState::rvHordeGameState
@@ -178,21 +316,44 @@ void rvHordeGameState::Clear( void ) {
 	rvRoundGameState::Clear();
 
 	settings = horde::settings_t();
+	swarm = horde::swarmSettings_t();
 	avail = horde::availability_t();
 	champions = horde::championState_t();
 	plan = horde::wavePlan_t();
 	availabilityReady = false;
+	anchorsBuilt = false;
+	mapWeaponsScanned = false;
+	mapWeaponAmmoMask = horde::DropAmmoBit( horde::DROP_AMMO_MACHINEGUN );
+	hadHumanFighterThisRun = false;
 	runStarted = false;
 	bossPending = false;
+	bossPendingSince = 0;
 	bossFailures = 0;
+	bossInterleaveDefer = false;
+	bossLastDamagedTime = 0;
+	lastBossRegenTime = 0;
+	bossDamageTotal = 0;
+	memset( bossDamageByClient, 0, sizeof( bossDamageByClient ) );
+	spawnFailureStreak = 0;
+	spawnFailureStartTime = 0;
 	lastTheme = horde::THEME_NONE;
 	lastBoss = -1;
+	memset( bossHistory, -1, sizeof( bossHistory ) );
+	bossHistoryCount = 0;
+	adaptiveLastWavePressure = 1.0f;
+	lastAdaptiveSpawnMult = 1.0f;
 	nextSpawnTime = 0;
+	nextWarmupSpawnTime = 0;
 	lastDamageTime = 0;
+	waveStallStage = 0;
 	stallRecoveries = 0;
 	nudges = 0;
+	swarmYields = 0;
+	lofRepositions = 0;
+	routeDeferred = 0;
 	fighterHits = 0;
 	spawnedThisWave = 0;
+	spawnSerial = 0;
 	engagedThisWave = 0;
 	engageMsecSum = 0;
 	fighterDamage = 0;
@@ -205,21 +366,169 @@ void rvHordeGameState::Clear( void ) {
 	linksBuilt = false;
 	linkRoutes = 0;
 	links.Clear();
+	anchors.Clear();
 	for ( int i = 0; i < HORDE_MAX_SPOTS; i++ ) {
 		spotHeat[ i ] = 0.0f;
 		spotHeatTime[ i ] = 0;
+		spotTraffic[ i ] = 0.0f;
+		spotTrafficTime[ i ] = 0;
 	}
+	retargetCursor = 0;
+	nextFlankSign = 1;
+	lastBossHealthSyncTime = 0;
+	lastMarkerSyncTime = 0;
+	lastRadarSyncTime = 0;
+	memset( fighterCrowd, 0, sizeof( fighterCrowd ) );
 	killsTowardRally = 0;
 	ralliesThisWave = 0;
+	rallyCursor = 0;
+	magnetDropCount = 0;
+	memset( magnetDrops, 0, sizeof( magnetDrops ) );
 	monstersAlive = 0;
 	waveSpawning = false;
 	waveBoss = -1;
 	waveTheme = horde::THEME_NONE;
+	waveWildcard = horde::WILDCARD_NONE;
+	bossHealth = 0;
+	bossMaxHealth = 0;
+	rallyProgress = 0;
+	rallyTarget = 0;
+	streakStep = 5;
+	markerCount = 0;
+	radarCount = 0;
+	memset( radarBlips, 0, sizeof( radarBlips ) );
+	for ( int i = 0; i < HORDE_MAX_MARKERS; i++ ) {
+		markers[ i ].origin.Zero();
+		markers[ i ].kind = HORDE_MARKER_REGULAR;
+	}
 	for ( int i = 0; i < MAX_CLIENTS; i++ ) {
 		waveKills[ i ] = 0;
 		waveDeaths[ i ] = 0;
+		killStreak[ i ] = 0;
+		rallyProtectEndTime[ i ] = 0;
+		lastElimRemindTime[ i ] = 0;
+		eliminatedAtTime[ i ] = 0;
+		ralliedCountThisWave[ i ] = 0;
+		pendingRallyLoadout[ i ] = false;
 		lives[ i ] = 0;
+		momentumTier[ i ] = 0;
+		streakProgress[ i ] = 0;
 	}
+}
+
+/*
+================
+rvHordeGameState::PowerupsPaused
+
+Freeze timed powerup countdowns between waves (countdown and wave-clear
+intermission) so boss powerup drops and map pickups never bleed away while
+nobody is fighting.
+================
+*/
+bool rvHordeGameState::PowerupsPaused( void ) const {
+	return currentState == GAMEON && roundState != RS_ACTIVE;
+}
+
+/*
+================
+rvHordeGameState::ItemRespawnScale
+================
+*/
+float rvHordeGameState::ItemRespawnScale( void ) const {
+	if ( currentState != GAMEON ) {
+		return 1.0f;
+	}
+	return idMath::ClampFloat( 1.0f, 10.0f, g_hordeItemRespawnScale.GetFloat() );
+}
+
+/*
+================
+rvHordeGameState::PlayerGravityScale
+================
+*/
+float rvHordeGameState::PlayerGravityScale( void ) const {
+	if ( currentState == GAMEON && roundState == RS_ACTIVE && waveWildcard == horde::WILDCARD_LOW_GRAVITY ) {
+		return 0.55f;
+	}
+	return 1.0f;
+}
+
+/*
+================
+rvHordeGameState::PlayerProtected
+================
+*/
+bool rvHordeGameState::PlayerProtected( int clientNum ) const {
+	return clientNum >= 0 && clientNum < MAX_CLIENTS && rallyProtectEndTime[ clientNum ] > gameLocal.time;
+}
+
+/*
+================
+rvHordeGameState::ModifyPlayerDamage
+================
+*/
+void rvHordeGameState::ModifyPlayerDamage( idPlayer *victim, idEntity *attacker, int &damage, int &armorSave ) const {
+	if ( victim == NULL || attacker == victim ) {
+		return;
+	}
+	if ( PlayerProtected( victim->entityNumber ) ) {
+		damage = 0;
+		armorSave = 0;
+	}
+}
+
+/*
+================
+rvHordeGameState::KnockbackScale
+================
+*/
+float rvHordeGameState::KnockbackScale( idPlayer *victim, idEntity *attacker ) const {
+	if ( currentState == GAMEON && roundState == RS_ACTIVE && waveWildcard == horde::WILDCARD_PINBALL_NIGHT ) {
+		return 2.5f;
+	}
+	return 1.0f;
+}
+
+/*
+================
+rvHordeGameState::OnMonsterDamagedPlayer
+================
+*/
+void rvHordeGameState::OnMonsterDamagedPlayer( idPlayer *victim, idAI *attacker, int damage ) const {
+	if ( currentState != GAMEON || roundState != RS_ACTIVE || victim == NULL || attacker == NULL || damage <= 0 || TestTargetActive() ) {
+		return;
+	}
+	if ( waveWildcard == horde::WILDCARD_GET_OVER_HERE ) {
+		idVec3 pull = attacker->GetPhysics()->GetOrigin() - victim->GetPhysics()->GetOrigin();
+		const float dist = pull.Length();
+		if ( dist > 96.0f && dist < 1400.0f ) {
+			pull.z = Max( pull.z, 0.0f );
+			pull.Normalize();
+			const float speed = idMath::ClampFloat( 180.0f, 380.0f, 160.0f + float( damage ) * 6.0f );
+			idVec3 vel = victim->GetPhysics()->GetLinearVelocity() + pull * speed;
+			vel.z = Max( vel.z, 140.0f );
+			victim->GetPhysics()->SetLinearVelocity( vel );
+		}
+	}
+}
+
+/*
+================
+rvHordeGameState::ModifyMonsterDamage
+================
+*/
+int rvHordeGameState::ModifyMonsterDamage( idAI *monster, idEntity *inflictor, idEntity *attacker, int damage, const char *damageDefName ) const {
+	if ( currentState != GAMEON || roundState != RS_ACTIVE || monster == NULL || damage <= 0 ) {
+		return damage;
+	}
+	if ( waveWildcard == horde::WILDCARD_GAUNTLET_STORM && attacker != NULL && attacker->IsType( idPlayer::GetClassType() ) ) {
+		const bool isGauntlet = ( damageDefName != NULL && idStr::FindText( damageDefName, "gauntlet", false ) >= 0 );
+		if ( isGauntlet ) {
+			return Max( 1, int( damage * 3.0f + 0.5f ) );
+		}
+		return Max( 1, int( damage * 0.65f + 0.5f ) );
+	}
+	return damage;
 }
 
 /*
@@ -234,18 +543,42 @@ int rvHordeGameState::GetLives( int clientNum ) const {
 	return lives[ clientNum ];
 }
 
+int rvHordeGameState::GetMomentumTier( int clientNum ) const {
+	if ( clientNum < 0 || clientNum >= MAX_CLIENTS ) {
+		return 0;
+	}
+	return momentumTier[ clientNum ];
+}
+
+int rvHordeGameState::GetStreakProgress( int clientNum ) const {
+	if ( clientNum < 0 || clientNum >= MAX_CLIENTS ) {
+		return 0;
+	}
+	return streakProgress[ clientNum ];
+}
+
 /*
 ================
 rvHordeGameState::HudWaveText
 ================
 */
 idStr rvHordeGameState::HudWaveText( void ) const {
-	idStr text = va( common->GetLocalizedString( "#str_41410" ), va( "%d", roundNumber ) );
+	const int totalWaves = gameLocal.serverInfo.GetInt( "si_hordeWaves" );
+	idStr text = totalWaves > 0
+		? va( common->GetLocalizedString( "#str_41423" ), va( "%d", roundNumber ), va( "%d", totalWaves ) )
+		: va( common->GetLocalizedString( "#str_41410" ), va( "%d", roundNumber ) );
 	if ( roundState == RS_ACTIVE ) {
 		// "WAVE 3 | 1 monster": a bar between the two, and the count's own
 		// singular (languages that write "Monsters: 1" use the same label)
 		text += "  |  ";
 		text += va( common->GetLocalizedString( monstersAlive == 1 ? "#str_41411" : "#str_41413" ), va( "%d", monstersAlive ) );
+		if ( gameLocal.serverInfo.GetInt( "si_hordeLives" ) > 1 && gameLocal.localClientNum >= 0 && gameLocal.localClientNum < MAX_CLIENTS ) {
+			const int myLives = lives[ gameLocal.localClientNum ];
+			if ( myLives > 0 ) {
+				text += "  |  ";
+				text += va( common->GetLocalizedString( myLives == 1 ? "#str_41460" : "#str_41459" ), va( "%d", myLives ) );
+			}
+		}
 	}
 	return text;
 }
@@ -261,11 +594,133 @@ void rvHordeGameState::ReadSettings( void ) {
 	settings.pointsBase = Max( 1, (int)( g_hordePointsBase.GetInteger() * budget + 0.5f ) );
 	settings.pointsPerWave = (int)( g_hordePointsPerWave.GetInteger() * budget + 0.5f );
 	settings.contentPeakWave = g_hordeContentPeak.GetInteger();
-	settings.maxAlive = g_hordeMaxAlive.GetInteger();
-	settings.lateAliveCap = Max( settings.maxAlive, g_hordeLateMaxAlive.GetInteger() );
+	// Bound the server's alive cap against the measured MP-08 snapshot budget
+	// (3 fragments worst-case full burst = 32 monsters; steady state <= 2.2 frags).
+	const int snapshotCap = horde::MaxSafeAliveForBudget();
+	settings.maxAlive = Min( g_hordeMaxAlive.GetInteger(), snapshotCap );
+	settings.lateAliveCap = Min( Max( settings.maxAlive, g_hordeLateMaxAlive.GetInteger() ), snapshotCap );
 	settings.champions = g_hordeChampions.GetBool();
+	settings.championForce = g_hordeChampionForce.GetBool();
 	settings.bossWaves = g_hordeBossWaves.GetBool();
 	settings.themedWaves = g_hordeThemedWaves.GetBool();
+	settings.wildcardChance = g_hordeWildcardChance.GetFloat();
+	settings.wildcardAllowBossWaves = g_hordeWildcardBossWaves.GetBool();
+}
+
+/*
+================
+rvHordeGameState::BuildSpawnAnchors
+
+Scans the loaded map file for optional mapper-authored Horde spawn anchors
+(info_horde_spawn, info_horde_flying_spawn, info_horde_boss_spawn), after
+MMREX's level-design anchor system. Stock MP maps with no anchors fall back
+automatically to info_player_deathmatch spots.
+================
+*/
+void rvHordeGameState::BuildSpawnAnchors( void ) {
+	anchorsBuilt = true;
+	anchors.Clear();
+	const idMapFile *mapFile = gameLocal.GetMapFile();
+	if ( mapFile == NULL ) {
+		return;
+	}
+	const float defaultCooldown = g_hordeMapSpawnCooldown.GetFloat();
+	for ( int i = 0; i < mapFile->GetNumEntities(); i++ ) {
+		const idMapEntity *mapEnt = mapFile->GetEntity( i );
+		if ( mapEnt == NULL ) {
+			continue;
+		}
+		const char *cls = mapEnt->epairs.GetString( "classname", "" );
+		hordeAnchorKind_t kind;
+		if ( idStr::Icmp( cls, "info_horde_spawn" ) == 0 ) {
+			kind = ANCHOR_GROUND;
+		} else if ( idStr::Icmp( cls, "info_horde_flying_spawn" ) == 0 ) {
+			kind = ANCHOR_FLYING;
+		} else if ( idStr::Icmp( cls, "info_horde_boss_spawn" ) == 0 ) {
+			kind = ANCHOR_BOSS;
+		} else {
+			continue;
+		}
+		hordeSpawnAnchor_t a;
+		a.kind = kind;
+		a.origin = mapEnt->epairs.GetVector( "origin", "0 0 0" );
+		if ( !mapEnt->epairs.GetAngles( "angles", "0 0 0", a.angles ) ) {
+			a.angles.Zero();
+			a.angles.yaw = mapEnt->epairs.GetFloat( "angle", "0" );
+		}
+		a.angles.pitch = a.angles.roll = 0.0f;
+		a.monsterFilter = mapEnt->epairs.GetString( "horde_monster", "" );
+		a.bossFilter = mapEnt->epairs.GetString( "horde_boss", "" );
+		a.minWave = mapEnt->epairs.GetInt( "horde_min_wave", "0" );
+		a.maxWave = mapEnt->epairs.GetInt( "horde_max_wave", "0" );
+		a.weight = Max( 0.05f, mapEnt->epairs.GetFloat( "horde_weight", "1" ) );
+		a.cooldownSec = Max( 0.0f, mapEnt->epairs.GetFloat( "horde_cooldown", va( "%.2f", defaultCooldown ) ) );
+		a.bossHealthMult = idMath::ClampFloat( 0.25f, 4.0f, mapEnt->epairs.GetFloat( "horde_boss_health_mult", "1" ) );
+		a.bossDamageMult = idMath::ClampFloat( 0.25f, 4.0f, mapEnt->epairs.GetFloat( "horde_boss_damage_mult", "1" ) );
+		a.lastUsedTime = -100000;
+		anchors.Append( a );
+	}
+	if ( anchors.Num() > 0 ) {
+		gameLocal.Printf( "Horde: found %d map spawn anchors\n", anchors.Num() );
+	}
+}
+
+/*
+================
+rvHordeGameState::BuildBossPlacementCatalog
+
+Verifies upfront that every available boss profile has at least one spawn point
+(boss anchor or player start) where its AAS hull physically fits and stands in
+reachable navigation, so a boss wave never rolls a boss that cannot deploy.
+================
+*/
+void rvHordeGameState::BuildBossPlacementCatalog( void ) {
+	const idList<idPlayerStart *> &spots = gameLocal.GetSpawnSpots();
+	for ( int i = 0; i < horde::NUM_BOSS_PROFILES; i++ ) {
+		if ( !avail.boss[ i ] ) {
+			continue;
+		}
+		const horde::bossProfile_t &b = horde::bossProfiles[ i ];
+		const idDict *dict = gameLocal.FindEntityDefDict( b.classname, false );
+		idAAS *aas = HordeAasFor( dict, b.aasSize );
+		if ( aas == NULL || aas->GetSettings() == NULL ) {
+			avail.boss[ i ] = false;
+			continue;
+		}
+		const idBounds &hull = aas->GetSettings()->boundingBoxes[ 0 ];
+		const idBounds probe = HordeProbeBounds( aas );
+		const bool flying = dict != NULL && dict->GetBool( "flying" );
+		const int areaFlags = flying ? ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) : AREA_REACHABLE_WALK;
+		bool fits = false;
+
+		for ( int a = 0; a < anchors.Num() && !fits; a++ ) {
+			if ( anchors[ a ].kind != ANCHOR_BOSS ) {
+				continue;
+			}
+			if ( !HordeFilterMatches( anchors[ a ].bossFilter, b.id ) && !HordeFilterMatches( anchors[ a ].bossFilter, b.classname ) ) {
+				continue;
+			}
+			idVec3 pt = anchors[ a ].origin;
+			if ( ( flying || HordeDropToFloor( hull, pt ) ) && SpotIsClear( pt, hull ) &&
+				aas->PointReachableAreaNum( pt, probe, areaFlags ) != 0 ) {
+				fits = true;
+			}
+		}
+		for ( int s = 0; s < spots.Num() && !fits; s++ ) {
+			if ( spots[ s ] == NULL ) {
+				continue;
+			}
+			idVec3 pt = spots[ s ]->GetPhysics()->GetOrigin();
+			if ( ( HordeDropToFloor( hull, pt ) || flying ) && SpotIsClear( pt, hull ) &&
+				aas->PointReachableAreaNum( pt, probe, areaFlags ) != 0 ) {
+				fits = true;
+			}
+		}
+		if ( !fits ) {
+			avail.boss[ i ] = false;
+			gameLocal.Printf( "Horde: boss %s has no fitting spawn spot on this map; left out\n", b.id );
+		}
+	}
 }
 
 /*
@@ -277,9 +732,21 @@ hull it paths with, and - for The Awakening's Strogg - The Awakening is
 enabled.  Nothing is ever spawned to stand stuck in place.
 ================
 */
+static bool HordeDictIsAI( const idDict *dict ) {
+	if ( dict == NULL ) {
+		return false;
+	}
+	const idTypeInfo *cls = idClass::GetClass( dict->GetString( "spawnclass" ) );
+	return cls != NULL && cls->IsType( idAI::GetClassType() );
+}
+
 void rvHordeGameState::ComputeAvailability( void ) {
 	const bool awakening = HordeAwakeningEnabled();
 	int fielded = 0;
+
+	if ( !anchorsBuilt ) {
+		BuildSpawnAnchors();
+	}
 
 	avail = horde::availability_t();
 	for ( int i = 0; i < horde::NUM_MONSTER_TYPES; i++ ) {
@@ -288,7 +755,7 @@ void rvHordeGameState::ComputeAvailability( void ) {
 			continue;
 		}
 		const idDict *dict = gameLocal.FindEntityDefDict( t.classname, false );
-		if ( dict == NULL ) {
+		if ( !HordeDictIsAI( dict ) ) {
 			continue;
 		}
 		if ( HordeAasFor( dict, t.aasSize ) == NULL ) {
@@ -304,11 +771,12 @@ void rvHordeGameState::ComputeAvailability( void ) {
 			continue;
 		}
 		const idDict *dict = gameLocal.FindEntityDefDict( b.classname, false );
-		if ( dict == NULL || HordeAasFor( dict, b.aasSize ) == NULL ) {
+		if ( !HordeDictIsAI( dict ) || HordeAasFor( dict, b.aasSize ) == NULL ) {
 			continue;
 		}
 		avail.boss[ i ] = true;
 	}
+	BuildBossPlacementCatalog();
 	availabilityReady = true;
 	gameLocal.Printf( "Horde: %d of %d monster types can be fielded on this map%s\n", fielded, horde::NUM_MONSTER_TYPES,
 		awakening ? " (with The Awakening)" : "" );
@@ -362,6 +830,308 @@ int rvHordeGameState::CountFighters( void ) const {
 	return count;
 }
 
+int rvHordeGameState::CountLiveFighters( void ) const {
+	int count = 0;
+	for ( int i = 0; i < gameLocal.numClients; i++ ) {
+		if ( HordeFighter( gameLocal.entities[ i ] ) != NULL ) {
+			count++;
+		}
+	}
+	return count;
+}
+
+int rvHordeGameState::CountHumanFighters( void ) const {
+	int count = 0;
+	for ( int i = 0; i < gameLocal.numClients; i++ ) {
+		idEntity *ent = gameLocal.entities[ i ];
+		if ( ent == NULL || !ent->IsType( idPlayer::GetClassType() ) ) {
+			continue;
+		}
+		const idPlayer *p = static_cast< const idPlayer * >( ent );
+		if ( !p->IsFakeClient() && !p->wantSpectate ) {
+			count++;
+		}
+	}
+	return count;
+}
+
+bool rvHordeGameState::HasEliminatedFighter( void ) const {
+	for ( int i = 0; i < gameLocal.numClients; i++ ) {
+		idEntity *ent = gameLocal.entities[ i ];
+		if ( ent == NULL || !ent->IsType( idPlayer::GetClassType() ) || !IsEliminated( i ) ) {
+			continue;
+		}
+		const idPlayer *p = static_cast< const idPlayer * >( ent );
+		if ( !p->wantSpectate ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+int rvHordeGameState::EffectiveRallyTarget( void ) const {
+	const int baseKills = g_hordeRallyKills.GetInteger();
+	if ( baseKills <= 0 ) {
+		return 0;
+	}
+	const int fighters = Max( 1, Max( fightersAtWaveStart, CountFighters() ) );
+	return horde::EffectiveRallyKills( baseKills, Max( 1, roundNumber ), fighters, ralliesThisWave );
+}
+
+static uint32_t HordeAmmoBitForWeaponName( const char *name ) {
+	if ( name == NULL || !name[ 0 ] ) {
+		return 0u;
+	}
+	if ( !idStr::Icmp( name, "weapon_machinegun" ) )		return horde::DropAmmoBit( horde::DROP_AMMO_MACHINEGUN );
+	if ( !idStr::Icmp( name, "weapon_shotgun" ) )			return horde::DropAmmoBit( horde::DROP_AMMO_SHOTGUN );
+	if ( !idStr::Icmp( name, "weapon_nailgun" ) )			return horde::DropAmmoBit( horde::DROP_AMMO_NAILGUN );
+	if ( !idStr::Icmp( name, "weapon_hyperblaster" ) )		return horde::DropAmmoBit( horde::DROP_AMMO_HYPERBLASTER );
+	if ( !idStr::Icmp( name, "weapon_grenadelauncher" ) )	return horde::DropAmmoBit( horde::DROP_AMMO_GRENADE );
+	if ( !idStr::Icmp( name, "weapon_rocketlauncher" ) )	return horde::DropAmmoBit( horde::DROP_AMMO_ROCKET );
+	if ( !idStr::Icmp( name, "weapon_railgun" ) )			return horde::DropAmmoBit( horde::DROP_AMMO_RAILGUN );
+	if ( !idStr::Icmp( name, "weapon_lightninggun" ) )		return horde::DropAmmoBit( horde::DROP_AMMO_LIGHTNING );
+	if ( !idStr::Icmp( name, "weapon_dmg" ) )				return horde::DropAmmoBit( horde::DROP_AMMO_DMG );
+	return 0u;
+}
+
+void rvHordeGameState::BuildMapWeaponAmmoMask( void ) {
+	mapWeaponsScanned = true;
+	mapWeaponAmmoMask = horde::DropAmmoBit( horde::DROP_AMMO_MACHINEGUN );
+	for ( idEntity *ent = gameLocal.spawnedEntities.Next(); ent != NULL; ent = ent->spawnNode.Next() ) {
+		const char *cls = ent->spawnArgs.GetString( "classname" );
+		const char *wcls = ent->spawnArgs.GetString( "weaponclass" );
+		mapWeaponAmmoMask |= HordeAmmoBitForWeaponName( cls );
+		mapWeaponAmmoMask |= HordeAmmoBitForWeaponName( wcls );
+	}
+}
+
+uint32_t rvHordeGameState::LiveAmmoMask( void ) const {
+	uint32_t mask = mapWeaponAmmoMask | horde::DropAmmoBit( horde::DROP_AMMO_MACHINEGUN );
+	static const char * const kWeaponNames[] = {
+		"weapon_shotgun", "weapon_nailgun", "weapon_hyperblaster",
+		"weapon_grenadelauncher", "weapon_rocketlauncher",
+		"weapon_railgun", "weapon_lightninggun", "weapon_dmg"
+	};
+	for ( int c = 0; c < gameLocal.numClients; c++ ) {
+		idPlayer *p = HordeFighter( gameLocal.entities[ c ] );
+		if ( p == NULL ) {
+			continue;
+		}
+		for ( int w = 0; w < int( sizeof( kWeaponNames ) / sizeof( kWeaponNames[ 0 ] ) ); w++ ) {
+			const int slot = p->SlotForWeapon( kWeaponNames[ w ] );
+			if ( slot >= 0 && slot < MAX_WEAPONS && ( p->inventory.weapons & ( 1 << slot ) ) ) {
+				mask |= HordeAmmoBitForWeaponName( kWeaponNames[ w ] );
+			}
+		}
+	}
+	return mask;
+}
+
+/*
+================
+rvHordeGameState::FindSquadRespawnSpot
+
+Places a returning Horde fighter cleanly beside a safe, clear living squadmate
+(solid floor, unobstructed hull, clear LOS, out of recent damage and immediate
+monster threat), after MMREX's MM_Horde_RespawnBesideSquad.
+================
+*/
+bool rvHordeGameState::FindSquadRespawnSpot( idPlayer *player, idVec3 &origin, idAngles &angles ) const {
+	if ( player == NULL || !g_hordeSquadRespawn.GetBool() ) {
+		return false;
+	}
+	const idBounds hull( idVec3( -16.0f, -16.0f, 0.0f ), idVec3( 16.0f, 16.0f, 72.0f ) );
+	const idTraceModel trm( hull );
+	idClipModel clip( trm );
+	static const float kRingAnglesDeg[ 8 ] = { 180.0f, 135.0f, -135.0f, 90.0f, -90.0f, 45.0f, -45.0f, 0.0f };
+
+	for ( int c = 0; c < gameLocal.numClients; c++ ) {
+		idPlayer *ally = HordeFighter( gameLocal.entities[ c ] );
+		if ( ally == NULL || ally == player || IsEliminated( c ) || ally->GetPhysics() == NULL ) {
+			continue;
+		}
+		if ( !ally->GetPhysics()->HasGroundContacts() ) {
+			continue;
+		}
+		// Require squadmate to be out of immediate incoming damage
+		if ( fighterCrowd[ c ].lastHurtTime > 0 && gameLocal.time - fighterCrowd[ c ].lastHurtTime < 2500 ) {
+			continue;
+		}
+		const idVec3 allyOrg = ally->GetPhysics()->GetOrigin();
+		if ( gameLocal.Contents( NULL, allyOrg + idVec3( 0.0f, 0.0f, 24.0f ), NULL, mat3_identity,
+				CONTENTS_LAVA | CONTENTS_SLIME | CONTENTS_WATER, NULL ) != 0 ) {
+			continue;
+		}
+		// Do not drop a returning player into a squadmate who is currently swarmed
+		bool allySwarmed = false;
+		for ( int m = 0; m < monsters.Num(); m++ ) {
+			const idAI *ai = monsters[ m ].Monster();
+			if ( ai == NULL || ai->health <= 0 || ai->aifl.dead ) {
+				continue;
+			}
+			if ( ( ai->GetPhysics()->GetOrigin() - allyOrg ).LengthSqr() < Square( 220.0f ) ) {
+				allySwarmed = true;
+				break;
+			}
+		}
+		if ( allySwarmed ) {
+			continue;
+		}
+
+		const float baseYaw = ally->viewAngles.yaw;
+		for ( int k = 0; k < 8; k++ ) {
+			const float rad = DEG2RAD( baseYaw + kRingAnglesDeg[ k ] );
+			const idVec3 probeStart = allyOrg + idVec3( idMath::Cos( rad ) * 72.0f, idMath::Sin( rad ) * 72.0f, 24.0f );
+			trace_t tr;
+			gameLocal.TraceBounds( NULL, tr, probeStart, probeStart - idVec3( 0.0f, 0.0f, 112.0f ), hull, MASK_PLAYERSOLID, ally );
+			if ( tr.fraction <= 0.0f || tr.fraction >= 1.0f || tr.c.normal.z < 0.7f ) {
+				continue;
+			}
+			const idVec3 cand = tr.endpos + idVec3( 0.0f, 0.0f, 4.0f + CM_BOX_EPSILON );
+			if ( idMath::Fabs( cand.z - allyOrg.z ) > 48.0f ) {
+				continue;
+			}
+			if ( gameLocal.Contents( NULL, cand + idVec3( 0.0f, 0.0f, 24.0f ), NULL, mat3_identity,
+					CONTENTS_LAVA | CONTENTS_SLIME | CONTENTS_WATER, NULL ) != 0 ) {
+				continue;
+			}
+			if ( gameLocal.Contents( NULL, cand, &clip, mat3_identity, MASK_PLAYERSOLID, NULL ) != 0 ) {
+				continue;
+			}
+			// Require clear line of sight to the squadmate so we never spawn across a thin wall
+			trace_t los;
+			gameLocal.TracePoint( NULL, los, allyOrg + idVec3( 0.0f, 0.0f, 36.0f ), cand + idVec3( 0.0f, 0.0f, 36.0f ), MASK_SOLID, ally );
+			if ( los.fraction < 1.0f ) {
+				continue;
+			}
+			bool monsterTooClose = false;
+			for ( int m = 0; m < monsters.Num(); m++ ) {
+				const idAI *ai = monsters[ m ].Monster();
+				if ( ai == NULL || ai->health <= 0 || ai->aifl.dead ) {
+					continue;
+				}
+				if ( ( ai->GetPhysics()->GetOrigin() - cand ).LengthSqr() < Square( 160.0f ) ) {
+					monsterTooClose = true;
+					break;
+				}
+			}
+			if ( monsterTooClose ) {
+				continue;
+			}
+			origin = cand;
+			angles.Set( 0.0f, baseYaw, 0.0f );
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+================
+rvHordeGameState::SelectRespawnPoint
+
+For mid-wave Horde respawns (rallies and multi-life spawns), first tries a
+clear spot beside a safe living squadmate; if everyone is in combat, falls back
+to the unobstructed DM spawn farthest from living Strogg (never holding the
+player out).
+================
+*/
+bool rvHordeGameState::SelectRespawnPoint( idPlayer *player, idVec3 &origin, idAngles &angles ) {
+	if ( player == NULL || currentState != GAMEON || roundState != RS_ACTIVE || TestTargetActive() ) {
+		return false;
+	}
+	if ( FindSquadRespawnSpot( player, origin, angles ) ) {
+		return true;
+	}
+	const idList<idPlayerStart *> &spots = gameLocal.GetSpawnSpots();
+	if ( spots.Num() == 0 ) {
+		return false;
+	}
+	const idBounds hull( idVec3( -16.0f, -16.0f, 0.0f ), idVec3( 16.0f, 16.0f, 72.0f ) );
+	const idTraceModel trm( hull );
+	idClipModel clip( trm );
+	idPlayerStart *bestSpot = NULL;
+	float bestMinDistSqr = -1.0f;
+	for ( int i = 0; i < spots.Num(); i++ ) {
+		idPlayerStart *spot = spots[ i ];
+		if ( spot == NULL ) {
+			continue;
+		}
+		const idVec3 cand = spot->GetPhysics()->GetOrigin() + idVec3( 0.0f, 0.0f, 4.0f + CM_BOX_EPSILON );
+		if ( gameLocal.Contents( NULL, cand, &clip, mat3_identity, MASK_PLAYERSOLID, NULL ) != 0 ) {
+			continue;
+		}
+		float minDistSqr = 1e12f;
+		for ( int m = 0; m < monsters.Num(); m++ ) {
+			const idAI *ai = monsters[ m ].Monster();
+			if ( ai == NULL || ai->health <= 0 || ai->aifl.dead ) {
+				continue;
+			}
+			const float d2 = ( ai->GetPhysics()->GetOrigin() - cand ).LengthSqr();
+			if ( d2 < minDistSqr ) {
+				minDistSqr = d2;
+			}
+		}
+		if ( minDistSqr > bestMinDistSqr ) {
+			bestMinDistSqr = minDistSqr;
+			bestSpot = spot;
+		}
+	}
+	if ( bestSpot == NULL ) {
+		return false;
+	}
+	bestSpot->PostEventMS( &EV_ActivateTargets, 0, player );
+	origin = bestSpot->GetPhysics()->GetOrigin() + idVec3( 0.0f, 0.0f, 4.0f + CM_BOX_EPSILON );
+	angles = bestSpot->GetPhysics()->GetAxis().ToAngles();
+	angles.pitch = angles.roll = 0.0f;
+	return true;
+}
+
+float rvHordeGameState::ComputeLiveAdaptiveSpawnMult( void ) const {
+	if ( !g_hordeAdaptivePacing.GetBool() || TestTargetActive() ) {
+		return 1.0f;
+	}
+	int liveCount = 0;
+	float healthSum = 0.0f;
+	int elimCount = 0;
+	int totalDeaths = 0;
+	for ( int i = 0; i < gameLocal.numClients; i++ ) {
+		idEntity *ent = gameLocal.entities[ i ];
+		if ( ent == NULL || !ent->IsType( idPlayer::GetClassType() ) ) {
+			continue;
+		}
+		const idPlayer *p = static_cast< const idPlayer * >( ent );
+		if ( p->wantSpectate ) {
+			continue;
+		}
+		totalDeaths += waveDeaths[ i ];
+		if ( IsEliminated( i ) ) {
+			elimCount++;
+			continue;
+		}
+		if ( !p->spectating && p->health > 0 ) {
+			const float effective = ( float( p->health ) + float( p->inventory.armor ) * 0.5f ) / 100.0f;
+			healthSum += idMath::ClampFloat( 0.0f, 1.0f, effective );
+			liveCount++;
+		}
+	}
+	const float avgHealthRatio = liveCount > 0 ? ( healthSum / float( liveCount ) ) : 0.0f;
+	const float deathPressure = idMath::ClampFloat( 0.0f, 1.0f,
+		( float( elimCount ) + float( totalDeaths ) * 0.5f ) / float( Max( 1, fightersAtWaveStart ) ) );
+	float clearRatio = 1.0f;
+	if ( plan.spawned >= 4 ) {
+		const int killed = Max( 0, plan.spawned - monstersAlive );
+		clearRatio = float( killed + 1 ) / float( Max( 1, monstersAlive ) );
+	}
+	float mult = horde::ComputeAdaptiveSpawnMult( avgHealthRatio, deathPressure, clearRatio );
+	// Keep opening waves 1-2 genuinely calm and relaxed: adaptive pacing may
+	// still ease off if fighters struggle, but never accelerates early spawns.
+	if ( roundNumber <= 2 && mult > 1.0f ) {
+		mult = 1.0f;
+	}
+	return mult;
+}
+
 /*
 ================
 rvHordeGameState::PlayerIsAlive
@@ -400,20 +1170,49 @@ bool rvHordeGameState::NewState( mpGameState_t newState ) {
 		horde::RollChampionAllowance( settings, rng, champions );
 		lastTheme = horde::THEME_NONE;
 		lastBoss = -1;
+		memset( bossHistory, -1, sizeof( bossHistory ) );
+		bossHistoryCount = 0;
+		adaptiveLastWavePressure = 1.0f;
+		lastAdaptiveSpawnMult = 1.0f;
+		rallyCursor = 0;
+		hadHumanFighterThisRun = ( CountHumanFighters() > 0 );
 		runStarted = true;
 		mapScale = 0.0f;
 		ComputeAvailability();
+		BuildMapWeaponAmmoMask();
 		RemoveMonsters( true );
+		magnetDropCount = 0;
+		waveWildcard = horde::WILDCARD_NONE;
+		bossHealth = 0;
+		bossMaxHealth = 0;
+		markerCount = 0;
+		radarCount = 0;
+		lastRadarSyncTime = 0;
 		for ( int i = 0; i < MAX_CLIENTS; i++ ) {
 			lives[ i ] = 0;
+			killStreak[ i ] = 0;
+			rallyProtectEndTime[ i ] = 0;
+			lastElimRemindTime[ i ] = 0;
+			eliminatedAtTime[ i ] = 0;
+			ralliedCountThisWave[ i ] = 0;
+			pendingRallyLoadout[ i ] = false;
 		}
-	} else if ( newState == GAMEREVIEW || newState == WARMUP ) {
+	} else if ( newState == COUNTDOWN || newState == GAMEREVIEW || newState == WARMUP ) {
 		RemoveMonsters( true );
+		hadHumanFighterThisRun = false;
+		magnetDropCount = 0;
 		runStarted = false;
 		waveSpawning = false;
 		monstersAlive = 0;
 		waveBoss = -1;
 		waveTheme = horde::THEME_NONE;
+		waveWildcard = horde::WILDCARD_NONE;
+		bossHealth = 0;
+		bossMaxHealth = 0;
+		markerCount = 0;
+		radarCount = 0;
+		lastRadarSyncTime = 0;
+		nextWarmupSpawnTime = gameLocal.time + 1500;
 	}
 	return true;
 }
@@ -427,10 +1226,19 @@ Every fighter starts each wave with si_hordeLives lives.
 */
 void rvHordeGameState::GrantLives( void ) {
 	const int grant = Max( 1, gameLocal.serverInfo.GetInt( "si_hordeLives" ) );
+	streakStep = Max( 1, g_hordeStreakStep.GetInteger() );
 	for ( int i = 0; i < MAX_CLIENTS; i++ ) {
 		lives[ i ] = grant;
 		waveKills[ i ] = 0;
 		waveDeaths[ i ] = 0;
+		killStreak[ i ] = 0;
+		momentumTier[ i ] = 0;
+		streakProgress[ i ] = 0;
+		rallyProtectEndTime[ i ] = 0;
+		lastElimRemindTime[ i ] = 0;
+		eliminatedAtTime[ i ] = 0;
+		ralliedCountThisWave[ i ] = 0;
+		pendingRallyLoadout[ i ] = false;
 	}
 }
 
@@ -444,10 +1252,17 @@ void rvHordeGameState::PrepareNextRound( void ) {
 	GrantLives();
 	killsTowardRally = 0;
 	ralliesThisWave = 0;
+	rallyProgress = 0;
+	rallyTarget = 0;
 	waveSpawning = false;
 	monstersAlive = 0;
 	waveBoss = -1;
 	waveTheme = horde::THEME_NONE;
+	waveWildcard = horde::WILDCARD_NONE;
+	bossHealth = 0;
+	bossMaxHealth = 0;
+	markerCount = 0;
+	lastRadarSyncTime = 0;
 }
 
 /*
@@ -499,35 +1314,86 @@ void rvHordeGameState::RoundBegin( void ) {
 	if ( !availabilityReady ) {
 		ComputeAvailability();
 	}
+	if ( !mapWeaponsScanned ) {
+		BuildMapWeaponAmmoMask();
+	}
 	ReadSettings();
+	// Ensure any fighter who joined during RS_COUNTDOWN starts the wave with
+	// the full si_hordeLives allotment rather than 0 lives (after MMREX).
+	const int waveLives = Max( 1, gameLocal.serverInfo.GetInt( "si_hordeLives" ) );
+	for ( int i = 0; i < gameLocal.numClients && i < MAX_CLIENTS; i++ ) {
+		idEntity *ent = gameLocal.entities[ i ];
+		if ( ent == NULL || !ent->IsType( idPlayer::GetClassType() ) ) {
+			continue;
+		}
+		const idPlayer *p = static_cast< const idPlayer * >( ent );
+		if ( !p->wantSpectate && !IsEliminated( i ) && lives[ i ] <= 0 ) {
+			lives[ i ] = waveLives;
+		}
+	}
+	if ( CountHumanFighters() > 0 ) {
+		hadHumanFighterThisRun = true;
+	}
 	fightersAtWaveStart = Max( 1, CountFighters() );
 	plan = horde::PlanWave( settings, avail, roundNumber, fightersAtWaveStart, MapScale(), rng, champions, lastTheme, lastBoss,
-		g_hordeBossForce.GetString() );
+		g_hordeBossForce.GetString(), bossHistory, bossHistoryCount );
+	if ( g_hordeAdaptivePacing.GetBool() && !TestTargetActive() && roundNumber > FirstRoundNumber() ) {
+		const float budgetMult = horde::ComputeAdaptiveBudgetMult( adaptiveLastWavePressure );
+		plan.budget = Max( 1, int( plan.budget * budgetMult + 0.5f ) );
+		plan.initialBudget = plan.budget;
+	}
 	// the server's snapshot budget, not just the director, bounds the cap
 	plan.aliveCap = Min( plan.aliveCap, Max( 1, settings.lateAliveCap ) );
 	bossPending = plan.boss >= 0;
+	bossPendingSince = bossPending ? gameLocal.time : 0;
 	bossFailures = 0;
+	bossInterleaveDefer = false;
+	bossLastDamagedTime = gameLocal.time;
+	lastBossRegenTime = gameLocal.time;
+	bossDamageTotal = 0;
+	memset( bossDamageByClient, 0, sizeof( bossDamageByClient ) );
+	spawnFailureStreak = 0;
+	spawnFailureStartTime = 0;
 	waveBoss = plan.boss;
 	waveTheme = plan.theme;
+	waveWildcard = plan.wildcard;
+	bossHealth = 0;
+	bossMaxHealth = 0;
+	markerCount = 0;
+	lastRadarSyncTime = 0;
 	lastTheme = plan.theme;
 	if ( plan.boss >= 0 ) {
 		lastBoss = plan.boss;
+		const int keep = Min( bossHistoryCount, int( HORDE_BOSS_HISTORY_MAX ) - 1 );
+		for ( int h = keep; h > 0; h-- ) {
+			bossHistory[ h ] = bossHistory[ h - 1 ];
+		}
+		bossHistory[ 0 ] = plan.boss;
+		bossHistoryCount = Min( int( HORDE_BOSS_HISTORY_MAX ), bossHistoryCount + 1 );
 	}
 	waveSpawning = true;
-	nextSpawnTime = gameLocal.time + settings.firstSpawnDelay;
+	lastAdaptiveSpawnMult = 1.0f;
+	nextSpawnTime = gameLocal.time + horde::WaveFirstSpawnDelay( settings, roundNumber );
 	lastDamageTime = gameLocal.time;
+	waveStallStage = 0;
 	stallRecoveries = 0;
 	nudges = 0;
+	swarmYields = 0;
+	lofRepositions = 0;
+	routeDeferred = 0;
+	retargetCursor = 0;
 	fighterHits = 0;
 	spawnedThisWave = 0;
+	spawnSerial = 0;
 	engagedThisWave = 0;
 	engageMsecSum = 0;
 	fighterDamage = 0;
 	attackerKinds = 0;
 
-	gameLocal.Printf( "Horde: wave %d, %d points, %d types, cap %d%s%s%s\n", roundNumber, plan.budget, plan.rosterCount, plan.aliveCap,
+	gameLocal.Printf( "Horde: wave %d, %d points, %d types, cap %d%s%s%s%s\n", roundNumber, plan.budget, plan.rosterCount, plan.aliveCap,
 		plan.boss >= 0 ? va( ", boss %s", horde::bossProfiles[ plan.boss ].id ) : "",
 		plan.theme != horde::THEME_NONE ? va( ", theme %d", plan.theme ) : "",
+		plan.wildcard != horde::WILDCARD_NONE ? va( ", wildcard %s", horde::wildcardInfo[ plan.wildcard ].id ) : "",
 		plan.champion ? ", champion" : "" );
 	AnnounceWave();
 }
@@ -538,12 +1404,25 @@ rvHordeGameState::AnnounceWave
 ================
 */
 void rvHordeGameState::AnnounceWave( void ) {
-	// openQ4: the announcer calls the wave's kind as it goes live, after "Fight!"
+	// openQ4: the announcer calls the wave's kind as it goes live, after the Horde start cue
 	static const announcerSound_t themeCues[ horde::THEME_COUNT ] = {
 		AS_NUM_SOUNDS, AS_HORDE_SWARM, AS_HORDE_CLOSING_IN, AS_HORDE_HEAVY_ASSAULT };
+	static const announcerSound_t wildcardCues[ horde::WILDCARD_COUNT ] = {
+		AS_NUM_SOUNDS,
+		AS_HORDE_WILDCARD_CLONE_ARMY,
+		AS_HORDE_WILDCARD_GLASS_CANNON,
+		AS_HORDE_WILDCARD_LOW_GRAVITY,
+		AS_HORDE_WILDCARD_PINBALL_NIGHT,
+		AS_HORDE_WILDCARD_GAUNTLET_STORM,
+		AS_HORDE_WILDCARD_GET_OVER_HERE };
 	if ( plan.boss >= 0 ) {
 		gameLocal.mpGame.CenterPrint( -1, "#str_41414" );
 		gameLocal.mpGame.AnnounceTo( -1, AS_HORDE_BOSS_WAVE );
+	} else if ( plan.wildcard != horde::WILDCARD_NONE && plan.wildcard < horde::WILDCARD_COUNT ) {
+		gameLocal.mpGame.CenterPrint( -1, horde::wildcardInfo[ plan.wildcard ].banner );
+		if ( wildcardCues[ plan.wildcard ] != AS_NUM_SOUNDS ) {
+			gameLocal.mpGame.AnnounceTo( -1, wildcardCues[ plan.wildcard ] );
+		}
 	} else if ( plan.theme != horde::THEME_NONE ) {
 		gameLocal.mpGame.CenterPrint( -1, horde::themeInfo[ plan.theme ].banner );
 		if ( plan.theme > horde::THEME_NONE && plan.theme < horde::THEME_COUNT && themeCues[ plan.theme ] != AS_NUM_SOUNDS ) {
@@ -621,9 +1500,21 @@ void rvHordeGameState::AwardRound( int winningTeam ) {
 		return;
 	}
 
-	gameLocal.mpGame.CenterPrint( -1, "#str_41412", idMultiplayerGame::CPARM_INT, roundNumber );
+	// Summarize how hard this wave pushed the team so adaptive pacing can nudge
+	// the next wave's budget gently within [0.92, 1.08], award flawless bonuses
+	// without overwriting the wave-cleared banner, name the wave's top slayer,
+	// and give battered survivors a modest inter-wave breather recovery.
+	int totalDeaths = 0;
+	int liveCount = 0;
+	float healthSum = 0.0f;
+	int bestKills = 0;
+	int mvpClient = -1;
+	const int survivalBonus = g_hordeWaveSurvivalBonus.GetInteger();
+	const int interWaveHeal = g_hordeInterWaveHeal.GetInteger();
+	const bool canHeal = interWaveHeal > 0 && !gameLocal.mpGame.HasModifier( MPMOD_VAMPIRIC );
+	const bool fixedLoadout = gameLocal.mpGame.HasFixedLoadout();
+	const int mgAmmoIdx = !fixedLoadout ? rvWeapon::GetAmmoIndexForName( "ammo_machinegun" ) : -1;
 
-	// a flawless wave - kills and no deaths - is worth a bonus
 	for ( int i = 0; i < gameLocal.numClients; i++ ) {
 		idEntity *ent = gameLocal.entities[ i ];
 		if ( ent == NULL || !ent->IsType( idPlayer::GetClassType() ) ) {
@@ -631,15 +1522,43 @@ void rvHordeGameState::AwardRound( int winningTeam ) {
 		}
 		idPlayer *p = static_cast< idPlayer * >( ent );
 		if ( p->wantSpectate ) {
+			gameLocal.mpGame.CenterPrint( i, "#str_41412", idMultiplayerGame::CPARM_INT, roundNumber );
 			continue;
 		}
+		totalDeaths += waveDeaths[ i ];
+		if ( waveKills[ i ] > bestKills ) {
+			bestKills = waveKills[ i ];
+			mvpClient = i;
+		}
+		if ( !p->spectating && p->health > 0 ) {
+			healthSum += idMath::ClampFloat( 0.0f, 1.0f, float( p->health ) / 100.0f );
+			liveCount++;
+			if ( canHeal && p->health < p->inventory.maxHealth ) {
+				p->health = Min( p->inventory.maxHealth, p->health + interWaveHeal );
+			}
+			if ( mgAmmoIdx >= 0 && mgAmmoIdx < MAX_AMMOTYPES && p->inventory.ammo[ mgAmmoIdx ] < 40 ) {
+				p->inventory.ammo[ mgAmmoIdx ] = 40;
+			}
+		}
 		gameLocal.mpGame.AddPlayerWin( p, 1 );
-		if ( waveKills[ i ] > 0 && waveDeaths[ i ] == 0 ) {
-			gameLocal.mpGame.AddPlayerScore( p, 2 );
-			gameLocal.mpGame.CenterPrint( i, "#str_41421" );
+		if ( survivalBonus > 0 && waveKills[ i ] > 0 && waveDeaths[ i ] == 0 ) {
+			gameLocal.mpGame.AddPlayerScore( p, survivalBonus );
+			rvScorePlums::ServerSend( p, p->GetPhysics()->GetAbsBounds().GetCenter(), survivalBonus );
+			gameLocal.mpGame.CenterPrint( i, "#str_41465", idMultiplayerGame::CPARM_INT, roundNumber,
+				idMultiplayerGame::CPARM_INT, survivalBonus );
 			gameLocal.mpGame.AnnounceTo( i, AS_HORDE_FLAWLESS );	// openQ4
+		} else {
+			gameLocal.mpGame.CenterPrint( i, "#str_41412", idMultiplayerGame::CPARM_INT, roundNumber );
 		}
 	}
+	if ( mvpClient >= 0 && bestKills > 0 ) {
+		idStr mvpName = gameLocal.userInfo[ mvpClient ].GetString( "ui_name", "Marine" );
+		gameLocal.ServerSendChatMessage( -1, "server", "#str_41466", va( ": %s (%d)", mvpName.c_str(), bestKills ) );
+	}
+	const float avgHealth = liveCount > 0 ? ( healthSum / float( liveCount ) ) : 0.0f;
+	const float deathStress = idMath::ClampFloat( 0.0f, 1.0f, float( totalDeaths ) / float( Max( 1, fightersAtWaveStart ) ) );
+	// Centered around 1.0 (> 1.05 when team dominated, < 0.90 when team struggled).
+	adaptiveLastWavePressure = horde::ClampAdaptiveSpawnMult( 1.0f + ( avgHealth - 0.55f ) * 0.45f - deathStress * 0.40f );
 }
 
 /*
@@ -650,6 +1569,12 @@ rvHordeGameState::RoundEnd
 void rvHordeGameState::RoundEnd( int winningTeam ) {
 	waveSpawning = false;
 	bossPending = false;
+	bossHealth = 0;
+	bossMaxHealth = 0;
+	rallyProgress = 0;
+	rallyTarget = 0;
+	markerCount = 0;
+	lastRadarSyncTime = 0;
 	if ( winningTeam != TEAM_MARINE ) {
 		// the run is lost; nothing left fighting needs to keep running
 		RemoveMonsters( true );
@@ -668,14 +1593,24 @@ bool rvHordeGameState::CheckMatchEnd( int &winningTeam ) {
 	winningTeam = TEAM_NONE;
 
 	if ( CountFighters() == 0 && roundNumber > 0 ) {
+		gameLocal.Printf( "Horde: run lost at wave %d (no fighters remaining)\n", roundNumber );
+		gameLocal.mpGame.CenterPrint( -1, "#str_41419" );
+		return true;
+	}
+	// Desertion defeat (after MMREX): if humans were fighting in this run and
+	// every human leaves or spectates, end the deserted bot-only match cleanly.
+	if ( hadHumanFighterThisRun && CountHumanFighters() == 0 && roundNumber > 0 ) {
+		gameLocal.Printf( "Horde: run lost at wave %d (all human fighters left)\n", roundNumber );
 		gameLocal.mpGame.CenterPrint( -1, "#str_41419" );
 		return true;
 	}
 	if ( roundWinner == TEAM_STROGG ) {
+		gameLocal.Printf( "Horde: run lost at wave %d\n", roundNumber );
 		return true;
 	}
 	const int waves = gameLocal.serverInfo.GetInt( "si_hordeWaves" );
 	if ( waves > 0 && roundWinner == TEAM_MARINE && roundNumber >= waves ) {
+		gameLocal.Printf( "Horde: run won at wave %d\n", roundNumber );
 		gameLocal.mpGame.CenterPrint( -1, "#str_41420", idMultiplayerGame::CPARM_INT, roundNumber );
 		return true;
 	}
@@ -690,15 +1625,74 @@ rvHordeGameState::Run
 void rvHordeGameState::Run( void ) {
 	rvRoundGameState::Run();
 
-	if ( gameLocal.isClient || currentState != GAMEON ) {
+	if ( gameLocal.isClient ) {
+		return;
+	}
+	if ( currentState == WARMUP ) {
+		UpdateMonsters();
+		RunWarmup();
+		return;
+	}
+	if ( currentState != GAMEON ) {
 		return;
 	}
 
 	UpdateMonsters();
+	ApplyPendingRallyLoadouts();
+	UpdateRewardMagnets();
 	if ( roundState == RS_ACTIVE ) {
 		RunDirector();
+		RegenerateBoss();
 		RecoverStalls();
+		UpdateEliminatedReminders();
 	}
+}
+
+/*
+================
+rvHordeGameState::RunWarmup
+
+Spawns a light, reward-free trickle of wave-1 Strogg during warmup while at
+least one fighter is in the arena, giving players live target practice while
+waiting for ready-up (after MMREX's warmup spawning).
+================
+*/
+void rvHordeGameState::RunWarmup( void ) {
+	const int cap = g_hordeWarmupCap.GetInteger();
+	if ( cap <= 0 || TestTargetActive() || CountLiveFighters() <= 0 ) {
+		return;
+	}
+	if ( gameLocal.time < nextWarmupSpawnTime ) {
+		return;
+	}
+	if ( !availabilityReady ) {
+		ComputeAvailability();
+	}
+	int livingWarmup = 0;
+	for ( int i = 0; i < monsters.Num(); i++ ) {
+		const idAI *m = monsters[ i ].Monster();
+		if ( m != NULL && m->health > 0 && !m->aifl.dead ) {
+			livingWarmup++;
+		}
+	}
+	if ( livingWarmup >= cap ) {
+		nextWarmupSpawnTime = gameLocal.time + 1000;
+		return;
+	}
+	int pool[ horde::MAX_MONSTER_TYPES ];
+	int poolCount = 0;
+	for ( int i = 0; i < horde::NUM_MONSTER_TYPES; i++ ) {
+		if ( avail.monster[ i ] && horde::TypeInRange( horde::monsterTypes[ i ], 1 ) ) {
+			pool[ poolCount++ ] = i;
+		}
+	}
+	if ( poolCount == 0 ) {
+		nextWarmupSpawnTime = gameLocal.time + HORDE_WARMUP_SPAWN_MSEC;
+		return;
+	}
+	const int pick = pool[ gameLocal.random.RandomInt( poolCount ) ];
+	SpawnMonster( horde::monsterTypes[ pick ].classname, pick, -1, false, true );
+	nextWarmupSpawnTime = gameLocal.time + HORDE_WARMUP_SPAWN_MSEC;
 }
 
 /*
@@ -714,42 +1708,91 @@ void rvHordeGameState::RunDirector( void ) {
 		return;
 	}
 
-	// the boss deploys first, past the cap
+	// Boss deploys first during its exclusive window (6s); if placement keeps
+	// struggling past that window, interleave regular escorts instead of holding
+	// the wave in dead silence, and abandon cleanly after 30s + 8 failures (MMREX).
 	if ( bossPending ) {
 		const horde::bossProfile_t &b = horde::bossProfiles[ plan.boss ];
-		if ( SpawnMonster( b.classname, -1, plan.boss, false ) != NULL ) {
-			bossPending = false;
-			horde::SpendBoss( plan );
-			gameLocal.mpGame.CenterPrint( -1, b.nameString );
-			// openQ4: the announcer names the boss as it arrives
-			if ( BossCue( plan.boss ) != AS_NUM_SOUNDS ) {
-				gameLocal.mpGame.AnnounceTo( -1, BossCue( plan.boss ) );
-			}
-			nextSpawnTime = gameLocal.time + 2500;
-		} else if ( ++bossFailures >= HORDE_BOSS_MAX_FAILURES ) {
-			// nowhere it fits: the wave goes on as an escort wave
+		const int bossElapsed = Max( 0, gameLocal.time - bossPendingSince );
+		if ( horde::BossPlacementAbandoned( bossElapsed, bossFailures ) ) {
 			gameLocal.Warning( "Horde: boss %s could not deploy on this map", b.id );
 			bossPending = false;
 			nextSpawnTime = gameLocal.time + HORDE_BOSS_RETRY_MSEC;
-		} else {
-			nextSpawnTime = gameLocal.time + HORDE_BOSS_RETRY_MSEC;
+			return;
 		}
-		return;
+		const bool exclusive = horde::BossHoldsSpawnSlot( bossElapsed );
+		bool tryBossNow = exclusive || plan.budget <= 0;
+		if ( !tryBossNow ) {
+			if ( bossInterleaveDefer ) {
+				bossInterleaveDefer = false;
+			} else {
+				tryBossNow = true;
+				bossInterleaveDefer = true;
+			}
+		}
+		if ( tryBossNow ) {
+			const bool relaxBoss = !exclusive;
+			if ( SpawnMonster( b.classname, -1, plan.boss, false, false, false, relaxBoss ) != NULL ) {
+				bossPending = false;
+				bossInterleaveDefer = false;
+				bossLastDamagedTime = gameLocal.time;
+				lastBossRegenTime = gameLocal.time;
+				horde::SpendBoss( plan );
+				gameLocal.mpGame.CenterPrint( -1, b.nameString );
+				// openQ4: the announcer names the boss as it arrives
+				if ( BossCue( plan.boss ) != AS_NUM_SOUNDS ) {
+					gameLocal.mpGame.AnnounceTo( -1, BossCue( plan.boss ) );
+				}
+				nextSpawnTime = gameLocal.time + 2500;
+				return;
+			}
+			bossFailures++;
+			if ( exclusive || plan.budget <= 0 ) {
+				nextSpawnTime = gameLocal.time + HORDE_BOSS_RETRY_MSEC;
+				return;
+			}
+		}
 	}
 
 	if ( plan.budget <= 0 ) {
-		waveSpawning = false;
+		if ( !bossPending ) {
+			waveSpawning = false;
+		}
 		return;
 	}
-	if ( monstersAlive >= plan.aliveCap ) {
+	lastAdaptiveSpawnMult = ComputeLiveAdaptiveSpawnMult();
+	const int effectiveAliveCap = horde::AdaptiveAliveCap( plan.aliveCap, lastAdaptiveSpawnMult );
+	if ( monstersAlive >= effectiveAliveCap ) {
+		// Holding back at the concurrency cap is working as intended, not a placement stall.
+		spawnFailureStreak = 0;
+		spawnFailureStartTime = 0;
 		nextSpawnTime = gameLocal.time + 250;
 		return;
 	}
-	if ( !SpawnNext() ) {
+	const int failingMs = spawnFailureStartTime > 0 ? Max( 0, gameLocal.time - spawnFailureStartTime ) : 0;
+	const horde::spawnRelief_t relief = horde::SpawnReliefForStall( failingMs, spawnFailureStreak );
+	if ( relief == horde::SPAWN_RELIEF_EXHAUSTED ) {
+		gameLocal.Warning( "Horde: unable to place remaining %d wave-%d points after %d failures; forfeiting remainder",
+			plan.budget, roundNumber, spawnFailureStreak );
+		horde::ForfeitBudget( plan );
+		if ( !bossPending ) {
+			waveSpawning = false;
+		}
+		spawnFailureStreak = 0;
+		spawnFailureStartTime = 0;
+		return;
+	}
+	if ( !SpawnNext( relief == horde::SPAWN_RELIEF_RELAXED ) ) {
+		if ( spawnFailureStreak == 0 ) {
+			spawnFailureStartTime = gameLocal.time;
+		}
+		spawnFailureStreak++;
 		nextSpawnTime = gameLocal.time + 1000;
 		return;
 	}
-	nextSpawnTime = gameLocal.time + horde::SpawnInterval( settings, rng, plan.spawned );
+	spawnFailureStreak = 0;
+	spawnFailureStartTime = 0;
+	nextSpawnTime = gameLocal.time + horde::SpawnInterval( settings, rng, plan.spawned, lastAdaptiveSpawnMult, roundNumber );
 }
 
 /*
@@ -757,23 +1800,25 @@ void rvHordeGameState::RunDirector( void ) {
 rvHordeGameState::SpawnNext
 ================
 */
-bool rvHordeGameState::SpawnNext( void ) {
+bool rvHordeGameState::SpawnNext( bool relaxed ) {
 	const int type = horde::PickMonster( settings, plan, rng );
 	if ( type < 0 ) {
 		// nothing affordable is left; a themed wave never goes off theme
 		horde::ForfeitBudget( plan );
-		waveSpawning = false;
+		if ( !bossPending ) {
+			waveSpawning = false;
+		}
 		return true;
 	}
 	const bool champion = plan.champion && plan.spawned == 0;
-	if ( SpawnMonster( horde::monsterTypes[ type ].classname, type, -1, champion ) == NULL ) {
+	if ( SpawnMonster( horde::monsterTypes[ type ].classname, type, -1, champion, false, false, relaxed ) == NULL ) {
 		return false;
 	}
 	horde::SpendSpawn( plan, type );
 	if ( champion ) {
 		plan.champion = false;
 	}
-	if ( plan.budget <= 0 ) {
+	if ( plan.budget <= 0 && !bossPending ) {
 		waveSpawning = false;
 	}
 	return true;
@@ -878,6 +1923,15 @@ rvHordeGameState::TestTargetActive
 */
 bool rvHordeGameState::TestTargetActive( void ) const {
 	return g_hordeTestTarget.GetBool();
+}
+
+/*
+================
+rvHordeGameState::SwarmCoordActive
+================
+*/
+bool rvHordeGameState::SwarmCoordActive( void ) const {
+	return g_hordeSwarmCoord.GetBool();
 }
 
 /*
@@ -1086,6 +2140,9 @@ void rvHordeGameState::BuildLinks( void ) {
 			links.Append( link );
 			pads++;
 		} else if ( ent->IsType( idTrigger_Multi::GetClassType() ) ) {
+			if ( ent->spawnArgs.GetBool( "onlyVehicle" ) || ent->spawnArgs.GetBool( "noTouch" ) || ent->spawnArgs.GetBool( "triggerFirst" ) ) {
+				continue;
+			}
 			for ( int t = 0; t < ent->targets.Num(); t++ ) {
 				idEntity *dest = ent->targets[ t ].GetEntity();
 				if ( dest == NULL || !dest->IsType( idPlayerStart::GetClassType() ) ||
@@ -1123,7 +2180,7 @@ stands in no area of it.
 */
 bool rvHordeGameState::LinkAreas( hordeLink_t &link, idAAS *aas, bool flying, int &entryArea, int &exitArea ) {
 	for ( int i = 0; i < link.numAas; i++ ) {
-		if ( link.aas[ i ] == aas ) {
+		if ( link.aas[ i ] == aas && link.flying[ i ] == flying ) {
 			entryArea = link.entryArea[ i ];
 			exitArea = link.exitArea[ i ];
 			return entryArea != 0 && exitArea != 0;
@@ -1135,6 +2192,7 @@ bool rvHordeGameState::LinkAreas( hordeLink_t &link, idAAS *aas, bool flying, in
 	exitArea = aas->PointReachableAreaNum( link.exit, probe, areaFlags );
 	if ( link.numAas < HORDE_LINK_MAX_AAS ) {
 		link.aas[ link.numAas ] = aas;
+		link.flying[ link.numAas ] = flying;
 		link.entryArea[ link.numAas ] = entryArea;
 		link.exitArea[ link.numAas ] = exitArea;
 		link.numAas++;
@@ -1153,7 +2211,7 @@ its exit). 0 when neither reaches; link is the link used, -1 for a walk.
 ================
 */
 int rvHordeGameState::LinkedTravelTime( idAAS *aas, int travelFlags, bool flying, int fromArea, const idVec3 &from,
-	int toArea, const idVec3 &to, int &link ) {
+	int toArea, const idVec3 &to, int &link, bool skipDirect ) {
 	link = -1;
 	if ( aas == NULL || !fromArea || !toArea ) {
 		return 0;
@@ -1161,9 +2219,11 @@ int rvHordeGameState::LinkedTravelTime( idAAS *aas, int travelFlags, bool flying
 	if ( fromArea == toArea ) {
 		return 1;
 	}
-	const int direct = aas->TravelTimeToGoalArea( fromArea, from, toArea, travelFlags );
-	if ( direct > 0 ) {
-		return direct;
+	if ( !skipDirect ) {
+		const int direct = aas->TravelTimeToGoalArea( fromArea, from, toArea, travelFlags );
+		if ( direct > 0 ) {
+			return direct;
+		}
 	}
 	if ( !linksBuilt ) {
 		BuildLinks();
@@ -1199,19 +2259,29 @@ How long a monster takes to get to goal, walking or through a jump pad or
 teleporter; 0 when it cannot.
 ================
 */
-int rvHordeGameState::RouteTime( idAI *monster, const idVec3 &goal ) {
-	const int walk = monster->HordeRouteTime( goal );
+int rvHordeGameState::RouteTime( idAI *monster, const idVec3 &goal, int cachedGoalArea ) {
+	if ( monster == NULL || monster->aas == NULL ) {
+		return 0;
+	}
+	const idVec3 &org = monster->GetPhysics()->GetOrigin();
+	const int fromArea = monster->PointReachableAreaNum( org );
+	if ( !fromArea ) {
+		return 0;
+	}
+	const int toArea = cachedGoalArea > 0 ? cachedGoalArea : monster->PointReachableAreaNum( goal );
+	if ( !toArea ) {
+		return 0;
+	}
+	if ( fromArea == toArea ) {
+		return 1;
+	}
+	const int walk = monster->aas->TravelTimeToGoalArea( fromArea, org, toArea, monster->move.travelFlags );
 	if ( walk > 0 ) {
 		return walk;
 	}
-	if ( monster->aas == NULL ) {
-		return 0;
-	}
-	const int fromArea = monster->PointReachableAreaNum( monster->GetPhysics()->GetOrigin() );
-	const int toArea = monster->PointReachableAreaNum( goal );
 	int link;
 	return LinkedTravelTime( monster->aas, monster->move.travelFlags, monster->move.moveType == MOVETYPE_FLY,
-		fromArea, monster->GetPhysics()->GetOrigin(), toArea, goal, link );
+		fromArea, org, toArea, goal, link, true );
 }
 
 /*
@@ -1265,18 +2335,34 @@ none, 1 when there is no fighter to reach. The probe matches
 idAI::PointReachableAreaNum, the travel flags those a Horde monster moves with.
 ================
 */
-int rvHordeGameState::SpotRouteToFighters( idAAS *aas, const idVec3 &origin, bool flying ) {
+int rvHordeGameState::SpotRouteToFighters( idAAS *aas, const idVec3 &origin, bool flying,
+	int precomputedFromArea, idPlayer *const *precomputedFighters, const int *precomputedFighterAreas, int precomputedNumFighters ) {
 	const idBounds probe = HordeProbeBounds( aas );
 	const int areaFlags = flying ? ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) : AREA_REACHABLE_WALK;
 	const int travelFlags = flying ? ( TFL_WALK | TFL_AIR | TFL_FLY ) : ( TFL_WALK | TFL_AIR | TFL_WALKOFFLEDGE );
-	const int fromArea = aas->PointReachableAreaNum( origin, probe, areaFlags );
+	const int fromArea = precomputedFromArea > 0 ? precomputedFromArea : aas->PointReachableAreaNum( origin, probe, areaFlags );
 	if ( !fromArea ) {
 		return 0;
+	}
+	if ( precomputedFighters != NULL && precomputedFighterAreas != NULL && precomputedNumFighters >= 0 ) {
+		if ( precomputedNumFighters == 0 ) {
+			return 1;
+		}
+		int soonest = 0;
+		for ( int f = 0; f < precomputedNumFighters; f++ ) {
+			const idVec3 &goal = precomputedFighters[ f ]->GetPhysics()->GetOrigin();
+			int link;
+			const int time = LinkedTravelTime( aas, travelFlags, flying, fromArea, origin, precomputedFighterAreas[ f ], goal, link );
+			if ( time > 0 && ( soonest == 0 || time < soonest ) ) {
+				soonest = time;
+			}
+		}
+		return soonest;
 	}
 	bool anyFighter = false;
 	int soonest = 0;
 	for ( int c = 0; c < gameLocal.numClients; c++ ) {
-		const idPlayer *p = HordeFighter( gameLocal.entities[ c ] );
+		idPlayer *p = HordeFighter( gameLocal.entities[ c ] );
 		if ( p == NULL ) {
 			continue;
 		}
@@ -1312,6 +2398,25 @@ float rvHordeGameState::SpotHeat( int spot ) {
 
 /*
 ================
+rvHordeGameState::SpotTraffic
+
+Short-lived spawn-traffic score that decays independently of death heat so a
+burst of monsters spreads across multiple spawn points instead of forming a
+single-file conga line from one spot.
+================
+*/
+float rvHordeGameState::SpotTraffic( int spot ) {
+	if ( spot < 0 || spot >= HORDE_MAX_SPOTS ) {
+		return 0.0f;
+	}
+	const float elapsed = MS2SEC( gameLocal.time - spotTrafficTime[ spot ] );
+	spotTraffic[ spot ] = horde::DecaySpawnTraffic( swarm, spotTraffic[ spot ], elapsed );
+	spotTrafficTime[ spot ] = gameLocal.time;
+	return spotTraffic[ spot ];
+}
+
+/*
+================
 rvHordeGameState::FindReachingSpawnPoint
 
 Where a monster arrives, after MMREX's Horde (q2rex): the player spawns are
@@ -1334,18 +2439,26 @@ spot is closer than HORDE_SPAWN_HARD_MIN to a fighter.
 ================
 */
 bool rvHordeGameState::FindReachingSpawnPoint( idAAS *aas, bool flying, idVec3 &origin, idAngles &angles, bool boss, bool insist,
-	int *spotOut ) {
+	int *spotOut, const char *monsterClass, const char *bossId, float *anchorBossHealthMult, float *anchorBossDamageMult, bool relaxed ) {
+	if ( anchorBossHealthMult != NULL ) {
+		*anchorBossHealthMult = 1.0f;
+	}
+	if ( anchorBossDamageMult != NULL ) {
+		*anchorBossDamageMult = 1.0f;
+	}
 	const idList<idPlayerStart *> &spots = gameLocal.GetSpawnSpots();
-	if ( spots.Num() == 0 || aas == NULL || aas->GetSettings() == NULL ) {
+	if ( ( spots.Num() == 0 && anchors.Num() == 0 ) || aas == NULL || aas->GetSettings() == NULL ) {
 		return false;
 	}
 	const idBounds &hull = aas->GetSettings()->boundingBoxes[ 0 ];
+	const idBounds probe = HordeProbeBounds( aas );
+	const int areaFlags = flying ? ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) : AREA_REACHABLE_WALK;
 
 	// the fighters, what they hear and where they look
 	idPlayer *fighters[ MAX_CLIENTS ];
 	pvsHandle_t hearing[ MAX_CLIENTS ];
 	int numFighters = 0;
-	float clusterZ = 0.0f;
+	idVec3 clusterCenter( 0.0f, 0.0f, 0.0f );
 	for ( int c = 0; c < gameLocal.numClients; c++ ) {
 		idPlayer *p = HordeFighter( gameLocal.entities[ c ] );
 		if ( p == NULL ) {
@@ -1353,13 +2466,155 @@ bool rvHordeGameState::FindReachingSpawnPoint( idAAS *aas, bool flying, idVec3 &
 		}
 		fighters[ numFighters ] = p;
 		hearing[ numFighters ] = gameLocal.pvs.SetupCurrentPVS( p->GetPVSAreas(), p->GetNumPVSAreas(), PVS_ALL_PORTALS_OPEN );
-		clusterZ += p->GetPhysics()->GetOrigin().z;
+		clusterCenter += p->GetPhysics()->GetOrigin();
 		numFighters++;
 	}
 	if ( numFighters > 0 ) {
-		clusterZ /= numFighters;
+		clusterCenter /= float( numFighters );
 	}
+	const float clusterZ = clusterCenter.z;
+	const float hardMin = relaxed ? ( HORDE_SPAWN_HARD_MIN * 0.5f ) : HORDE_SPAWN_HARD_MIN;
 	const float farDist = Max( HORDE_SPAWN_FAR_DIST, g_hordeSpawnMinDist.GetFloat() );
+
+	// bearing distribution of active monsters around the fighter cluster so new
+	// spawns prefer under-represented pincer approaches
+	const bool swarmCoord = SwarmCoordActive();
+	int spawnSectorCounts[ horde::SPAWN_SECTORS ];
+	int totalActiveMonsters = 0;
+	memset( spawnSectorCounts, 0, sizeof( spawnSectorCounts ) );
+	if ( swarmCoord && numFighters > 0 ) {
+		for ( int i = 0; i < monsters.Num(); i++ ) {
+			const idAI *m = monsters[ i ].Monster();
+			if ( m == NULL || m->health <= 0 || m->aifl.dead ) {
+				continue;
+			}
+			const idVec3 delta = m->GetPhysics()->GetOrigin() - clusterCenter;
+			spawnSectorCounts[ horde::AngleToSector( delta.x, delta.y, horde::SPAWN_SECTORS ) ]++;
+			totalActiveMonsters++;
+		}
+	}
+
+	// Optional map-authored spawn anchors (info_horde_spawn / flying / boss)
+	int fallbackAnchor = -1;
+	idVec3 fallbackAnchorOrigin( 0.0f, 0.0f, 0.0f );
+	const bool tryAnchors = anchors.Num() > 0 && ( boss || rng.Float() < g_hordeMapSpawnChance.GetFloat() );
+	int fighterAreas[ MAX_CLIENTS ];
+	for ( int f = 0; f < numFighters; f++ ) {
+		fighterAreas[ f ] = aas->PointReachableAreaNum( fighters[ f ]->GetPhysics()->GetOrigin(), probe, areaFlags );
+	}
+
+	if ( tryAnchors ) {
+		const hordeAnchorKind_t wantKind = boss ? ANCHOR_BOSS : ( flying ? ANCHOR_FLYING : ANCHOR_GROUND );
+		int bestAnchor = -1;
+		int bestTier = 4;
+		float bestScore = -idMath::INFINITY;
+		idVec3 bestOrigin( 0.0f, 0.0f, 0.0f );
+		const int waveNum = Max( 1, roundNumber );
+
+		for ( int a = 0; a < anchors.Num(); a++ ) {
+			const hordeSpawnAnchor_t &anc = anchors[ a ];
+			if ( anc.kind != wantKind ) {
+				continue;
+			}
+			if ( anc.minWave > 0 && waveNum < anc.minWave ) {
+				continue;
+			}
+			if ( anc.maxWave > 0 && waveNum > anc.maxWave ) {
+				continue;
+			}
+			if ( anc.cooldownSec > 0.0f && ( gameLocal.time - anc.lastUsedTime ) < SEC2MS( anc.cooldownSec ) ) {
+				continue;
+			}
+			if ( boss ) {
+				if ( !HordeFilterMatches( anc.bossFilter, bossId ) && !HordeFilterMatches( anc.bossFilter, monsterClass ) ) {
+					continue;
+				}
+			} else if ( !HordeFilterMatches( anc.monsterFilter, monsterClass ) ) {
+				continue;
+			}
+			idVec3 pt = anc.origin;
+			if ( !flying && !HordeDropToFloor( hull, pt ) ) {
+				continue;
+			}
+			const int ptArea = SpotIsClear( pt, hull ) ? aas->PointReachableAreaNum( pt, probe, areaFlags ) : 0;
+			if ( ptArea == 0 ) {
+				continue;
+			}
+			float nearest = idMath::INFINITY;
+			bool heard = numFighters == 0;
+			bool seen = false;
+			bool watched = false;
+			for ( int f = 0; f < numFighters; f++ ) {
+				const idPlayer *p = fighters[ f ];
+				const float dist = ( p->GetPhysics()->GetOrigin() - pt ).Length();
+				nearest = Min( nearest, dist );
+				if ( !gameLocal.pvs.InCurrentPVS( hearing[ f ], pt ) ) {
+					continue;
+				}
+				heard = true;
+				const idVec3 eye = p->GetEyePosition();
+				idVec3 toSpot = pt + idVec3( 0.0f, 0.0f, 40.0f ) - eye;
+				const float length = toSpot.Normalize();
+				if ( length < 1.0f || toSpot * p->viewAxis[ 0 ] < HORDE_SPAWN_VIEW_DOT ) {
+					continue;
+				}
+				trace_t tr;
+				gameLocal.TracePoint( NULL, tr, eye, pt + idVec3( 0.0f, 0.0f, 40.0f ), MASK_OPAQUE, NULL );
+				if ( tr.fraction >= 1.0f ) {
+					seen = true;
+					watched = watched || dist <= HORDE_SPAWN_WATCH_DIST;
+				}
+			}
+			if ( numFighters > 0 && nearest < hardMin ) {
+				continue;
+			}
+			const int route = SpotRouteToFighters( aas, pt, flying, ptArea, fighters, fighterAreas, numFighters );
+			const bool reachable = route > 0;
+			if ( !reachable && insist ) {
+				continue;
+			}
+			heard = heard && reachable && route * 3.0f <= HORDE_SPAWN_HEAR_WALK;
+			const int tier = !reachable ? 3 : ( heard && !watched && nearest >= farDist ) ? 0 : heard ? 1 : 2;
+			const float lift = flying ? ( pt.z - clusterZ ) * 0.25f : 0.0f;
+			const float reach = numFighters > 0 ? nearest : HORDE_SPAWN_SCORE_DIST;
+			float score = idMath::ClampFloat( 0.0f, 1.0f, ( reach + lift ) / HORDE_SPAWN_SCORE_DIST )
+				- ( seen ? 1.25f : 0.0f )
+				+ 0.15f * idMath::Log( Max( 0.1f, anc.weight ) )
+				+ rng.Float() * 0.08f;
+			if ( tier < bestTier || ( tier == bestTier && score > bestScore ) ) {
+				bestTier = tier;
+				bestScore = score;
+				bestAnchor = a;
+				bestOrigin = pt;
+			}
+		}
+
+		// Return immediately only when an anchor has a reachable route; if only
+		// unreachable (tier 3) anchors exist, try player spawns first so we never
+		// pick an isolated anchor over a reachable map spawn.
+		if ( bestAnchor >= 0 && bestTier < 3 ) {
+			for ( int f = 0; f < numFighters; f++ ) {
+				gameLocal.pvs.FreeCurrentPVS( hearing[ f ] );
+			}
+			anchors[ bestAnchor ].lastUsedTime = gameLocal.time;
+			origin = bestOrigin;
+			angles = anchors[ bestAnchor ].angles;
+			if ( spotOut != NULL ) {
+				*spotOut = -1;
+			}
+			if ( anchorBossHealthMult != NULL ) {
+				*anchorBossHealthMult = anchors[ bestAnchor ].bossHealthMult;
+			}
+			if ( anchorBossDamageMult != NULL ) {
+				*anchorBossDamageMult = anchors[ bestAnchor ].bossDamageMult;
+			}
+			return true;
+		}
+		if ( bestAnchor >= 0 && !insist ) {
+			fallbackAnchor = bestAnchor;
+			fallbackAnchorOrigin = bestOrigin;
+		}
+	}
 
 	struct candidate_t {
 		idVec3	origin;
@@ -1374,18 +2629,19 @@ bool rvHordeGameState::FindReachingSpawnPoint( idAAS *aas, bool flying, idVec3 &
 			continue;
 		}
 		idVec3 base = spots[ i ]->GetPhysics()->GetOrigin();
-		if ( !HordeDropToFloor( hull, base ) ) {
+		if ( !HordeDropToFloor( hull, base ) && !flying ) {
 			continue;
 		}
-		// a spot taken by the last arrival: a step to the side (never for a boss)
+		// a spot taken by the last arrival: a step to the side (only for bosses when relaxed)
 		idVec3 point = base;
 		bool clear = SpotIsClear( point, hull );
-		for ( int side = 0; side < 4 && !clear && !boss; side++ ) {
+		for ( int side = 0; side < 4 && !clear && ( !boss || relaxed ); side++ ) {
 			const float angle = ( side + rng.Float() ) * ( idMath::TWO_PI / 4.0f );
 			point = base + idVec3( idMath::Cos( angle ), idMath::Sin( angle ), 0.0f ) * HORDE_SPAWN_STEP;
-			clear = HordeDropToFloor( hull, point ) && SpotIsClear( point, hull );
+			clear = ( HordeDropToFloor( hull, point ) || flying ) && SpotIsClear( point, hull );
 		}
-		if ( !clear || aas->PointReachableAreaNum( point, hull, AREA_REACHABLE_WALK ) == 0 ) {
+		const int spotArea = clear ? aas->PointReachableAreaNum( point, probe, areaFlags ) : 0;
+		if ( spotArea == 0 ) {
 			continue;
 		}
 		float nearest = idMath::INFINITY;
@@ -1414,13 +2670,13 @@ bool rvHordeGameState::FindReachingSpawnPoint( idAAS *aas, bool flying, idVec3 &
 				watched = watched || dist <= HORDE_SPAWN_WATCH_DIST;
 			}
 		}
-		if ( numFighters > 0 && nearest < HORDE_SPAWN_HARD_MIN ) {
+		if ( numFighters > 0 && nearest < hardMin ) {
 			continue;
 		}
 		// Quake 2's PHS keeps MMREX's spawns to the rooms around the fighters;
 		// in an open arena a PVS covers nearly everything, so a spot is only
 		// heard when a fighter is also a short walk from it
-		const int route = SpotRouteToFighters( aas, point, flying );
+		const int route = SpotRouteToFighters( aas, point, flying, spotArea, fighters, fighterAreas, numFighters );
 		const bool reachable = route > 0;
 		heard = heard && reachable && route * 3.0f <= HORDE_SPAWN_HEAR_WALK;
 		candidate_t c;
@@ -1431,6 +2687,11 @@ bool rvHordeGameState::FindReachingSpawnPoint( idAAS *aas, bool flying, idVec3 &
 		const float reach = numFighters > 0 ? nearest : HORDE_SPAWN_SCORE_DIST;
 		c.score = idMath::ClampFloat( 0.0f, 1.0f, ( reach + lift ) / HORDE_SPAWN_SCORE_DIST ) - ( seen ? 1.25f : 0.0f ) -
 			SpotHeat( i ) * 0.35f;
+		if ( swarmCoord ) {
+			const int sec = numFighters > 0 ?
+				horde::AngleToSector( point.x - clusterCenter.x, point.y - clusterCenter.y, horde::SPAWN_SECTORS ) : -1;
+			c.score += horde::SpawnSwarmAdjustment( swarm, SpotTraffic( i ), sec >= 0 ? spawnSectorCounts[ sec ] : 0, totalActiveMonsters );
+		}
 		candidates.Append( c );
 	}
 	for ( int f = 0; f < numFighters; f++ ) {
@@ -1443,6 +2704,21 @@ bool rvHordeGameState::FindReachingSpawnPoint( idAAS *aas, bool flying, idVec3 &
 		tier = Min( tier, candidates[ i ].tier );
 	}
 	if ( tier > 3 || ( tier == 3 && insist ) ) {
+		if ( !insist && fallbackAnchor >= 0 ) {
+			anchors[ fallbackAnchor ].lastUsedTime = gameLocal.time;
+			origin = fallbackAnchorOrigin;
+			angles = anchors[ fallbackAnchor ].angles;
+			if ( spotOut != NULL ) {
+				*spotOut = -1;
+			}
+			if ( anchorBossHealthMult != NULL ) {
+				*anchorBossHealthMult = anchors[ fallbackAnchor ].bossHealthMult;
+			}
+			if ( anchorBossDamageMult != NULL ) {
+				*anchorBossDamageMult = anchors[ fallbackAnchor ].bossDamageMult;
+			}
+			return true;
+		}
 		return false;
 	}
 	float best = -idMath::INFINITY;
@@ -1473,26 +2749,363 @@ bool rvHordeGameState::FindReachingSpawnPoint( idAAS *aas, bool flying, idVec3 &
 
 /*
 ================
-rvHordeGameState::ChooseTarget
+rvHordeGameState::RefreshFighterRing
 
-The fighter a monster should go after. Each fighter it can fight costs what it
-takes to reach a fight with them: nothing much when it can shoot them from
-where it stands, otherwise the walk there (AAS travel time, about a third of
-the distance). Each other monster already on that fighter adds to the cost so
-the monsters spread out, the one it has gets a little off so it does not flip
-between two, and the fighter who just hurt it a lot off. A fighter it can
-neither shoot nor reach is no choice at all; with no such choice it takes the
-nearest fighter and reachable is false.
+Validates the MELEE_RING_SLOTS radial surround positions around one living
+fighter against solid walls, floor drop-offs and walkable AAS so melee monsters
+encircle the fighter instead of queuing into one line.
 ================
 */
-idPlayer *rvHordeGameState::ChooseTarget( idAI *monster, const int *hunters, bool &reachable ) {
+void rvHordeGameState::RefreshFighterRing( int clientNum, idPlayer *fighter ) {
+	hordeFighterCrowd_t &fc = fighterCrowd[ clientNum ];
+	fc.ringCacheOrigin = fc.origin;
+	fc.ringCacheTime = gameLocal.time;
+	fc.ringValidMask = 0u;
+
+	idAAS *aas = gameLocal.GetAAS( "aas48" );
+	if ( aas == NULL || aas->GetSettings() == NULL ) {
+		aas = gameLocal.GetAAS( "aas32" );
+	}
+	if ( aas == NULL || aas->GetSettings() == NULL ) {
+		aas = gameLocal.GetAAS( "aas96" );
+	}
+	if ( aas == NULL || aas->GetSettings() == NULL ) {
+		return;
+	}
+	const idBounds &hull = aas->GetSettings()->boundingBoxes[ 0 ];
+	const idBounds probe = HordeProbeBounds( aas );
+	const idVec3 startTrace = fc.origin + idVec3( 0.0f, 0.0f, 28.0f );
+
+	for ( int s = 0; s < horde::MELEE_RING_SLOTS; s++ ) {
+		const float angle = horde::SectorCenterAngle( s, horde::MELEE_RING_SLOTS );
+		const idVec3 dir( idMath::Cos( angle ), idMath::Sin( angle ), 0.0f );
+		idVec3 candidate = fc.origin + dir * swarm.meleeRingRadius;
+
+		// Do not place a surround slot on the far side of a wall or pillar.
+		trace_t wallTr;
+		gameLocal.TracePoint( fighter, wallTr, startTrace, candidate + idVec3( 0.0f, 0.0f, 28.0f ), MASK_SOLID, fighter );
+		if ( wallTr.fraction < 1.0f ) {
+			const float pull = Max( 36.0f, wallTr.fraction * swarm.meleeRingRadius - 18.0f );
+			if ( pull < 40.0f ) {
+				continue;
+			}
+			candidate = fc.origin + dir * pull;
+		}
+
+		// Drop onto a nearby walkable floor (never off a lethal drop/ledge).
+		trace_t floorTr;
+		const idVec3 top = candidate + idVec3( 0.0f, 0.0f, 24.0f );
+		gameLocal.TraceBounds( fighter, floorTr, top, candidate - idVec3( 0.0f, 0.0f, 44.0f ), hull, MASK_SOLID, fighter );
+		if ( floorTr.fraction <= 0.0f || floorTr.fraction >= 1.0f ) {
+			continue;
+		}
+		candidate = floorTr.endpos + idVec3( 0.0f, 0.0f, 1.0f );
+		if ( idMath::Fabs( candidate.z - fc.origin.z ) > 42.0f ) {
+			continue;
+		}
+
+		const int area = aas->PointReachableAreaNum( candidate, probe, AREA_REACHABLE_WALK );
+		if ( !area ) {
+			continue;
+		}
+		aas->PushPointIntoAreaNum( area, candidate );
+		fc.ringPos[ s ] = candidate;
+		fc.ringValidMask |= ( 1u << s );
+	}
+}
+
+/*
+================
+rvHordeGameState::RefreshFighterCrowd
+
+Builds the per-frame tactical view of every living fighter: cached AAS areas,
+health fraction, isolation, role-weighted hunter loads, angular sector counts,
+and refreshed melee surround-ring geometry.
+================
+*/
+void rvHordeGameState::RefreshFighterCrowd( void ) {
+	idPlayer *activePlayers[ MAX_CLIENTS ];
+	int activeSlots[ MAX_CLIENTS ];
+	int numActive = 0;
+
+	idAAS *hulls[ horde::AAS_SIZE_COUNT ];
+	idBounds probes[ horde::AAS_SIZE_COUNT ];
+	bool hullsLoaded = false;
+
+	const int maxStreak = Max( 1, g_hordeStreakStep.GetInteger() * Max( 1, g_hordeStreakMaxTier.GetInteger() ) );
+	const bool multiLife = gameLocal.serverInfo.GetInt( "si_hordeLives" ) > 1;
+
+	for ( int c = 0; c < MAX_CLIENTS; c++ ) {
+		hordeFighterCrowd_t &fc = fighterCrowd[ c ];
+		fc.active = false;
+		fc.isolated = false;
+		fc.meleeLoad = 0.0f;
+		fc.rangedLoad = 0.0f;
+		memset( fc.ringSlotCount, 0, sizeof( fc.ringSlotCount ) );
+		memset( fc.rangedSectorCount, 0, sizeof( fc.rangedSectorCount ) );
+		memset( fc.meleeSectorCount, 0, sizeof( fc.meleeSectorCount ) );
+
+		if ( c >= gameLocal.numClients ) {
+			fc.aasAreaValid = false;
+			for ( int sz = 0; sz < horde::AAS_SIZE_COUNT; sz++ ) {
+				fc.aasArea[ sz ] = 0;
+			}
+			continue;
+		}
+		idPlayer *p = HordeFighter( gameLocal.entities[ c ] );
+		if ( p == NULL ) {
+			fc.aasAreaValid = false;
+			for ( int sz = 0; sz < horde::AAS_SIZE_COUNT; sz++ ) {
+				fc.aasArea[ sz ] = 0;
+			}
+			continue;
+		}
+		fc.active = true;
+		fc.origin = p->GetPhysics()->GetOrigin();
+		fc.viewYawRad = DEG2RAD( p->viewAngles.yaw );
+		fc.healthFrac = idMath::ClampFloat( 0.0f, 1.0f, float( p->health ) / 100.0f );
+		// Per-fighter danger and finishability signals (MMREX strategy targeting)
+		const float powerup01 = ( p->PowerUpActive( POWERUP_QUADDAMAGE ) || p->PowerUpActive( POWERUP_DOUBLER ) ) ? 1.0f :
+			( ( p->PowerUpActive( POWERUP_HASTE ) || p->PowerUpActive( POWERUP_REGENERATION ) || p->PowerUpActive( POWERUP_GUARD ) ) ? 0.65f : 0.0f );
+		const float weapon01 = HordeWeaponThreat01( p );
+		const float streak01 = idMath::ClampFloat( 0.0f, 1.0f, float( killStreak[ c ] ) / float( maxStreak ) );
+		const float firing01 = ( p->usercmd.buttons & BUTTON_ATTACK ) != 0 ? 1.0f : 0.0f;
+		const float packThreat01 = ( fc.packThreatTime > 0 && ( gameLocal.time - fc.packThreatTime ) <= HORDE_PACK_THREAT_MSEC ) ? 1.0f : 0.0f;
+		fc.threat01 = horde::ThreatUtility( powerup01, weapon01, streak01, firing01, packThreat01 );
+
+		const float healthDeficit01 = 1.0f - fc.healthFrac;
+		const float armorDeficit01 = 1.0f - idMath::ClampFloat( 0.0f, 1.0f, float( p->inventory.armor ) / 100.0f );
+		const float hurt01 = ( fc.lastHurtTime > 0 && ( gameLocal.time - fc.lastHurtTime ) <= 2500 ) ? 1.0f : 0.0f;
+		const float dry01 = ( p->weapon != NULL && p->weapon->AmmoAvailable() == 0 ) ? 1.0f : 0.0f;
+		const float lastLife01 = ( lives[ c ] <= 1 && multiLife ) ? 1.0f : 0.0f;
+		fc.vuln01 = horde::VulnerabilityUtility( healthDeficit01, armorDeficit01, hurt01, dry01, lastLife01, PlayerProtected( c ) );
+		fc.isolation01 = 1.0f;
+
+		if ( !fc.aasAreaValid || ( fc.origin - fc.aasAreaOrigin ).LengthSqr() > Square( 8.0f ) ) {
+			if ( !hullsLoaded ) {
+				for ( int sz = 0; sz < horde::AAS_SIZE_COUNT; sz++ ) {
+					hulls[ sz ] = gameLocal.GetAAS( horde::AasSizeName( sz ) );
+					if ( hulls[ sz ] != NULL && hulls[ sz ]->GetSettings() != NULL ) {
+						probes[ sz ] = HordeProbeBounds( hulls[ sz ] );
+					}
+				}
+				hullsLoaded = true;
+			}
+			for ( int sz = 0; sz < horde::AAS_SIZE_COUNT; sz++ ) {
+				fc.aasArea[ sz ] = ( hulls[ sz ] != NULL && hulls[ sz ]->GetSettings() != NULL )
+					? hulls[ sz ]->PointReachableAreaNum( fc.origin, probes[ sz ], AREA_REACHABLE_WALK )
+					: 0;
+			}
+			fc.aasAreaOrigin = fc.origin;
+			fc.aasAreaValid = true;
+		}
+		activePlayers[ numActive ] = p;
+		activeSlots[ numActive ] = c;
+		numActive++;
+	}
+
+	// Isolation: separated > HORDE_ISOLATED_DIST from the closest living teammate.
+	if ( numActive > 1 ) {
+		const float isoSqr = Square( HORDE_ISOLATED_DIST );
+		for ( int i = 0; i < numActive; i++ ) {
+			const int ci = activeSlots[ i ];
+			float nearestSqr = idMath::INFINITY;
+			for ( int j = 0; j < numActive; j++ ) {
+				if ( i == j ) {
+					continue;
+				}
+				const int cj = activeSlots[ j ];
+				const float dSqr = ( fighterCrowd[ ci ].origin - fighterCrowd[ cj ].origin ).LengthSqr();
+				nearestSqr = Min( nearestSqr, dSqr );
+			}
+			fighterCrowd[ ci ].isolated = nearestSqr > isoSqr;
+			fighterCrowd[ ci ].isolation01 = horde::IsolationUtility( idMath::Sqrt( nearestSqr ), numActive - 1 );
+		}
+	}
+
+	// Refresh cached melee surround rings only when a fighter moved or timer expired.
+	if ( SwarmCoordActive() ) {
+		for ( int i = 0; i < numActive; i++ ) {
+			const int c = activeSlots[ i ];
+			hordeFighterCrowd_t &fc = fighterCrowd[ c ];
+			if ( fc.ringCacheTime == 0 || gameLocal.time - fc.ringCacheTime >= HORDE_RING_REFRESH_MSEC ||
+				( fc.origin - fc.ringCacheOrigin ).LengthSqr() > Square( 32.0f ) ) {
+				RefreshFighterRing( c, activePlayers[ i ] );
+			}
+		}
+	}
+
+	// Tally role-weighted hunter loads and angular firing/melee sector occupancy.
+	for ( int i = 0; i < monsters.Num(); i++ ) {
+		const hordeMonster_t &record = monsters[ i ];
+		const idAI *m = record.Monster();
+		if ( m == NULL || m->health <= 0 || m->aifl.dead ) {
+			continue;
+		}
+		const idEntity *target = const_cast< idAI * >( m )->GetEnemy();
+		if ( target == NULL || target->entityNumber < 0 || target->entityNumber >= MAX_CLIENTS ) {
+			continue;
+		}
+		hordeFighterCrowd_t &fc = fighterCrowd[ target->entityNumber ];
+		if ( !fc.active ) {
+			continue;
+		}
+		const float weight = horde::RoleLoadWeight( record.swarmRole );
+		const idVec3 delta = m->GetPhysics()->GetOrigin() - fc.origin;
+		const int sector = horde::AngleToSector( delta.x, delta.y, horde::RANGED_SECTORS );
+		if ( record.usesMeleeRing ) {
+			fc.meleeLoad += weight;
+			fc.meleeSectorCount[ sector ]++;
+		} else {
+			fc.rangedLoad += weight;
+			// Count ranged monsters by their chosen attack destination when moving
+			// so two ranged monsters heading for the same sector spread early.
+			const idVec3 pos = ( m->move.fl.moving && m->move.moveCommand == MOVE_TO_ATTACK ) ?
+				m->move.moveDest : m->GetPhysics()->GetOrigin();
+			const idVec3 rDelta = pos - fc.origin;
+			fc.rangedSectorCount[ horde::AngleToSector( rDelta.x, rDelta.y, horde::RANGED_SECTORS ) ]++;
+		}
+	}
+}
+
+/*
+================
+rvHordeGameState::AssignRingSlots
+
+Assigns each melee Horde monster a radial surround slot around its fighter.
+Closer monsters claim inner slots first so a monster arriving at melee range is
+never displaced by one across the arena; monsters beyond capacity are marked
+ringOverflow so they orbit wide or use ranged fallback.
+================
+*/
+void rvHordeGameState::AssignRingSlots( void ) {
+	if ( !SwarmCoordActive() ) {
+		for ( int i = 0; i < monsters.Num(); i++ ) {
+			monsters[ i ].ringSlot = -1;
+			monsters[ i ].ringOverflow = false;
+		}
+		return;
+	}
+
+	struct meleeEntry_t {
+		int		index;
+		int		fighterSlot;
+		float	distSqr;
+	};
+	meleeEntry_t entries[ 64 ];
+	int numEntries = 0;
+
+	for ( int i = 0; i < monsters.Num(); i++ ) {
+		hordeMonster_t &record = monsters[ i ];
+		record.ringOverflow = false;
+		idAI *m = record.Monster();
+		if ( m == NULL || m->health <= 0 || m->aifl.dead || !record.usesMeleeRing ) {
+			record.ringSlot = -1;
+			continue;
+		}
+		idEntity *target = m->GetEnemy();
+		if ( target == NULL || target->entityNumber < 0 || target->entityNumber >= MAX_CLIENTS ||
+			!fighterCrowd[ target->entityNumber ].active ) {
+			record.ringSlot = -1;
+			continue;
+		}
+		if ( numEntries < 64 ) {
+			entries[ numEntries ].index = i;
+			entries[ numEntries ].fighterSlot = target->entityNumber;
+			const float rawDistSqr = ( m->GetPhysics()->GetOrigin() - fighterCrowd[ target->entityNumber ].origin ).LengthSqr();
+			// Give pure-melee rushers a modest inner-ring priority over hybrid
+			// melee+ranged monsters so overflow falls on monsters that can fire
+			// from the outer ring instead of standing idle.
+			entries[ numEntries ].distSqr = rawDistSqr + ( m->HordeHasRangedAttack() ? Square( 96.0f ) : 0.0f );
+			numEntries++;
+		}
+	}
+
+	// Insertion sort by distance to fighter (N <= 64): closest claim inner slots first.
+	for ( int i = 1; i < numEntries; i++ ) {
+		const meleeEntry_t key = entries[ i ];
+		int j = i - 1;
+		while ( j >= 0 && entries[ j ].distSqr > key.distSqr ) {
+			entries[ j + 1 ] = entries[ j ];
+			j--;
+		}
+		entries[ j + 1 ] = key;
+	}
+
+	for ( int i = 0; i < numEntries; i++ ) {
+		hordeMonster_t &record = monsters[ entries[ i ].index ];
+		idAI *m = record.Monster();
+		hordeFighterCrowd_t &fc = fighterCrowd[ entries[ i ].fighterSlot ];
+		const idVec3 delta = m->GetPhysics()->GetOrigin() - fc.origin;
+		const float bearing = std::atan2( delta.y, delta.x );
+		bool overflow = false;
+		const int slot = horde::SelectMeleeRingSlot( swarm, fc.ringValidMask, fc.ringSlotCount,
+			bearing, fc.viewYawRad, record.ringSlot, m->entityNumber, record.flankSign, overflow );
+		record.ringSlot = slot;
+		record.ringOverflow = overflow;
+		if ( slot >= 0 && slot < horde::MELEE_RING_SLOTS ) {
+			fc.ringSlotCount[ slot ]++;
+		}
+	}
+}
+
+/*
+================
+rvHordeGameState::ChooseTarget
+
+The fighter a monster should go after. With swarm coordination enabled, weighs
+clear-LOF shooting vs route time, role-separated hunter loads (with melee-ring
+saturation), finishability of wounded fighters, fighter isolation, target
+hysteresis, direct threat and pack call-for-help. Without it, uses the baseline
+crowd formula for A/B comparison.
+================
+*/
+idPlayer *rvHordeGameState::ChooseTarget( idAI *monster, hordeMonster_t &record, const int *hunters, bool &reachable, int &queriesUsed ) {
 	idPlayer *nearest = NULL;
 	idPlayer *best = NULL;
 	float nearestDist = idMath::INFINITY;
 	float bestCost = idMath::INFINITY;
+	float bestScore = -1.0f;
+	float bestAccess = 0.0f;
+	float currentScore = -1.0f;
+	float currentAccess = 0.0f;
+	idPlayer *currentFighter = NULL;
+
 	idEntity *current = monster->GetEnemy();
 	idEntity *attacker = monster->HordeLastAttacker( HORDE_THREAT_MSEC );
+	const bool swarmCoord = SwarmCoordActive();
+	const bool strategyModel = g_hordeTargetModel.GetBool();
+	const int tableSize = record.boss >= 0 ? horde::bossProfiles[ record.boss ].aasSize :
+		( record.type >= 0 && record.type < horde::NUM_MONSTER_TYPES ? horde::monsterTypes[ record.type ].aasSize : -1 );
+	const float selfWeight = horde::RoleLoadWeight( record.swarmRole );
 	bool anyHidden = false;
+
+	// Sticky close-range engagement (MMREX): when already actively fighting a
+	// visible, unprotected fighter within 256 units, hold focus without query thrash.
+	if ( strategyModel && current != NULL ) {
+		idPlayer *curP = HordeFighter( current );
+		if ( curP != NULL && !curP->HiddenFromMonsters( monster->GetEyePosition() ) && !PlayerProtected( curP->entityNumber ) ) {
+			const float curDist = ( curP->GetPhysics()->GetOrigin() - monster->GetPhysics()->GetOrigin() ).Length();
+			if ( curDist <= HORDE_STICKY_CLOSE_DIST && monster->CanSee( curP, false ) ) {
+				horde::UnreachMaskClear( record.unreachMask, curP->entityNumber );
+				reachable = true;
+				return curP;
+			}
+		}
+	}
+
+	// Strategy targeting weights (computed once per retarget)
+	const bool flying = ( monster->move.moveType == MOVETYPE_FLY );
+	const float bulk01 = horde::HullBulkForAas( tableSize >= 0 ? tableSize : horde::AAS_SIZE_48 );
+	horde::strategyWeights_t stratW = horde::StrategyWeights( record.strategy );
+	stratW = horde::ApplySizeToWeights( stratW, bulk01 );
+	stratW = horde::ApplyWeightTuning( stratW,
+		horde::NormalizedSpreadWeight( g_hordeTargetSpreadWeight.GetFloat() ),
+		g_hordeTargetAggression.GetFloat(),
+		g_hordeTargetOpportunism.GetFloat() );
+	const float gateSharpen = horde::GateSharpen( stratW.gateBias, bulk01, flying );
+	const bool hasCurrent = ( current != NULL && HordeFighter( current ) != NULL );
+
 	for ( int c = 0; c < gameLocal.numClients; c++ ) {
 		idPlayer *p = HordeFighter( gameLocal.entities[ c ] );
 		if ( p == NULL ) {
@@ -1509,28 +3122,102 @@ idPlayer *rvHordeGameState::ChooseTarget( idAI *monster, const int *hunters, boo
 			nearestDist = dist;
 			nearest = p;
 		}
-		float cost;
-		if ( monster->HordeCanShoot( p, dist ) ) {
-			cost = dist / 6.0f;
-		} else {
-			const int route = RouteTime( monster, goal );
+
+		const bool canShoot = monster->HordeCanShoot( p, dist );
+		const bool fireLaneClear = canShoot ? !monster->HordeLineOfFireBlockedByAlly( monster->GetEyePosition(), p ) : false;
+		int route = 0;
+		if ( !canShoot ) {
+			const int cachedArea = ( tableSize >= 0 && tableSize < horde::AAS_SIZE_COUNT &&
+				monster->aas == gameLocal.GetAAS( horde::AasSizeName( tableSize ) ) ) ? fighterCrowd[ c ].aasArea[ tableSize ] : 0;
+			route = RouteTime( monster, goal, cachedArea );
+			queriesUsed++;
 			if ( route <= 0 ) {
+				horde::UnreachMaskSet( record.unreachMask, c );
+				record.unreachTime = gameLocal.time;
 				continue;
 			}
-			cost = (float)route;
+		} else if ( fireLaneClear ) {
+			horde::UnreachMaskClear( record.unreachMask, c );
 		}
-		cost += HORDE_CROWD_COST * ( hunters[ c ] - ( p == current ? 1 : 0 ) );
-		if ( p == current ) {
-			cost -= HORDE_KEEP_BONUS;
-		}
-		if ( p == attacker ) {
-			cost -= HORDE_THREAT_BONUS;
-		}
-		if ( cost < bestCost ) {
-			bestCost = cost;
-			best = p;
+
+		if ( strategyModel ) {
+			const hordeFighterCrowd_t &fc = fighterCrowd[ c ];
+			const float effectiveDist = canShoot ? dist : ( float( route ) * 3.0f );
+			const float rawLoad = record.usesMeleeRing ? fc.meleeLoad : fc.rangedLoad;
+			const int cmpLoad = horde::ComparableTargetLoad( int( rawLoad + 0.5f ), p == current, hasCurrent );
+			const float loadSpan = record.usesMeleeRing ? Max( 2.0f, swarm.meleeRingSoftCap ) : 3.5f;
+
+			horde::targetTerms_t terms;
+			terms.prox = horde::ProximityUtility( effectiveDist, stratW.proxHalf );
+			terms.free = horde::LoadUtility( cmpLoad, loadSpan );
+			terms.threat = Min( 1.0f, fc.threat01 + ( p == attacker ? 0.35f : 0.0f ) );
+			terms.vuln = fc.vuln01;
+			terms.isolation = fc.isolation01;
+
+			float access01 = canShoot
+				? ( fireLaneClear ? 1.0f : 0.65f )
+				: idMath::ClampFloat( 0.45f, 0.95f, 1.0f - float( route ) / 1200.0f );
+			access01 *= horde::UnreachFactor( horde::UnreachMaskTest( record.unreachMask, c ),
+				gameLocal.time - record.unreachTime, HORDE_UNREACH_WINDOW_MSEC );
+			if ( swarmCoord && record.usesMeleeRing && fc.meleeLoad >= swarm.meleeRingSoftCap && p != current ) {
+				access01 *= 0.80f;
+			}
+			const float score = horde::ComputeGatedTargetScore( terms, stratW, access01, gateSharpen );
+			if ( p == current ) {
+				currentFighter = p;
+				currentScore = score;
+				currentAccess = access01;
+			}
+			if ( score > bestScore ) {
+				bestScore = score;
+				bestAccess = access01;
+				best = p;
+			}
+		} else {
+			float cost;
+			if ( swarmCoord ) {
+				const hordeFighterCrowd_t &fc = fighterCrowd[ c ];
+				horde::targetCandidate_t cand;
+				cand.canShoot = canShoot;
+				cand.fireLaneClear = canShoot ? fireLaneClear : true;
+				cand.distance = dist;
+				cand.routeTime = route;
+				cand.healthFrac = fc.active ? fc.healthFrac : idMath::ClampFloat( 0.0f, 1.0f, float( p->health ) / 100.0f );
+				cand.isolated = fc.active && fc.isolated;
+				cand.meleeLoad = fc.meleeLoad - ( ( p == current && record.usesMeleeRing ) ? selfWeight : 0.0f );
+				cand.rangedLoad = fc.rangedLoad - ( ( p == current && !record.usesMeleeRing ) ? selfWeight : 0.0f );
+				cand.isCurrent = ( p == current );
+				cand.isDirectAttacker = ( p == attacker );
+				cand.isPackThreat = fc.packThreatTime > 0 && ( gameLocal.time - fc.packThreatTime ) <= HORDE_PACK_THREAT_MSEC;
+				cand.role = record.swarmRole;
+				cand.usesMeleeRing = record.usesMeleeRing;
+				cost = horde::ScoreTarget( swarm, cand );
+			} else {
+				cost = canShoot ? ( dist / 6.0f ) : (float)route;
+				cost += HORDE_CROWD_COST * ( hunters[ c ] - ( p == current ? 1 : 0 ) );
+				if ( p == current ) {
+					cost -= HORDE_KEEP_BONUS;
+				}
+				if ( p == attacker ) {
+					cost -= HORDE_THREAT_BONUS;
+				}
+			}
+
+			if ( cost < bestCost ) {
+				bestCost = cost;
+				best = p;
+			}
 		}
 	}
+
+	// Switch hysteresis with abandon/rescue escape when strategy model is active
+	if ( strategyModel && currentFighter != NULL && best != NULL && best != currentFighter ) {
+		const float margin = horde::TargetSwitchMargin( 0.05f, stratW.switchScale );
+		if ( !horde::ShouldSwitchTarget( bestScore, currentScore, margin, currentAccess, bestAccess ) ) {
+			best = currentFighter;
+		}
+	}
+
 	// fighters hiding is not the monster being stranded
 	reachable = best != NULL || anyHidden;
 	return best != NULL ? best : nearest;
@@ -1538,10 +3225,221 @@ idPlayer *rvHordeGameState::ChooseTarget( idAI *monster, const int *hunters, boo
 
 /*
 ================
+rvHordeGameState::MoveGoal
+
+Returns the radial surround-ring slot or intermediate flanking arc waypoint for
+a melee Horde monster pursuing its fighter. Returns false when the monster is
+already within striking proximity on its slot's side or has no valid ring goal,
+falling back cleanly to direct enemy pursuit.
+================
+*/
+bool rvHordeGameState::MoveGoal( idAI *monster, idVec3 &goalPos, int &goalArea, bool &isFlank ) {
+	isFlank = false;
+	if ( !SwarmCoordActive() || monster == NULL || monster->aas == NULL || monster->move.moveType == MOVETYPE_FLY ) {
+		return false;
+	}
+	const hordeMonster_t *record = FindRecord( monster );
+	if ( record == NULL || !record->usesMeleeRing || record->ringSlot < 0 || record->ringSlot >= horde::MELEE_RING_SLOTS ) {
+		return false;
+	}
+	idEntity *target = monster->GetEnemy();
+	if ( target == NULL || target->entityNumber < 0 || target->entityNumber >= MAX_CLIENTS ) {
+		return false;
+	}
+	const hordeFighterCrowd_t &fc = fighterCrowd[ target->entityNumber ];
+	if ( !fc.active || ( fc.ringValidMask & ( 1u << record->ringSlot ) ) == 0u ) {
+		return false;
+	}
+
+	const idVec3 &myOrg = monster->GetPhysics()->GetOrigin();
+	const idVec3 &slotPos = fc.ringPos[ record->ringSlot ];
+	const float distToFighter = ( myOrg - fc.origin ).ToVec2().Length();
+	const float distToSlot = ( myOrg - slotPos ).ToVec2().Length();
+
+	// Once in striking proximity on our slot's side, collapse directly onto the
+	// fighter so ReachedPos and melee attacks trigger immediately without ever
+	// stalling on an outer waypoint (hybrid overflow monsters still fire their
+	// ranged fallback while wrapping wide around the flank beyond 156 u).
+	if ( distToFighter <= monster->combat.meleeRange + 24.0f ||
+		( distToFighter <= monster->combat.meleeRange + 56.0f && distToSlot < 52.0f ) ) {
+		return false;
+	}
+
+	const bool useOuterArc = record->ringOverflow && distToFighter > swarm.meleeOuterRadius + 16.0f;
+	const float slotAngle = horde::SectorCenterAngle( record->ringSlot, horde::MELEE_RING_SLOTS );
+	const float ringRadius = Max( swarm.meleeRingRadius, monster->GetPhysics()->GetBounds().Size().x * 0.5f + 36.0f );
+	float wx = 0.0f, wy = 0.0f;
+	const bool arcOrOuter = horde::ComputeFlankApproach2D( swarm, fc.origin.x, fc.origin.y, myOrg.x, myOrg.y,
+		slotAngle, ringRadius, useOuterArc, wx, wy );
+
+	if ( arcOrOuter && ( ( wx - myOrg.x ) * ( wx - myOrg.x ) + ( wy - myOrg.y ) * ( wy - myOrg.y ) ) > Square( 52.0f ) ) {
+		idVec3 candidate( wx, wy, fc.origin.z + 20.0f );
+		const idBounds &hull = monster->aas->GetSettings() != NULL ?
+			monster->aas->GetSettings()->boundingBoxes[ 0 ] : monster->GetPhysics()->GetBounds();
+		if ( HordeDropToFloor( hull, candidate ) && idMath::Fabs( candidate.z - fc.origin.z ) <= 128.0f ) {
+			const int area = monster->PointReachableAreaNum( candidate );
+			if ( area > 0 ) {
+				monster->aas->PushPointIntoAreaNum( area, candidate );
+				goalPos = candidate;
+				goalArea = area;
+				isFlank = true;
+				return true;
+			}
+		}
+		// If the outer/flank waypoint fell off a ledge or into a wall and we are
+		// overflowed, still use our validated inner slot rather than funneling center.
+	}
+
+	const int slotArea = monster->PointReachableAreaNum( slotPos );
+	if ( slotArea <= 0 ) {
+		return false;
+	}
+	goalPos = slotPos;
+	monster->aas->PushPointIntoAreaNum( slotArea, goalPos );
+	goalArea = slotArea;
+	isFlank = true;
+	return true;
+}
+
+/*
+================
+rvHordeGameState::ScoreAttackPos
+
+Evaluates a candidate ranged firing position for crossfire spread, clear line of
+fire past friendly monsters, avoidance of melee traffic lanes and spacing from
+nearby ranged allies.
+================
+*/
+bool rvHordeGameState::ScoreAttackPos( idAI *monster, const idVec3 &candidate, float &scoreOut ) {
+	if ( !SwarmCoordActive() || monster == NULL ) {
+		return false;
+	}
+	idEntity *target = monster->GetEnemy();
+	if ( target == NULL || target->entityNumber < 0 || target->entityNumber >= MAX_CLIENTS ) {
+		return false;
+	}
+	const hordeFighterCrowd_t &fc = fighterCrowd[ target->entityNumber ];
+	if ( !fc.active ) {
+		return false;
+	}
+
+	const idVec3 eyeAtCandidate = candidate - monster->GetPhysics()->GetGravityNormal() * monster->combat.visStandHeight;
+	const bool clearFire = !monster->HordeLineOfFireBlockedByAlly( eyeAtCandidate, target );
+
+	// Copy ranged sector counts excluding self so the monster does not penalize
+	// its own current firing sector.
+	int rangedCounts[ horde::RANGED_SECTORS ];
+	memcpy( rangedCounts, fc.rangedSectorCount, sizeof( rangedCounts ) );
+	const hordeMonster_t *selfRec = FindRecord( monster );
+	if ( selfRec != NULL && !selfRec->usesMeleeRing ) {
+		const idVec3 selfPos = ( monster->move.fl.moving && monster->move.moveCommand == MOVE_TO_ATTACK ) ?
+			monster->move.moveDest : monster->GetPhysics()->GetOrigin();
+		const int selfSec = horde::AngleToSector( selfPos.x - fc.origin.x, selfPos.y - fc.origin.y, horde::RANGED_SECTORS );
+		if ( rangedCounts[ selfSec ] > 0 ) {
+			rangedCounts[ selfSec ]--;
+		}
+	}
+
+	// Distance to nearest other ranged Horde monster (or its claimed destination).
+	float nearestRanged = 1000.0f;
+	for ( int i = 0; i < monsters.Num(); i++ ) {
+		if ( monsters[ i ].usesMeleeRing ) {
+			continue;
+		}
+		const idAI *other = monsters[ i ].Monster();
+		if ( other == NULL || other == monster || other->health <= 0 || other->aifl.dead ) {
+			continue;
+		}
+		const idVec3 otherPos = ( other->move.fl.moving && other->move.moveCommand == MOVE_TO_ATTACK ) ?
+			other->move.moveDest : other->GetPhysics()->GetOrigin();
+		const float d = ( otherPos - candidate ).ToVec2().Length();
+		if ( d < nearestRanged ) {
+			nearestRanged = d;
+		}
+	}
+
+	const idVec3 &myOrg = monster->GetPhysics()->GetOrigin();
+	horde::attackSpotInput_t in;
+	in.candidateX = candidate.x;
+	in.candidateY = candidate.y;
+	in.fighterX = fc.origin.x;
+	in.fighterY = fc.origin.y;
+	in.selfX = myOrg.x;
+	in.selfY = myOrg.y;
+	in.minRange = monster->combat.attackRange[ 0 ];
+	in.maxRange = Max( in.minRange + 64.0f, monster->combat.attackRange[ 1 ] );
+	in.preferredRange = in.minRange + ( in.maxRange - in.minRange ) * 0.55f;
+	in.fireLaneClear = clearFire;
+	in.nearestRangedDist = nearestRanged;
+	in.rangedSectorCounts = rangedCounts;
+	in.meleeSectorCounts = fc.meleeSectorCount;
+
+	scoreOut = horde::ScoreAttackSpot( swarm, in );
+	return true;
+}
+
+/*
+================
+rvHordeGameState::RequestYield
+================
+*/
+bool rvHordeGameState::RequestYield( idAI *blocker, idAI *mover, const idVec3 &moveDir ) {
+	if ( !SwarmCoordActive() || blocker == NULL || mover == NULL || blocker == mover ) {
+		return false;
+	}
+	if ( blocker->team != mover->team || !blocker->HordeTargeting() ) {
+		return false;
+	}
+	if ( blocker->HordeYieldStep( moveDir ) ) {
+		swarmYields++;
+		return true;
+	}
+	return false;
+}
+
+/*
+================
+rvHordeGameState::IsMeleeOverflow
+================
+*/
+bool rvHordeGameState::IsMeleeOverflow( const idAI *monster ) const {
+	if ( !SwarmCoordActive() || monster == NULL ) {
+		return false;
+	}
+	const hordeMonster_t *record = FindRecord( monster );
+	if ( record == NULL ) {
+		return false;
+	}
+	return record->ringOverflow || record->crowdBlockedMsec >= 500;
+}
+
+/*
+================
+rvHordeGameState::FlankSign
+================
+*/
+int rvHordeGameState::FlankSign( const idAI *monster ) const {
+	const hordeMonster_t *record = FindRecord( monster );
+	return ( record != NULL && record->flankSign < 0 ) ? -1 : 1;
+}
+
+/*
+================
+rvHordeGameState::RecordLofReposition
+================
+*/
+void rvHordeGameState::RecordLofReposition( idAI *monster ) {
+	if ( monster != NULL ) {
+		lofRepositions++;
+	}
+}
+
+/*
+================
 rvHordeGameState::SpawnMonster
 ================
 */
-idAI *rvHordeGameState::SpawnMonster( const char *classname, int type, int boss, bool champion ) {
+idAI *rvHordeGameState::SpawnMonster( const char *classname, int type, int boss, bool champion, bool warmup, bool insist, bool relaxed ) {
 	const idDict *dict = gameLocal.FindEntityDefDict( classname, false );
 	if ( dict == NULL ) {
 		return NULL;
@@ -1557,7 +3455,11 @@ idAI *rvHordeGameState::SpawnMonster( const char *classname, int type, int boss,
 	// the hull has to stand in an area its navigation covers, from which it
 	// can get to a fighter when any spot can
 	int spawnSpot = -1;
-	if ( !FindReachingSpawnPoint( aas, dict->GetBool( "flying" ), origin, angles, boss >= 0, false, &spawnSpot ) ) {
+	float anchorBossHealthMult = 1.0f;
+	float anchorBossDamageMult = 1.0f;
+	const char *bossId = ( boss >= 0 && boss < horde::NUM_BOSS_PROFILES ) ? horde::bossProfiles[ boss ].id : NULL;
+	if ( !FindReachingSpawnPoint( aas, dict->GetBool( "flying" ), origin, angles, boss >= 0, insist, &spawnSpot,
+			classname, bossId, &anchorBossHealthMult, &anchorBossDamageMult, relaxed ) ) {
 		return NULL;
 	}
 
@@ -1565,8 +3467,13 @@ idAI *rvHordeGameState::SpawnMonster( const char *classname, int type, int boss,
 	int health = naturalHealth;
 	if ( boss >= 0 ) {
 		health = horde::BossHealth( settings, boss, naturalHealth, fightersAtWaveStart, roundNumber );
+		health = Max( 1, int( health * anchorBossHealthMult + 0.5f ) );
 	} else if ( champion ) {
 		health = horde::ChampionHealth( settings, naturalHealth, roundNumber );
+	}
+	// Wildcard Glass Cannon: regular monsters have 0.5x HP (bosses are exempt).
+	if ( !warmup && boss < 0 && waveWildcard == horde::WILDCARD_GLASS_CANNON ) {
+		health = Max( 1, int( health * 0.5f + 0.5f ) );
 	}
 	// si_hordeDifficulty: tougher or softer monsters
 	const int difficulty = HordeDifficulty();
@@ -1576,7 +3483,7 @@ idAI *rvHordeGameState::SpawnMonster( const char *classname, int type, int boss,
 	args.Set( "classname", classname );
 	args.SetVector( "origin", origin );
 	args.SetFloat( "angle", angles.yaw );
-	args.Set( "name", va( "horde_w%d_%d", roundNumber, gameLocal.time ) );
+	args.Set( "name", va( "horde_w%d_%d_%d", roundNumber, gameLocal.time, ++spawnSerial ) );
 	args.SetInt( "team", HORDE_MONSTER_TEAM );
 	args.SetInt( "health", health );
 	// a Horde monster is awake and hunting from the moment it arrives
@@ -1624,9 +3531,26 @@ idAI *rvHordeGameState::SpawnMonster( const char *classname, int type, int boss,
 	// side while it ran, where it would not open fire. A ranged monster reaches
 	// half as far again (up to HORDE_MAX_RANGE) and stands off a quarter
 	// further, and every monster sees and opens fire across HORDE_FOV degrees.
-	const float rangedMax = dict->GetFloat( "action_rangedAttack_maxRange", "0" );
-	if ( rangedMax > 0.0f ) {
-		args.SetFloat( "action_rangedAttack_maxRange", Min( rangedMax * 1.5f, HORDE_MAX_RANGE ) );
+	static const char * const hordeRangedMaxKeys[] = {
+		"action_rangedAttack_maxRange",
+		"action_nailgunAttack_maxRange",
+		"action_railgunAttack_maxRange",
+		"action_blasterAttack_maxRange",
+		"action_heavyBlasterAttack_maxRange",
+		"action_rocketAttack_maxRange",
+		"action_plasmaAttack_maxRange",
+		"action_lightningAttack_maxRange",
+		"action_machinegunAttack_maxRange",
+		"action_grenadeAttack_maxRange",
+		"action_cannonAttack_maxRange",
+		"action_DMGAttack_maxRange",
+		"action_whipAttack_maxRange",
+	};
+	for ( int k = 0; k < int( sizeof( hordeRangedMaxKeys ) / sizeof( hordeRangedMaxKeys[ 0 ] ) ); k++ ) {
+		const float rangedMax = dict->GetFloat( hordeRangedMaxKeys[ k ], "0" );
+		if ( rangedMax > 0.0f ) {
+			args.SetFloat( hordeRangedMaxKeys[ k ], Min( rangedMax * 1.5f, HORDE_MAX_RANGE ) );
+		}
 	}
 	if ( dict->GetBool( "tactical_ranged" ) ) {
 		idVec2 attackRange = dict->GetVec2( "attackRange", "0 1000" );
@@ -1661,18 +3585,32 @@ idAI *rvHordeGameState::SpawnMonster( const char *classname, int type, int boss,
 	float damageScale = hordeDifficultyDamage[ difficulty ];
 	if ( boss >= 0 ) {
 		monster->SetHordeMarker( idAI::HORDE_MARKER_BOSS );
+		damageScale *= horde::BossDamageMult( settings, boss, roundNumber ) * anchorBossDamageMult;
 	} else if ( champion ) {
 		monster->SetHordeMarker( idAI::HORDE_MARKER_CHAMPION );
 		damageScale *= horde::ChampionDamageMult( settings, naturalHealth );
+		monster->SetHordeSpeedScale( horde::ChampionSpeedMult( settings, naturalHealth ) );
+	}
+	if ( !warmup && boss < 0 && waveWildcard == horde::WILDCARD_GLASS_CANNON ) {
+		damageScale *= 1.5f;
 	}
 	monster->SetHordeDamageScale( damageScale );
+
+	if ( spawnSpot >= 0 && spawnSpot < HORDE_MAX_SPOTS ) {
+		spotTraffic[ spawnSpot ] = horde::BumpSpawnTraffic( swarm, SpotTraffic( spawnSpot ) );
+	}
+
+	const int typeFlags = ( type >= 0 && type < horde::NUM_MONSTER_TYPES ) ? horde::monsterTypes[ type ].flags : 0;
+	const bool hasRangedTactic = ( monster->combat.tacticalMaskAvailable & AITACTICAL_RANGED_BIT ) != 0;
 
 	hordeMonster_t record;
 	record.spawnId = gameLocal.GetSpawnId( monster );
 	record.type = type;
 	record.boss = boss;
 	record.champion = champion;
-	record.counted = true;
+	record.counted = !warmup;
+	record.warmup = warmup;
+	record.maxHealth = health;
 	record.deathTime = 0;
 	record.lastProgressTime = gameLocal.time;
 	record.lastProgressOrigin = origin;
@@ -1684,9 +3622,25 @@ idAI *rvHordeGameState::SpawnMonster( const char *classname, int type, int boss,
 	record.spawnSpot = spawnSpot;
 	record.launchLogTime = 0;
 	record.linkEntrySet = false;
+	record.strategy = horde::StrategyForType( type, boss );
+	record.unreachMask = 0u;
+	record.unreachTime = 0;
+	record.swarmRole = horde::ClassifySwarmRole( boss >= 0, ( typeFlags & horde::MF_HEAVY ) != 0, hasRangedTactic, ( typeFlags & horde::MF_MELEE ) != 0 );
+	record.usesMeleeRing = horde::RoleUsesMeleeRing( record.swarmRole, hasRangedTactic );
+	record.ringSlot = -1;
+	record.ringOverflow = false;
+	record.flankSign = nextFlankSign;
+	nextFlankSign = -nextFlankSign;
+	record.lastRetargetTime = 0;
+	record.lastTrackTime = 0;
+	record.lastRecoveryAttemptTime = 0;
+	record.crowdBlockedMsec = 0;
+	record.lastDamageWasGauntlet = false;
 	monsters.Append( record );
-	monstersAlive++;
-	spawnedThisWave++;
+	if ( record.counted ) {
+		monstersAlive++;
+		spawnedThisWave++;
+	}
 	return monster;
 }
 
@@ -1704,32 +3658,33 @@ rvHordeGameState::hordeMonster_t *rvHordeGameState::FindRecord( idAI *monster ) 
 	return NULL;
 }
 
+const rvHordeGameState::hordeMonster_t *rvHordeGameState::FindRecord( const idAI *monster ) const {
+	for ( int i = 0; i < monsters.Num(); i++ ) {
+		if ( monsters[ i ].Monster() == monster ) {
+			return &monsters[ i ];
+		}
+	}
+	return NULL;
+}
+
 /*
 ================
 rvHordeGameState::UpdateMonsters
 
-Keeps the alive count honest, removes corpses after g_hordeCorpseTime, and
-points every monster without a target at a fighter: a Horde monster knows
-where the fighters are.
+Keeps the alive count honest, removes corpses after g_hordeCorpseTime, refreshes
+per-fighter crowd state and surround rings, and points every monster at its best
+fighter within the per-frame reachability query budget.
 ================
 */
 void rvHordeGameState::UpdateMonsters( void ) {
 	PinTestTarget();
 	const int corpseMsec = SEC2MS( g_hordeCorpseTime.GetInteger() );
-	const int retargetMsec = SEC2MS( g_hordeRetargetTime.GetInteger() );
+	const int retargetMsec = Max( 500, SEC2MS( g_hordeRetargetTime.GetInteger() ) );
+	const bool swarmCoord = SwarmCoordActive();
+	const int nudgeDelay = swarmCoord ? HORDE_NUDGE_SWARM_MSEC : HORDE_NUDGE_MSEC;
+
+	// Prune gone entities and expired corpses first so crowd tallies see only active monsters.
 	int alive = 0;
-
-	// how many living monsters hunt each fighter, for ChooseTarget's spread
-	int hunters[ MAX_CLIENTS ];
-	memset( hunters, 0, sizeof( hunters ) );
-	for ( int i = 0; i < monsters.Num(); i++ ) {
-		const idAI *monster = monsters[ i ].Monster();
-		const idEntity *target = monster != NULL && monster->health > 0 ? const_cast< idAI * >( monster )->GetEnemy() : NULL;
-		if ( target != NULL && target->entityNumber >= 0 && target->entityNumber < MAX_CLIENTS ) {
-			hunters[ target->entityNumber ]++;
-		}
-	}
-
 	for ( int i = monsters.Num() - 1; i >= 0; i-- ) {
 		hordeMonster_t &record = monsters[ i ];
 		idAI *monster = record.Monster();
@@ -1750,6 +3705,37 @@ void rvHordeGameState::UpdateMonsters( void ) {
 		if ( record.counted ) {
 			alive++;
 		}
+	}
+
+	// Build fighter crowd loads, cached AAS areas, sector counts and surround rings.
+	RefreshFighterCrowd();
+
+	// Legacy per-fighter hunter count for ChooseTarget when g_hordeSwarmCoord is 0.
+	int hunters[ MAX_CLIENTS ];
+	memset( hunters, 0, sizeof( hunters ) );
+	for ( int i = 0; i < monsters.Num(); i++ ) {
+		const idAI *monster = monsters[ i ].Monster();
+		const idEntity *target = monster != NULL && monster->health > 0 ? const_cast< idAI * >( monster )->GetEnemy() : NULL;
+		if ( target != NULL && target->entityNumber >= 0 && target->entityNumber < MAX_CLIENTS ) {
+			hunters[ target->entityNumber ]++;
+		}
+	}
+
+	// Per-frame reachability query budget for periodic retargeting, serviced in
+	// round-robin order so every monster gets fair updates across frames.
+	horde::queryBudget_t budget;
+	budget.Reset( g_hordeRouteBudget.GetInteger() );
+	const int count = monsters.Num();
+	const int startIdx = count > 0 ? ( retargetCursor % count ) : 0;
+	int nextCursor = startIdx;
+
+	for ( int step = 0; step < count; step++ ) {
+		const int i = ( startIdx + step ) % count;
+		hordeMonster_t &record = monsters[ i ];
+		idAI *monster = record.Monster();
+		if ( monster == NULL || monster->health <= 0 || monster->aifl.dead ) {
+			continue;
+		}
 
 		// Quake 4's walking monsters route only along walks; a campaign map is
 		// built so that is enough, but an arena joins its floors with drops
@@ -1759,47 +3745,84 @@ void rvHordeGameState::UpdateMonsters( void ) {
 			monster->move.travelFlags |= TFL_WALKOFFLEDGE;
 		}
 
-		// hunt: Horde chooses every monster's target (ChooseTarget) at once
-		// when it has none or its fighter is out of the fight, and again every
-		// HORDE_TRACK_MSEC, staggered so the monsters do not all switch
-		// together (and at least every g_hordeRetargetTime). A monster with no
-		// fighter it can shoot or reach counts a stranded check each time;
-		// RecoverStalls moves it after a few. An arena's
-		// floors are joined by jump pads and teleporters, which monster
-		// navigation has no notion of, so many fighters are out of its reach.
 		idEntity *enemy = monster->GetEnemy();
 		const bool enemyGone = enemy == NULL || enemy->health <= 0 ||
 			( enemy->IsType( idPlayer::GetClassType() ) && static_cast< idPlayer * >( enemy )->spectating );
+		const bool recentHit = monster->HordeLastAttacker( 500 ) != NULL &&
+			( record.lastRetargetTime == 0 || gameLocal.time - record.lastRetargetTime >= 500 );
+		const bool urgent = enemyGone || record.lastRetargetTime == 0 || recentHit;
+
 		const int phase = gameLocal.time + monster->entityNumber * 97;
-		const bool retargetTick = ( phase % Max( 1, retargetMsec ) ) < gameLocal.msec;
-		const bool trackTick = ( phase % HORDE_TRACK_MSEC ) < gameLocal.msec;
-		if ( enemyGone || trackTick || retargetTick ) {
-			bool reachable = false;
-			idPlayer *best = ChooseTarget( monster, hunters, reachable );
-			// its fighter turned invisible and nobody else is in view: it loses
-			// them, as Quake 2's monsters do, until one shows itself or hurts it
-			if ( best == NULL && enemy != NULL && enemy->IsType( idPlayer::GetClassType() ) &&
-				static_cast< idPlayer * >( enemy )->HiddenFromMonsters( monster->GetEyePosition() ) ) {
-				if ( enemy->entityNumber >= 0 && enemy->entityNumber < MAX_CLIENTS ) {
-					hunters[ enemy->entityNumber ]--;
+		bool retargetDue = false;
+		bool trackDue = false;
+		if ( swarmCoord ) {
+			const int period = Min( HORDE_TRACK_MSEC, Max( 250, retargetMsec ) );
+			const int stagger = ( monster->entityNumber * 97 ) % period;
+			retargetDue = record.lastRetargetTime == 0 || ( gameLocal.time - record.lastRetargetTime ) >= period + ( stagger % 250 );
+			trackDue = record.lastTrackTime == 0 || ( gameLocal.time - record.lastTrackTime ) >= HORDE_TRACK_MSEC;
+		} else {
+			retargetDue = ( ( phase % Max( 1, retargetMsec ) ) < gameLocal.msec ) || ( ( phase % HORDE_TRACK_MSEC ) < gameLocal.msec );
+			trackDue = ( phase % HORDE_TRACK_MSEC ) < gameLocal.msec;
+		}
+
+		if ( urgent || retargetDue ) {
+			if ( !urgent && swarmCoord && budget.Exhausted() ) {
+				routeDeferred++;
+			} else {
+				bool reachable = false;
+				int queriesUsed = 0;
+				idPlayer *best = ChooseTarget( monster, record, hunters, reachable, queriesUsed );
+				if ( queriesUsed > 0 ) {
+					budget.Spend( queriesUsed );
 				}
-				monster->ClearEnemy();
-				enemy = NULL;
-			}
-			if ( best != NULL && best != enemy ) {
-				if ( enemy != NULL && enemy->entityNumber >= 0 && enemy->entityNumber < MAX_CLIENTS ) {
-					hunters[ enemy->entityNumber ]--;
+				record.lastRetargetTime = gameLocal.time;
+				if ( !urgent ) {
+					nextCursor = ( i + 1 ) % count;
 				}
-				hunters[ best->entityNumber ]++;
-				monster->SetEnemy( best );
-			}
-			if ( reachable ) {
-				record.strandedTicks = 0;
-			} else if ( trackTick && best != NULL ) {
-				record.strandedTicks++;
+
+				const float weight = horde::RoleLoadWeight( record.swarmRole );
+				// its fighter turned invisible and nobody else is in view: it loses
+				// them, as Quake 2's monsters do, until one shows itself or hurts it
+				if ( best == NULL && enemy != NULL && enemy->IsType( idPlayer::GetClassType() ) &&
+					static_cast< idPlayer * >( enemy )->HiddenFromMonsters( monster->GetEyePosition() ) ) {
+					if ( enemy->entityNumber >= 0 && enemy->entityNumber < MAX_CLIENTS ) {
+						hunters[ enemy->entityNumber ]--;
+						if ( record.usesMeleeRing ) {
+							fighterCrowd[ enemy->entityNumber ].meleeLoad = Max( 0.0f, fighterCrowd[ enemy->entityNumber ].meleeLoad - weight );
+						} else {
+							fighterCrowd[ enemy->entityNumber ].rangedLoad = Max( 0.0f, fighterCrowd[ enemy->entityNumber ].rangedLoad - weight );
+						}
+					}
+					monster->ClearEnemy();
+					enemy = NULL;
+				}
+				if ( best != NULL && best != enemy ) {
+					if ( enemy != NULL && enemy->entityNumber >= 0 && enemy->entityNumber < MAX_CLIENTS ) {
+						hunters[ enemy->entityNumber ]--;
+						if ( record.usesMeleeRing ) {
+							fighterCrowd[ enemy->entityNumber ].meleeLoad = Max( 0.0f, fighterCrowd[ enemy->entityNumber ].meleeLoad - weight );
+						} else {
+							fighterCrowd[ enemy->entityNumber ].rangedLoad = Max( 0.0f, fighterCrowd[ enemy->entityNumber ].rangedLoad - weight );
+						}
+					}
+					hunters[ best->entityNumber ]++;
+					if ( record.usesMeleeRing ) {
+						fighterCrowd[ best->entityNumber ].meleeLoad += weight;
+					} else {
+						fighterCrowd[ best->entityNumber ].rangedLoad += weight;
+					}
+					record.ringSlot = -1;
+					monster->SetEnemy( best );
+				}
+				if ( reachable ) {
+					record.strandedTicks = 0;
+				} else if ( !urgent && best != NULL ) {
+					record.strandedTicks++;
+				}
 			}
 		}
-		if ( trackTick ) {
+		if ( trackDue ) {
+			record.lastTrackTime = gameLocal.time;
 			monster->HordeTrackEnemy();
 		}
 		if ( record.linkEntrySet && ( monster->GetPhysics()->GetOrigin() - record.linkEntry ).LengthSqr() < Square( 64.0f ) ) {
@@ -1813,6 +3836,10 @@ void rvHordeGameState::UpdateMonsters( void ) {
 			gameLocal.DPrintf( "Horde: %s launched at %s\n", monster->GetName(), monster->GetPhysics()->GetOrigin().ToString( 0 ) );
 		}
 
+		// track continuous time spent physically crowd-blocked by teammates
+		const int crowdSince = monster->HordeCrowdBlockTime();
+		record.crowdBlockedMsec = ( crowdSince > 0 && gameLocal.time >= crowdSince ) ? ( gameLocal.time - crowdSince ) : 0;
+
 		// progress, for stall recovery
 		bool progressed = false;
 		if ( ( monster->GetPhysics()->GetOrigin() - record.lastProgressOrigin ).LengthSqr() > Square( 48.0f ) ) {
@@ -1820,19 +3847,440 @@ void rvHordeGameState::UpdateMonsters( void ) {
 			record.lastProgressTime = gameLocal.time;
 			progressed = true;
 		}
-		// a monster that has been running for HORDE_NUDGE_MSEC without getting
+		// a monster that has been running for nudgeDelay without getting
 		// anywhere is pressed against a wall or another monster: it drops that
-		// move and chooses again
-		if ( progressed || !monster->move.fl.moving ) {
+		// move and chooses again (do not count attack/pain actions as moving stalls)
+		const bool pausedForAction = swarmCoord && monster->aifl.action;
+		if ( progressed || !monster->move.fl.moving || pausedForAction ) {
 			record.movingSince = gameLocal.time;
-		} else if ( gameLocal.time - record.movingSince >= HORDE_NUDGE_MSEC && monster->HordeNudge() ) {
+		} else if ( gameLocal.time - record.movingSince >= nudgeDelay && monster->HordeNudge() ) {
 			record.movingSince = gameLocal.time;
 			record.nudgeCount++;
+			if ( enemy != NULL && enemy->entityNumber >= 0 && enemy->entityNumber < MAX_CLIENTS ) {
+				horde::UnreachMaskSet( record.unreachMask, enemy->entityNumber );
+				record.unreachTime = gameLocal.time;
+			}
+			if ( swarmCoord ) {
+				// Flip flank side and release current ring slot so the monster breaks
+				// out around the opposite side instead of repeating the same jammed lane.
+				record.flankSign = -record.flankSign;
+				record.ringSlot = -1;
+			}
 			nudges++;
 			gameLocal.DPrintf( "Horde: %s was stuck moving; choosing again\n", monster->GetName() );
 		}
 	}
+
+	retargetCursor = nextCursor;
+	AssignRingSlots();
 	monstersAlive = alive;
+	UpdateReplicatedCombatState();
+}
+
+/*
+================
+rvHordeGameState::UpdateReplicatedCombatState
+
+Synchronizes the active boss health bar (throttled to avoid reliable-channel
+chatter) and up to HORDE_MAX_MARKERS quantized threat markers for bosses and
+the final remaining monsters of a wave.
+================
+*/
+void rvHordeGameState::UpdateReplicatedCombatState( void ) {
+	// Tactical radar contacts (4 Hz, 32-bit packed): active across WARMUP and
+	// GAMEON (including inter-wave countdowns) so players always see non-PVS
+	// threats and Marine squadmates without the radar blinking out between waves.
+	const bool wantRadar = ( currentState == WARMUP || currentState == GAMEON );
+	if ( !wantRadar ) {
+		radarCount = 0;
+	} else if ( radarCount == 0 || lastRadarSyncTime == 0 || gameLocal.time - lastRadarSyncTime >= HORDE_RADAR_SYNC_MSEC ) {
+		lastRadarSyncTime = gameLocal.time;
+		int rCount = 0;
+		// Pass 0 = bosses, pass 1 = champions
+		for ( int pass = 0; pass < 2 && rCount < horde::RADAR_MAX_BLIPS; pass++ ) {
+			for ( int i = 0; i < monsters.Num() && rCount < horde::RADAR_MAX_BLIPS; i++ ) {
+				const hordeMonster_t &rec = monsters[ i ];
+				const idAI *m = rec.Monster();
+				if ( m == NULL || m->health <= 0 || m->aifl.dead || m->IsHidden() ) {
+					continue;
+				}
+				const int rKind = rec.boss >= 0 ? horde::RADAR_BOSS : ( rec.champion ? horde::RADAR_CHAMPION : horde::RADAR_REGULAR );
+				if ( ( pass == 0 && rKind != horde::RADAR_BOSS ) || ( pass == 1 && rKind != horde::RADAR_CHAMPION ) ) {
+					continue;
+				}
+				const idVec3 pos = m->GetPhysics()->GetOrigin();
+				radarBlips[ rCount++ ] = horde::PackRadarContact( pos.x, pos.y, pos.z, rKind );
+			}
+		}
+		// Pass 2 = living Marine squadmates (prioritized ahead of regular Strogg
+		// so allies never get crowded out in high-population late waves)
+		for ( int c = 0; c < gameLocal.numClients && rCount < horde::RADAR_MAX_BLIPS; c++ ) {
+			const idEntity *ent = gameLocal.entities[ c ];
+			if ( ent == NULL || !ent->IsType( idPlayer::GetClassType() ) ) {
+				continue;
+			}
+			const idPlayer *p = static_cast< const idPlayer * >( ent );
+			if ( p->spectating || p->wantSpectate || p->health <= 0 ) {
+				continue;
+			}
+			const idVec3 pos = p->GetPhysics()->GetOrigin();
+			radarBlips[ rCount++ ] = horde::PackRadarContact( pos.x, pos.y, pos.z, horde::RADAR_ALLY );
+		}
+		// Pass 3 = regular monsters (warmup or wave)
+		for ( int i = 0; i < monsters.Num() && rCount < horde::RADAR_MAX_BLIPS; i++ ) {
+			const hordeMonster_t &rec = monsters[ i ];
+			if ( rec.boss >= 0 || rec.champion ) {
+				continue;
+			}
+			const idAI *m = rec.Monster();
+			if ( m == NULL || m->health <= 0 || m->aifl.dead || m->IsHidden() ) {
+				continue;
+			}
+			const idVec3 pos = m->GetPhysics()->GetOrigin();
+			radarBlips[ rCount++ ] = horde::PackRadarContact( pos.x, pos.y, pos.z, horde::RADAR_REGULAR );
+		}
+		radarCount = rCount;
+	}
+
+	if ( currentState != GAMEON || roundState != RS_ACTIVE ) {
+		bossHealth = 0;
+		bossMaxHealth = 0;
+		rallyProgress = 0;
+		rallyTarget = 0;
+		markerCount = 0;
+		return;
+	}
+
+	// Rally progress HUD state: only shown while at least one fighter is out
+	// and another rally is still available this wave. If nobody is eliminated
+	// anymore (disconnect or voluntary spectate), clear stale rally credit.
+	const int rallyNeeded = EffectiveRallyTarget();
+	const int maxRallies = g_hordeRalliesPerWave.GetInteger();
+	const bool anyElim = HasEliminatedFighter();
+	if ( !anyElim ) {
+		killsTowardRally = 0;
+	}
+	if ( rallyNeeded > 0 && maxRallies > 0 && ralliesThisWave < maxRallies && anyElim ) {
+		rallyTarget = Min( 255, rallyNeeded );
+		rallyProgress = idMath::ClampInt( 0, rallyTarget, killsTowardRally );
+	} else {
+		rallyProgress = 0;
+		rallyTarget = 0;
+	}
+
+	// Active boss health bar
+	int curBossHp = 0;
+	int curBossMaxHp = 0;
+	bool hasChampion = false;
+	for ( int i = 0; i < monsters.Num(); i++ ) {
+		const hordeMonster_t &rec = monsters[ i ];
+		const idAI *m = rec.Monster();
+		if ( m == NULL || m->health <= 0 || m->aifl.dead || m->IsHidden() ) {
+			continue;
+		}
+		if ( rec.boss >= 0 && curBossHp <= 0 ) {
+			curBossHp = m->health;
+			curBossMaxHp = Max( rec.maxHealth, m->health );
+		} else if ( rec.champion && rec.counted ) {
+			hasChampion = true;
+		}
+	}
+	if ( curBossHp <= 0 ) {
+		bossHealth = 0;
+		bossMaxHealth = 0;
+	} else if ( bossHealth == 0 || bossMaxHealth != curBossMaxHp ||
+		gameLocal.time - lastBossHealthSyncTime >= HORDE_BOSS_HP_SYNC_MSEC ) {
+		bossHealth = curBossHp;
+		bossMaxHealth = curBossMaxHp;
+		lastBossHealthSyncTime = gameLocal.time;
+	}
+
+	// Threat markers: always mark active bosses and champions; mark regular
+	// remaining monsters once spawning ends and monstersAlive <= g_hordeMarkThreshold.
+	const int markThreshold = g_hordeMarkThreshold.GetInteger();
+	const bool markRemnants = !waveSpawning && monstersAlive > 0 && markThreshold > 0 && monstersAlive <= markThreshold;
+	const bool wantMarkers = curBossHp > 0 || hasChampion || markRemnants;
+	if ( !wantMarkers ) {
+		markerCount = 0;
+		return;
+	}
+	if ( markerCount > 0 && gameLocal.time - lastMarkerSyncTime < HORDE_MARKER_SYNC_MSEC ) {
+		return;
+	}
+	lastMarkerSyncTime = gameLocal.time;
+
+	int count = 0;
+	for ( int pass = 0; pass < 3 && count < HORDE_MAX_MARKERS; pass++ ) {
+		for ( int i = 0; i < monsters.Num() && count < HORDE_MAX_MARKERS; i++ ) {
+			const hordeMonster_t &rec = monsters[ i ];
+			if ( !rec.counted ) {
+				continue;
+			}
+			const idAI *m = rec.Monster();
+			if ( m == NULL || m->health <= 0 || m->aifl.dead || m->IsHidden() ) {
+				continue;
+			}
+			int kind = HORDE_MARKER_REGULAR;
+			if ( rec.boss >= 0 ) {
+				kind = HORDE_MARKER_BOSS;
+			} else if ( rec.champion ) {
+				kind = HORDE_MARKER_CHAMPION;
+			}
+			// Pass 0 = bosses, pass 1 = champions (always marked), pass 2 = regular remnants
+			if ( ( pass == 0 && kind != HORDE_MARKER_BOSS ) ||
+				 ( pass == 1 && kind != HORDE_MARKER_CHAMPION ) ||
+				 ( pass == 2 && ( !markRemnants || kind != HORDE_MARKER_REGULAR ) ) ) {
+				continue;
+			}
+			const idBounds &absB = m->GetPhysics()->GetAbsBounds();
+			idVec3 pos = m->GetPhysics()->GetOrigin();
+			pos.z = absB[ 0 ].z + ( absB[ 1 ].z - absB[ 0 ].z ) * 0.75f;
+			// Quantize to 8-unit grid so stationary monsters do not resend state
+			pos.x = floorf( pos.x / 8.0f + 0.5f ) * 8.0f;
+			pos.y = floorf( pos.y / 8.0f + 0.5f ) * 8.0f;
+			pos.z = floorf( pos.z / 8.0f + 0.5f ) * 8.0f;
+			markers[ count ].origin = pos;
+			markers[ count ].kind = kind;
+			count++;
+		}
+	}
+	markerCount = count;
+}
+
+/*
+================
+rvHordeGameState::UpdateEliminatedReminders
+
+Sends eliminated fighters an occasional progress update on how many kills
+remain until a rally, or lets them know they rejoin on the next wave.
+================
+*/
+void rvHordeGameState::UpdateEliminatedReminders( void ) {
+	const int rallyNeeded = EffectiveRallyTarget();
+	const bool rallyOpen = rallyNeeded > 0 && ralliesThisWave < g_hordeRalliesPerWave.GetInteger();
+	for ( int i = 0; i < gameLocal.numClients; i++ ) {
+		if ( !IsEliminated( i ) ) {
+			continue;
+		}
+		idEntity *ent = gameLocal.entities[ i ];
+		if ( ent == NULL || !ent->IsType( idPlayer::GetClassType() ) ) {
+			continue;
+		}
+		const idPlayer *p = static_cast< const idPlayer * >( ent );
+		if ( p->wantSpectate ) {
+			continue;
+		}
+		if ( gameLocal.time - lastElimRemindTime[ i ] < HORDE_ELIM_REMIND_MSEC ) {
+			continue;
+		}
+		lastElimRemindTime[ i ] = gameLocal.time;
+		if ( rallyOpen ) {
+			const int remaining = Max( 1, rallyNeeded - killsTowardRally );
+			gameLocal.mpGame.CenterPrint( i, "#str_41457", idMultiplayerGame::CPARM_INT, remaining );
+		} else {
+			gameLocal.mpGame.CenterPrint( i, "#str_41458" );
+		}
+	}
+}
+
+/*
+================
+rvHordeGameState::ApplyPendingRallyLoadouts
+
+Once a rallied fighter finishes respawning into the arena:
+1) Starts their rally spawn-protection timer at actual arrival so they receive
+   the full grace window beside their squad.
+2) Brings them back battle-scarred (g_hordeRallyHealthFraction of max health,
+   0 armor) so dying still carries real tension and challenge.
+3) Optionally grants one modest wave-tier backup weapon with capped starter
+   reserve (skipped under fixed-loadout modifiers) so late-wave returnees can
+   contribute without turning death into a free heavy-weapon/ammo farm.
+================
+*/
+void rvHordeGameState::ApplyPendingRallyLoadouts( void ) {
+	const float healthFrac = idMath::ClampFloat( 0.25f, 1.0f, g_hordeRallyHealthFraction.GetFloat() );
+	const float protectSec = Max( 0.0f, g_hordeRallyProtection.GetFloat() );
+	const bool grantBackup = g_hordeRallyLoadout.GetBool() && !gameLocal.mpGame.HasFixedLoadout();
+	for ( int i = 0; i < gameLocal.numClients && i < MAX_CLIENTS; i++ ) {
+		if ( !pendingRallyLoadout[ i ] ) {
+			continue;
+		}
+		idEntity *ent = gameLocal.entities[ i ];
+		if ( ent == NULL || !ent->IsType( idPlayer::GetClassType() ) ) {
+			pendingRallyLoadout[ i ] = false;
+			continue;
+		}
+		idPlayer *p = static_cast< idPlayer * >( ent );
+		if ( p->spectating || p->health <= 0 ) {
+			continue;
+		}
+		pendingRallyLoadout[ i ] = false;
+		rallyProtectEndTime[ i ] = protectSec > 0.0f ? ( gameLocal.time + SEC2MS( protectSec ) ) : 0;
+		if ( healthFrac < 0.999f ) {
+			const int targetHealth = Max( 1, int( float( p->inventory.maxHealth ) * healthFrac + 0.5f ) );
+			p->health = Min( p->health, targetHealth );
+		}
+		if ( !grantBackup ) {
+			continue;
+		}
+		if ( roundNumber >= 7 ) {
+			const int hbSlot = p->SlotForWeapon( "weapon_hyperblaster" );
+			if ( hbSlot >= 0 && hbSlot < MAX_WEAPONS && !( p->inventory.weapons & ( 1 << hbSlot ) ) ) {
+				const int ammoIdx = rvWeapon::GetAmmoIndexForName( "ammo_hyperblaster" );
+				const int before = ( ammoIdx >= 0 && ammoIdx < MAX_AMMOTYPES ) ? p->inventory.ammo[ ammoIdx ] : 0;
+				p->GiveItem( "weapon_hyperblaster" );
+				if ( ammoIdx >= 0 && ammoIdx < MAX_AMMOTYPES ) {
+					p->inventory.ammo[ ammoIdx ] = Min( p->inventory.ammo[ ammoIdx ], Max( before, 40 ) );
+				}
+			}
+		} else if ( roundNumber >= 3 ) {
+			const int sgSlot = p->SlotForWeapon( "weapon_shotgun" );
+			if ( sgSlot >= 0 && sgSlot < MAX_WEAPONS && !( p->inventory.weapons & ( 1 << sgSlot ) ) ) {
+				const int ammoIdx = rvWeapon::GetAmmoIndexForName( "ammo_shotgun" );
+				const int before = ( ammoIdx >= 0 && ammoIdx < MAX_AMMOTYPES ) ? p->inventory.ammo[ ammoIdx ] : 0;
+				p->GiveItem( "weapon_shotgun" );
+				if ( ammoIdx >= 0 && ammoIdx < MAX_AMMOTYPES ) {
+					p->inventory.ammo[ ammoIdx ] = Min( p->inventory.ammo[ ammoIdx ], Max( before, 12 ) );
+				}
+			}
+		}
+	}
+}
+
+/*
+================
+rvHordeGameState::RegenerateBoss
+
+After a 3-second combat damage lull, active bosses slowly knit themselves back
+together (MMREX regenerate_bosses) so passive hit-and-run stalling cannot wear
+a boss down without sustained pressure.
+================
+*/
+void rvHordeGameState::RegenerateBoss( void ) {
+	if ( !g_hordeBossRegen.GetBool() || TestTargetActive() ) {
+		return;
+	}
+	if ( gameLocal.time - lastBossRegenTime < 1000 || gameLocal.time - bossLastDamagedTime < 3000 ) {
+		return;
+	}
+	lastBossRegenTime = gameLocal.time;
+	const int difficulty = HordeDifficulty();
+	for ( int i = 0; i < monsters.Num(); i++ ) {
+		const hordeMonster_t &rec = monsters[ i ];
+		if ( rec.boss < 0 || rec.boss >= horde::NUM_BOSS_PROFILES ) {
+			continue;
+		}
+		idAI *boss = rec.Monster();
+		if ( boss == NULL || boss->health <= 0 || boss->aifl.dead || boss->health >= rec.maxHealth ) {
+			continue;
+		}
+		const float rate = horde::BossRegenRate( 0.0020f, 0.00025f, 0.0008f, 0.0065f,
+			roundNumber, horde::bossProfiles[ rec.boss ].unlockWave, difficulty );
+		if ( rate <= 0.0f ) {
+			continue;
+		}
+		const int healed = Max( 1, int( float( rec.maxHealth ) * rate + 0.5f ) );
+		boss->health = Min( rec.maxHealth, boss->health + healed );
+	}
+}
+
+/*
+================
+rvHordeGameState::RegisterMagnetDrop / UpdateRewardMagnets
+
+Gently pulls newly dropped Horde supplies and Gauntlet armor shards toward the
+nearest unobstructed living fighter for 5 seconds so close-quarters loot hops
+cleanly over corpses and steps without forcing awkward scavenging (after MMREX).
+================
+*/
+void rvHordeGameState::RegisterMagnetDrop( idEntity *ent ) {
+	if ( ent == NULL || !g_hordeRewardMagnet.GetBool() ) {
+		return;
+	}
+	const int sid = gameLocal.GetSpawnId( ent );
+	const int expire = gameLocal.time + 5000;
+	if ( magnetDropCount < HORDE_MAX_MAGNET_DROPS ) {
+		magnetDrops[ magnetDropCount ].spawnId = sid;
+		magnetDrops[ magnetDropCount ].expireTime = expire;
+		magnetDropCount++;
+	} else {
+		// Evict oldest entry (slot 0) to bound active tracking strictly
+		memmove( &magnetDrops[ 0 ], &magnetDrops[ 1 ], sizeof( hordeDropMagnet_t ) * ( HORDE_MAX_MAGNET_DROPS - 1 ) );
+		magnetDrops[ HORDE_MAX_MAGNET_DROPS - 1 ].spawnId = sid;
+		magnetDrops[ HORDE_MAX_MAGNET_DROPS - 1 ].expireTime = expire;
+	}
+}
+
+void rvHordeGameState::UpdateRewardMagnets( void ) {
+	if ( magnetDropCount <= 0 ) {
+		return;
+	}
+	if ( !g_hordeRewardMagnet.GetBool() ) {
+		magnetDropCount = 0;
+		return;
+	}
+	const float dt = MS2SEC( gameLocal.msec );
+	if ( dt <= 0.0f ) {
+		return;
+	}
+	for ( int i = magnetDropCount - 1; i >= 0; i-- ) {
+		if ( gameLocal.time >= magnetDrops[ i ].expireTime ) {
+			magnetDrops[ i ] = magnetDrops[ --magnetDropCount ];
+			continue;
+		}
+		idEntityPtr<idEntity> ptr;
+		if ( !ptr.SetSpawnId( magnetDrops[ i ].spawnId ) ) {
+			magnetDrops[ i ] = magnetDrops[ --magnetDropCount ];
+			continue;
+		}
+		idEntity *item = ptr.GetEntity();
+		if ( item == NULL || item->IsHidden() || item->GetPhysics() == NULL || item->GetPhysics()->GetContents() == 0 ) {
+			magnetDrops[ i ] = magnetDrops[ --magnetDropCount ];
+			continue;
+		}
+		const idVec3 itemPos = item->GetPhysics()->GetOrigin();
+		idPlayer *best = NULL;
+		float bestDist = 360.0f;
+		idVec3 bestTarget = vec3_origin;
+		for ( int c = 0; c < gameLocal.numClients; c++ ) {
+			idPlayer *p = HordeFighter( gameLocal.entities[ c ] );
+			if ( p == NULL || p->GetPhysics() == NULL ) {
+				continue;
+			}
+			const idVec3 target = p->GetPhysics()->GetOrigin() + idVec3( 0.0f, 0.0f, 32.0f );
+			const float dist = ( target - itemPos ).Length();
+			if ( dist >= bestDist ) {
+				continue;
+			}
+			trace_t tr;
+			gameLocal.TracePoint( item, tr, itemPos + idVec3( 0.0f, 0.0f, 8.0f ), target, MASK_SOLID, item );
+			if ( tr.fraction < 1.0f ) {
+				continue;
+			}
+			bestDist = dist;
+			best = p;
+			bestTarget = target;
+		}
+		if ( best == NULL || bestDist <= 48.0f ) {
+			continue;
+		}
+		idVec3 dir = bestTarget - itemPos;
+		if ( dir.Normalize() < 1e-4f ) {
+			continue;
+		}
+		idPhysics *phys = item->GetPhysics();
+		idVec3 vel = phys->GetLinearVelocity();
+		vel += dir * ( 680.0f * dt );
+		if ( phys->HasGroundContacts() && bestDist > 56.0f && vel.z < 95.0f ) {
+			vel.z = 95.0f;
+		}
+		const float speed = vel.Length();
+		if ( speed > 260.0f ) {
+			vel *= ( 260.0f / speed );
+		}
+		phys->SetLinearVelocity( vel );
+		item->BecomeActive( TH_PHYSICS );
+	}
 }
 
 /*
@@ -1844,10 +4292,12 @@ is moved to a fresh spawn, so a wave can never be held hostage by a monster
 wedged out of reach. So is a stranded one, which has found no fighter it can
 see or get to for HORDE_STRANDED_HIDDEN retarget checks while out of sight,
 or HORDE_STRANDED_ANYWHERE in sight: it goes where it can reach a fighter.
+An escalating wave-level no-damage watchdog catches stragglers even when they
+keep pacing back and forth without making contact.
 ================
 */
 void rvHordeGameState::RecoverStalls( void ) {
-	const int stallMsec = SEC2MS( g_hordeStallTime.GetInteger() );
+	const int stallMsec = Max( 1000, SEC2MS( g_hordeStallTime.GetInteger() ) );
 	for ( int i = 0; i < monsters.Num(); i++ ) {
 		hordeMonster_t &record = monsters[ i ];
 		idAI *monster = record.Monster();
@@ -1859,23 +4309,74 @@ void rvHordeGameState::RecoverStalls( void ) {
 		if ( !stalled && !stranded ) {
 			continue;
 		}
-		if ( stalled ) {
-			record.lastProgressTime = gameLocal.time;
-		}
 		if ( gameLocal.InPlayerPVS( monster ) && record.strandedTicks < HORDE_STRANDED_ANYWHERE ) {
 			continue;
 		}
+		if ( record.lastRecoveryAttemptTime != 0 && gameLocal.time - record.lastRecoveryAttemptTime < 2000 ) {
+			continue;
+		}
+		record.lastRecoveryAttemptTime = gameLocal.time;
 		idVec3 origin;
 		idAngles angles;
 		if ( FindReachingSpawnPoint( monster->aas, monster->move.moveType == MOVETYPE_FLY, origin, angles, record.boss >= 0, stranded ) ) {
 			monster->Teleport( origin, angles, NULL );
+			gameLocal.InvalidateMPLagCompensationEntity( monster );
 			PlayArrivalEffect( origin );
 			monster->HordeNudge();
 			record.lastProgressOrigin = origin;
 			record.lastProgressTime = gameLocal.time;
 			record.strandedTicks = 0;
+			record.unreachMask = 0u;
 			stallRecoveries++;
 			gameLocal.DPrintf( "Horde: moved %s %s\n", stranded ? "stranded" : "stalled", monster->GetName() );
+		}
+	}
+
+	// Escalating wave-level watchdog when spawning is finished and no monster
+	// has taken damage for g_hordeStallTime.
+	if ( !waveSpawning && monstersAlive > 0 && !TestTargetActive() && gameLocal.time - lastDamageTime >= stallMsec ) {
+		lastDamageTime = gameLocal.time - stallMsec / 2;
+		if ( waveStallStage == 0 ) {
+			// Stage 1: refresh every living monster's target awareness and clear unreach penalties
+			for ( int i = 0; i < monsters.Num(); i++ ) {
+				hordeMonster_t &record = monsters[ i ];
+				idAI *monster = record.Monster();
+				if ( monster == NULL || monster->health <= 0 || monster->aifl.dead ) {
+					continue;
+				}
+				record.unreachMask = 0u;
+				record.lastRetargetTime = 0;
+				monster->HordeTrackEnemy();
+			}
+			waveStallStage = 1;
+			gameLocal.DPrintf( "Horde: wave stall watchdog stage 1 (retargeted %d monsters)\n", monstersAlive );
+		} else {
+			// Stage 2+: relocate out-of-sight stragglers to a fresh reaching spawn
+			for ( int i = 0; i < monsters.Num(); i++ ) {
+				hordeMonster_t &record = monsters[ i ];
+				idAI *monster = record.Monster();
+				if ( monster == NULL || monster->health <= 0 || monster->aifl.dead || monster->aas == NULL || monster->aas->GetSettings() == NULL ) {
+					continue;
+				}
+				if ( gameLocal.InPlayerPVS( monster ) && waveStallStage < 3 ) {
+					continue;
+				}
+				idVec3 origin;
+				idAngles angles;
+				if ( FindReachingSpawnPoint( monster->aas, monster->move.moveType == MOVETYPE_FLY, origin, angles, record.boss >= 0, true ) ) {
+					monster->Teleport( origin, angles, NULL );
+					gameLocal.InvalidateMPLagCompensationEntity( monster );
+					PlayArrivalEffect( origin );
+					monster->HordeNudge();
+					record.lastProgressOrigin = origin;
+					record.lastProgressTime = gameLocal.time;
+					record.strandedTicks = 0;
+					record.unreachMask = 0u;
+					stallRecoveries++;
+				}
+			}
+			waveStallStage++;
+			gameLocal.DPrintf( "Horde: wave stall watchdog stage %d\n", waveStallStage );
 		}
 	}
 }
@@ -1896,6 +4397,24 @@ void rvHordeGameState::RemoveMonsters( bool everything ) {
 			monster->PostEventMS( &EV_Remove, 0 );
 		}
 		monsters.RemoveIndex( i );
+	}
+	// Also sweep untracked auxiliary/split Strogg (e.g. Failed Transfer torso/legs)
+	// so split fragments never linger across wave transitions or run resets.
+	for ( idEntity *ent = gameLocal.spawnedEntities.Next(); ent != NULL; ent = ent->spawnNode.Next() ) {
+		if ( !ent->IsType( idAI::GetClassType() ) ) {
+			continue;
+		}
+		idAI *ai = static_cast< idAI * >( ent );
+		if ( ai->team != HORDE_MONSTER_TEAM ) {
+			continue;
+		}
+		if ( FindRecord( ai ) != NULL ) {
+			continue;
+		}
+		// RemoveMonsters only runs on wave transitions (ResetRound) or full
+		// resets, so any untracked Horde AI (e.g. a living split torso) should
+		// never carry over into countdown or the next wave.
+		ai->PostEventMS( &EV_Remove, 0 );
 	}
 	if ( everything ) {
 		monstersAlive = 0;
@@ -1957,6 +4476,13 @@ void rvHordeGameState::MonsterHurtFighter( idAI *monster, idPlayer *victim, int 
 	if ( record == NULL || victim == NULL || damage <= 0 ) {
 		return;
 	}
+	if ( victim->entityNumber >= 0 && victim->entityNumber < MAX_CLIENTS ) {
+		fighterCrowd[ victim->entityNumber ].lastHurtTime = gameLocal.time;
+		horde::UnreachMaskClear( record->unreachMask, victim->entityNumber );
+	}
+	if ( record->warmup ) {
+		return;
+	}
 	if ( record->firstHitTime == 0 ) {
 		record->firstHitTime = Max( 1, gameLocal.time );
 		engagedThisWave++;
@@ -1974,7 +4500,35 @@ rvHordeGameState::MonsterDamaged
 ================
 */
 void rvHordeGameState::MonsterDamaged( idAI *monster, idEntity *attacker, int damage, const char *damageDefName ) {
-	if ( !g_hordeDebugDamage.GetBool() || monster == NULL ) {
+	if ( monster == NULL ) {
+		return;
+	}
+	lastDamageTime = gameLocal.time;
+	waveStallStage = 0;
+	hordeMonster_t *rec = FindRecord( monster );
+	if ( rec != NULL ) {
+		rec->lastDamageWasGauntlet = ( damageDefName != NULL && idStr::FindText( damageDefName, "gauntlet", false ) >= 0 );
+		if ( rec->boss >= 0 && damage > 0 ) {
+			bossLastDamagedTime = gameLocal.time;
+			bossDamageTotal += uint64_t( damage );
+			if ( attacker != NULL && attacker->IsType( idPlayer::GetClassType() ) &&
+				attacker->entityNumber >= 0 && attacker->entityNumber < MAX_CLIENTS ) {
+				const idPlayer *p = static_cast< const idPlayer * >( attacker );
+				if ( !p->wantSpectate ) {
+					bossDamageByClient[ attacker->entityNumber ] += uint64_t( damage );
+				}
+			}
+		}
+	}
+	// Record pack-threat call-for-help when a fighter inflicts meaningful damage
+	// (or hits a champion/boss) so nearby monsters weigh rallying onto that threat.
+	if ( attacker != NULL && attacker->IsType( idPlayer::GetClassType() ) &&
+		attacker->entityNumber >= 0 && attacker->entityNumber < MAX_CLIENTS ) {
+		if ( damage >= 15 || ( rec != NULL && ( rec->boss >= 0 || rec->champion || rec->swarmRole == horde::SWARM_ROLE_HEAVY ) ) ) {
+			fighterCrowd[ attacker->entityNumber ].packThreatTime = gameLocal.time;
+		}
+	}
+	if ( !g_hordeDebugDamage.GetBool() ) {
 		return;
 	}
 	gameLocal.Printf( "HORDE_DAMAGE %d %s (%s) took %d from %s (%s) via %s, health %d\n", gameLocal.time, monster->GetName(),
@@ -2010,30 +4564,87 @@ void rvHordeGameState::MonsterKilled( idAI *monster, idEntity *attacker ) {
 	}
 	record->deathTime = gameLocal.time;
 	lastDamageTime = gameLocal.time;
+	waveStallStage = 0;
 	// a monster killed straight after it arrived warms its spawn spot (MMREX's heat)
 	if ( record->spawnSpot >= 0 && record->spawnSpot < HORDE_MAX_SPOTS && gameLocal.time - record->spawnTime < HORDE_HEAT_MSEC ) {
 		spotHeat[ record->spawnSpot ] = Min( HORDE_HEAT_MAX, SpotHeat( record->spawnSpot ) + 1.0f );
 	}
+	if ( record->warmup ) {
+		return;
+	}
 
 	idPlayer *killer = ( attacker != NULL && attacker->IsType( idPlayer::GetClassType() ) ) ? static_cast< idPlayer * >( attacker ) : NULL;
 	gameLocal.DPrintf( "Horde: %s killed by %s\n", monster->GetName(), attacker != NULL ? attacker->GetName() : "nothing" );
+	int momentum = 0;
 	if ( killer != NULL && !killer->spectating ) {
-		const int points = record->boss >= 0 ? 10 : ( record->champion ? 3 : 1 );
-		gameLocal.mpGame.AddPlayerScore( killer, points );
-		if ( killer->entityNumber >= 0 && killer->entityNumber < MAX_CLIENTS ) {
-			waveKills[ killer->entityNumber ]++;
+		const int k = killer->entityNumber;
+		if ( k >= 0 && k < MAX_CLIENTS ) {
+			waveKills[ k ]++;
+			const int step = Max( 1, g_hordeStreakStep.GetInteger() );
+			const int maxTier = g_hordeStreakMaxTier.GetInteger();
+			const int prevTier = horde::PerformanceTier( killStreak[ k ], step, maxTier );
+			killStreak[ k ]++;
+			momentum = horde::PerformanceTier( killStreak[ k ], step, maxTier );
+			streakStep = step;
+			momentumTier[ k ] = momentum;
+			streakProgress[ k ] = ( maxTier > 0 && momentum < maxTier ) ? ( killStreak[ k ] % step ) : step;
+			if ( momentum > prevTier && g_hordeMomentumMessages.GetBool() ) {
+				gameLocal.mpGame.CenterPrint( k, "#str_41456", idMultiplayerGame::CPARM_INT, momentum );
+				gameLocal.mpGame.AnnounceNumbered( k, AS_HORDE_MOMENTUM, momentum );
+			}
 		}
+		const int basePoints = record->boss >= 0 ? 10 : ( record->champion ? 3 : 1 );
+		const int bonusPoints = horde::MomentumScoreBonus( momentum, g_hordeStreakScoreBonus.GetInteger() );
+		const int killScore = basePoints + bonusPoints;
+		gameLocal.mpGame.AddPlayerScore( killer, killScore );
+		rvScorePlums::ServerSend( killer, monster->GetPhysics()->GetAbsBounds().GetCenter(), killScore );
 	}
 	if ( record->boss >= 0 ) {
-		gameLocal.mpGame.CenterPrint( -1, "#str_41415" );
+		bossHealth = 0;
+		bossMaxHealth = 0;
+		bool earnedExtraLife = false;
+		if ( killer != NULL && !killer->wantSpectate && killer->entityNumber >= 0 && killer->entityNumber < MAX_CLIENTS ) {
+			const int k = killer->entityNumber;
+			if ( horde::BossDamageEarnsLife( bossDamageTotal, bossDamageByClient[ k ] ) ) {
+				lives[ k ]++;
+				earnedExtraLife = true;
+				if ( IsEliminated( k ) ) {
+					SetEliminated( k, false );
+					eliminatedAtTime[ k ] = 0;
+					pendingRallyLoadout[ k ] = true;
+					killer->ServerSpectate( false );
+				}
+			}
+		}
+		bossDamageTotal = 0;
+		memset( bossDamageByClient, 0, sizeof( bossDamageByClient ) );
+		if ( earnedExtraLife && killer != NULL ) {
+			gameLocal.mpGame.CenterPrint( -1, "#str_41469", idMultiplayerGame::CPARM_CLIENT, killer->entityNumber );
+		} else {
+			gameLocal.mpGame.CenterPrint( -1, "#str_41415" );
+		}
 		gameLocal.mpGame.AnnounceTo( -1, AS_HORDE_BOSS_DEFEATED );	// openQ4
+		if ( earnedExtraLife && killer != NULL ) {
+			gameLocal.mpGame.AnnounceTo( killer->entityNumber, AS_HORDE_EXTRA_LIFE );
+		}
 	}
 
-	DropReward( monster, *record );
+	DropReward( monster, *record, momentum );
+	if ( g_hordeGauntletShards.GetBool() && killer != NULL && record->lastDamageWasGauntlet ) {
+		DropGauntletShards( monster, *record );
+	}
 
-	// kills earn an eliminated fighter back; a boss earns it outright
-	if ( record->counted ) {
-		killsTowardRally += record->boss >= 0 ? Max( 1, g_hordeRallyKills.GetInteger() ) : 1;
+	// Kills earn an eliminated fighter back only while someone is actually
+	// eliminated and rallies remain this wave. Champions count double; defeating
+	// a boss completes the active rally immediately.
+	const int maxRallies = g_hordeRalliesPerWave.GetInteger();
+	const int rallyNeeded = EffectiveRallyTarget();
+	if ( record->counted && rallyNeeded > 0 && ralliesThisWave < maxRallies && HasEliminatedFighter() ) {
+		if ( record->boss >= 0 ) {
+			killsTowardRally = Max( killsTowardRally, rallyNeeded );
+		} else {
+			killsTowardRally += horde::RallyKillCredit( record->champion );
+		}
 		Rally();
 	}
 }
@@ -2042,49 +4653,90 @@ void rvHordeGameState::MonsterKilled( idAI *monster, idEntity *attacker ) {
 ================
 rvHordeGameState::Rally
 
-g_hordeRallyKills monster kills bring one eliminated fighter back, at most
-once per wave, so a wave is not lost to one unlucky moment.
+Brings back the longest-waiting eliminated fighter (preferring fighters who
+have not yet been rallied this wave) once the scaled kill target is met.
+Respawning beside the squad and applying comeback health/protection/backup kit
+happen when the player's body enters the world (SelectRespawnPoint +
+ApplyPendingRallyLoadouts).
 ================
 */
 void rvHordeGameState::Rally( void ) {
-	const int needed = g_hordeRallyKills.GetInteger();
-	if ( needed <= 0 || ralliesThisWave >= 1 || killsTowardRally < needed || roundState != RS_ACTIVE ) {
+	const int needed = EffectiveRallyTarget();
+	const int maxRallies = g_hordeRalliesPerWave.GetInteger();
+	if ( !horde::RallyReady( killsTowardRally, needed, ralliesThisWave, maxRallies ) ||
+		roundState != RS_ACTIVE || gameLocal.numClients <= 0 ) {
 		return;
 	}
-	for ( int i = 0; i < gameLocal.numClients; i++ ) {
+	const int start = ( rallyCursor >= 0 ) ? ( rallyCursor % gameLocal.numClients ) : 0;
+	int best = -1;
+	int bestRalliedCount = 0x7fffffff;
+	int bestElimTime = 0x7fffffff;
+	for ( int step = 0; step < gameLocal.numClients; step++ ) {
+		const int i = ( start + step ) % gameLocal.numClients;
 		idEntity *ent = gameLocal.entities[ i ];
 		if ( ent == NULL || !ent->IsType( idPlayer::GetClassType() ) || !IsEliminated( i ) ) {
 			continue;
 		}
-		idPlayer *p = static_cast< idPlayer * >( ent );
+		const idPlayer *p = static_cast< const idPlayer * >( ent );
 		if ( p->wantSpectate ) {
 			continue;
 		}
-		SetEliminated( i, false );
-		lives[ i ] = 1;
-		p->ServerSpectate( false );
-		killsTowardRally = 0;
-		ralliesThisWave++;
-		gameLocal.mpGame.CenterPrint( -1, "#str_41418", idMultiplayerGame::CPARM_CLIENT, i );
-		gameLocal.mpGame.AnnounceTo( i, AS_HORDE_BACK_IN_FIGHT );	// openQ4
+		const int rCount = ralliedCountThisWave[ i ];
+		const int eTime = eliminatedAtTime[ i ];
+		if ( best < 0 || rCount < bestRalliedCount || ( rCount == bestRalliedCount && eTime < bestElimTime ) ) {
+			best = i;
+			bestRalliedCount = rCount;
+			bestElimTime = eTime;
+		}
+	}
+	if ( best < 0 ) {
 		return;
+	}
+	idPlayer *p = static_cast< idPlayer * >( gameLocal.entities[ best ] );
+	SetEliminated( best, false );
+	eliminatedAtTime[ best ] = 0;
+	lives[ best ] = 1;
+	ralliedCountThisWave[ best ]++;
+	pendingRallyLoadout[ best ] = true;
+	p->ServerSpectate( false );
+	const float protectSec = Max( 0.0f, g_hordeRallyProtection.GetFloat() );
+	rallyProtectEndTime[ best ] = protectSec > 0.0f ? ( gameLocal.time + SEC2MS( protectSec ) ) : 0;
+	killsTowardRally = 0;
+	ralliesThisWave++;
+	rallyCursor = ( best + 1 ) % gameLocal.numClients;
+	gameLocal.mpGame.CenterPrint( -1, "#str_41418", idMultiplayerGame::CPARM_CLIENT, best );
+	gameLocal.mpGame.AnnounceTo( best, AS_HORDE_BACK_IN_FIGHT );	// openQ4
+	for ( int i = 0; i < gameLocal.numClients; i++ ) {
+		if ( i != best && gameLocal.entities[ i ] != NULL && gameLocal.entities[ i ]->IsType( idPlayer::GetClassType() ) ) {
+			gameLocal.mpGame.AnnounceTo( i, AS_HORDE_TEAMMATE_RALLIED );
+		}
 	}
 }
 
 /*
 ================
 rvHordeGameState::DropReward
+
+Profiled drops after MMREX: each monster type favors ammo/supplies matching its
+own weapon and role, filtered against weapons actually present on the map or
+carried by living fighters, with momentum upgrades and gentle reward magnetism.
 ================
 */
-void rvHordeGameState::DropReward( idAI *monster, const hordeMonster_t &record ) {
-	const bool rich = record.boss >= 0 || record.champion;
-	if ( !rich && rng.Float() >= g_hordeDropChance.GetFloat() ) {
-		return;
+void rvHordeGameState::DropReward( idAI *monster, const hordeMonster_t &record, int momentumTier ) {
+	const uint32_t ammoMask = LiveAmmoMask();
+	horde::dropItem_t item = horde::DROP_NONE;
+	if ( record.boss >= 0 ) {
+		item = horde::PickBossDrop( rng, g_hordeBossPowerupChance.GetFloat(), ammoMask );
+	} else if ( record.champion ) {
+		item = horde::PickChampionDrop( momentumTier, rng, g_hordeChampionDropChance.GetFloat(),
+			g_hordeStreakDropBonus.GetFloat(), g_hordeStreakUpgradeChance.GetFloat(), ammoMask );
+	} else {
+		item = horde::PickRegularDrop( settings, record.type, roundNumber, momentumTier, rng,
+			g_hordeDropChance.GetFloat(), g_hordeDropProfileBias.GetFloat(),
+			g_hordeStreakDropBonus.GetFloat(), g_hordeStreakUpgradeChance.GetFloat(), ammoMask );
 	}
-	const char *classname = rich ?
-		hordeRichDrops[ rng.Int( sizeof( hordeRichDrops ) / sizeof( hordeRichDrops[ 0 ] ) ) ] :
-		hordeDrops[ rng.Int( sizeof( hordeDrops ) / sizeof( hordeDrops[ 0 ] ) ) ];
-	if ( gameLocal.FindEntityDefDict( classname, false ) == NULL ) {
+	const char *classname = horde::DropClassname( item );
+	if ( classname == NULL || gameLocal.FindEntityDefDict( classname, false ) == NULL ) {
 		return;
 	}
 	idDict args;
@@ -2093,11 +4745,55 @@ void rvHordeGameState::DropReward( idAI *monster, const hordeMonster_t &record )
 	args.Set( "no_respawn", "1" );
 	args.SetVector( "origin", monster->GetPhysics()->GetAbsBounds().GetCenter() );
 	args.SetFloat( "angle", 360.0f * rng.Float() );
-	idEntity *item = NULL;
-	if ( gameLocal.SpawnEntityDef( args, &item ) && item != NULL ) {
+	idEntity *ent = NULL;
+	if ( gameLocal.SpawnEntityDef( args, &ent ) && ent != NULL ) {
 		const float angle = rng.Float() * idMath::TWO_PI;
-		item->GetPhysics()->SetLinearVelocity( idVec3( idMath::Cos( angle ) * 100.0f, idMath::Sin( angle ) * 100.0f, 200.0f ) );
-		item->PostEventMS( &EV_Remove, HORDE_DROP_REMOVE_MSEC );
+		const float hSpeed = 75.0f + rng.Float() * 80.0f;
+		const float vSpeed = 190.0f + rng.Float() * 70.0f;
+		ent->GetPhysics()->SetLinearVelocity( idVec3( idMath::Cos( angle ) * hSpeed, idMath::Sin( angle ) * hSpeed, vSpeed ) );
+		ent->PostEventMS( &EV_Remove, HORDE_DROP_REMOVE_MSEC );
+		RegisterMagnetDrop( ent );
+	}
+}
+
+/*
+================
+rvHordeGameState::DropGauntletShards
+
+Finishing a monster with the Gauntlet scatters 2-6 armor shards scaled by the
+monster's director point cost (independent of its normal reward drop, after
+MMREX's Chainfist armor shards).
+================
+*/
+void rvHordeGameState::DropGauntletShards( idAI *monster, const hordeMonster_t &record ) {
+	const char *shardClass = horde::DropClassname( horde::DROP_ARMOR_SHARD );
+	if ( shardClass == NULL || gameLocal.FindEntityDefDict( shardClass, false ) == NULL ) {
+		return;
+	}
+	int cost = 1;
+	if ( record.boss >= 0 && record.boss < horde::NUM_BOSS_PROFILES ) {
+		cost = horde::bossProfiles[ record.boss ].cost;
+	} else if ( record.type >= 0 && record.type < horde::NUM_MONSTER_TYPES ) {
+		cost = horde::monsterTypes[ record.type ].cost;
+	}
+	const int shardCount = horde::GauntletShardCount( cost );
+	const idVec3 center = monster->GetPhysics()->GetAbsBounds().GetCenter();
+	for ( int s = 0; s < shardCount; s++ ) {
+		idDict args;
+		args.Set( "classname", shardClass );
+		args.Set( "dropped", "1" );
+		args.Set( "no_respawn", "1" );
+		args.SetVector( "origin", center );
+		args.SetFloat( "angle", 360.0f * rng.Float() );
+		idEntity *ent = NULL;
+		if ( gameLocal.SpawnEntityDef( args, &ent ) && ent != NULL ) {
+			const float angle = rng.Float() * idMath::TWO_PI;
+			const float hSpeed = 70.0f + rng.Float() * 90.0f;
+			const float vSpeed = 200.0f + rng.Float() * 90.0f;
+			ent->GetPhysics()->SetLinearVelocity( idVec3( idMath::Cos( angle ) * hSpeed, idMath::Sin( angle ) * hSpeed, vSpeed ) );
+			ent->PostEventMS( &EV_Remove, HORDE_DROP_REMOVE_MSEC );
+			RegisterMagnetDrop( ent );
+		}
 	}
 }
 
@@ -2121,6 +4817,11 @@ void rvHordeGameState::PlayerDeath( idPlayer* dead, idPlayer* killer ) {
 		return;
 	}
 	waveDeaths[ i ]++;
+	killStreak[ i ] = 0;
+	momentumTier[ i ] = 0;
+	streakProgress[ i ] = 0;
+	rallyProtectEndTime[ i ] = 0;
+	pendingRallyLoadout[ i ] = false;
 	lives[ i ] = Max( 0, lives[ i ] - 1 );
 	if ( lives[ i ] > 0 ) {
 		gameLocal.mpGame.CenterPrint( i, "#str_41417", idMultiplayerGame::CPARM_INT, lives[ i ] );
@@ -2129,7 +4830,13 @@ void rvHordeGameState::PlayerDeath( idPlayer* dead, idPlayer* killer ) {
 		}
 		return;
 	}
+	const bool hadEliminated = HasEliminatedFighter();
 	SetEliminated( i, true );
+	eliminatedAtTime[ i ] = gameLocal.time;
+	if ( !hadEliminated ) {
+		killsTowardRally = 0;
+	}
+	lastElimRemindTime[ i ] = gameLocal.time;
 	gameLocal.mpGame.CenterPrint( i, "#str_41416" );
 	gameLocal.mpGame.AnnounceTo( i, AS_HORDE_OUT_UNTIL_NEXT );	// openQ4
 
@@ -2176,6 +4883,15 @@ void rvHordeGameState::ClientDisconnect( idPlayer* player ) {
 		lives[ player->entityNumber ] = 0;
 		waveKills[ player->entityNumber ] = 0;
 		waveDeaths[ player->entityNumber ] = 0;
+		killStreak[ player->entityNumber ] = 0;
+		rallyProtectEndTime[ player->entityNumber ] = 0;
+		lastElimRemindTime[ player->entityNumber ] = 0;
+		eliminatedAtTime[ player->entityNumber ] = 0;
+		ralliedCountThisWave[ player->entityNumber ] = 0;
+		pendingRallyLoadout[ player->entityNumber ] = false;
+	}
+	if ( !HasEliminatedFighter() ) {
+		killsTowardRally = 0;
 	}
 }
 
@@ -2210,8 +4926,13 @@ void rvHordeGameState::GameStateChanged( void ) {
 			const announcerSound_t number = idMultiplayerGame::AnnouncerNumber( roundNumber );
 			const announcerSound_t waveCue = ( waves > 0 && roundNumber >= waves ) ? AS_HORDE_FINAL_WAVE :
 				( number != AS_NUM_SOUNDS ? AS_HORDE_WAVE_WORD : AS_ROUND_PREPARE );
+			gameLocal.mpGame.RemoveAnnouncerSound( AS_GENERAL_PREPARE_TO_FIGHT );
 			gameLocal.mpGame.RemoveAnnouncerSound( AS_ROUND_PREPARE );
-			gameLocal.mpGame.RemoveAnnouncerSound( waveCue );
+			gameLocal.mpGame.RemoveAnnouncerSound( AS_WAVE_BEGINS_IN );
+			gameLocal.mpGame.RemoveAnnouncerSound( AS_BEGINS_IN );
+			gameLocal.mpGame.RemoveAnnouncerSound( AS_HORDE_WAVE_WORD );
+			gameLocal.mpGame.RemoveAnnouncerSound( AS_HORDE_FINAL_WAVE );
+			gameLocal.mpGame.RemoveAnnouncerSound( AS_HORDE_WAVE_CLEARED );
 			gameLocal.mpGame.RemoveAnnouncerSoundRange( AS_NUMBER_1, AS_NUMBER_20 );
 			gameLocal.mpGame.RemoveAnnouncerSound( AS_GENERAL_THREE );
 			gameLocal.mpGame.RemoveAnnouncerSound( AS_GENERAL_TWO );
@@ -2220,14 +4941,54 @@ void rvHordeGameState::GameStateChanged( void ) {
 			if ( waveCue == AS_HORDE_WAVE_WORD ) {
 				gameLocal.mpGame.ScheduleAnnouncerSound( number, gameLocal.time );
 			}
+			const int remainingMsec = roundStateTime - gameLocal.time;
+			if ( remainingMsec >= 7000 ) {
+				gameLocal.mpGame.ScheduleAnnouncerSound( AS_WAVE_BEGINS_IN, roundStateTime - 5000 );
+			} else if ( remainingMsec >= 6500 ) {
+				gameLocal.mpGame.ScheduleAnnouncerSound( AS_BEGINS_IN, roundStateTime - 4900 );
+			}
 			gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_THREE, roundStateTime - 3000 );
 			gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_TWO, roundStateTime - 2000 );
 			gameLocal.mpGame.ScheduleAnnouncerSound( AS_GENERAL_ONE, roundStateTime - 1000 );
 			break;
 		}
 		case RS_ACTIVE: {
-			localPlayer->GUIMainNotice( common->GetLocalizedString( "#str_41332" ) );
-			gameLocal.mpGame.ScheduleAnnouncerSound( AS_ROUND_FIGHT, gameLocal.time );
+			gameLocal.mpGame.RemoveAnnouncerSound( AS_GENERAL_PREPARE_TO_FIGHT );
+			gameLocal.mpGame.RemoveAnnouncerSound( AS_ROUND_PREPARE );
+			gameLocal.mpGame.RemoveAnnouncerSound( AS_WAVE_BEGINS_IN );
+			gameLocal.mpGame.RemoveAnnouncerSound( AS_BEGINS_IN );
+			gameLocal.mpGame.RemoveAnnouncerSound( AS_GENERAL_THREE );
+			gameLocal.mpGame.RemoveAnnouncerSound( AS_GENERAL_TWO );
+			gameLocal.mpGame.RemoveAnnouncerSound( AS_GENERAL_ONE );
+			// openQ4: match the wave-start banner text to the randomly picked
+			// announcer callout (or keep stock "FIGHT!" when g_announcer == 0).
+			static const struct {
+				announcerSound_t	cue;
+				const char *		banner;
+			} hordeFightCalls[] = {
+				{ AS_HORDE_FIGHT_INCOMING,			"#str_41470" },
+				{ AS_HORDE_FIGHT_LOCK_AND_LOAD,		"#str_41471" },
+				{ AS_HORDE_FIGHT_HERE_THEY_COME,	"#str_41472" },
+				{ AS_HORDE_FIGHT_HOLD_THE_LINE,		"#str_41473" },
+				{ AS_HORDE_FIGHT_WEAPONS_FREE,		"#str_41474" },
+				{ AS_HORDE_FIGHT_STAND_YOUR_GROUND,	"#str_41475" },
+				{ AS_HORDE_FIGHT_SURVIVE,			"#str_41476" },
+				{ AS_HORDE_FIGHT_GIVE_THEM_HELL,	"#str_41477" },
+			};
+			const int numFightCalls = sizeof( hordeFightCalls ) / sizeof( hordeFightCalls[ 0 ] );
+			if ( g_announcer.GetInteger() != 0 ) {
+				static int lastFightPick = -1;
+				int pick = gameLocal.random.RandomInt( numFightCalls );
+				if ( numFightCalls > 1 && pick == lastFightPick ) {
+					pick = ( pick + 1 + gameLocal.random.RandomInt( numFightCalls - 1 ) ) % numFightCalls;
+				}
+				lastFightPick = pick;
+				localPlayer->GUIMainNotice( common->GetLocalizedString( hordeFightCalls[ pick ].banner ) );
+				gameLocal.mpGame.ScheduleAnnouncerSound( hordeFightCalls[ pick ].cue, gameLocal.time );
+			} else {
+				localPlayer->GUIMainNotice( common->GetLocalizedString( "#str_41332" ) );
+				gameLocal.mpGame.ScheduleAnnouncerSound( AS_HORDE_FIGHT, gameLocal.time );
+			}
 			break;
 		}
 		case RS_COMPLETE: {
@@ -2301,8 +5062,18 @@ void rvHordeGameState::SendInitialState( const idMessageSender &sender, int clie
 	invalidState.monstersAlive = -1;
 	invalidState.waveBoss = -2;
 	invalidState.waveTheme = -1;
+	invalidState.waveWildcard = -1;
+	invalidState.bossHealth = -1;
+	invalidState.bossMaxHealth = -1;
+	invalidState.rallyProgress = -1;
+	invalidState.rallyTarget = -1;
+	invalidState.streakStep = -1;
+	invalidState.markerCount = -1;
+	invalidState.radarCount = -1;
 	for ( int i = 0; i < MAX_CLIENTS; i++ ) {
 		invalidState.lives[ i ] = -1;
+		invalidState.momentumTier[ i ] = -1;
+		invalidState.streakProgress[ i ] = -1;
 	}
 
 	previousGameState = &invalidState;
@@ -2335,11 +5106,65 @@ void rvHordeGameState::PackState( idBitMsg& outMsg ) {
 		outMsg.WriteByte( MSG_HORDE_THEME );
 		outMsg.WriteByte( idMath::ClampInt( 0, 255, waveTheme ) );
 	}
+	if ( waveWildcard != previous->waveWildcard ) {
+		outMsg.WriteByte( MSG_HORDE_WILDCARD );
+		outMsg.WriteByte( idMath::ClampInt( 0, 255, waveWildcard ) );
+	}
+	if ( bossHealth != previous->bossHealth || bossMaxHealth != previous->bossMaxHealth ) {
+		outMsg.WriteByte( MSG_HORDE_BOSS_HEALTH );
+		outMsg.WriteLong( Max( 0, bossHealth ) );
+		outMsg.WriteLong( Max( 0, bossMaxHealth ) );
+	}
+	if ( rallyProgress != previous->rallyProgress || rallyTarget != previous->rallyTarget ) {
+		outMsg.WriteByte( MSG_HORDE_RALLY );
+		outMsg.WriteByte( idMath::ClampInt( 0, 255, rallyProgress ) );
+		outMsg.WriteByte( idMath::ClampInt( 0, 255, rallyTarget ) );
+	}
+	bool markersChanged = ( markerCount != previous->markerCount );
+	for ( int i = 0; !markersChanged && i < markerCount; i++ ) {
+		if ( markers[ i ].kind != previous->markers[ i ].kind || markers[ i ].origin != previous->markers[ i ].origin ) {
+			markersChanged = true;
+		}
+	}
+	if ( markersChanged ) {
+		const int n = idMath::ClampInt( 0, HORDE_MAX_MARKERS, markerCount );
+		outMsg.WriteByte( MSG_HORDE_MARKERS );
+		outMsg.WriteByte( n );
+		for ( int i = 0; i < n; i++ ) {
+			outMsg.WriteByte( idMath::ClampInt( 0, 255, markers[ i ].kind ) );
+			outMsg.WriteShort( idMath::ClampInt( -32767, 32767, int( markers[ i ].origin.x ) ) );
+			outMsg.WriteShort( idMath::ClampInt( -32767, 32767, int( markers[ i ].origin.y ) ) );
+			outMsg.WriteShort( idMath::ClampInt( -32767, 32767, int( markers[ i ].origin.z ) ) );
+		}
+	}
+	bool radarChanged = ( radarCount != previous->radarCount );
+	for ( int i = 0; !radarChanged && i < radarCount && i < horde::RADAR_MAX_BLIPS; i++ ) {
+		if ( radarBlips[ i ] != previous->radarBlips[ i ] ) {
+			radarChanged = true;
+		}
+	}
+	if ( radarChanged ) {
+		const int n = idMath::ClampInt( 0, horde::RADAR_MAX_BLIPS, radarCount );
+		outMsg.WriteByte( MSG_HORDE_RADAR );
+		outMsg.WriteByte( n );
+		for ( int i = 0; i < n; i++ ) {
+			outMsg.WriteLong( int( radarBlips[ i ] ) );
+		}
+	}
 	for ( int i = 0; i < MAX_CLIENTS; i++ ) {
 		if ( lives[ i ] != previous->lives[ i ] ) {
 			outMsg.WriteByte( MSG_HORDE_LIVES );
 			outMsg.WriteByte( i );
 			outMsg.WriteByte( idMath::ClampInt( 0, 255, lives[ i ] ) );
+		}
+		if ( momentumTier[ i ] != previous->momentumTier[ i ] ||
+			streakProgress[ i ] != previous->streakProgress[ i ] ||
+			( momentumTier[ i ] > 0 && streakStep != previous->streakStep ) ) {
+			outMsg.WriteByte( MSG_HORDE_STREAK );
+			outMsg.WriteByte( i );
+			outMsg.WriteByte( idMath::ClampInt( 0, 255, momentumTier[ i ] ) );
+			outMsg.WriteByte( idMath::ClampInt( 0, 255, streakProgress[ i ] ) );
+			outMsg.WriteByte( idMath::ClampInt( 1, 255, streakStep ) );
 		}
 	}
 }
@@ -2382,16 +5207,85 @@ void rvHordeGameState::UnpackState( const idBitMsg& inMsg ) {
 			case MSG_HORDE_THEME:
 				waveTheme = inMsg.ReadByte();
 				break;
+			case MSG_HORDE_WILDCARD:
+				waveWildcard = inMsg.ReadByte();
+				break;
+			case MSG_HORDE_BOSS_HEALTH:
+				bossHealth = inMsg.ReadLong();
+				bossMaxHealth = inMsg.ReadLong();
+				break;
+			case MSG_HORDE_RALLY:
+				rallyProgress = inMsg.ReadByte();
+				rallyTarget = inMsg.ReadByte();
+				break;
+			case MSG_HORDE_MARKERS: {
+				const int n = inMsg.ReadByte();
+				if ( inMsg.IsReadOverflowed() ) {
+					return;
+				}
+				markerCount = idMath::ClampInt( 0, HORDE_MAX_MARKERS, n );
+				for ( int i = 0; i < n; i++ ) {
+					const int kind = inMsg.ReadByte();
+					const short mx = inMsg.ReadShort();
+					const short my = inMsg.ReadShort();
+					const short mz = inMsg.ReadShort();
+					if ( inMsg.IsReadOverflowed() ) {
+						markerCount = Min( markerCount, i );
+						return;
+					}
+					if ( i < HORDE_MAX_MARKERS ) {
+						markers[ i ].kind = kind;
+						markers[ i ].origin.Set( float( mx ), float( my ), float( mz ) );
+					}
+				}
+				break;
+			}
+			case MSG_HORDE_RADAR: {
+				const int n = inMsg.ReadByte();
+				if ( inMsg.IsReadOverflowed() ) {
+					return;
+				}
+				radarCount = idMath::ClampInt( 0, horde::RADAR_MAX_BLIPS, n );
+				for ( int i = 0; i < n; i++ ) {
+					const uint32_t packed = uint32_t( inMsg.ReadLong() );
+					if ( inMsg.IsReadOverflowed() ) {
+						radarCount = Min( radarCount, i );
+						return;
+					}
+					if ( i < horde::RADAR_MAX_BLIPS ) {
+						radarBlips[ i ] = packed;
+					}
+				}
+				break;
+			}
 			case MSG_HORDE_LIVES: {
 				const int client = inMsg.ReadByte();
 				const int count = inMsg.ReadByte();
+				if ( inMsg.IsReadOverflowed() ) {
+					return;
+				}
 				if ( client >= 0 && client < MAX_CLIENTS ) {
 					lives[ client ] = count;
 				}
 				break;
 			}
+			case MSG_HORDE_STREAK: {
+				const int client = inMsg.ReadByte();
+				const int tier = inMsg.ReadByte();
+				const int prog = inMsg.ReadByte();
+				const int step = inMsg.ReadByte();
+				if ( inMsg.IsReadOverflowed() ) {
+					return;
+				}
+				streakStep = Max( 1, step );
+				if ( client >= 0 && client < MAX_CLIENTS ) {
+					momentumTier[ client ] = tier;
+					streakProgress[ client ] = prog;
+				}
+				break;
+			}
 			default:
-				gameLocal.Error( "rvHordeGameState::UnpackState() - Unknown data identifier '%d'\n", index );
+				gameLocal.Warning( "rvHordeGameState::UnpackState() - Unknown data identifier '%d'\n", index );
 				return;
 		}
 	}
@@ -2407,11 +5301,26 @@ bool rvHordeGameState::operator==( const rvHordeGameState& rhs ) const {
 		return false;
 	}
 	if ( monstersAlive != rhs.monstersAlive || waveSpawning != rhs.waveSpawning ||
-		waveBoss != rhs.waveBoss || waveTheme != rhs.waveTheme ) {
+		waveBoss != rhs.waveBoss || waveTheme != rhs.waveTheme ||
+		waveWildcard != rhs.waveWildcard || bossHealth != rhs.bossHealth ||
+		bossMaxHealth != rhs.bossMaxHealth || rallyProgress != rhs.rallyProgress ||
+		rallyTarget != rhs.rallyTarget || streakStep != rhs.streakStep ||
+		markerCount != rhs.markerCount || radarCount != rhs.radarCount ) {
 		return false;
 	}
+	for ( int i = 0; i < markerCount && i < HORDE_MAX_MARKERS; i++ ) {
+		if ( markers[ i ].kind != rhs.markers[ i ].kind || markers[ i ].origin != rhs.markers[ i ].origin ) {
+			return false;
+		}
+	}
+	for ( int i = 0; i < radarCount && i < horde::RADAR_MAX_BLIPS; i++ ) {
+		if ( radarBlips[ i ] != rhs.radarBlips[ i ] ) {
+			return false;
+		}
+	}
 	for ( int i = 0; i < MAX_CLIENTS; i++ ) {
-		if ( lives[ i ] != rhs.lives[ i ] ) {
+		if ( lives[ i ] != rhs.lives[ i ] || momentumTier[ i ] != rhs.momentumTier[ i ] ||
+			streakProgress[ i ] != rhs.streakProgress[ i ] ) {
 			return false;
 		}
 	}
@@ -2429,8 +5338,24 @@ rvHordeGameState& rvHordeGameState::operator=( const rvHordeGameState& rhs ) {
 	waveSpawning = rhs.waveSpawning;
 	waveBoss = rhs.waveBoss;
 	waveTheme = rhs.waveTheme;
+	waveWildcard = rhs.waveWildcard;
+	bossHealth = rhs.bossHealth;
+	bossMaxHealth = rhs.bossMaxHealth;
+	rallyProgress = rhs.rallyProgress;
+	rallyTarget = rhs.rallyTarget;
+	streakStep = rhs.streakStep;
+	markerCount = rhs.markerCount;
+	for ( int i = 0; i < HORDE_MAX_MARKERS; i++ ) {
+		markers[ i ] = rhs.markers[ i ];
+	}
+	radarCount = rhs.radarCount;
+	for ( int i = 0; i < horde::RADAR_MAX_BLIPS; i++ ) {
+		radarBlips[ i ] = rhs.radarBlips[ i ];
+	}
 	for ( int i = 0; i < MAX_CLIENTS; i++ ) {
 		lives[ i ] = rhs.lives[ i ];
+		momentumTier[ i ] = rhs.momentumTier[ i ];
+		streakProgress[ i ] = rhs.streakProgress[ i ];
 	}
 	return *this;
 }
@@ -2524,12 +5449,27 @@ void rvHordeGameState::PrecacheRoster( void ) {
 			gameLocal.CacheDictionaryMedia( dict );
 		}
 	}
-	for ( size_t i = 0; i < sizeof( hordeDrops ) / sizeof( hordeDrops[ 0 ] ); i++ ) {
-		gameLocal.FindEntityDef( hordeDrops[ i ], false );
-		declManager->FindEffect( HORDE_ARRIVAL_FX, false );
+	// Failed Transfers split dynamically on fatal damage; precache both halves so
+	// the first split mid-wave never hitches loading models/sounds.
+	static const char *splitDefs[] = {
+		"monster_failed_transfer_torso",
+		"monster_failed_transfer_legs"
+	};
+	for ( int i = 0; i < 2; i++ ) {
+		const idDict *dict = gameLocal.FindEntityDefDict( splitDefs[ i ], false );
+		if ( dict != NULL ) {
+			gameLocal.CacheDictionaryMedia( dict );
+		}
 	}
-	for ( size_t i = 0; i < sizeof( hordeRichDrops ) / sizeof( hordeRichDrops[ 0 ] ); i++ ) {
-		gameLocal.FindEntityDef( hordeRichDrops[ i ], false );
+	declManager->FindEffect( HORDE_ARRIVAL_FX, false );
+	for ( int i = horde::DROP_NONE + 1; i < horde::DROP_COUNT; i++ ) {
+		const char *dropClass = horde::DropClassname( static_cast< horde::dropItem_t >( i ) );
+		if ( dropClass != NULL ) {
+			const idDict *dict = gameLocal.FindEntityDefDict( dropClass, false );
+			if ( dict != NULL ) {
+				gameLocal.CacheDictionaryMedia( dict );
+			}
+		}
 	}
 	declManager->FindMaterial( "models/quaddamage_overlay", false );
 	declManager->FindMaterial( "models/haste_overlay", false );

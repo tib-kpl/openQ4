@@ -191,7 +191,8 @@ void rvStatWindow::SetupStatWindow( idUserInterface* hud, bool useSpectator ) {
 	}
 
 	statHud->SetStateInt( "gametype", gameLocal.gameType );
-	statHud->SetStateInt( "playerteam", gameLocal.GetLocalPlayer()->team );
+	idPlayer *localPlayer = gameLocal.GetLocalPlayer();
+	statHud->SetStateInt( "playerteam", localPlayer ? localPlayer->team : TEAM_NONE );
 
 	statHud->StateChanged ( gameLocal.time );
 
@@ -299,11 +300,16 @@ void rvStatWindow::SelectPlayer( int clientNum ) {
 	// end-game awards
 	for( int i = 0; i < EGA_NUM_AWARDS; i++ ) {
 		if( i < clientStat->endGameAwards.Num() ) {
-			statHud->SetStateInt( va( "eg_award%d", i ), 1 );
+			const int award = clientStat->endGameAwards[ i ];
+			if ( award > EGA_INVALID && award < EGA_NUM_AWARDS && endGameAwardInfo[ award ].name != NULL ) {
+				statHud->SetStateInt( va( "eg_award%d", i ), 1 );
 // RAVEN BEGIN
 // rhummer: Localized the award strings..
-			statHud->SetStateString( va( "eg_award%d_text", i ), common->GetLocalizedString( endGameAwardInfo[ clientStat->endGameAwards[ i ] ].name ) );
+				statHud->SetStateString( va( "eg_award%d_text", i ), common->GetLocalizedString( endGameAwardInfo[ award ].name ) );
 // RAVEN END
+			} else {
+				statHud->SetStateInt( va( "eg_award%d", i ), 0 );
+			}
 		} else {
 			statHud->SetStateInt( va( "eg_award%d", i), 0 );
 		}
@@ -319,7 +325,8 @@ void rvStatWindow::SelectPlayer( int clientNum ) {
 	int score = gameLocal.IsTeamGame() ? (gameLocal.mpGame.GetTeamScore( clientNum ) + gameLocal.mpGame.GetScore( clientNum )): gameLocal.mpGame.GetScore( clientNum );
 	statHud->SetStateString( "stat_score", va( "%d", score ) );
 
-	if( gameLocal.GetLocalPlayer()->IsFriend( clientNum ) ) {
+	idPlayer *localPlayer = gameLocal.GetLocalPlayer();
+	if( localPlayer && localPlayer->IsFriend( clientNum ) ) {
 		// remove friend label
 		statHud->SetStateString( "friend_button", common->GetLocalizedString( "#str_200249" ) );
 	} else {
@@ -327,7 +334,7 @@ void rvStatWindow::SelectPlayer( int clientNum ) {
 		statHud->SetStateString( "friend_button", common->GetLocalizedString( "#str_200248" ) );
 	}
 
-	if( gameLocal.GetLocalPlayer()->IsPlayerMuted( clientNum ) ) {
+	if( localPlayer && localPlayer->IsPlayerMuted( clientNum ) ) {
 		// unmute label
 		statHud->SetStateString( "mute_button", common->GetLocalizedString( "#str_200251" ) );
 	} else {

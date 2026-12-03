@@ -385,7 +385,7 @@ bool rvBSEManagerLocal::ServiceEffectTimed(class rvRenderEffectLocal* def, float
 idRenderModel* rvBSEManagerLocal::RenderEffect(class rvRenderEffectLocal* def, const struct viewDef_s* view) {
 	if (!def || !def->effect) {
 		if (def && def->dynamicModel) {
-			delete def->dynamicModel;
+			renderModelManager->FreeModel(def->dynamicModel);
 			def->dynamicModel = NULL;
 			def->dynamicModelFrameCount = 0;
 		}
@@ -476,11 +476,26 @@ bool rvBSEManagerLocal::CheckDefForSound(const renderEffect_t* def) {
 }
 
 void rvBSEManagerLocal::BeginLevelLoad(void) {
+	pauseTime = -1.0f;
 	ResetRateTimes();
 }
 
 void rvBSEManagerLocal::EndLevelLoad(void) {
+	pauseTime = -1.0f;
 	ResetRateTimes();
+	if (effects.GetAllocCount() == 0) {
+		effects.Shutdown();
+	}
+	bool hasLiveTraceModel = false;
+	for (int i = 0; i < mTraceModels.Num(); ++i) {
+		if (mTraceModels[i] != NULL) {
+			hasLiveTraceModel = true;
+			break;
+		}
+	}
+	if (!hasLiveTraceModel) {
+		mTraceModels.Clear();
+	}
 }
 
 void rvBSEManagerLocal::ResetRateTimes(void) {

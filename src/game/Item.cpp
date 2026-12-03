@@ -497,19 +497,22 @@ idItem::GetPhysicsToVisualTransform
 */
 bool idItem::GetPhysicsToVisualTransform( idVec3 &origin, idMat3 &axis ) {
 	if( simpleItem ) {
-		if ( gameLocal.GetLocalPlayer() && gameLocal.GetLocalPlayer()->GetRenderView() ) {
-			if( gameLocal.GetLocalPlayer()->spectating ) {
-				idPlayer* spec = (idPlayer*)gameLocal.entities[ gameLocal.GetLocalPlayer()->spectator ];
+		idPlayer *localPlayer = gameLocal.GetLocalPlayer();
+		if ( localPlayer && localPlayer->GetRenderView() ) {
+			if( localPlayer->spectating ) {
+				const int specIdx = localPlayer->spectator;
+				idPlayer* spec = ( specIdx >= 0 && specIdx < MAX_CLIENTS && gameLocal.entities[ specIdx ] && gameLocal.entities[ specIdx ]->IsType( idPlayer::GetClassType() ) )
+					? static_cast<idPlayer*>( gameLocal.entities[ specIdx ] ) : NULL;
 				if( spec && spec->GetRenderView() ) {
 					axis = spec->GetRenderView()->viewaxis;
 				} else {
 					// openQ4: the followed player can be gone before the next
 					// snapshot retargets us; axis was left unset here and the
 					// caller used it anyway, for every simple item that frame
-					axis = gameLocal.GetLocalPlayer()->GetRenderView()->viewaxis;
+					axis = localPlayer->GetRenderView()->viewaxis;
 				}
 			} else {
-				axis = gameLocal.GetLocalPlayer()->GetRenderView()->viewaxis;	
+				axis = localPlayer->GetRenderView()->viewaxis;
 			}
 		} else {
 			// dedicated server for instance
@@ -922,6 +925,11 @@ idItem::Pickup
 ================
 */
 bool idItem::Pickup( idPlayer *player ) {
+	if ( gameLocal.isMultiplayer && spawnArgs.GetInt( "givenToPlayer", "-1" ) == -1 &&
+		gameLocal.mpGame.GetGameState() != NULL && gameLocal.mpGame.GetGameState()->PickupsDisabled() ) {
+		return false;
+	}
+
 	//dropped weapon?
 	bool dropped = spawnArgs.GetBool( "dropped" );
 
@@ -1039,6 +1047,11 @@ bool idItem::Pickup( idPlayer *player ) {
 		}
 		if ( ( weaponItem || ammoItem ) && gameLocal.mpGame.HasModifier( MPMOD_FRENZY ) ) {
 			respawn = Min( respawn, Max( MP_FRENZY_RESPAWN_FLOOR, respawn * MP_FRENZY_RESPAWN_SCALE ) );
+		}
+		// openQ4 MP-26: non-weapon pickups respawn slower in Horde so monster
+		// drops and resource management matter (weapons stay exempt, after MMREX)
+		if ( !weaponItem && MPGameTypeHasAny( gameLocal.gameType, GTF_HORDE ) ) {
+			respawn *= gameLocal.mpGame.HordeItemRespawnScale();
 		}
 	}
 
@@ -1230,9 +1243,10 @@ void idItem::Event_Pickup( int clientNum ) {
 	}
 	
 	if( clientNum == gameLocal.localClientNum ) {
-		player = (idPlayer*)gameLocal.entities[ clientNum ];
-		player->lastPickupTime = gameLocal.time;
+		idEntity *ent = ( clientNum >= 0 && clientNum < MAX_CLIENTS ) ? gameLocal.entities[ clientNum ] : NULL;
+		player = ( ent && ent->IsType( idPlayer::GetClassType() ) ) ? static_cast<idPlayer*>( ent ) : NULL;
 		if ( player ) {
+			player->lastPickupTime = gameLocal.time;
 			player->GiveItem( this );
 		}
 	}
@@ -2408,8 +2422,10 @@ bool rvItemCTFFlag::GiveToPlayer( idPlayer* player, bool updateHud ) {
 		// If the flag was dropped, return it		
 		if ( dropped ) {
 			// openQ4: the Classic ruleset pays Threewave CTF's recovery bonus
-			if ( !rvClassicRules::AwardFlagReturn( player ) ) {
+			const idVec3 flagOrigin = GetPhysics()->GetAbsBounds().GetCenter();
+			if ( !rvClassicRules::AwardFlagReturn( player, &flagOrigin ) ) {
 				gameLocal.mpGame.AddPlayerTeamScore( player, 2 );
+				rvScorePlums::ServerSend( player, flagOrigin, 2 );
 			}
 			statManager->FlagReturned( player );
 			ResetFlag ( teamPowerup );
@@ -2449,6 +2465,10 @@ rvItemCTFFlag::Pickup
 ================
 */
 bool rvItemCTFFlag::Pickup( idPlayer *player ) {
+	if ( gameLocal.isMultiplayer && gameLocal.mpGame.GetGameState() != NULL &&
+		gameLocal.mpGame.GetGameState()->PickupsDisabled() ) {
+		return false;
+	}
 	if( gameLocal.isClient ) {
 		// no client-side CTF flag prediction
 		return false;
@@ -2484,6 +2504,7 @@ bool rvItemCTFFlag::Pickup( idPlayer *player ) {
 	// openQ4: Threewave CTF gives nothing for lifting the flag
 	if ( !rvClassicRules::AwardFlagPickup( player ) ) {
 		gameLocal.mpGame.AddPlayerTeamScore( player, 1 );
+		rvScorePlums::ServerSend( player, GetPhysics()->GetAbsBounds().GetCenter(), 1 );
 	}
 
 	if( gameLocal.gameType == GAME_CTF || gameLocal.gameType == GAME_ARENA_CTF ) { 

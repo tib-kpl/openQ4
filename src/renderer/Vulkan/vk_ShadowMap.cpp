@@ -1856,6 +1856,7 @@ static vkShadowLightHistory_t *VK_ShadowMap_FindLightHistory(
 		return NULL;
 	}
 	vkShadowLightHistory_t *oldest = &vkShadow.lightHistory[ 0 ];
+	vkShadowLightHistory_t *firstFree = NULL;
 	for ( int i = 0 ; i < VK_SHADOW_LIGHT_HISTORY_SLOTS ; i++ ) {
 		vkShadowLightHistory_t &history = vkShadow.lightHistory[ i ];
 		if ( history.valid && history.renderWorld == renderWorld
@@ -1863,12 +1864,17 @@ static vkShadowLightHistory_t *VK_ShadowMap_FindLightHistory(
 			return &history;
 		}
 		if ( !history.valid ) {
-			oldest = &history;
-			break;
+			if ( firstFree == NULL ) {
+				firstFree = &history;
+			}
+			continue;
 		}
 		if ( history.lastTouchedFrame < oldest->lastTouchedFrame ) {
 			oldest = &history;
 		}
+	}
+	if ( firstFree != NULL ) {
+		oldest = firstFree;
 	}
 	memset( oldest, 0, sizeof( *oldest ) );
 	oldest->valid = true;
@@ -5689,6 +5695,15 @@ static int VK_ClassicShadow_DrawPointPass(
 		}
 		const classicInteractionDomainShadowCaster_t &caster =
 			*casterPlan.caster;
+		if ( pass.legacyViewLight != NULL ) {
+			vkShadow.pointCasterFaceTests++;
+			if ( R_ShadowMapCasterOutsidePointFace( pass.legacyViewLight,
+					caster.modelMatrix, caster.boundsMin, caster.boundsMax,
+					cubeFace ) ) {
+				vkShadow.pointCasterFaceCulled++;
+				continue;
+			}
+		}
 		vkCasterPush_t push;
 		memset( &push, 0, sizeof( push ) );
 		myGlMultMatrix( caster.modelMatrix, faceViewMatrix, push.mvp );
@@ -6317,11 +6332,10 @@ static void VK_ShadowMap_DrawMomentChain( vkMomentPassCtx_t &ctx, const vkMoment
 						VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( push ), &push );
 				boundGeometry = true;
 			}
-			const VkDescriptorSet sets[ 2 ] = { alphaSet, coverageSet };
-			vkCmdBindDescriptorSets( ctx.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ctx.layout, 0, 2, sets, 0, NULL );
+			const VkDescriptorSet sets[ 3 ] = { alphaSet, coverageSet, ctx.uniformSet };
 			const uint32_t dynamicOffset = (uint32_t)uniformOffset;
-			vkCmdBindDescriptorSets( ctx.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ctx.layout, 2, 1,
-					&ctx.uniformSet, 1, &dynamicOffset );
+			vkCmdBindDescriptorSets( ctx.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ctx.layout, 0, 3,
+					sets, 1, &dynamicOffset );
 			VK_Device_CountDrawIndexed( (int)casterGeo->numIndexes, (int)casterGeo->numVerts );
 			vkCmdDrawIndexed( ctx.cmd, VK_Device_DrawIndexCount( casterGeo->numIndexes ), 1, 0, 0, 0 );
 			ctx.draws++;
@@ -6761,7 +6775,8 @@ bool VK_ShadowMap_RenderAtlas( const viewDef_t *viewDef ) {
 	// that layout. A composed hit is not one of those: it still owes its copy
 	// and live casters. (The test above left at least one hit.)
 	if ( projectedCount == projectedRestingCount && pointFreshCount == 0
-			&& pointComposeCount == 0 ) {
+			&& pointComposeCount == 0
+			&& ( classicCommit || vkShadow.momentPasses == 0 ) ) {
 		// The timing report describes what became readable during this view,
 		// and the spans of earlier views are read nowhere else. A view with
 		// nothing to record still collects them: a long run of such views
@@ -6783,15 +6798,17 @@ bool VK_ShadowMap_RenderAtlas( const viewDef_t *viewDef ) {
 	// samples-08725 during vk-direct-shadow-projected at 4x).
 	const int casterPassCount = projectedFreshCount + pointFreshCount
 			+ projectedComposeCount + pointComposeCount;
+	const bool needWhiteSet = casterPassCount > 0
+			|| ( !classicCommit && vkShadow.momentPasses > 0 );
 	VkDescriptorSet whiteSet = classicCommit
 		? vkClassicShadowTransaction.whiteSet : VK_NULL_HANDLE;
-	if ( !classicCommit && casterPassCount > 0
+	if ( !classicCommit && needWhiteSet
 			&& globalImages->whiteImage != NULL ) {
 		whiteSet = VK_Exec_ImageDescriptor(
 				globalImages->whiteImage->GetDeviceHandle(), true );
 	}
 	if ( cmd == VK_NULL_HANDLE
-			|| ( casterPassCount > 0 && whiteSet == VK_NULL_HANDLE ) ) {
+			|| ( needWhiteSet && whiteSet == VK_NULL_HANDLE ) ) {
 		VK_ShadowMap_AbandonPreparedLights();
 		return false;
 	}
