@@ -27,6 +27,8 @@ rvTourneyArena::rvTourneyArena() {
 	players[ 0 ] = NULL;
 	players[ 1 ] = NULL;
 	winner = NULL;
+	arenaID = -1;
+	arenaState = AS_INACTIVE;
 	nextStateTime = 0;
 	fragLimitTimeout = 0;
 	matchStartTime = 0;
@@ -84,6 +86,21 @@ void rvTourneyArena::ClearPlayers( idPlayer* clearPlayer /* = NULL */ ) {
 	} else {
 		players[ 0 ] = NULL;
 		players[ 1 ] = NULL;
+	}
+}
+
+void rvTourneyArena::ClearPlayerReference( idPlayer* player ) {
+	if ( player == NULL ) {
+		return;
+	}
+	if ( players[ 0 ] == player ) {
+		players[ 0 ] = NULL;
+	}
+	if ( players[ 1 ] == player ) {
+		players[ 1 ] = NULL;
+	}
+	if ( winner == player ) {
+		winner = NULL;
 	}
 }
 
@@ -721,7 +738,7 @@ void rvTourneyGUI::UpdateScores( void ) {
 
 	int round = ((rvTourneyGameState*)gameLocal.mpGame.GetGameState())->GetRound();
 
-	if( round < 0 ) {
+	if( round < 1 || round > MAX_ROUNDS ) {
 		// not now
 		return;
 	}
@@ -962,7 +979,11 @@ void rvTourneyGUI::SetupTourneyHistory( int startHistory, int endHistory, arenaO
 		return;
 	}
 
-	if( startHistory <= 0 ) {
+	if( startHistory <= 0 || startHistory > MAX_ROUNDS ) {
+		return;
+	}
+	endHistory = Min( endHistory, MAX_ROUNDS );
+	if ( endHistory < startHistory ) {
 		return;
 	}
 

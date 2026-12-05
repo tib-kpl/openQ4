@@ -457,6 +457,8 @@ public:
 private:
 	void						CopyDecl( const idDeclModelDef *decl );
 	bool						ParseAnim( idLexer &src, int numDefaultAnims );
+	void						RebuildJointHash( void );
+	void						RebuildAnimHashes( void );
 
 private:
 	idVec3						offset;
@@ -465,7 +467,10 @@ private:
 	idList<int>					channelJoints[ ANIM_NumAnimChannels ];
 	idRenderModel *				modelHandle;
 	idList<idAnim *>			anims;
-	const idDeclSkin *			skin;	
+	const idDeclSkin *			skin;
+	idHashIndex					jointNameHash;
+	idHashIndex					animFullNameHash;
+	idHashIndex					animNameHash;
 };
 
 ID_INLINE const idAnim *idDeclModelDef::GetAnim( int index ) const {
@@ -651,7 +656,8 @@ class idAnimator{
 	// because that struct is savegame-serialized as a raw sizeof() blob.
 	struct jointModPrev_t {
 		int					jointnum;
-		int					time;
+		int					posTime;
+		int					matTime;
 		idMat3				mat;
 		idVec3				pos;
 		bool				hasMat;
@@ -783,6 +789,7 @@ private:
 	// bounds of the mesh in it (GetPresentationBounds). Never serialized.
 	idJointMat *				frameBoundsJoints;
 	int							frameBoundsNumJoints;
+	int							frameBoundsTransformTime;
 	bool						frameBoundsJointsValid;
 
 	float						AFPoseBlendWeight;

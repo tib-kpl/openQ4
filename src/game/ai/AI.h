@@ -680,6 +680,7 @@ public:
 	bool					HordeTeleportTo					( const idVec3 &origin, const idAngles &angles );
 	bool					HordeTargeting					( void ) const { return hordeTargeting; }
 	idEntity *				HordeLastAttacker				( int withinMsec ) const;
+	void					SetHordeLastAttacker			( idEntity *attacker );
 	// can it shoot ent from where it stands: a ranged fighter, ent in range and in sight
 	bool					HordeCanShoot					( idEntity *ent, float distance ) const;
 	// Horde swarm coordination: checks whether a same-team living AI directly
@@ -736,6 +737,12 @@ protected:
 	int						hordeFireBlockedSince;
 	int						hordeNextYieldTime;
 	int						hordeLastMoveGoalTime;
+	// Transient per-frame PathToGoal cache (never saved)
+	int						cachedMovePathTime;
+	int						cachedMovePathToArea;
+	idVec3					cachedMovePathOrigin;
+	idVec3					cachedMovePathDest;
+	aasPath_t				cachedMovePath;
 	bool					networkReplica;
 	bool					netSnapPose;			// next pose read places the replica outright
 	idVec3					netOrigin;

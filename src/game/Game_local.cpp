@@ -1941,6 +1941,9 @@ idGameLocal::GetUserInfo
 ============
 */
 const idDict* idGameLocal::GetUserInfo( int clientNum ) {
+	if ( clientNum < 0 || clientNum >= MAX_CLIENTS ) {
+		return NULL;
+	}
 // RAVEN BEGIN
 // jnewquist: Use accessor for static class type 
 	if ( entities[ clientNum ] && entities[ clientNum ]->IsType( idPlayer::GetClassType() ) ) {
@@ -1956,6 +1959,9 @@ idGameLocal::IsClientActive
 ============
 */
 bool idGameLocal::IsClientActive( int clientNum ) {
+	if ( clientNum < 0 || clientNum >= MAX_CLIENTS ) {
+		return false;
+	}
 	if ( entities[ clientNum ] && entities[ clientNum ]->IsType( idPlayer::GetClassType() ) ) {
 		return true;
 	}
@@ -1974,6 +1980,9 @@ const idDict* idGameLocal::RepeaterSetUserInfo( int clientNum, const idDict &use
 
 	assert( cvarSystem->GetCVarInteger( "ri_maxViewers" ) > clientNum );
 	ReallocViewers( cvarSystem->GetCVarInteger( "ri_maxViewers" ) );
+	if ( clientNum < 0 || clientNum >= maxViewer || viewers == NULL ) {
+		return NULL;
+	}
 
 	idDict *info;
 	
@@ -4196,6 +4205,9 @@ void idGameLocal::CacheDictionaryMedia( const idDict *dict ) {
 			// precache model/animations
 			const double modelDefProfileStart = OpenQ4_BeginMapMediaPrecacheCall();
 			const idDecl *modelDef = declManager->FindType( DECL_MODELDEF, kv->GetValue(), false );
+			if ( modelDef != NULL ) {
+				static_cast<const idDeclModelDef *>( modelDef )->Touch();
+			}
 			if ( openQ4ProfileMapMediaPrecache ) {
 				openQ4MapMediaModelDefCount++;
 				openQ4MapMediaModelDefClockTicks += idLib::sys->GetClockTicks() - modelDefProfileStart;
@@ -4625,9 +4637,13 @@ idGameLocal::GetNextClientNum
 int idGameLocal::GetNextClientNum( int _current ) const {
 	int i, current;
 
+	if ( numClients <= 0 ) {
+		return 0;
+	}
+
 	current = 0;
 	for ( i = 0; i < numClients; i++) {
-		current = ( _current + i + 1 ) % numClients;
+		current = ( ( _current + i + 1 ) % numClients + numClients ) % numClients;
 // RAVEN BEGIN
 // jnewquist: Use accessor for static class type 
 		if ( entities[ current ] && entities[ current ]->IsType( idPlayer::GetClassType() ) ) {
@@ -4676,16 +4692,16 @@ for client spectating others, get the pvs of spectated
 */
 pvsHandle_t idGameLocal::GetClientPVS( idPlayer *player, pvsType_t type ) {
 	if ( player->GetPrivateCameraView() ) {
-		return pvs.SetupCurrentPVS( player->GetPrivateCameraView()->GetPVSAreas(), player->GetPrivateCameraView()->GetNumPVSAreas() );
+		return pvs.SetupCurrentPVS( player->GetPrivateCameraView()->GetPVSAreas(), player->GetPrivateCameraView()->GetNumPVSAreas(), type );
 	} else if ( camera ) {
-		return pvs.SetupCurrentPVS( camera->GetPVSAreas(), camera->GetNumPVSAreas() );
+		return pvs.SetupCurrentPVS( camera->GetPVSAreas(), camera->GetNumPVSAreas(), type );
 	} else {
 		if ( player->spectating && player->spectator != player->entityNumber &&
 			 player->spectator >= 0 && player->spectator < MAX_CLIENTS &&
 			 entities[ player->spectator ] && entities[ player->spectator ]->IsType( idPlayer::GetClassType() ) ) {
 			player = static_cast<idPlayer*>( entities[ player->spectator ] );
 		}
-		return pvs.SetupCurrentPVS( player->GetPVSAreas(), player->GetNumPVSAreas() );
+		return pvs.SetupCurrentPVS( player->GetPVSAreas(), player->GetNumPVSAreas(), type );
 	}
 }
 
@@ -4711,13 +4727,16 @@ bool idGameLocal::SetupPortalSkyPVS( idPlayer *player ) {
 	const int	*areaNums;
 	bool		*visibleAreas;
 
-	if( !portalSky ) {
+	if( !portalSky || !player || !gameRenderWorld ) {
 
 		return( false );
 	}
 
 	// Allocate room for the area flags
 	numAreas = gameRenderWorld->NumAreas();
+	if ( numAreas <= 0 ) {
+		return( false );
+	}
 	visibleAreas = ( bool * )_alloca( numAreas );
 	memset( visibleAreas, 0, numAreas );
 
@@ -4813,6 +4832,7 @@ void idGameLocal::SetupPlayerPVS( void ) {
 	UpdateClientsPVS( );
 
 	playerPVS.i = -1;
+	portalSkyVisible = false;
 	for ( i = 0; i < numClients; i++ ) {
 		// openQ4: numClients is a high water mark, not a count, so a disconnect leaves holes
 		// below it.  Bailing out on the first hole left the merged player PVS empty for the
@@ -4840,8 +4860,8 @@ void idGameLocal::SetupPlayerPVS( void ) {
 
 // RAVEN BEGIN
 // jscott: for portal skies
-		portalSkyVisible = SetupPortalSkyPVS( player );
-		if ( portalSkyVisible ) {
+		if ( !portalSkyVisible && SetupPortalSkyPVS( player ) ) {
+			portalSkyVisible = true;
 
 			otherPVS = pvs.SetupCurrentPVS( portalSky->GetPVSAreas(), portalSky->GetNumPVSAreas() );
 			newPVS = pvs.MergeCurrentPVS( playerPVS, otherPVS );
@@ -5888,7 +5908,8 @@ void idGameLocal::RepeaterFrame( const userOrigin_t *clientOrigins, bool lastCat
 
 		viewers[ i ].origin = clientOrigins[ i ];
 
-		if ( viewers[ i ].origin.followClient >= 0 && entities[ viewers[ i ].origin.followClient ] && entities[ viewers[ i ].origin.followClient ]->IsType( idPlayer::GetClassType() ) ) {
+		if ( viewers[ i ].origin.followClient >= 0 && viewers[ i ].origin.followClient < MAX_CLIENTS &&
+			entities[ viewers[ i ].origin.followClient ] && entities[ viewers[ i ].origin.followClient ]->IsType( idPlayer::GetClassType() ) ) {
 			// if the viewer is following someone, use their origin
 			idPlayer *player = static_cast< idPlayer * >( entities[ viewers[ i ].origin.followClient ] );
 			viewers[ i ].origin.origin = player->GetEyePosition();
@@ -6510,18 +6531,20 @@ idGameLocal::SwitchTeam
 */
 void idGameLocal::SwitchTeam( int clientNum, int team ) {
 
-	idPlayer *   player;
-	player = clientNum >= 0 ? static_cast<idPlayer *>( gameLocal.entities[ clientNum ] ) : NULL;
-
-	if ( !player ) {
+	if ( clientNum < 0 || clientNum >= MAX_CLIENTS ) {
 		return;
 	}
+	idEntity *ent = gameLocal.entities[ clientNum ];
+	if ( !ent || !ent->IsType( idPlayer::GetClassType() ) ) {
+		return;
+	}
+	idPlayer *player = static_cast<idPlayer *>( ent );
 
 	int oldTeam = player->team;
 
 	// Put in spectator mode
 	if ( team == -1 ) {
-		static_cast< idPlayer * >( entities[ clientNum ] )->Spectate( true );
+		player->Spectate( true );
 	}
 	// Switch to a team
 	else {
@@ -8272,7 +8295,7 @@ returns the master entity of a trace.  for example, if the trace entity is the p
 idEntity *idGameLocal::GetTraceEntity( const trace_t &trace ) const {
 	idEntity *master;
 
-	if ( !entities[ trace.c.entityNum ] ) {
+	if ( trace.c.entityNum < 0 || trace.c.entityNum >= MAX_GENTITIES || !entities[ trace.c.entityNum ] ) {
 		return NULL;
 	}
 	master = entities[ trace.c.entityNum ]->GetBindMaster();
@@ -8737,7 +8760,7 @@ void idGameLocal::RadiusDamage( const idVec3 &origin, idEntity *inflictor, idEnt
 			}
 
 			dir.Normalize();
-			ent->Damage( inflictor, attacker, dir, damageDefName, damageScale, CLIPMODEL_ID_TO_JOINT_HANDLE(ent->GetPhysics()->GetClipModel()->GetId()) );
+			ent->Damage( inflictor, attacker, dir, damageDefName, damageScale, CLIPMODEL_ID_TO_JOINT_HANDLE( clipModel->GetId() ) );
 
 			// for stats, count the first 
 			if( attacker && attacker->IsType( idPlayer::GetClassType() ) && inflictor && inflictor->IsType( idProjectile::GetClassType() ) && ent->IsType( idPlayer::GetClassType() ) && hitCount ) {
@@ -8768,7 +8791,7 @@ void idGameLocal::RadiusPush( const idVec3 &origin, const float radius, const fl
 
 // RAVEN BEGIN
 // abahr: need to use gravity instead of assuming z is up
-	dir = -GetCurrentGravity( const_cast<idEntity*>(inflictor) ).ToNormal();
+	dir = inflictor ? -GetCurrentGravity( const_cast<idEntity*>(inflictor) ).ToNormal() : -GetCurrentGravity( origin, mat3_identity ).ToNormal();
 // RAVEN END
 
 	bounds = idBounds( origin ).Expand( radius );
@@ -9541,6 +9564,9 @@ idGameLocal::GetCurrentGravityInfoIndex
 ===================
 */
 int idGameLocal::GetCurrentGravityInfoIndex( idEntity* entity ) const {
+	if ( !entity || !entity->GetPhysics() ) {
+		return -1;
+	}
 	return GetCurrentGravityInfoIndex( entity->GetPhysics()->GetOrigin() );
 }
 
@@ -11336,8 +11362,12 @@ void idGameLocal::ResetMPLagCompensationHistory( void ) {
 			mpLagCompHistory[ clientNum ][ i ].valid = false;
 		}
 	}
+	for ( int i = 0; i < MAX_GENTITIES; i++ ) {
+		mpLagCompMonsterSlot[ i ] = -1;
+	}
 	for ( int s = 0; s < MP_LAGCOMP_MAX_MONSTERS; s++ ) {
 		mpLagCompMonsters[ s ].entity = NULL;
+		mpLagCompMonsters[ s ].entityNum = -1;
 		for ( int i = 0; i < MP_LAGCOMP_HISTORY; i++ ) {
 			mpLagCompMonsters[ s ].frames[ i ].time = 0;
 			mpLagCompMonsters[ s ].frames[ i ].origin = vec3_origin;
@@ -11386,6 +11416,9 @@ void idGameLocal::CaptureMPLagCompensationFrame( void ) {
 		return;
 	}
 
+	int freeSlots[ MP_LAGCOMP_MAX_MONSTERS ];
+	int numFreeSlots = 0;
+
 	// Update tracked Horde monsters and release slots whose monster died or vanished.
 	for ( int s = 0; s < MP_LAGCOMP_MAX_MONSTERS; s++ ) {
 		mpLagCompMonsterSlot_t &slot = mpLagCompMonsters[ s ];
@@ -11401,12 +11434,21 @@ void idGameLocal::CaptureMPLagCompensationFrame( void ) {
 				continue;
 			}
 		}
+		if ( slot.entityNum >= 0 && slot.entityNum < MAX_GENTITIES && mpLagCompMonsterSlot[ slot.entityNum ] == s ) {
+			mpLagCompMonsterSlot[ slot.entityNum ] = -1;
+		}
+		slot.entityNum = -1;
 		if ( slot.entity.GetSpawnId() != 0 ) {
 			slot.entity = NULL;
 			for ( int i = 0; i < MP_LAGCOMP_HISTORY; i++ ) {
 				slot.frames[ i ].valid = false;
 			}
 		}
+		freeSlots[ numFreeSlots++ ] = s;
+	}
+
+	if ( numFreeSlots <= 0 ) {
+		return;
 	}
 
 	// Register newly spawned active Horde monsters into free slots.
@@ -11418,22 +11460,19 @@ void idGameLocal::CaptureMPLagCompensationFrame( void ) {
 		if ( ai->health <= 0 || ai->aifl.dead || ai->IsHidden() || ai->GetPhysics() == NULL ) {
 			continue;
 		}
-		int freeSlot = -1;
-		bool tracked = false;
-		for ( int s = 0; s < MP_LAGCOMP_MAX_MONSTERS; s++ ) {
-			if ( mpLagCompMonsters[ s ].entity.GetEntity() == ent ) {
-				tracked = true;
-				break;
-			}
-			if ( freeSlot < 0 && mpLagCompMonsters[ s ].entity.GetSpawnId() == 0 ) {
-				freeSlot = s;
-			}
-		}
-		if ( tracked || freeSlot < 0 ) {
+		const int entNum = ent->entityNumber;
+		if ( entNum < 0 || entNum >= MAX_GENTITIES ) {
 			continue;
 		}
+		const int existingSlot = mpLagCompMonsterSlot[ entNum ];
+		if ( existingSlot >= 0 && existingSlot < MP_LAGCOMP_MAX_MONSTERS && mpLagCompMonsters[ existingSlot ].entity.GetEntity() == ent ) {
+			continue;
+		}
+		const int freeSlot = freeSlots[ --numFreeSlots ];
 		mpLagCompMonsterSlot_t &slot = mpLagCompMonsters[ freeSlot ];
 		slot.entity = ent;
+		slot.entityNum = static_cast< int16_t >( entNum );
+		mpLagCompMonsterSlot[ entNum ] = static_cast< int16_t >( freeSlot );
 		for ( int i = 0; i < MP_LAGCOMP_HISTORY; i++ ) {
 			slot.frames[ i ].valid = false;
 		}
@@ -11442,6 +11481,9 @@ void idGameLocal::CaptureMPLagCompensationFrame( void ) {
 		frame.origin = ai->GetPhysics()->GetOrigin();
 		frame.axis = ai->GetPhysics()->GetAxis();
 		frame.valid = true;
+		if ( numFreeSlots <= 0 ) {
+			break;
+		}
 	}
 }
 
@@ -11477,9 +11519,27 @@ void idGameLocal::InvalidateMPLagCompensationEntity( const idEntity *ent ) {
 	if ( ent == NULL ) {
 		return;
 	}
+	const int entNum = ent->entityNumber;
+	if ( entNum >= 0 && entNum < MAX_GENTITIES ) {
+		const int s = mpLagCompMonsterSlot[ entNum ];
+		if ( s >= 0 && s < MP_LAGCOMP_MAX_MONSTERS && mpLagCompMonsters[ s ].entity.GetEntity() == ent ) {
+			mpLagCompMonsters[ s ].entity = NULL;
+			mpLagCompMonsters[ s ].entityNum = -1;
+			mpLagCompMonsterSlot[ entNum ] = -1;
+			for ( int i = 0; i < MP_LAGCOMP_HISTORY; i++ ) {
+				mpLagCompMonsters[ s ].frames[ i ].valid = false;
+			}
+			return;
+		}
+	}
 	for ( int s = 0; s < MP_LAGCOMP_MAX_MONSTERS; s++ ) {
 		if ( mpLagCompMonsters[ s ].entity.GetEntity() == ent ) {
+			if ( mpLagCompMonsters[ s ].entityNum >= 0 && mpLagCompMonsters[ s ].entityNum < MAX_GENTITIES &&
+				 mpLagCompMonsterSlot[ mpLagCompMonsters[ s ].entityNum ] == s ) {
+				mpLagCompMonsterSlot[ mpLagCompMonsters[ s ].entityNum ] = -1;
+			}
 			mpLagCompMonsters[ s ].entity = NULL;
+			mpLagCompMonsters[ s ].entityNum = -1;
 			for ( int i = 0; i < MP_LAGCOMP_HISTORY; i++ ) {
 				mpLagCompMonsters[ s ].frames[ i ].valid = false;
 			}
@@ -12153,6 +12213,8 @@ idEntity* idGameLocal::HitScan(
 	}
 	
 	// Run reflections
+	const int maxBounces = 16;
+	int totalBounces = 0;
 	for ( reflect = hitscanDict.GetFloat( "reflect", "0" ); reflect >= 0; reflect-- ) {	
 		idVec3		start;
 		idVec3		end;
@@ -12166,6 +12228,8 @@ idEntity* idGameLocal::HitScan(
 		int			trailLiquidContents;
 		idVec3		trailLiquidStart;
 		bool		crossedLiquid;
+		const int	maxPenetrations = 16;
+		int			penetrations = 0;
 		
 		// Calculate the end point of the trace
 		start    = origin;
@@ -12250,7 +12314,11 @@ idEntity* idGameLocal::HitScan(
 			}
 
 			collisionPoint = tr.c.point - ( tr.c.normal * tr.c.point - tr.c.dist ) * tr.c.normal;
-			ent			   = entities[ tr.c.entityNum ];
+			ent			   = ( tr.c.entityNum >= 0 && tr.c.entityNum < MAX_GENTITIES ) ? entities[ tr.c.entityNum ] : NULL;
+			if ( !ent ) {
+				hitResult = NULL;
+				goto hitScanDone;
+			}
 			// Penetration continues along the historical ray. Moving the impact for
 			// damage/effects must not bend a rail shot toward the target's current pose.
 			const idVec3 traceCollisionPoint = collisionPoint;
@@ -12314,7 +12382,10 @@ idEntity* idGameLocal::HitScan(
 				continue;
 			// Reflect off a bounce target?
 			} else if ( tr.c.material != NULL && ( tr.c.material->GetSurfaceFlags ( ) & SURF_BOUNCE ) && !hitscanDict.GetBool ( "noBounce" ) ) {
-				reflect++;
+				if ( totalBounces < maxBounces ) {
+					reflect++;
+					totalBounces++;
+				}
 			}
 
 			// If the hit entity is bound to an actor use the actor instead
@@ -12400,9 +12471,10 @@ idEntity* idGameLocal::HitScan(
 
 
 			// Pass through actors
-			if ( ent->IsType ( idActor::GetClassType() ) && penetrate > 0.0f ) {			
-				start = traceCollisionPoint;
-				additionalIgnore = ent;
+			if ( ent->IsType ( idActor::GetClassType() ) && penetrate > 0.0f && penetrations < maxPenetrations ) {			
+				penetrations++;
+				start = traceCollisionPoint + dir * 0.5f;
+				additionalIgnore = actualHitEnt ? actualHitEnt : ent;
 				damageScale *= penetrate;
 				continue;
 			}
@@ -12812,7 +12884,7 @@ idGameLocal::GetEntityClipWorld
 */
 idClip* idGameLocal::GetEntityClipWorld( const idEntity* ent ) {
 	if( ent == NULL ) {
-		return clip[ 0 ];
+		return clip.Num() > 0 ? clip[ 0 ] : NULL;
 	}
 
 	if( ent->GetClipWorld() < 0 || ent->GetClipWorld() >= clip.Num() ) {
@@ -12829,7 +12901,7 @@ idGameLocal::GetEntityClipWorld
 */
 const idClip* idGameLocal::GetEntityClipWorld( const idEntity* ent ) const {
 	if( ent == NULL ) {
-		return clip[ 0 ];
+		return clip.Num() > 0 ? clip[ 0 ] : NULL;
 	}
 
 	if( ent->GetClipWorld() < 0 || ent->GetClipWorld() >= clip.Num() ) {
@@ -12954,11 +13026,15 @@ Returns the specified player name, max of 64 chars
 ===================
 */
 void idGameLocal::GetPlayerName( int clientNum, char* name ) {
-	if( !gameLocal.entities[ clientNum ] ) {
+	if ( !name ) {
+		return;
+	}
+	const idDict *info = gameLocal.GetUserInfo( clientNum );
+	if ( !info ) {
 		return;
 	}
 
-	idStr::Copynz( name, gameLocal.GetUserInfo( clientNum )->GetString( "ui_name" ), 64 );
+	idStr::Copynz( name, info->GetString( "ui_name" ), 64 );
 }
 
 /*
@@ -12968,11 +13044,15 @@ Returns the specified player clan, max of 64 chars
 ===================
 */
 void idGameLocal::GetPlayerClan( int clientNum, char* clan ) {
-	if( !gameLocal.entities[ clientNum ] ) {
+	if ( !clan ) {
+		return;
+	}
+	const idDict *info = gameLocal.GetUserInfo( clientNum );
+	if ( !info ) {
 		return;
 	}
 
-	idStr::Copynz( clan, gameLocal.GetUserInfo( clientNum )->GetString( "ui_clan" ), 64 );
+	idStr::Copynz( clan, info->GetString( "ui_clan" ), 64 );
 }
 
 /*
@@ -13005,7 +13085,7 @@ void idGameLocal::Cmd_PrintMapEntityNumbers_f( const idCmdArgs& args ) {
 		instance = atoi( args.Argv( 1 ) );
 	} 
 
-	if( gameLocal.instances[ instance ] ) {
+	if ( instance >= 0 && instance < gameLocal.instances.Num() && gameLocal.instances[ instance ] ) {
 		gameLocal.instances[ instance ]->PrintMapNumbers();
 	}
 }

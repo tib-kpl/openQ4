@@ -65,6 +65,7 @@ std::map<std::string, vkGLSLProgramFamily_t> nativeFamilies;
 // Advances whenever nativeFamilies is cleared, so verdicts cached from
 // VK_MaterialPrograms_NeedsStencil are recomputed against the new sources.
 int nativeFamilyGeneration = 0;
+std::mutex arbTranslatableMutex;
 std::unordered_map<std::string, bool> arbTranslatable;
 std::mutex diagnosticMutex;
 std::set<std::string> diagnostics;
@@ -592,7 +593,10 @@ void VK_MaterialPrograms_Reload() {
         nativeFamilies.clear();
         ++nativeFamilyGeneration;
     }
-    arbTranslatable.clear();
+    {
+        std::lock_guard<std::mutex> lock( arbTranslatableMutex );
+        arbTranslatable.clear();
+    }
     diagnostics.clear();
     suppressedDiagnostics = 0;
     capacityRejections = 0;
@@ -673,6 +677,11 @@ bool BindProgram( Program *program, idImage *const images[oq4material::MaxTextur
     // texture slot needs a fallback binding.
     const unsigned allSlotsMask = ( oq4material::MaxTextures >= 32 ) ? ~0u : ( ( 1u << oq4material::MaxTextures ) - 1u );
     const bool hasUnusedSlots = ( program->compiled.textureMask & allSlotsMask ) != allSlotsMask;
+    auto IsSampleableLayout = []( VkImageLayout layout ) -> bool {
+        return layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+            || layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+            || layout == VK_IMAGE_LAYOUT_GENERAL;
+    };
     VkDescriptorImageInfo whiteDescriptor = {};
     if ( hasUnusedSlots ) {
         idImage *whiteImg = globalImages->whiteImage;
@@ -681,7 +690,8 @@ bool BindProgram( Program *program, idImage *const images[oq4material::MaxTextur
             return Fail( *program, "shader texture is not resident" );
         }
         const vkImageEntry_t *whiteEntry = VK_Image_GetEntry( whiteImg->GetDeviceHandle() );
-        if ( whiteEntry == NULL || whiteEntry->view == VK_NULL_HANDLE || whiteEntry->isCube
+        if ( whiteEntry == NULL || whiteEntry->view == VK_NULL_HANDLE || whiteEntry->sampler == VK_NULL_HANDLE
+            || !IsSampleableLayout( whiteEntry->layout ) || whiteEntry->isCube
             || whiteEntry->viewType == VK_IMAGE_VIEW_TYPE_3D || whiteEntry->viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY
             || whiteEntry->samples != VK_SAMPLE_COUNT_1_BIT ) {
             return Fail( *program, "shader texture type/sample mismatch" );
@@ -707,7 +717,12 @@ bool BindProgram( Program *program, idImage *const images[oq4material::MaxTextur
         // A sampler3D or sampler2DArray slot takes an image
         // of that view type; the shared descriptor cache never holds one.
         if ( used && ( volume || array ) ) {
-            if ( !image->IsLoaded() ) { image->ActuallyLoadImage( true ); }
+            if ( !image->IsLoaded() ) {
+                if ( R_RenderThread_OnRenderThread() && R_RenderThread_FrontEndMayOverlap() ) {
+                    return Fail( *program, "shader volume/array texture is not resident" );
+                }
+                image->ActuallyLoadImage( true );
+            }
         } else if ( VK_Exec_ImageDescriptor( image->GetDeviceHandle(), !cube ) == VK_NULL_HANDLE ) {
             return Fail( *program, "shader texture is not resident" );
         }
@@ -716,7 +731,10 @@ bool BindProgram( Program *program, idImage *const images[oq4material::MaxTextur
             : array ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
         const bool typeMatches = entry != NULL && ( ( volume || array ) ? entry->viewType == wanted : entry->isCube == cube
             && entry->viewType != VK_IMAGE_VIEW_TYPE_3D && entry->viewType != VK_IMAGE_VIEW_TYPE_2D_ARRAY );
-        if ( entry == NULL || entry->view == VK_NULL_HANDLE || !typeMatches || entry->samples != VK_SAMPLE_COUNT_1_BIT ) { return Fail( *program, "shader texture type/sample mismatch" ); }
+        if ( entry == NULL || entry->view == VK_NULL_HANDLE || entry->sampler == VK_NULL_HANDLE
+            || !IsSampleableLayout( entry->layout ) || !typeMatches || entry->samples != VK_SAMPLE_COUNT_1_BIT ) {
+            return Fail( *program, "shader texture type/sample mismatch" );
+        }
         if ( used && !cube && entry->materialSampleFlipY ) { flipMask |= 1u << i; }
         descriptors[i].sampler = entry->sampler; descriptors[i].imageView = entry->view; descriptors[i].imageLayout = entry->layout;
     }
@@ -819,8 +837,11 @@ bool VK_MaterialPrograms_ARBTranslatable( unsigned int target, const char *file 
     key.clear();
     key.append( target == GL_VERTEX_PROGRAM_ARB ? "v|" : "f|" );
     key.append( file );
-    const auto cached = arbTranslatable.find( key );
-    if ( cached != arbTranslatable.end() ) { return cached->second; }
+    {
+        std::lock_guard<std::mutex> lock( arbTranslatableMutex );
+        const auto cached = arbTranslatable.find( key );
+        if ( cached != arbTranslatable.end() ) { return cached->second; }
+    }
     oq4material::ARBTranslateRequest request;
     std::string source;
     bool translatable = ReadARBSource( file, source );
@@ -830,7 +851,10 @@ bool VK_MaterialPrograms_ARBTranslatable( unsigned int target, const char *file 
         oq4material::ARBTranslation translation;
         translatable = oq4material::TranslateARB( request, translation );
     }
-    if ( arbTranslatable.size() < MaxPrograms ) { arbTranslatable.emplace( key, translatable ); }
+    {
+        std::lock_guard<std::mutex> lock( arbTranslatableMutex );
+        if ( arbTranslatable.size() < MaxPrograms ) { arbTranslatable.emplace( key, translatable ); }
+    }
     return translatable;
 }
 
@@ -890,7 +914,11 @@ void VK_MaterialPrograms_Shutdown() {
     if ( uniformLayout != VK_NULL_HANDLE ) { vkDestroyDescriptorSetLayout( vkCtx.device, uniformLayout, NULL ); }
     if ( textureLayout != VK_NULL_HANDLE ) { vkDestroyDescriptorSetLayout( vkCtx.device, textureLayout, NULL ); }
     pipelineLayout = VK_NULL_HANDLE; uniformLayout = textureLayout = VK_NULL_HANDLE;
-    programs.clear(); currentPrograms.clear(); rejectedKeys.clear(); arbTranslatable.clear();
+    programs.clear(); currentPrograms.clear(); rejectedKeys.clear();
+    {
+        std::lock_guard<std::mutex> lock( arbTranslatableMutex );
+        arbTranslatable.clear();
+    }
     {
         std::lock_guard<std::mutex> lock( nativeFamilyMutex );
         nativeFamilies.clear();

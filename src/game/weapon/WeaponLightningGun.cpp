@@ -14,6 +14,8 @@ const idEventDef EV_Lightninggun_RestoreHum( "<lightninggunRestoreHum>", "" );
 
 class rvLightningPath {
 public:
+							rvLightningPath	( void ) : origin( vec3_origin ), normal( vec3_origin ) {}
+
 	idEntityPtr<idEntity>	target;
 	idVec3					origin;
 	idVec3					normal;
@@ -469,6 +471,7 @@ void rvWeaponLightningGun::UpdateChainLightning ( void ) {
 		if ( !target || target->health <= 0 || !target->fl.takedamage ) {
 			path->StopEffects ( );
 			chainLightning.RemoveIndex ( i-- );
+			path = parent;
 			continue;
 		}
 
@@ -482,6 +485,7 @@ void rvWeaponLightningGun::UpdateChainLightning ( void ) {
 		if ( (path->origin - parent->origin).LengthSqr ( ) > Square ( chainLightningRange[1] ) ) {
 			path->StopEffects ( );
 			chainLightning.RemoveIndex ( i-- );
+			path = parent;
 			continue;
 		}		
 						
@@ -494,6 +498,7 @@ void rvWeaponLightningGun::UpdateChainLightning ( void ) {
 		if ( tr.c.entityNum != target->entityNumber ) {
 			path->StopEffects ( );
 			chainLightning.RemoveIndex ( i-- );
+			path = parent;
 			continue;
 		}
 		
@@ -535,11 +540,12 @@ void rvWeaponLightningGun::UpdateChainLightning ( void ) {
 			return false;
 		}
 
+		const idVec3 prevOrigin = path->origin;
 		path = &chainLightning.Alloc ( );
 		path->target = candidate;
-		path->normal = tr.endpos - path->origin;
-		path->normal.Normalize();
 		path->origin = tr.endpos;
+		path->normal = tr.endpos - prevOrigin;
+		path->normal.Normalize();
 
 		// Flag this entity to ensure it is skipped
 		candidate->fl.takedamage = false;
@@ -644,6 +650,8 @@ far end deliberately stays where the simulation put it.
 ================
 */
 void rvWeaponLightningGun::UpdatePresentationEffects( void ) {
+	rvWeapon::UpdatePresentationEffects();
+
 	if ( !trailEffectView ) {
 		return;
 	}
@@ -813,17 +821,20 @@ void rvWeaponLightningGun::UpdateTubes( void ) {
 
 		// Attenuate the tube effect to how much ammo is left in the tube
 		if ( tubeEffects[i] ) {
-			tubeEffects[i]->Attenuate ( (ammo - tubeThreshold * (float)i) / tubeThreshold );
+			float atten = ( tubeThreshold > 0.0f ) ? ( ( ammo - tubeThreshold * (float)i ) / tubeThreshold ) : 1.0f;
+			tubeEffects[i]->Attenuate ( atten );
 		}
 
 		if ( offset > tubeOffsets[i].GetEndValue ( ) ) {
 			float current;
 			current  = tubeOffsets[i].GetCurrentValue(gameLocal.time);
-			tubeOffsets[i].Init ( gameLocal.time, (1.0f - (current/tubeMaxOffset)) * (float)tubeTime, current, offset );
+			float duration = ( tubeMaxOffset > 0.0f ) ? ( ( 1.0f - ( current / tubeMaxOffset ) ) * (float)tubeTime ) : 0.0f;
+			tubeOffsets[i].Init ( gameLocal.time, duration, current, offset );
 		} else if ( offset < tubeOffsets[i].GetEndValue ( ) ) {
 			float current;
 			current  = tubeOffsets[i].GetCurrentValue(gameLocal.time);
-			tubeOffsets[i].Init ( gameLocal.time, (current/tubeMaxOffset) * (float)tubeTime, current, offset );
+			float duration = ( tubeMaxOffset > 0.0f ) ? ( ( current / tubeMaxOffset ) * (float)tubeTime ) : 0.0f;
+			tubeOffsets[i].Init ( gameLocal.time, duration, current, offset );
 		}			
 
 		animator->SetJointPos ( tubeJoints[i], JOINTMOD_LOCAL, idVec3(tubeOffsets[i].GetCurrentValue(gameLocal.time),0,0) );

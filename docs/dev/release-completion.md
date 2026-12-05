@@ -12,6 +12,248 @@ does not restore the withdrawn release. See
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Smarter, cheaper multiplayer bots, 5 December 2026
+
+- **Bots aim and dodge better.** Rockets and the Dark Matter Gun lead a moving
+  target's feet and an airborne target's fall; grenade and napalm launches
+  correct for the weapon's upward kick; aim stays put through teleporters.
+  Bots side-step a lingering grenade or napalm cloud instead of backing onto it,
+  switch to a newer, closer rocket, and turn toward a hit from out of sight.
+- **Bots play the modes, not just the map.** Quad Hog bots chase the Quad or
+  hunt the Hog; DeadZone bots split artifact collection and accept attack and
+  defend orders; CTF carriers stuck in a flag standoff grab their own dropped
+  flag or guard home; Freeze Tag rescuers keep sight of the team mate they thaw.
+  Horde bots strafe ranged monsters, react to monster hits, favour splash
+  against packs and the gauntlet during Gauntlet Storm, and play safer under
+  Glass Cannon.
+- **Better pickups and buying.** Weapon value follows each personality's
+  preferences, including the Dark Matter Gun and Napalm Gun; bots skip dropped
+  powerups about to expire, time their arrival at returning items, and buy the
+  right armour under the Classic ruleset, as well as FC Armor Regen for their
+  carrier.
+- **Lower bot CPU cost.** Weapon, projectile and hitscan data are cached per
+  map; route searches, nearest-node lookups, transport and hazard queries,
+  incoming-projectile checks and nav-mesh generation skip work they cannot use.
+- Evidence: every `mp_bot_*` contract and native fixture check passes, and
+  `mp_bot_gameplay_smoke.py` (DM and CTF) and the jump and pad-traffic replays
+  pass against freshly staged `.install/`. The walk, rim, hit-recovery,
+  air-recovery and drop replays also fail on the unmodified 75863781b game
+  module: their single end-of-trial "grounded" sample catches bots that
+  recovered and are already moving again. No world deaths occur in either run.
+
+## Network protocol 2.43 for 0.16.0 Horde Edition, 5 December 2026
+
+- **Clean peer isolation between 0.16.0 and 0.15.0.** Bumped
+  `ASYNC_PROTOCOL_MINOR` and `GAME_SNAPSHOT_PROTOCOL` from `42` to `43` so
+  0.15.0 (`2.42`) peers are refused at the handshake (`server uses protocol
+  2.43`) and filtered out of the server browser instead of attempting to join
+  servers sending 0.16.0 Horde Mode state, `GAME_RELIABLE_MESSAGE_MODERATION`,
+  `GAME_RELIABLE_MESSAGE_IDENTITY`, `GAME_UNRELIABLE_MESSAGE_SCOREPLUM`,
+  extended vote payloads, and the expanded multiplayer announcer cue table.
+- **Backward-compatible demo playback preserved.** `idGameLocal::IsDemoProtocolCompatible`
+  retains explicit compatibility with `GAME_SNAPSHOT_PROTOCOL_242` (`42`,
+  0.15.0 MVDs using the shared 2.42/2.43 core snapshot layout),
+  `GAME_SNAPSHOT_PROTOCOL_LEGACY` (`41`, 0.14.1 MVDs via
+  `LegacySnapshotFormat()`), and `GAME_SNAPSHOT_PROTOCOL_RETAIL` (`85`, retail
+  Quake 4 1.4.2 `.ndmo85` demos via `RetailSnapshotFormat()`).
+- **Action required when upgrading:** match 0.16.0 on both multiplayer clients
+  and servers; existing 0.15.0 (`2.42`), 0.14.1 (`2.41`), and retail 1.4.2
+  (`2.85`) demos continue to play.
+- Evidence: `network_security.py`, `openq4_pure_pack.py`, `multiview_demo.py`,
+  `retail_netdemo_contract.py`, `master_protocol.py`, `mp_horde_smoke.py --client`,
+  and `mp_retail_protocol_smoke.py` against freshly staged `.install/` client
+  and dedicated server builds.
+
+## Air Defense 1 heavy combat GPU pass-elimination & point-shadow gather round (FPS-08), 4 December 2026
+
+- **Higher frame rates across Ultra, Quality, and Enhanced on Vulkan and OpenGL.**
+  Eliminated redundant full-screen depth/color copy passes and sped up point-light shadow
+  filtering, SSAO, and SMAA in heavy combat (`combat_airdefense1` at 2560×1440 on the
+  reference RTX 4060 Laptop): Vulkan Ultra improved from 149.6 to **166.5 fps** (+28.8%
+  over pre-FPS-08 combat baseline; GPU `worldView` -10.7%, `worldLights` -13.6%,
+  `ssaoDraw` -13.0%, `portalView` -25.0%, `smaaWeights` -52.6%, `feedbackDepthCopy`
+  eliminated), Vulkan Quality from 202.9 to **224.4 fps** (1% low **127.1 fps**, +52.2%
+  over baseline), Vulkan Enhanced from 245.8 to **250.9 fps**, OpenGL Ultra from 145.2 to
+  **150.4 fps** (1% low **86.9 fps**), OpenGL Quality **185.3 fps** (1% low **101.2 fps**,
+  +28.0% over baseline), and OpenGL Enhanced from 213.6 to **222.1 fps**.
+- **Fewer full-screen copies and faster point shadows & post-processing with identical visuals.**
+  Vulkan resolves MSAA depth straight into `_currentDepth` without a scratch blit, masks
+  color writes during the early world-depth prepass and reuses it directly for portal sky
+  masking and SSAO (`r_vkReuseEarlyWorldDepth`, default `1`), and evaluates interior 4×4
+  point-shadow blocks via 4× `textureGather` instead of 16 individual cube compares; both
+  backends render directly to the resolved forward target when MSAA is off, run SMAA in
+  three ping-pong passes without the 4th full-screen copy pass while discarding empty
+  pixels early in `smaa_weights`, gate projected-shadow depth gradients by active cascade
+  count, and use explicit LOD-0 fetches in Vulkan SSAO, SMAA, and Bloom passes.
+- **No action required.** All optimizations are enabled automatically with comparison
+  CVar `r_vkReuseEarlyWorldDepth` and bit-exact rendering parity.
+- Evidence: [performance-report.md section 39](performance-report.md#39-air-defense-1-heavy-combat-gpu-pass-elimination--point-shadow-gather-round-fps-08-4-december-2026);
+  bit-exact frozen pixel parity (`0 / 3,329,856` differing pixels, `max_delta = 0`) across
+  six OpenGL and Vulkan captures (including `r_vkReuseEarlyWorldDepth`,
+  `r_vkCopyResolveScratchReference`, and SMAA Ultra), `effects_airdefense1` Vulkan Quality
+  improved to 4.27 ms (233.9 fps, p99 7.04 ms) and OpenGL Quality 5.11 ms (195.8 fps),
+  `vk_shader_header_pin.py`, `vulkan_material_sources.py --check`,
+  `performance_cvar_defaults.py`, `renderer_msaa_cvar_safety.py`,
+  `renderer_vulkan_decal_compatibility.py`, `renderer_render_thread_contract.py`,
+  `renderer_vulkan_world_interaction_compatibility.py`,
+  `renderer_player_visibility.py`, `renderer_scaled_scene_presentation.py`,
+  `renderer_classic_cinematic_post_domain.py`, `vk_temporal_resolve_shader_pin.py`,
+  `ui_retained_hud_state.py`, `linux_arm64_source_portability.py`,
+  `repository_path_portability.py`, and `roadmap_index_contract.py`.
+
+## Air Defense 1 heavy combat GPU & light-interaction optimization (FPS-08), 4 December 2026
+
+- **Lower GPU frame times across lighting, shadows, SSAO, and Bloom on Vulkan and OpenGL.**
+  Built on the CPU combat round to speed up all six `combat_airdefense1` presets at
+  2560×1440 on the reference RTX 4060 Laptop: Vulkan Ultra improved from 145.0 to
+  **149.6 fps** (GPU `worldView` down 9.3%, `worldLights` -8.5%, `ssaoDraw` -9.9%,
+  `ssaoDepth` -99.6%, `bloom` -6.1%), Vulkan Quality from 184.1 to **202.9 fps**
+  (+37.5% over pre-FPS-08 combat baseline), Vulkan Enhanced from 241.5 to **245.8 fps**
+  (1% low **138.7 fps**), OpenGL Ultra from 137.5 to **145.2 fps**, OpenGL Quality from
+  168.7 to **187.8 fps** (+29.6% over baseline), and OpenGL Enhanced from 209.1 to
+  **213.6 fps**.
+- **Less redundant shadow, SSAO, Bloom, and light-culling work with identical visuals.**
+  Projected and point shadow receivers hoist per-cascade bias calculations, atlas sizes,
+  and Poisson tap lengths out of per-tap loops while discarding zero-light additive
+  fragments before translucent shadow fetches, specular math, and HDR framebuffer blends;
+  opaque zero-clamped light interactions use conservative eye-space-padded hardware depth
+  bounds (`r_interactionDepthBounds`, default `1`); Vulkan reuses the view's clean
+  `_currentDepth` capture for post-process depth (`r_vkReuseCurrentDepth`, default `1`)
+  and enables deferred SSAO normal reconstruction by default (`r_vkSSAODeferredNormal`,
+  default `1`) alongside incremental golden-angle spiral rotation, full-resolution resolve
+  depth-fetch bypass, and unoccluded multiply-blend `discard` on both backends; Bloom
+  extract and even-dimension downsamples use mathematically exact 4-tap bilinear filtering
+  on Vulkan and OpenGL; and `R_CreateLightTris` adds bounds early-out and stack index
+  staging.
+- **No action required.** All optimizations are enabled automatically with comparison
+  CVars (`r_interactionDepthBounds`, `r_vkReuseCurrentDepth`, `r_vkSSAODeferredNormal`)
+  and bit-exact rendering parity.
+- Evidence: [performance-report.md section 38](performance-report.md#38-air-defense-1-heavy-combat-gpu--light-interaction-round-fps-08-4-december-2026);
+  bit-exact frozen pixel parity (`0 / 3,329,856` differing pixels, `max_delta = 0`) across
+  two arena angles plus active SSAO/Bloom/depth-reuse/depth-bounds checks on both OpenGL
+  and Vulkan, `effects_airdefense1` Vulkan Quality improved to 4.76 ms (210.0 fps, p99
+  7.00 ms) and OpenGL Quality 5.14 ms (194.5 fps), `vk_shader_header_pin.py`,
+  `renderer_vulkan_decal_compatibility.py`, `renderer_render_thread_contract.py`,
+  `renderer_vulkan_world_interaction_compatibility.py`,
+  `renderer_player_visibility.py`, `ui_retained_hud_state.py`,
+  `linux_arm64_source_portability.py`, `repository_path_portability.py`,
+  `performance_cvar_defaults.py`, and `roadmap_index_contract.py`.
+
+## Air Defense 1 heavy combat CPU optimization (FPS-08), 4 December 2026
+
+- **Faster large-scale firefights and tighter 1% lows on Vulkan and OpenGL.**
+  Eliminated the main CPU bottlenecks in heavy character/decal/effect combat
+  (`combat_airdefense1` at 2560×1440 on the reference RTX 4060 Laptop): Vulkan
+  improved from 129.3 to **145.0 fps** (+11.0%, 1% low 82.9 → **106.2 fps**) on
+  Ultra, 147.4 to **184.1 fps** (+19.9%, 1% low 79.5 → **119.3 fps**) on
+  Quality, and 185.0 to **241.5 fps** (+23.5%, 1% low 106.6 → **136.7 fps**) on
+  Enhanced; OpenGL Quality improved from 144.8 to **168.7 fps** (+14.2%), with
+  single-threaded OpenGL Ultra improving from 100.4 to **127.3 fps** (+21.2%)
+  in paired A/B testing.
+- **Less wasted skinning, vertex-buffer churn, decal work, and HUD overhead.**
+  Off-screen characters casting shadows no longer skin tangent bases or rebuild
+  non-shadow wound overlays (`r_shadowOnlyDynamicModel`, default `1`, upgrading
+  automatically if visible in any view), freshly animated meshes stream through
+  frame-temporary vertex memory and promote to static buffers only when a pose
+  lasts across frames (`r_deformedFrameTempCache`, default `1`), SSE2 skinning
+  uses direct register stores without stack spills, retail single-player no
+  longer rewrites Awakening's `playerYaw` HUD key every render frame, decals
+  cull per batch and cache per-tic fade colors (`r_decalFrustumCull`,
+  `r_decalColorCache`, both default `1`) alongside a 16-slot material-register
+  memo, BSE effects cache dynamic render bounds and avoid redundant empty cache
+  walks, and Vulkan uses mixed upload-memo hashing while skipping unused
+  frame-temp index copies on decals and effects.
+- **No action required.** All optimizations are enabled automatically with
+  comparison CVars (`r_shadowOnlyDynamicModel`, `r_deformedFrameTempCache`,
+  `r_decalFrustumCull`, `r_decalColorCache`) and identical rendering output.
+- Evidence: [performance-report.md section 37](performance-report.md#37-air-defense-1-heavy-combat-optimization-fps-08-4-december-2026);
+  bit-exact frozen two-angle pixel parity (`0 / 3,329,856` differing pixels,
+  `max_delta = 0`) on OpenGL and Vulkan, `effects_airdefense1` Vulkan Quality
+  p99 improved from 10.75 to 7.52 ms (133.0 fps), `+testSIMD`,
+  `renderer_vulkan_decal_compatibility.py`, `renderer_render_thread_contract.py`,
+  `renderer_vulkan_world_interaction_compatibility.py`,
+  `renderer_player_visibility.py`, `ui_retained_hud_state.py`,
+  `linux_arm64_source_portability.py`, `repository_path_portability.py`,
+  `performance_cvar_defaults.py`, and `roadmap_index_contract.py`.
+
+## Awakening M01 outdoor battle performance recovery (FPS-08), 4 December 2026
+
+- **Smooth 100+ fps combat in *The Awakening*'s outdoor landing-zone battle.**
+  Resolved the heavy frame-rate drop in `m01_stranarus_trench1` so Ultra,
+  Quality, and Enhanced all clear their refresh-class targets at 2560×1440 on
+  both OpenGL and Vulkan with identical visuals. On the reference RTX 4060
+  Laptop at 2560×1440 Ultra, the landing-zone battle moved from 57.5 fps (36.4
+  fps 1% low) to **91–103 fps (47–68 fps 1% low)** on OpenGL and from 84.8 fps
+  (42.4 fps 1% low) to **102 fps (76–87 fps 1% low)** on Vulkan, with Quality
+  reaching **139–151 fps (84–86 fps 1% low)** and Enhanced reaching **179–180
+  fps (94–99 fps 1% low)** on both backends.
+- **Eliminated per-frame OpenGL driver stalls and redundant shadow work.**
+  OpenGL no longer drains threaded GPU drivers with a synchronous `glGetError()`
+  query at the end of every frame while `r_ignoreGLErrors` is enabled (cutting
+  per-frame driver queries from 1.40 to 0.33–0.40/frame and speeding up Quality
+  OpenGL by ~57%), layers `GLOBAL` projected/CSM shadow passes directly onto
+  `LOCAL` depth (`r_shadowMapLayerGlobalOnLocal`, default `1`, halving atlas
+  updates and cascade blits), and caches shadow depth-sampling state, texture
+  unit bindings, interaction uniforms, and per-space light projections. Vulkan
+  reuses `LOCAL` shadow depth for perforated casters under stable alpha hashing,
+  caches clean shadow-receiver lights incrementally across views, and reuses
+  per-space light projections across interaction surfaces.
+- **Faster combat physics, animation bounds, decals, and HUD updates.**
+  Contiguous clip-sector entry arrays cut `ClipModelsTouchingBounds` CPU share
+  by over 10×, animator bounds reuse reference-pose widening
+  (`g_animatorBoundsFromReference`, default `1`) to avoid redundant skinning on
+  unchanged or small-travel poses, entity/interaction updates avoid unnecessary
+  area/interaction rebuilds for unchanged static/cached models, `DecalPointCull`
+  now runs 4-wide SSE2 on x64, and UI register evaluation drops per-register
+  `dynamic_cast` overhead.
+- **No action required.** All optimizations are enabled automatically with
+  comparison CVars (`r_shadowMapLayerGlobalOnLocal`,
+  `g_animatorBoundsFromReference`, `g_clipFastQueries`,
+  `r_shadowMapReceiverScanIncremental`, `r_glStateQueries`, `r_ignoreGLErrors`).
+- Evidence: [performance-report.md section 36](performance-report.md#36-the-awakenings-outdoor-battle-resolved-fps-08-4-december-2026);
+  bit-exact same-tick 3D world pixel parity on OpenGL and Vulkan (`0` differing
+  world pixels), 5-spot M01 Ultra sweep (101–134 fps mean / 62–100 fps 1% low),
+  zero regression on `airdefense1` and `hub2`, `testSIMD`, standalone 137,446-vertex
+  SSE2 `DecalPointCull` verification, bit-exact `physics_workloads.py` digests
+  (`sp-ragdolls` and `sp-stacks`), `clip_query_fast_path_contract.py`,
+  `ui_retained_hud_state.py`, `interaction_cull_bits_test.py`,
+  `renderer_player_visibility.py`,
+  `renderer_vulkan_world_interaction_compatibility.py`,
+  `renderer_image_policy_boundaries.py`, `linux_arm64_source_portability.py`,
+  `repository_path_portability.py`, `performance_cvar_defaults.py`, and
+  `roadmap_index_contract.py`.
+
+## Experimental shape-preserving character mesh refinement (REN-14), 3 December 2026
+
+- **Smoother character silhouettes without replacement assets.** Added an opt-in
+  **Character Mesh Detail** setting (`r_md5Subdivision`: **Off** [default],
+  **Medium** [4× triangles], **High** [16× triangles]) under
+  **Settings → Display → Experimental**, localized across all 12 language
+  tables. Presets and Auto-Detect leave it off by default, and switching levels
+  applies live on the next frame with zero effect on gameplay, saves, bounds,
+  traces, or hit detection.
+- **Crease-preserving and seam-safe across all renderers.** MD5 character bind
+  poses refine once at load time with welded cross-submesh geometric normals so
+  UV and material seams never crack, linear crease preservation so hard armor
+  plates and flat panels keep their exact shape, lockstep curvature for
+  floating shoulder/chest insignia patches, and top-4 normalized joint weight
+  blending so CPU skinning, GPU skinning, stencil shadows, shadow maps, decals,
+  and wound overlays all consume one denser mesh on OpenGL, Vulkan, OpenGL ES,
+  and MoltenVK. Vulkan frame index rings now grow on demand up to 48 MiB when
+  dense refined characters cast stencil shadows, while using zero extra memory
+  when the feature is off.
+- Evidence: `openq4-md5-mesh-refinement-core`, `openq4-posed-bounds-core`,
+  `openq4-level-load-cache-format`, `level_load_cache.py`,
+  `lang_table_encoding.py`, `build_retained_screens.py --check`, all 11
+  retained System UI tests, `roadmap_index_contract.py`,
+  `repository_path_portability.py`, and `renderer_md5_refinement.py` on Windows
+  x64 (RTX 4060 Laptop, staged `.install/`) across OpenGL and Vulkan: byte-exact
+  off/live-rollback (`0 -> 1 -> 2 -> 0`, 0 changed pixels), identical bounds,
+  ray traces (including non-`SURF_COLLISION` character models), and projectile
+  hit damage (`150 -> 50` HP), clean stencil/shadow-map/wound-overlay renders,
+  zero Vulkan validation errors, `0` GPU-skinning residual-weight fallbacks,
+  and full 24-case skinning/shadow benchmarks.
+
 ## Experimental Vulkan hardware ray tracing (`Hybrid` and `Path Traced`), 3 December 2026
 
 - **Optional hardware ray tracing on Vulkan GPUs.** Added an opt-in
@@ -44,6 +286,44 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   render demos, and live MP with bots verified against staged `.install/`.
   Linux x64 and second-vendor RT GPUs (AMD RDNA 2+ / Intel Arc) remain open
   under RT-07.
+
+## Horde robustness, co-op scoring, and HUD polish (MP-26), 3 December 2026
+
+- **Accurate co-op scoring and end-of-match summary.** Getting killed by a
+  Strogg monster in Horde no longer subtracts `-1` from your score as a
+  suicide, friendly-fire kills under `si_teamDamage 1` penalize the teamkiller
+  instead of awarding a frag, and Horde's end-of-match summary banner now shows
+  the team's actual co-op outcome (`VICTORY - N waves survived` or
+  `DEFEATED - every fighter has fallen`) instead of a free-for-all winner line.
+  Eliminated Horde fighters now also grey out properly on the stock scoreboard.
+- **Unified Wildcards, client-predicted low gravity, and cross-wave Momentum.**
+  All six Wildcard modifiers now read from one authoritative table—giving
+  Pinball Night its full 0.65× gravity, 3× knockback, and 0.85× damage while
+  keeping bosses exempt from Gauntlet Storm—and remote clients now predict
+  Low Gravity and Pinball Night smoothly without rubber-banding. Kill-streak
+  Momentum tiers now carry over across cleared waves, and pausing a match
+  preserves all active wave, boss, stall, and reward timers cleanly.
+- **Smarter drops, split-monster adoption, and spawn/AI hardening.** Drops and
+  the reward magnet now respect fixed loadouts, Vampiric Damage, `si_powerups 0`,
+  and which nearby fighter can actually pick up each item. Crawling torsos
+  split from Failed Transfers now inherit Horde targeting, hit feedback, radar
+  tracking, and end-of-wave cleanup. Boss catalog and jump-pad/teleporter link
+  checks ignore players standing on spots, spawns reject lava/slime hazards,
+  deserter waves end immediately, and dead monster replicas entering PVS snap
+  to their world pose before ragdolling.
+- **Smoother Boss Bar and Tactical Radar.** The Boss Health Bar damage trail
+  drains continuously instead of stepping between hits, the Tactical Radar sweep
+  tracks fast mouse turns cleanly and keeps precision over multi-hour sessions,
+  and bottom-left radar placement (`hud_hordeRadar 3`) leaves clean clearance
+  for its `RADAR XX m` range pill.
+- Evidence: 5/5 native contracts pass (`openq4-horde-director`,
+  `openq4-horde-swarm`, `openq4-horde-snapshot`, `openq4-horde-radar`,
+  `openq4-objective-marker-layout`), `mp_match_polish_contract.py` and
+  `mp_create_server_contract.py` pass, and live Vulkan client smokes on
+  `mp/q4dm1` pass with zero failures across 3-wave client, Wave 6 Gladiator &
+  Heavy Hover Tank Boss + Wildcard, and natural 2-wave client+bot victory runs
+  (with clean rotation to `mp/q4dm2`), with 1280×720 HUD and co-op summary
+  screenshots visually verified.
 
 ## Clean level memory release on disconnect and map changes, 2 December 2026
 

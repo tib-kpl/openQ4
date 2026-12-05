@@ -191,7 +191,7 @@ idCVar si_usePass(					"si_usePass",				"0",			CVAR_GAME | CVAR_SERVERINFO | PC_
 	idModeCVar si_pure(				"si_pure",					"0",			CVAR_GAME | CVAR_SERVERINFO | CVAR_BOOL, "1", CVAR_GAME | CVAR_SERVERINFO | CVAR_BOOL, "server is pure and does not allow modified data" );
 #endif // _MPBETA
 idCVar si_spectators(				"si_spectators",			"1",			CVAR_GAME | CVAR_SERVERINFO | PC_CVAR_ARCHIVE | CVAR_BOOL, "allow spectators or require all clients to play" );
-idCVar si_autoJoin(					"si_autoJoin",				"0",			CVAR_GAME | CVAR_SERVERINFO | PC_CVAR_ARCHIVE | CVAR_BOOL, "automatically join connecting players into active play instead of opening the initial join screen" );
+idCVar si_autoJoin(					"si_autoJoin",				"1",			CVAR_GAME | CVAR_SERVERINFO | PC_CVAR_ARCHIVE | CVAR_BOOL, "automatically join connecting players into active play instead of opening the initial join screen" );
 idCVar si_ownerAutoJoin(			"si_ownerAutoJoin",			"1",			CVAR_GAME | CVAR_SERVERINFO | PC_CVAR_ARCHIVE | CVAR_BOOL, "allow the listen server host to auto-join when server auto-join or forced join is active" );
 idCVar si_shuffle(					"si_shuffle",				"0",			CVAR_GAME | CVAR_SERVERINFO | PC_CVAR_ARCHIVE | CVAR_BOOL, "shuffle teams after each round" );
 // shouchard:  g_balanceTDM->si_autobalance so we can also use it for CTF
@@ -418,6 +418,7 @@ idCVar g_presentationInterpolation(	"g_presentationInterpolation",	"1",		CVAR_GA
 
 idCVar g_frametime(					"g_frametime",				"0",			CVAR_GAME | CVAR_BOOL, "displays timing information for each game frame" );
 idCVar g_clipFastQueries(			"g_clipFastQueries",		"1",			CVAR_GAME | CVAR_BOOL, "openQ4: contents queries gather only clip models with the requested contents, and unlinking marks a clip sector's contents for refresh instead of rescanning it; 0 restores the original per-unlink rescan and full gather, for comparison (same results either way)" );
+idCVar g_animatorBoundsFromReference( "g_animatorBoundsFromReference", "1",		CVAR_GAME | CVAR_BOOL, "openQ4: reuse exact posed bounds or widen them from the reference pose (r_posedBoundsFromReference) in idAnimator::GetBounds instead of CPU-skinning every vertex every tic; 0 restores per-tic BoundsFromJoints" );
 idCVar g_timeentities(				"g_timeEntities",			"0",			CVAR_GAME | CVAR_FLOAT, "when non-zero, shows entities whose think functions exceeded the # of milliseconds specified" );
 
 // RAVEN BEGIN

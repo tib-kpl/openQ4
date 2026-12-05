@@ -5550,8 +5550,9 @@ void idPlayer::DrawHUD( idUserInterface *_hud ) {
 
 		// openQ4: The Awakening's HUD turns its ship panel's view cone (m03, on
 		// foot) by the view's yaw, which its game code wrote here; retail's HUD
-		// does not read it
-		if ( !gameLocal.isMultiplayer ) {
+		// does not read it, and writing a changing yaw every render frame defeats
+		// ui_retainedHudStateCache on retail SP HUDs.
+		if ( !gameLocal.isMultiplayer && FS_AwakeningActive() ) {
 			float playerYaw = ( renderView != NULL ? renderView->viewaxis : firstPersonViewAxis ).ToAngles().yaw;
 			vrFrameState_t vrFrame;
 			float vrTrackingYaw = 0.0f;
@@ -6776,11 +6777,17 @@ void idPlayer::UpdatePowerUps( void ) {
 	bool playWearoffSound = false;
 	// single player draws its powerup slots here; multiplayer in UpdateHudPowerUps
 	idUserInterface *hud = NULL;
+	idUserInterface *pulseHud = NULL;
 	
 	idPlayer *p = gameLocal.GetLocalPlayer();
 	if ( gameLocal.isMultiplayer ) {
-		if ( p && ( p->spectating && p->spectator == entityNumber || !p->spectating && p->entityNumber == entityNumber ) ) {
+		if ( !p ) {
+			if ( gameLocal.GetDemoState() == DEMO_PLAYING && gameLocal.IsServerDemo() && gameLocal.GetDemoFollowClient() == entityNumber ) {
+				pulseHud = gameLocal.GetDemoHud();
+			}
+		} else if ( p->spectating && p->spectator == entityNumber || !p->spectating && p->entityNumber == entityNumber ) {
 			playWearoffSound = true;
+			pulseHud = p->hud;
 		}
 	} else {
 		hud = idPlayer::hud;
@@ -6794,6 +6801,7 @@ void idPlayer::UpdatePowerUps( void ) {
 			assert( p->hud && p->mphud );
 			hud = p->hud;
 		}
+		pulseHud = hud;
 
 		// openQ4: the stock script only hides the powerup slots. With nothing owned
 		// now and nothing shown on this hud since its last clear, it changes nothing,
@@ -6905,6 +6913,7 @@ void idPlayer::UpdatePowerUps( void ) {
 					}
 				}
 
+				bool regeneratedHealth = false;
 				if ( health < healthBoundary ) {
 					// only actually give health on the server
 					if( gameLocal.isServer ) {
@@ -6915,6 +6924,7 @@ void idPlayer::UpdatePowerUps( void ) {
 					}
 					StartSound ( "snd_powerup_regen", SND_CHANNEL_POWERUP, 0, false, NULL );
 					nextHealthPulse = gameLocal.time + HEALTH_PULSE;
+					regeneratedHealth = true;
 				} else if ( health < (healthBoundary * 2) ) {
 					if( gameLocal.isServer ) {
 						health += healthTic / 3;
@@ -6924,7 +6934,11 @@ void idPlayer::UpdatePowerUps( void ) {
 					}
 					StartSound ( "snd_powerup_regen", SND_CHANNEL_POWERUP, 0, false, NULL );
 					nextHealthPulse = gameLocal.time + HEALTH_PULSE;
-				}	
+					regeneratedHealth = true;
+				}
+				if ( regeneratedHealth && pulseHud && PowerUpActive( POWERUP_REGENERATION ) ) {
+					pulseHud->HandleNamedEvent( "oq4_regenPulse" );
+				}
 			// Health above max technically isnt a powerup but functions as one so handle it here
 			// openQ4: under the Classic ruleset only mega health drains (UpdateClassicMegaHealth)
 			} else if ( health > inventory.maxHealth && gameLocal.isServer && !gameLocal.IsClassicRuleset() ) { 
@@ -14508,6 +14522,8 @@ void idPlayer::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &di
 	// dodge instead of continually postponing it through lastDmgTime.
 	if ( gameLocal.isMultiplayer && !gameLocal.isClient && damage > 0 ) {
 		botManager.OnPlayerDamaged( this, attacker, damage, dir );
+	} else if ( gameLocal.isMultiplayer && !gameLocal.isClient && armorSave > 0 ) {
+		botManager.OnPlayerDamaged( this, attacker, armorSave, dir );
 	}
 }
 
@@ -18604,14 +18620,11 @@ void idPlayer::LocalClientPredictionThink( void ) {
 
 	UpdateViewAngles();
 
-/*
-// RAVEN BEGIN
-// abahr
-	if( !noclip && !spectating ) {
+	// openQ4 MP-26: keep client prediction gravity in sync with Horde Wildcard
+	// waves (Low Gravity / Pinball Night) so jumps never rubber-band on clients.
+	if ( gameLocal.isMultiplayer && !noclip && !spectating ) {
 		UpdateGravity();
 	}
-// RAVEN END
-*/
 
  	if ( !isLagged ) {
  		// don't allow client to move when lagged

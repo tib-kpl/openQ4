@@ -1560,6 +1560,9 @@ void idRenderWorldLocal::FreeWorld() {
 		R_StaticFree( portalAreas );
 		portalAreas = NULL;
 		numPortalAreas = 0;
+	}
+
+	if ( areaScreenRect ) {
 		R_StaticFree( areaScreenRect );
 		areaScreenRect = NULL;
 	}
@@ -1854,9 +1857,15 @@ void idRenderWorldLocal::ParseInterAreaPortals( Lexer *src ) {
 
 	src->ExpectTokenString( "{" );
 
+	if ( portalAreas != NULL || areaScreenRect != NULL || doublePortals != NULL ) {
+		src->Error( "R_ParseInterAreaPortals: duplicate interAreaPortals section" );
+		return;
+	}
+
 	numPortalAreas = src->ParseInt();
-	if ( numPortalAreas < 0 ) {
-		src->Error( "R_ParseInterAreaPortals: bad numPortalAreas" );
+	if ( numPortalAreas < 0 || numPortalAreas > RENDER_WORLD_CACHE_MAX_AREAS ) {
+		src->Error( "R_ParseInterAreaPortals: bad numPortalAreas %i", numPortalAreas );
+		numPortalAreas = 0;
 		return;
 	}
 	portalAreas = (portalArea_t *)R_ClearedStaticAlloc( numPortalAreas * sizeof( portalAreas[0] ) );
@@ -1866,14 +1875,16 @@ void idRenderWorldLocal::ParseInterAreaPortals( Lexer *src ) {
 	SetupAreaRefs();
 
 	numInterAreaPortals = src->ParseInt();
-	if ( numInterAreaPortals < 0 ) {
-		src->Error(  "R_ParseInterAreaPortals: bad numInterAreaPortals" );
+	if ( numInterAreaPortals < 0 || numInterAreaPortals > RENDER_WORLD_CACHE_MAX_PORTALS ) {
+		src->Error( "R_ParseInterAreaPortals: bad numInterAreaPortals %i", numInterAreaPortals );
+		numInterAreaPortals = 0;
 		return;
 	}
 
 	doublePortals = (doublePortal_t *)R_ClearedStaticAlloc( numInterAreaPortals * 
 		sizeof( doublePortals [0] ) );
 
+	int totalWindingPoints = 0;
 	for ( i = 0 ; i < numInterAreaPortals ; i++ ) {
 		int		numPoints, a1, a2;
 		idWinding	*w;
@@ -1894,10 +1905,12 @@ void idRenderWorldLocal::ParseInterAreaPortals( Lexer *src ) {
 			src->Error( "R_ParseInterAreaPortals: portal %i references area out of range (%i, %i of %i)", i, a1, a2, numPortalAreas );
 			return;
 		}
-		if ( numPoints < 3 || numPoints > RENDER_WORLD_CACHE_MAX_WINDING_POINTS ) {
+		if ( numPoints < 3 || numPoints > RENDER_WORLD_CACHE_MAX_WINDING_POINTS
+				|| numPoints > RENDER_WORLD_CACHE_MAX_TOTAL_WINDING_POINTS - totalWindingPoints ) {
 			src->Error( "R_ParseInterAreaPortals: portal %i has bad point count %i", i, numPoints );
 			return;
 		}
+		totalWindingPoints += numPoints;
 
 		w = new idWinding( numPoints );
 		w->SetNumPoints( numPoints );
@@ -1964,9 +1977,16 @@ void idRenderWorldLocal::ParseNodes( Lexer *src ) {
 
 	src->ExpectTokenString( "{" );
 
+	if ( areaNodes != NULL ) {
+		src->Error( "R_ParseNodes: duplicate nodes section" );
+		return;
+	}
+
 	numAreaNodes = src->ParseInt();
-	if ( numAreaNodes < 0 ) {
-		src->Error( "R_ParseNodes: bad numAreaNodes" );
+	if ( numAreaNodes < 0 || numAreaNodes > RENDER_WORLD_CACHE_MAX_NODES ) {
+		src->Error( "R_ParseNodes: bad numAreaNodes %i", numAreaNodes );
+		numAreaNodes = 0;
+		return;
 	}
 	areaNodes = (areaNode_t *)R_ClearedStaticAlloc( numAreaNodes * sizeof( areaNodes[0] ) );
 
@@ -2037,6 +2057,20 @@ Sets up for a single area world
 =================
 */
 void idRenderWorldLocal::ClearWorld() {
+	if ( portalAreas != NULL ) {
+		R_StaticFree( portalAreas );
+		portalAreas = NULL;
+	}
+	if ( areaScreenRect != NULL ) {
+		R_StaticFree( areaScreenRect );
+		areaScreenRect = NULL;
+	}
+	if ( areaNodes != NULL ) {
+		R_StaticFree( areaNodes );
+		areaNodes = NULL;
+		numAreaNodes = 0;
+	}
+
 	numPortalAreas = 1;
 	portalAreas = (portalArea_t *)R_ClearedStaticAlloc( sizeof( portalAreas[0] ) );
 	areaScreenRect = (idScreenRect *) R_ClearedStaticAlloc( sizeof( idScreenRect ) );
@@ -2046,6 +2080,7 @@ void idRenderWorldLocal::ClearWorld() {
 	// even though we only have a single area, create a node
 	// that has both children pointing at it so we don't need to
 	//
+	numAreaNodes = 1;
 	areaNodes = (areaNode_t *)R_ClearedStaticAlloc( sizeof( areaNodes[0] ) );
 	areaNodes[0].plane[3] = 1;
 	areaNodes[0].children[0] = -1;

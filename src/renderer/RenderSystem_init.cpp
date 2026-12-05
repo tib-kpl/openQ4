@@ -724,6 +724,10 @@ idCVar r_useCachedDynamicModels( "r_useCachedDynamicModels", "1", CVAR_RENDERER 
 idCVar r_useRepeatedStateReuse( "r_useRepeatedStateReuse", "1", CVAR_RENDERER | CVAR_BOOL, "keep model-space dynamic snapshots across transform-only entity updates so repeated-state presentation frames skip CPU re-skinning" );
 idCVar r_useNewSkinning( "r_useNewSkinning", "1", CVAR_RENDERER | CVAR_BOOL, "use retail-style SIMD MD5 skinning data" );
 idCVar r_gpuSkinning( "r_gpuSkinning", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use exact four-weight GPU deformation for eligible animated surfaces" );
+idCVar r_md5Subdivision( "r_md5Subdivision", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "shape-preserving Phong subdivision for animated MD5 characters: 0 = off, 1 = medium (4x tris), 2 = high (16x tris)", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
+idCVar r_md5SubdivisionCreaseAngle( "r_md5SubdivisionCreaseAngle", "45", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "face dihedral angle threshold in degrees above which edges refine linearly as creases during MD5 mesh refinement", 5.0f, 180.0f );
+idCVar r_md5SubdivisionStrength( "r_md5SubdivisionStrength", "0.55", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "Phong curvature strength for MD5 mesh refinement (values below 1 avoid bulging)", 0.0f, 1.0f );
+idCVar r_md5SubdivisionScope( "r_md5SubdivisionScope", "0", CVAR_RENDERER | CVAR_INTEGER, "MD5 mesh refinement scope: 0 = animated characters, 1 = all eligible MD5 models", 0, 1, idCmdSystem::ArgCompletion_Integer<0,1> );
 idCVar r_useFastSkinning( "r_useFastSkinning", "0", CVAR_RENDERER | CVAR_BOOL, "approximate MD5 tangent skinning with the dominant joint only" );
 idCVar r_deriveBiTangents( "r_deriveBiTangents", "0", CVAR_RENDERER | CVAR_BOOL, "derive bitangents from skinned normals and tangents" );
 idCVar r_forceConvertMD5R( "r_forceConvertMD5R", "0", CVAR_RENDERER | CVAR_BOOL, "prefer source md5/proc assets over any future prebuilt MD5R companions" );
@@ -1042,6 +1046,7 @@ idCVar r_useOptimizedShadows( "r_useOptimizedShadows", "1", CVAR_RENDERER | CVAR
 idCVar r_useScissor( "r_useScissor", "1", CVAR_RENDERER | CVAR_BOOL, "scissor clip as portals and lights are processed" );
 idCVar r_useCombinerDisplayLists( "r_useCombinerDisplayLists", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NOCHEAT, "put all nvidia register combiner programming in display lists" );
 idCVar r_useDepthBoundsTest( "r_useDepthBoundsTest", "1", CVAR_RENDERER | CVAR_BOOL, "use depth bounds test to reduce shadow fill" );
+idCVar r_interactionDepthBounds( "r_interactionDepthBounds", "1", CVAR_RENDERER | CVAR_BOOL, "use hardware depth bounds test on opaque light interactions (0 = off, for comparison)" );
 
 idCVar r_screenFraction( "r_screenFraction", "100", CVAR_ARCHIVE | CVAR_RENDERER | CVAR_INTEGER, "main-scene resolution scale percentage; values above 100 enable offscreen supersampling", 10, 200 );
 idCVar r_resolutionScaleMode( "r_resolutionScaleMode", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "screen-fraction mode below native resolution: 0 = legacy cropped world viewport with no upscale (fill-rate testing), 1 = bilinear upscale, 2 = high-quality upscale, 3 = nearest-neighbour upscale (sharp, no blur). On OpenGL ES 1 and 2 crop the world render and blit it back out bilinear and 3 does the same with a point filter. Every mode leaves the HUD and menus at native resolution; supersampling uses the scene-target resolve path", 0, 3, idCmdSystem::ArgCompletion_Integer<0,3> );
@@ -1638,9 +1643,10 @@ static bool R_CheckPortableExtensions( bool legacyPolicy, char *error, int error
 	// GL_ARB_texture_env_combine
 	glConfig.textureEnvCombineAvailable = R_CheckRequiredExtension( "GL_ARB_texture_env_combine" );
 
-	// GL_ARB_texture_cube_map
-	glConfig.cubeMapAvailable = R_CheckRequiredExtension( "GL_ARB_texture_cube_map" );
-	if ( glConfig.cubeMapAvailable && ( GLEW_ARB_seamless_cube_map || glConfig.glVersion >= 3.2f ) ) {
+	// GL_ARB_texture_cube_map (core in OpenGL 1.3+, Core profile, and OpenGL ES 2.0+)
+	glConfig.cubeMapAvailable = programmableOnlyProfile || glConfig.glVersion >= 1.3f || R_CheckRequiredExtension( "GL_ARB_texture_cube_map" );
+	if ( glConfig.cubeMapAvailable && glConfig.backendCaps.profile != RENDERER_CONTEXT_PROFILE_ES &&
+			( GLEW_ARB_seamless_cube_map || glConfig.glVersion >= 3.2f ) ) {
 		glEnable( GL_TEXTURE_CUBE_MAP_SEAMLESS );
 		common->Printf( "...enabled GL_TEXTURE_CUBE_MAP_SEAMLESS\n" );
 	}
@@ -1651,8 +1657,8 @@ static bool R_CheckPortableExtensions( bool legacyPolicy, char *error, int error
 	// GL_ARB_texture_env_add
 	glConfig.textureEnvAddAvailable = R_CheckExtension( "GL_ARB_texture_env_add" );
 
-	// GL_ARB_texture_non_power_of_two
-	glConfig.textureNonPowerOfTwoAvailable = R_CheckExtension( "GL_ARB_texture_non_power_of_two" );
+	// GL_ARB_texture_non_power_of_two (core in OpenGL 2.0+, Core profile, and OpenGL ES 2.0+)
+	glConfig.textureNonPowerOfTwoAvailable = programmableOnlyProfile || glConfig.glVersion >= 2.0f || R_CheckExtension( "GL_ARB_texture_non_power_of_two" );
 
 	// GL 1.3/GL_ARB_texture_compression + GL_S3_s3tc
 	// DRI drivers may have GL_ARB_texture_compression but no GL_EXT_texture_compression_s3tc
@@ -1739,8 +1745,12 @@ static bool R_CheckPortableExtensions( bool legacyPolicy, char *error, int error
 	//	glColorTableEXT = ( void ( APIENTRY * ) ( int, int, int, int, int, const void * ) ) GLimp_ExtensionPointer( "glColorTableEXT" );
 	}
 
-	// GL_EXT_texture3D (not currently used for anything)
-	glConfig.texture3DAvailable = R_CheckExtension( "GL_EXT_texture3D" );
+	// GL_EXT_texture3D (core in OpenGL 1.2+, Core profile, and OpenGL ES 3.0+)
+	glConfig.texture3DAvailable =
+		( glConfig.backendCaps.profile == RENDERER_CONTEXT_PROFILE_ES && glConfig.glVersion >= 3.0f ) ||
+		glConfig.backendCaps.profile == RENDERER_CONTEXT_PROFILE_CORE ||
+		glConfig.glVersion >= 1.2f ||
+		R_CheckExtension( "GL_EXT_texture3D" );
 	if ( glConfig.texture3DAvailable ) {
 	//	glTexImage3D = 
 	//		(void (APIENTRY *)(GLenum, GLint, GLint, GLsizei, GLsizei, GLsizei, GLint, GLenum, GLenum, const GLvoid *) )
@@ -5326,6 +5336,7 @@ void GfxInfo_f( const idCmdArgs &args ) {
 	}
 	RendererModule_PrintGfxInfo();
 	R_GpuSkinning_PrintGfxInfo();
+	R_Md5Refinement_PrintGfxInfo();
 	RendererCompatibilityGates_PrintGfxInfo();
 	RendererTierContract_PrintGfxInfo();
 	RendererBootstrap_PrintGfxInfo();
@@ -6728,6 +6739,7 @@ void R_InitCommands( void ) {
 	cmdSystem->AddCommand( "rendererBenchmarkCapture", R_RendererBenchmarkCapture_f, CMD_FL_RENDERER, "print renderer benchmark summary; optional relative CSV path writes retained frame timings" );
 	cmdSystem->AddCommand( "rendererUploadSelfTest", R_RendererUploadSelfTest_f, CMD_FL_RENDERER, "run renderer upload stream self tests" );
 	cmdSystem->AddCommand( "rendererGpuSkinningSelfTest", R_RendererGpuSkinningSelfTest_f, CMD_FL_RENDERER, "run renderer GPU skinning contract self tests" );
+	cmdSystem->AddCommand( "rendererMd5RefinementStatus", R_Md5Refinement_Status_f, CMD_FL_RENDERER, "report shape-preserving MD5 character mesh refinement status and loaded model counts" );
 	cmdSystem->AddCommand( "rendererContractsSelfTest", R_RendererContractsSelfTest_f, CMD_FL_RENDERER, "run renderer layout and buffer contract self tests" );
 #ifdef OPENQ4_RENDERER_VK_MODULE
 	extern void R_RendererVulkanRenderTargetsSelfTest_f( const idCmdArgs &args );
@@ -6903,6 +6915,7 @@ void idRenderSystemLocal::Clear( void ) {
 	disableLevelshotEntityCulling = false;
 	memset( &vrFrame, 0, sizeof( vrFrame ) );
 	memset( &vrFrameResult, 0, sizeof( vrFrameResult ) );
+	vrFrameBegun = false;
 	vrFrontEndTarget = -1;
 	vrWindowWidth = 0;
 	vrWindowHeight = 0;

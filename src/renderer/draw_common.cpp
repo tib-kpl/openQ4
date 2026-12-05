@@ -5095,6 +5095,7 @@ enum rbBloomExtractUniformIndex_t {
 
 enum rbBloomDownsampleUniformIndex_t {
 	RB_BLOOM_DOWNSAMPLE_UNIFORM_INV_TEX_SIZE = 0,
+	RB_BLOOM_DOWNSAMPLE_UNIFORM_EXACT_EVEN,
 	RB_BLOOM_DOWNSAMPLE_UNIFORM_COUNT
 };
 
@@ -5175,7 +5176,8 @@ static void RB_InitBloomStages( void ) {
 	idStr::Copynz( rbBloomDownsampleStage.glslProgramName, "bloom_downsample.fs", sizeof( rbBloomDownsampleStage.glslProgramName ) );
 
 	static const rbBuiltinUniformDef_t downsampleUniforms[RB_BLOOM_DOWNSAMPLE_UNIFORM_COUNT] = {
-		{ "invTexSize", 2 }
+		{ "invTexSize", 2 },
+		{ "exactEvenDownsample", 1 }
 	};
 
 	rbBloomDownsampleStage.numShaderParms = RB_BLOOM_DOWNSAMPLE_UNIFORM_COUNT;
@@ -5681,6 +5683,10 @@ static void RB_STD_Bloom( void ) {
 					}
 					if ( rbBloomDownsampleStage.shaderParmLocations[RB_BLOOM_DOWNSAMPLE_UNIFORM_INV_TEX_SIZE] >= 0 ) {
 						glUniform2fvARB( rbBloomDownsampleStage.shaderParmLocations[RB_BLOOM_DOWNSAMPLE_UNIFORM_INV_TEX_SIZE], 1, sourceInvTexSize );
+					}
+					if ( rbBloomDownsampleStage.shaderParmLocations[RB_BLOOM_DOWNSAMPLE_UNIFORM_EXACT_EVEN] >= 0 ) {
+						const bool exactEven = ( ( sourceWidth & 1 ) == 0 ) && ( ( sourceHeight & 1 ) == 0 );
+						glUniform1fARB( rbBloomDownsampleStage.shaderParmLocations[RB_BLOOM_DOWNSAMPLE_UNIFORM_EXACT_EVEN], exactEven ? 1.0f : 0.0f );
 					}
 				}
 				RB_DrawFullscreenPostProcessQuadUnitUV();
@@ -6302,7 +6308,8 @@ static bool RB_EnsureTemporalResolveProgram( void ) {
 }
 
 static void RB_FreeSceneDepthAwarePresentProgram( void ) {
-	if ( rbSceneDepthAwarePresentProgram != 0 && glConfig.isInitialized ) {
+	const bool canDeleteObjects = glConfig.isInitialized && rbSceneDepthAwarePresentGeneration == tr.glContextGeneration;
+	if ( rbSceneDepthAwarePresentProgram != 0 && canDeleteObjects ) {
 		if ( rbSceneDepthAwarePresentVertexShader != 0 ) {
 			glDetachObjectARB( rbSceneDepthAwarePresentProgram, rbSceneDepthAwarePresentVertexShader );
 		}
@@ -6311,10 +6318,10 @@ static void RB_FreeSceneDepthAwarePresentProgram( void ) {
 		}
 		glDeleteObjectARB( rbSceneDepthAwarePresentProgram );
 	}
-	if ( rbSceneDepthAwarePresentVertexShader != 0 && glConfig.isInitialized ) {
+	if ( rbSceneDepthAwarePresentVertexShader != 0 && canDeleteObjects ) {
 		glDeleteObjectARB( rbSceneDepthAwarePresentVertexShader );
 	}
-	if ( rbSceneDepthAwarePresentFragmentShader != 0 && glConfig.isInitialized ) {
+	if ( rbSceneDepthAwarePresentFragmentShader != 0 && canDeleteObjects ) {
 		glDeleteObjectARB( rbSceneDepthAwarePresentFragmentShader );
 	}
 	rbSceneDepthAwarePresentProgram = 0;
@@ -6331,7 +6338,7 @@ static bool RB_EnsureSceneDepthAwarePresentProgram( void ) {
 	if ( !glConfig.GLSLProgramAvailable ) {
 		return false;
 	}
-	if ( rbSceneDepthAwarePresentProgram != 0 && rbSceneDepthAwarePresentGeneration == tr.videoRestartCount ) {
+	if ( rbSceneDepthAwarePresentProgram != 0 && rbSceneDepthAwarePresentGeneration == tr.glContextGeneration ) {
 		return true;
 	}
 
@@ -6430,7 +6437,7 @@ static bool RB_EnsureSceneDepthAwarePresentProgram( void ) {
 	rbSceneDepthAwarePresentProgram = programObject;
 	rbSceneDepthAwarePresentVertexShader = vertexShader;
 	rbSceneDepthAwarePresentFragmentShader = fragmentShader;
-	rbSceneDepthAwarePresentGeneration = tr.videoRestartCount;
+	rbSceneDepthAwarePresentGeneration = tr.glContextGeneration;
 	rbSceneDepthAwarePresentSceneLocation = glGetUniformLocationARB( programObject, "Scene" );
 	rbSceneDepthAwarePresentDepthLocation = glGetUniformLocationARB( programObject, "DepthBuffer" );
 	rbSceneDepthAwarePresentUVOffsetLocation = glGetUniformLocationARB( programObject, "UVOffset" );
@@ -9394,8 +9401,8 @@ static void RB_FreeBuiltinMaterialGLSLPrograms() {
 		&rbCelOutlineStage, &rbSSAOStage, &rbMotionBlurStage, &rbMotionVectorStage,
 		&rbBloomExtractStage, &rbBloomDownsampleStage, &rbBloomBlurStage,
 		&rbHDRLuminanceStage, &rbBloomCompositeStage, &rbResolutionScaleStage,
-		&rbCRTStage, &rbUnderwaterStage, &rbSoftParticleStage, &rbRVSpecialDepthStage,
-		&rbRVSpecialBlurStage, &rbRVSpecialMedLabsStage, &rbRVSpecialALStage
+		&rbCRTStage, &rbUnderwaterStage, &rbSoftParticleStage, &rbDofStage,
+		&rbRVSpecialDepthStage, &rbRVSpecialBlurStage, &rbRVSpecialMedLabsStage, &rbRVSpecialALStage
 	};
 	for ( newShaderStage_t *stage : stages ) { RB_FreeGLSLProgram( stage ); }
 }
@@ -9471,6 +9478,19 @@ void RB_ShutdownScenePostProcess( void ) {
 	rbSSAOOcclusionImage = NULL;
 	RB_DestroyPostProcessRenderTexture( rbSSAOFilterRenderTexture );
 	rbSSAOFilterImage = NULL;
+	RB_DestroyPostProcessRenderTexture( rbSSAOWorldDepthRenderTexture );
+	rbSSAOWorldDepthTargetImage = NULL;
+	rbSSAOWorldDepthPending = NULL;
+	rbSSAOWorldDepthPendingView = NULL;
+	rbSSAOWorldDepthPendingFrame = -1;
+	for ( int i = 0; i < RB_DOF_TARGET_COUNT; i++ ) {
+		RB_DestroyPostProcessRenderTexture( rbDofRenderTextures[i] );
+		rbDofImages[i] = NULL;
+	}
+	rbDofFocusValid = false;
+	rbDofFocusMsec = 0;
+	rbDofFocusWorld = NULL;
+	rbDofFocusVideoRestart = -1;
 	rbMotionVectorImage = NULL;
 	rbMotionVectorPreviousState = NULL;
 	rbMotionVectorDrewSurface = false;

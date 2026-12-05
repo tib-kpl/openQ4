@@ -532,9 +532,10 @@ private:
 
 //============================================================================
 
-// openQ4: the network protocol minor whose snapshot layout this game writes, and the one
-// older layout it still reads from a multiview demo (idGameLocal::LegacySnapshotFormat)
-const int GAME_SNAPSHOT_PROTOCOL			= 42;
+// openQ4: the network protocol minor whose snapshot layout this game writes, and the older
+// openQ4 layouts it still reads from a multiview demo (idGameLocal::IsDemoProtocolCompatible)
+const int GAME_SNAPSHOT_PROTOCOL			= 43;
+const int GAME_SNAPSHOT_PROTOCOL_242		= 42;
 const int GAME_SNAPSHOT_PROTOCOL_LEGACY		= 41;
 // openQ4 MP-22: retail Quake 4 1.4.2 (network protocol 2.85), whose network demos
 // play with the 1.4.2 layouts (idGameLocal::RetailSnapshotFormat)
@@ -1661,6 +1662,7 @@ public:
 
 	struct mpLagCompMonsterSlot_t {
 		idEntityPtr<idEntity> entity;
+		int16_t				entityNum;
 		mpLagCompFrame_t	frames[MP_LAGCOMP_HISTORY];
 	};
 
@@ -1692,6 +1694,7 @@ public:
 
 	mpLagCompFrame_t		mpLagCompHistory[MAX_CLIENTS][MP_LAGCOMP_HISTORY];
 	mpLagCompMonsterSlot_t	mpLagCompMonsters[MP_LAGCOMP_MAX_MONSTERS];
+	int16_t					mpLagCompMonsterSlot[MAX_GENTITIES];
 	int						mpLagCompHistoryHead;
 
 	void					ResetMPLagCompensationHistory( void );

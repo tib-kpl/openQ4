@@ -520,10 +520,10 @@ void idPhysics_StaticMulti::SetOrigin( const idVec3 &newOrigin, int id ) {
 			clipModels[id]->Link( self, id, current[id].origin, current[id].axis );
 // RAVEN END
 		}
-	} else if ( id == -1 ) {
+	} else if ( id == -1 && current.Num() > 0 ) {
 		if ( hasMaster ) {
 			self->GetMasterPosition( masterOrigin, masterAxis );
-			Translate( masterOrigin + masterAxis * newOrigin - current[0].origin );
+			Translate( masterOrigin + newOrigin * masterAxis - current[0].origin );
 		} else {
 			Translate( newOrigin - current[0].origin );
 		}
@@ -553,7 +553,7 @@ void idPhysics_StaticMulti::SetAxis( const idMat3 &newAxis, int id ) {
 			clipModels[id]->Link( self, id, current[id].origin, current[id].axis );
 // RAVEN END
 		}
-	} else if ( id == -1 ) {
+	} else if ( id == -1 && current.Num() > 0 ) {
 		idMat3 axis;
 		idRotation rotation;
 
@@ -736,11 +736,8 @@ idPhysics_StaticMulti::GetGravity
 ================
 */
 const idVec3 &idPhysics_StaticMulti::GetGravity( void ) const {
-	static idVec3 gravity( 0, 0, -g_gravity.GetFloat() );
-	if( gameLocal.isMultiplayer ) {
-		gravity = idVec3( 0, 0, -g_mp_gravity.GetFloat() );	
-	} 
-
+	static idVec3 gravity;
+	gravity.Set( 0.0f, 0.0f, gameLocal.isMultiplayer ? -g_mp_gravity.GetFloat() : -g_gravity.GetFloat() );
 	return gravity;
 }
 
@@ -1079,21 +1076,29 @@ void idPhysics_StaticMulti::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 	num = msg.ReadByte();
 	assert( num == current.Num() );
 
-	for ( i = 0; i < current.Num(); i++ ) {
-		current[i].origin[0] = msg.ReadFloat();
-		current[i].origin[1] = msg.ReadFloat();
-		current[i].origin[2] = msg.ReadFloat();
+	for ( i = 0; i < num; i++ ) {
+		idVec3 origin, localOrigin;
+		origin[0] = msg.ReadFloat();
+		origin[1] = msg.ReadFloat();
+		origin[2] = msg.ReadFloat();
 		quat.x = msg.ReadFloat();
 		quat.y = msg.ReadFloat();
 		quat.z = msg.ReadFloat();
-		current[i].localOrigin[0] = msg.ReadDeltaFloat( current[i].origin[0] );
-		current[i].localOrigin[1] = msg.ReadDeltaFloat( current[i].origin[1] );
-		current[i].localOrigin[2] = msg.ReadDeltaFloat( current[i].origin[2] );
+		localOrigin[0] = msg.ReadDeltaFloat( origin[0] );
+		localOrigin[1] = msg.ReadDeltaFloat( origin[1] );
+		localOrigin[2] = msg.ReadDeltaFloat( origin[2] );
 		localQuat.x = msg.ReadDeltaFloat( quat.x );
 		localQuat.y = msg.ReadDeltaFloat( quat.y );
 		localQuat.z = msg.ReadDeltaFloat( quat.z );
 
-		current[i].axis = quat.ToMat3();
-		current[i].localAxis = localQuat.ToMat3();
+		if ( i < current.Num() ) {
+			current[i].origin = origin;
+			current[i].localOrigin = localOrigin;
+			current[i].axis = quat.ToMat3();
+			current[i].localAxis = localQuat.ToMat3();
+			if ( msg.HasChanged() && i < clipModels.Num() && clipModels[i] ) {
+				clipModels[i]->Link( self, i, current[i].origin, current[i].axis );
+			}
+		}
 	}
 }

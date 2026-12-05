@@ -573,6 +573,7 @@ public:
 	int				HordeModifyMonsterDamage( idAI *monster, idEntity *inflictor, idEntity *attacker, int damage, const char *damageDefName ) const;
 	bool			HordePlayerProtected( int clientNum ) const;
 	bool			HordeSelectRespawnPoint( idPlayer *player, idVec3 &origin, idAngles &angles );
+	void			HordeRegisterAuxiliaryMonster( idAI *parent, idAI *child );
 	// openQ4 MP-26: the Horde state while Horde is the gametype, else NULL
 	rvHordeGameState *	GetHordeState( void ) const;
 
@@ -1161,6 +1162,7 @@ public:
 	// Quad Hog: the client carrying the quad (-1 for none), and whether a
 	// frag scores under its rule.
 	int				QuadHogClient( void ) const { return quadHogClient; }
+	idEntity *		QuadHogItem( void ) const { return quadHogItem.GetEntity(); }
 	bool			QuadHogFragScores( idPlayer *killer, idPlayer *dead ) const;
 	// Vampiric Damage: an attacker drains the health a hit took.
 	void			ApplyVampiricDamage( idPlayer *attacker, idActor *victim, int damage, int healthBefore );

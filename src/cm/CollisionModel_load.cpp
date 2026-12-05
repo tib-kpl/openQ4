@@ -84,23 +84,74 @@ void idCollisionModelManagerLocal::ParseProcNodes( Lexer *src ) {
 
 	src->ExpectTokenString( "{" );
 
-	numProcNodes = src->ParseInt();
-	if ( numProcNodes < 0 ) {
-		src->Error( "ParseProcNodes: bad numProcNodes" );
+	const int parsedNumProcNodes = src->ParseInt();
+	if ( parsedNumProcNodes < 0 || static_cast<size_t>( parsedNumProcNodes ) > static_cast<size_t>( idMath::INT_MAX ) / sizeof( cm_procNode_t ) ) {
+		src->Error( "ParseProcNodes: bad numProcNodes (%d)", parsedNumProcNodes );
 	}
-	procNodes = (cm_procNode_t *)Mem_ClearedAlloc( numProcNodes * sizeof( cm_procNode_t ) );
+	if ( procNodes != NULL ) {
+		Mem_Free( procNodes );
+		procNodes = NULL;
+		numProcNodes = 0;
+	}
+	numProcNodes = parsedNumProcNodes;
+	if ( numProcNodes > 0 ) {
+		procNodes = (cm_procNode_t *)Mem_ClearedAlloc( static_cast<size_t>( numProcNodes ) * sizeof( cm_procNode_t ) );
+	}
 
 	for ( i = 0; i < numProcNodes; i++ ) {
 		cm_procNode_t *node;
 
 		node = &procNodes[i];
 
-		src->Parse1DMatrix( 4, node->plane.ToFloatPtr() );
+		if ( !src->Parse1DMatrix( 4, node->plane.ToFloatPtr() ) ) {
+			src->Error( "ParseProcNodes: failed to parse plane for node %d", i );
+		}
 		node->children[0] = src->ParseInt();
 		node->children[1] = src->ParseInt();
+		if ( node->children[0] >= numProcNodes || node->children[1] >= numProcNodes ) {
+			src->Error( "ParseProcNodes: node %d child out of range (%d, %d; numProcNodes=%d)", i, node->children[0], node->children[1], numProcNodes );
+		}
 	}
 
 	src->ExpectTokenString( "}" );
+
+	// Validate acyclicity so R_ChoppedAwayByProcBSP cannot infinite-loop or overflow the stack on malformed .proc files.
+	if ( numProcNodes > 0 ) {
+		idList<byte> state;
+		state.SetNum( numProcNodes );
+		memset( state.Ptr(), 0, static_cast<size_t>( numProcNodes ) );
+		struct procVisitFrame_t {
+			int node;
+			int childSlot;
+		};
+		idList<procVisitFrame_t> stack;
+		stack.SetGranularity( 256 );
+		for ( int root = 0; root < numProcNodes; root++ ) {
+			if ( state[root] != 0 ) {
+				continue;
+			}
+			state[root] = 1;
+			stack.Append( procVisitFrame_t{ root, 0 } );
+			while ( stack.Num() > 0 ) {
+				procVisitFrame_t &top = stack[stack.Num() - 1];
+				if ( top.childSlot >= 2 ) {
+					state[top.node] = 2;
+					stack.SetNum( stack.Num() - 1, false );
+					continue;
+				}
+				const int child = procNodes[top.node].children[top.childSlot++];
+				if ( child > 0 ) {
+					if ( state[child] == 1 ) {
+						src->Error( "ParseProcNodes: cycle detected at node %d -> %d", top.node, child );
+					}
+					if ( state[child] == 0 ) {
+						state[child] = 1;
+						stack.Append( procVisitFrame_t{ child, 0 } );
+					}
+				}
+			}
+		}
+	}
 }
 
 struct basicSurf_t {
@@ -382,6 +433,9 @@ void idCollisionModelManagerLocal::Clear( void ) {
 	numContacts = 0;
 	numInlinedProcClipModels = 0;
 	precacheModelMisses.Clear();
+	precacheMissHash.Free();
+	modelNameHash.Free();
+	renderModelBaseHash.Free();
 }
 
 /*
@@ -542,8 +596,10 @@ idCollisionModelManagerLocal::FreePolygon
 */
 void idCollisionModelManagerLocal::FreePolygon( idCollisionModelLocal *model, cm_polygon_t *poly ) {
 	model->numPolygons--;
-	model->polygonMemory -= sizeof( cm_polygon_t ) + ( poly->numEdges - 1 ) * sizeof( poly->edges[0] );
-	if ( model->polygonBlock == NULL ) {
+	model->polygonMemory -= CM_AlignedPolygonSize( poly->numEdges );
+	if ( model->polygonBlock == NULL ||
+		 reinterpret_cast<const byte *>( poly ) < model->polygonBlock->base ||
+		 reinterpret_cast<const byte *>( poly ) >= model->polygonBlock->end ) {
 		Mem_Free( poly );
 	}
 }
@@ -555,8 +611,10 @@ idCollisionModelManagerLocal::FreeBrush
 */
 void idCollisionModelManagerLocal::FreeBrush( idCollisionModelLocal *model, cm_brush_t *brush ) {
 	model->numBrushes--;
-	model->brushMemory -= sizeof( cm_brush_t ) + ( brush->numPlanes - 1 ) * sizeof( brush->planes[0] );
-	if ( model->brushBlock == NULL ) {
+	model->brushMemory -= CM_AlignedBrushSize( brush->numPlanes );
+	if ( model->brushBlock == NULL ||
+		 reinterpret_cast<const byte *>( brush ) < model->brushBlock->base ||
+		 reinterpret_cast<const byte *>( brush ) >= model->brushBlock->end ) {
 		Mem_Free( brush );
 	}
 }
@@ -623,8 +681,10 @@ void idCollisionModelManagerLocal::FreeModelMemory( idCollisionModelLocal *model
 		return;
 	}
 
-	// free the tree structure
-	if ( model->node ) {
+	// Free individual heap-allocated polygons/brushes when present; when all
+	// polygons and brushes live inside polygonBlock/brushBlock, the bulk block
+	// frees below release everything in O(blocks) without walking the BSP tree.
+	if ( model->node && ( model->hasHeapPolygons || model->hasHeapBrushes ) ) {
 		FreeTree_r( model, model->node, model->node );
 	}
 	// free blocks with polygon references
@@ -683,6 +743,8 @@ void idCollisionModelManagerLocal::FreeModelMemory( idCollisionModelLocal *model
 	model->usedMemory = 0;
 	model->isTrmModel = false;
 	model->fromGeneratedCache = false;
+	model->hasHeapPolygons = false;
+	model->hasHeapBrushes = false;
 }
 
 static void CM_ReleaseRenderModelReference( idCollisionModelLocal *model );
@@ -835,6 +897,7 @@ void idCollisionModelManagerLocal::FreeProcClipModels( void ) {
 		numModels--;
 	}
 	numInlinedProcClipModels = 0;
+	RebuildModelHashes();
 }
 
 /*
@@ -962,6 +1025,8 @@ idCollisionModelLocal *idCollisionModelManagerLocal::AllocModel( void ) {
 	model->numMergedPolys = model->usedMemory = 0;
 	model->isTrmModel = false;
 	model->fromGeneratedCache = false;
+	model->hasHeapPolygons = false;
+	model->hasHeapBrushes = false;
 
 	return model;
 }
@@ -1056,6 +1121,44 @@ cm_brushRef_t *idCollisionModelManagerLocal::AllocBrushReference( idCollisionMod
 
 /*
 ================
+idCollisionModelManagerLocal::AllocPolygonBlock
+================
+*/
+void idCollisionModelManagerLocal::AllocPolygonBlock( idCollisionModelLocal *model, int totalBytes ) {
+	if ( model == NULL || totalBytes <= 0 ) {
+		return;
+	}
+	const size_t align = alignof( cm_polygon_t );
+	const size_t headerSize = ( sizeof( cm_polygonBlock_t ) + align - 1 ) & ~( align - 1 );
+	byte *raw = (byte *) Mem_Alloc( headerSize + static_cast<size_t>( totalBytes ) );
+	model->polygonBlock = reinterpret_cast<cm_polygonBlock_t *>( raw );
+	model->polygonBlock->bytesRemaining = totalBytes;
+	model->polygonBlock->base = raw + headerSize;
+	model->polygonBlock->next = model->polygonBlock->base;
+	model->polygonBlock->end = model->polygonBlock->base + totalBytes;
+}
+
+/*
+================
+idCollisionModelManagerLocal::AllocBrushBlock
+================
+*/
+void idCollisionModelManagerLocal::AllocBrushBlock( idCollisionModelLocal *model, int totalBytes ) {
+	if ( model == NULL || totalBytes <= 0 ) {
+		return;
+	}
+	const size_t align = alignof( cm_brush_t );
+	const size_t headerSize = ( sizeof( cm_brushBlock_t ) + align - 1 ) & ~( align - 1 );
+	byte *raw = (byte *) Mem_Alloc( headerSize + static_cast<size_t>( totalBytes ) );
+	model->brushBlock = reinterpret_cast<cm_brushBlock_t *>( raw );
+	model->brushBlock->bytesRemaining = totalBytes;
+	model->brushBlock->base = raw + headerSize;
+	model->brushBlock->next = model->brushBlock->base;
+	model->brushBlock->end = model->brushBlock->base + totalBytes;
+}
+
+/*
+================
 idCollisionModelManagerLocal::AllocPolygon
 ================
 */
@@ -1063,7 +1166,7 @@ cm_polygon_t *idCollisionModelManagerLocal::AllocPolygon( idCollisionModelLocal 
 	cm_polygon_t *poly;
 	int size;
 
-	size = sizeof( cm_polygon_t ) + ( numEdges - 1 ) * sizeof( poly->edges[0] );
+	size = CM_AlignedPolygonSize( numEdges );
 	model->numPolygons++;
 	model->polygonMemory += size;
 	if ( model->polygonBlock && model->polygonBlock->bytesRemaining >= size ) {
@@ -1072,6 +1175,7 @@ cm_polygon_t *idCollisionModelManagerLocal::AllocPolygon( idCollisionModelLocal 
 		model->polygonBlock->bytesRemaining -= size;
 	} else {
 		poly = (cm_polygon_t *) Mem_Alloc( size );
+		model->hasHeapPolygons = true;
 	}
 	memset( poly, 0, size );
 	return poly;
@@ -1086,7 +1190,7 @@ cm_brush_t *idCollisionModelManagerLocal::AllocBrush( idCollisionModelLocal *mod
 	cm_brush_t *brush;
 	int size;
 
-	size = sizeof( cm_brush_t ) + ( numPlanes - 1 ) * sizeof( brush->planes[0] );
+	size = CM_AlignedBrushSize( numPlanes );
 	model->numBrushes++;
 	model->brushMemory += size;
 	if ( model->brushBlock && model->brushBlock->bytesRemaining >= size ) {
@@ -1095,6 +1199,7 @@ cm_brush_t *idCollisionModelManagerLocal::AllocBrush( idCollisionModelLocal *mod
 		model->brushBlock->bytesRemaining -= size;
 	} else {
 		brush = (cm_brush_t *) Mem_Alloc( size );
+		model->hasHeapBrushes = true;
 	}
 	return brush;
 }
@@ -1198,8 +1303,8 @@ idCollisionModel *idCollisionModelManagerLocal::ModelFromTrm(const char* mapName
 		vertex->p = *trmVert;
 		vertex->sideSet = 0;
 	}
-	// edges
-	model->numEdges = trm.numEdges;
+	// edges (index 0 is the dummy edge slot; valid edges occupy 1..trm.numEdges)
+	model->numEdges = trm.numEdges + 1;
 	edge = model->edges + 1;
 	trmEdge = trm.edges + 1;
 	for ( i = 0; i < trm.numEdges; i++, edge++, trmEdge++ ) {
@@ -1247,8 +1352,12 @@ idCollisionModel *idCollisionModelManagerLocal::ModelFromTrm(const char* mapName
 	}
 	// model bounds
 	model->bounds = trm.bounds;
+	// contents
+	model->contents = -1;
 	// convex
 	model->isConvex = trm.isConvex;
+	// assign feature indices so GetPolygon/contact lookups resolve dynamic trace models
+	AssignPolygonFeatureIndices( model );
 
 	return model;
 }
@@ -3326,11 +3435,14 @@ void idCollisionModelManagerLocal::OptimizeArrays( idCollisionModelLocal *model 
 	cm_edge_t *oldEdges;
 	cm_vertex_t *oldVertices;
 
-	remap = (int *) Mem_ClearedAlloc( Max( model->numVertices, model->numEdges ) * sizeof( int ) );
-	// get all used vertices
-	for ( i = 0; i < model->numEdges; i++ ) {
-		remap[ model->edges[i].vertexNum[0] ] = true;
-		remap[ model->edges[i].vertexNum[1] ] = true;
+	const int remapCount = Max( model->numVertices, model->numEdges );
+	remap = ( remapCount > 0 ) ? (int *) Mem_ClearedAlloc( static_cast<size_t>( remapCount ) * sizeof( int ) ) : NULL;
+	// get all used vertices (skip dummy edge 0 and unused edges)
+	for ( i = 1; i < model->numEdges; i++ ) {
+		if ( model->edges[i].numUsers ) {
+			remap[ model->edges[i].vertexNum[0] ] = true;
+			remap[ model->edges[i].vertexNum[1] ] = true;
+		}
 	}
 	// create remap index and move vertices
 	newNumVertices = 0;
@@ -3342,15 +3454,17 @@ void idCollisionModelManagerLocal::OptimizeArrays( idCollisionModelLocal *model 
 		}
 	}
 	model->numVertices = newNumVertices;
-	// change edge vertex indexes
+	// change edge vertex indexes for live edges
 	for ( i = 1; i < model->numEdges; i++ ) {
-		v = model->edges[i].vertexNum;
-		v[0] = remap[ v[0] ];
-		v[1] = remap[ v[1] ];
+		if ( model->edges[i].numUsers ) {
+			v = model->edges[i].vertexNum;
+			v[0] = remap[ v[0] ];
+			v[1] = remap[ v[1] ];
+		}
 	}
 
 	// create remap index and move edges
-	newNumEdges = 1;
+	newNumEdges = ( model->edges != NULL && model->numEdges > 0 ) ? 1 : 0;
 	for ( i = 1; i < model->numEdges; i++ ) {
 		// if the edge is used
 		if ( model->edges[ i ].numUsers ) {
@@ -3360,27 +3474,38 @@ void idCollisionModelManagerLocal::OptimizeArrays( idCollisionModelLocal *model 
 		}
 	}
 	// change polygon edge indexes
-	checkCount++;
-	RemapEdges( model->node, remap );
+	if ( remap != NULL ) {
+		checkCount++;
+		RemapEdges( model->node, remap );
+		Mem_Free( remap );
+	}
 	model->numEdges = newNumEdges;
-
-	Mem_Free( remap );
 
 	// realloc vertices
 	oldVertices = model->vertices;
 	if ( oldVertices ) {
-		model->vertices = (cm_vertex_t *) Mem_ClearedAlloc( model->numVertices * sizeof(cm_vertex_t) );
-		memcpy( model->vertices, oldVertices, model->numVertices * sizeof(cm_vertex_t) );
+		if ( model->numVertices > 0 ) {
+			model->vertices = (cm_vertex_t *) Mem_ClearedAlloc( static_cast<size_t>( model->numVertices ) * sizeof(cm_vertex_t) );
+			memcpy( model->vertices, oldVertices, static_cast<size_t>( model->numVertices ) * sizeof(cm_vertex_t) );
+		} else {
+			model->vertices = NULL;
+		}
 		Mem_Free( oldVertices );
 	}
+	model->maxVertices = model->numVertices;
 
 	// realloc edges
 	oldEdges = model->edges;
 	if ( oldEdges ) {
-		model->edges = (cm_edge_t *) Mem_ClearedAlloc( model->numEdges * sizeof(cm_edge_t) );
-		memcpy( model->edges, oldEdges, model->numEdges * sizeof(cm_edge_t) );
-	Mem_Free( oldEdges );
+		if ( model->numEdges > 0 ) {
+			model->edges = (cm_edge_t *) Mem_ClearedAlloc( static_cast<size_t>( model->numEdges ) * sizeof(cm_edge_t) );
+			memcpy( model->edges, oldEdges, static_cast<size_t>( model->numEdges ) * sizeof(cm_edge_t) );
+		} else {
+			model->edges = NULL;
+		}
+		Mem_Free( oldEdges );
 	}
+	model->maxEdges = model->numEdges;
 }
 
 /*
@@ -3741,34 +3866,118 @@ idCollisionModelLocal *idCollisionModelManagerLocal::CollisionModelForMapEntity(
 	return model;
 }
 
+static void CM_NormalizeBaseName( const char *name, idStr &out ) {
+	out = name != NULL ? name : "";
+	out.BackSlashesToSlashes();
+	out.StripFileExtension();
+}
+
+static bool CM_IsRenderModelName( const char *modelName );
+
+/*
+================
+idCollisionModelManagerLocal::IndexModelSlot
+================
+*/
+void idCollisionModelManagerLocal::IndexModelSlot( int slot ) {
+	if ( models == NULL || slot < 0 || slot >= maxModels || models[slot] == NULL ) {
+		return;
+	}
+	const char *name = models[slot]->name.c_str();
+	modelNameHash.Add( modelNameHash.GenerateKey( name, false ), slot );
+	if ( CM_IsRenderModelName( name ) ) {
+		idStr baseName;
+		CM_NormalizeBaseName( name, baseName );
+		renderModelBaseHash.Add( renderModelBaseHash.GenerateKey( baseName.c_str(), false ), slot );
+	}
+}
+
+/*
+================
+idCollisionModelManagerLocal::UnindexModelSlot
+================
+*/
+void idCollisionModelManagerLocal::UnindexModelSlot( int slot ) {
+	if ( models == NULL || slot < 0 || slot >= maxModels || models[slot] == NULL ) {
+		return;
+	}
+	const char *name = models[slot]->name.c_str();
+	modelNameHash.Remove( modelNameHash.GenerateKey( name, false ), slot );
+	if ( CM_IsRenderModelName( name ) ) {
+		idStr baseName;
+		CM_NormalizeBaseName( name, baseName );
+		renderModelBaseHash.Remove( renderModelBaseHash.GenerateKey( baseName.c_str(), false ), slot );
+	}
+}
+
+/*
+================
+idCollisionModelManagerLocal::RebuildModelHashes
+================
+*/
+void idCollisionModelManagerLocal::RebuildModelHashes( void ) {
+	modelNameHash.Clear();
+	renderModelBaseHash.Clear();
+	if ( models == NULL ) {
+		return;
+	}
+	const int limit = Max( numModels, PROC_CLIPMODEL_INDEX_START + numInlinedProcClipModels );
+	const int boundedLimit = Min( limit, maxModels );
+	for ( int i = 0; i < boundedLimit; i++ ) {
+		if ( models[i] != NULL ) {
+			IndexModelSlot( i );
+		}
+	}
+}
+
+/*
+================
+idCollisionModelManagerLocal::HasPrecacheModelMiss
+================
+*/
+bool idCollisionModelManagerLocal::HasPrecacheModelMiss( const char *loadFileName ) const {
+	if ( loadFileName == NULL || precacheModelMisses.Num() == 0 ) {
+		return false;
+	}
+	const int hashKey = precacheMissHash.GenerateKey( loadFileName, true );
+	for ( int i = precacheMissHash.First( hashKey ); i >= 0; i = precacheMissHash.Next( i ) ) {
+		if ( precacheModelMisses[i].Cmp( loadFileName ) == 0 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+================
+idCollisionModelManagerLocal::AddPrecacheModelMiss
+================
+*/
+void idCollisionModelManagerLocal::AddPrecacheModelMiss( const idStr &loadFileName ) {
+	if ( HasPrecacheModelMiss( loadFileName.c_str() ) ) {
+		return;
+	}
+	const int index = precacheModelMisses.Append( loadFileName );
+	precacheMissHash.Add( precacheMissHash.GenerateKey( loadFileName.c_str(), true ), index );
+}
+
 /*
 ================
 idCollisionModelManagerLocal::FindModelIndex
 ================
 */
 int idCollisionModelManagerLocal::FindModelIndex( const char *name ) const {
-	for ( int i = 0; i < numModels; i++ ) {
-		if ( models[i] == NULL ) {
-			continue;
-		}
-		if ( !models[i]->name.Icmp( name ) ) {
+	if ( models == NULL || name == NULL ) {
+		return -1;
+	}
+	const int hashKey = modelNameHash.GenerateKey( name, false );
+	for ( int i = modelNameHash.First( hashKey ); i >= 0; i = modelNameHash.Next( i ) ) {
+		if ( i < numModels && models[i] != NULL && !models[i]->name.Icmp( name ) ) {
 			return i;
 		}
 	}
 
 	return -1;
-}
-
-static bool CM_ModelNamesMatchIgnoreExtension( const char *lhs, const char *rhs ) {
-	idStr lhsNormalized = lhs;
-	idStr rhsNormalized = rhs;
-
-	lhsNormalized.BackSlashesToSlashes();
-	rhsNormalized.BackSlashesToSlashes();
-	lhsNormalized.StripFileExtension();
-	rhsNormalized.StripFileExtension();
-
-	return lhsNormalized.Icmp( rhsNormalized ) == 0;
 }
 
 static bool CM_CanReuseModelSlot( const idCollisionModelLocal *model, bool allowProcClipSlotReuse ) {
@@ -3864,13 +4073,17 @@ int idCollisionModelManagerLocal::StoreModel( idCollisionModelLocal *model, int 
 	}
 
 	if ( index < numModels && models[index] != NULL && models[index] != model ) {
+		UnindexModelSlot( index );
 		DestroyModel( models[index] );
+	} else if ( index < numModels && models[index] == model ) {
+		UnindexModelSlot( index );
 	}
 
 	models[index] = model;
 	if ( index >= numModels ) {
 		numModels = index + 1;
 	}
+	IndexModelSlot( index );
 
 	return index;
 }
@@ -3895,11 +4108,15 @@ void idCollisionModelManagerLocal::StoreProcClipModel( idCollisionModelLocal *mo
 	}
 
 	if ( models[index] != NULL && models[index] != model ) {
+		UnindexModelSlot( index );
 		DestroyModel( models[index] );
+	} else if ( models[index] == model ) {
+		UnindexModelSlot( index );
 	}
 
 	models[index] = model;
 	numInlinedProcClipModels++;
+	IndexModelSlot( index );
 }
 
 /*
@@ -3934,18 +4151,20 @@ idCollisionModelLocal *idCollisionModelManagerLocal::FindEquivalentRenderModel( 
 		return NULL;
 	}
 
-	for ( int i = 0; i < numModels; i++ ) {
+	idStr targetBase;
+	CM_NormalizeBaseName( modelName, targetBase );
+	const int hashKey = renderModelBaseHash.GenerateKey( targetBase.c_str(), false );
+	idStr candidateBase;
+	for ( int i = renderModelBaseHash.First( hashKey ); i >= 0; i = renderModelBaseHash.Next( i ) ) {
+		if ( i >= numModels ) {
+			continue;
+		}
 		idCollisionModelLocal *model = models[ i ];
-		if ( model == NULL ) {
+		if ( model == NULL || model->fileTime == static_cast<ID_TIME_T>( -1 ) ) {
 			continue;
 		}
-		if ( model->fileTime == static_cast<ID_TIME_T>( -1 ) ) {
-			continue;
-		}
-		if ( !CM_IsRenderModelName( model->name.c_str() ) ) {
-			continue;
-		}
-		if ( CM_ModelNamesMatchIgnoreExtension( model->name.c_str(), modelName ) ) {
+		CM_NormalizeBaseName( model->name.c_str(), candidateBase );
+		if ( candidateBase.Icmp( targetBase ) == 0 ) {
 			return model;
 		}
 	}
@@ -4479,7 +4698,7 @@ idCollisionModel *idCollisionModelManagerLocal::LoadModel(const char* mapName, c
 		return handle;
 	}
 
-	if ( rememberPrecacheMiss && precacheModelMisses.Find( loadFileName ) != NULL ) {
+	if ( rememberPrecacheMiss && HasPrecacheModelMiss( loadFileName.c_str() ) ) {
 		return NULL;
 	}
 
@@ -4495,7 +4714,7 @@ idCollisionModel *idCollisionModelManagerLocal::LoadModel(const char* mapName, c
 		} else {
 			common->Warning( "idCollisionModelManagerLocal::LoadModel: collision file for '%s' contains different model", fullName );
 			if ( rememberPrecacheMiss ) {
-				precacheModelMisses.AddUnique( loadFileName );
+				AddPrecacheModelMiss( loadFileName );
 			}
 		}
 	}
@@ -4503,7 +4722,7 @@ idCollisionModel *idCollisionModelManagerLocal::LoadModel(const char* mapName, c
 	// if only precaching .cm files do not waste memory converting render models
 	if ( precache ) {
 		if ( rememberPrecacheMiss ) {
-			precacheModelMisses.AddUnique( loadFileName );
+			AddPrecacheModelMiss( loadFileName );
 		}
 		return 0;
 	}

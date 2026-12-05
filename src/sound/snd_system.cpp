@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "SoundMemoryTrim.h"
 #include "SoundCapture.h"
 #include "VoiceChat.h"
+#include <algorithm>
 
 // NOCHEAT as in retail Quake4.exe 1.4.2: a multiplayer spawn or join without
 // cheats resets every other unarchived CVar, which switched a dedicated server's
@@ -704,6 +705,8 @@ void idSoundSystemLocal::FreeStreamBuffers()
 //	streamBufferMutex.Unlock();
 }
 
+static void Sound_AbortCaptureForShutdown();
+
 /*
 ========================
 idSoundSystemLocal::Shutdown
@@ -711,6 +714,28 @@ idSoundSystemLocal::Shutdown
 */
 void idSoundSystemLocal::Shutdown()
 {
+	Sound_AbortCaptureForShutdown();
+	for( int i = 0; i < soundWorlds.Num(); i++ )
+	{
+		idSoundWorldLocal* sw = soundWorlds[i];
+		if( sw == NULL )
+		{
+			continue;
+		}
+		for( int e = 0; e < sw->emitters.Num(); e++ )
+		{
+			idSoundEmitterLocal* emitter = sw->emitters[e];
+			if( emitter == NULL )
+			{
+				continue;
+			}
+			for( int c = 0; c < emitter->channels.Num(); c++ )
+			{
+				emitter->channels[c]->Mute();
+			}
+		}
+	}
+	currentSoundWorld = NULL;
 	decodingSamples.Clear();
 	samples.DeleteContents( true );
 	sampleHash.Free();
@@ -1106,6 +1131,22 @@ void Sound_CaptureCopyString( char* out, int size, const char* text )
 }
 }
 
+static void Sound_AbortCaptureForShutdown()
+{
+	if( !soundCapture.active && soundCapture.file == NULL )
+	{
+		return;
+	}
+	soundCapture.active = false;
+	if( soundCapture.file != NULL )
+	{
+		fileSystem->CloseFile( soundCapture.file );
+		soundCapture.file = NULL;
+	}
+	soundCapture.scratch.Clear();
+	soundSystemLocal.hardware.EndLoopback();
+}
+
 int idSoundSystemLocal::RealSoundTime() const
 {
 	return Sys_Milliseconds() + soundClockOffset;
@@ -1493,13 +1534,9 @@ this level's samples no sound has started for that long. Nothing a channel
 references is touched, and a freed sample reloads when a sound starts it again.
 ========================
 */
-void idSoundSystemLocal::TrimMemory( const char* reason, int idleSeconds, int osLevel )
+template< typename WorldList >
+static void CollectSortedActiveSamples( const WorldList& soundWorlds, idList<const idSoundSample*>& active )
 {
-	// Decide what to keep before joining work. Finishing every pending decode here
-	// used to upload more PCM under memory pressure, even for samples about to be
-	// freed. FreeData cancels and joins its own worker; retained jobs keep ownership
-	// of their buffers and HasCpuCopy excludes unfinished decodes.
-	idList<const idSoundSample*> active;
 	for( int w = 0; w < soundWorlds.Num(); w++ )
 	{
 		const idSoundWorldLocal* world = soundWorlds[w];
@@ -1523,19 +1560,55 @@ void idSoundSystemLocal::TrimMemory( const char* reason, int idleSeconds, int os
 				}
 				if( channel->leadinSample != NULL )
 				{
-					active.AddUnique( channel->leadinSample );
+					active.Append( channel->leadinSample );
 				}
 				if( channel->loopingSample != NULL )
 				{
-					active.AddUnique( channel->loopingSample );
+					active.Append( channel->loopingSample );
 				}
 			}
 		}
 	}
+	if( active.Num() > 1 )
+	{
+		std::sort( active.Ptr(), active.Ptr() + active.Num() );
+		const idSoundSample** end = std::unique( active.Ptr(), active.Ptr() + active.Num() );
+		active.SetNum( static_cast<int>( end - active.Ptr() ) );
+	}
+}
+
+template< typename SampleList >
+static void CompactFreedDecodingSamples( SampleList& decodingSamples, idList<const idSoundSample*>& freedSamples )
+{
+	if( freedSamples.Num() == 0 || decodingSamples.Num() == 0 )
+	{
+		return;
+	}
+	std::sort( freedSamples.Ptr(), freedSamples.Ptr() + freedSamples.Num() );
+	int writeIdx = 0;
+	for( int i = 0; i < decodingSamples.Num(); i++ )
+	{
+		if( !std::binary_search( freedSamples.Ptr(), freedSamples.Ptr() + freedSamples.Num(), decodingSamples[i] ) )
+		{
+			decodingSamples[writeIdx++] = decodingSamples[i];
+		}
+	}
+	decodingSamples.SetNum( writeIdx );
+}
+
+void idSoundSystemLocal::TrimMemory( const char* reason, int idleSeconds, int osLevel )
+{
+	// Decide what to keep before joining work. Finishing every pending decode here
+	// used to upload more PCM under memory pressure, even for samples about to be
+	// freed. FreeData cancels and joins its own worker; retained jobs keep ownership
+	// of their buffers and HasCpuCopy excludes unfinished decodes.
+	idList<const idSoundSample*> active;
+	CollectSortedActiveSamples( soundWorlds, active );
 	const int now = Sys_Milliseconds();
 	const int idleLimitMsec = idleSeconds < 0 ? -1 : Min( idleSeconds, 24 * 60 * 60 ) * 1000;
 	int freed = 0, copies = 0, kept = 0;
 	int64 freedBytes = 0, copyBytes = 0;
+	idList<const idSoundSample*> freedSamples;
 	for( int i = 0; i < samples.Num(); i++ )
 	{
 		idSoundSample* sample = samples[i];
@@ -1544,7 +1617,7 @@ void idSoundSystemLocal::TrimMemory( const char* reason, int idleSeconds, int os
 			continue;
 		}
 		SoundTrimSample state;
-		state.active = active.FindIndex( sample ) >= 0;
+		state.active = active.Num() > 0 && std::binary_search( active.Ptr(), active.Ptr() + active.Num(), static_cast<const idSoundSample*>( sample ) );
 		state.neverPurge = sample->GetNeverPurge();
 		state.levelReferenced = sample->GetLevelLoadReferenced();
 		state.streamed = sample->IsStreamed();
@@ -1556,7 +1629,10 @@ void idSoundSystemLocal::TrimMemory( const char* reason, int idleSeconds, int os
 			case SoundTrimAction::Free:
 				freedBytes += sample->BufferSize();
 				sample->FreeData();
-				decodingSamples.Remove( sample );
+				if( decodingSamples.Num() > 0 )
+				{
+					freedSamples.Append( sample );
+				}
 				freed++;
 				break;
 			case SoundTrimAction::ReleaseCopy:
@@ -1568,6 +1644,7 @@ void idSoundSystemLocal::TrimMemory( const char* reason, int idleSeconds, int os
 				break;
 		}
 	}
+	CompactFreedDecodingSamples( decodingSamples, freedSamples );
 	common->Printf( "Audio memory trim (%s): freed %d samples (%.1f MB) and %d CPU copies (%.1f MB); %d samples in use kept\n",
 		reason, freed, freedBytes / ( 1024.0 * 1024.0 ), copies, copyBytes / ( 1024.0 * 1024.0 ), kept );
 	common->Printf( "AUDIO_TRIM reason=%s idle=%d freed=%d freedKiB=%lld copies=%d copyKiB=%lld active=%d level=%d loading=%d\n", reason, idleSeconds,
@@ -1632,46 +1709,17 @@ void idSoundSystemLocal::EndLevelLoad( const char* mapName )
 	// Never free a sample currently playing on an active channel (e.g. menu
 	// music or UI click cues running while disconnecting from a match).
 	idList<const idSoundSample*> active;
-	for( int w = 0; w < soundWorlds.Num(); w++ )
-	{
-		const idSoundWorldLocal* world = soundWorlds[w];
-		if( world == NULL )
-		{
-			continue;
-		}
-		for( int e = 0; e < world->emitters.Num(); e++ )
-		{
-			const idSoundEmitterLocal* emitter = world->emitters[e];
-			if( emitter == NULL )
-			{
-				continue;
-			}
-			for( int c = 0; c < emitter->channels.Num(); c++ )
-			{
-				const idSoundChannel* channel = emitter->channels[c];
-				if( channel == NULL )
-				{
-					continue;
-				}
-				if( channel->leadinSample != NULL )
-				{
-					active.AddUnique( channel->leadinSample );
-				}
-				if( channel->loopingSample != NULL )
-				{
-					active.AddUnique( channel->loopingSample );
-				}
-			}
-		}
-	}
+	CollectSortedActiveSamples( soundWorlds, active );
 
 	// Free the samples earlier levels loaded that this one did not reference.
 	int purged = 0;
 	int64 purgedBytes = 0;
+	idList<const idSoundSample*> freedSamples;
 	for( int i = 0; i < samples.Num(); i++ )
 	{
 		idSoundSample* sample = samples[i];
-		if( sample->GetNeverPurge() || sample->GetLevelLoadReferenced() || active.FindIndex( sample ) >= 0 )
+		if( sample->GetNeverPurge() || sample->GetLevelLoadReferenced() ||
+			( active.Num() > 0 && std::binary_search( active.Ptr(), active.Ptr() + active.Num(), static_cast<const idSoundSample*>( sample ) ) ) )
 		{
 			continue;
 		}
@@ -1681,9 +1729,13 @@ void idSoundSystemLocal::EndLevelLoad( const char* mapName )
 		}
 		purgedBytes += sample->BufferSize();
 		sample->FreeData();
-		decodingSamples.Remove( sample );
+		if( decodingSamples.Num() > 0 )
+		{
+			freedSamples.Append( sample );
+		}
 		purged++;
 	}
+	CompactFreedDecodingSamples( decodingSamples, freedSamples );
 	if( purged > 0 )
 	{
 		common->Printf( "%d sound samples from earlier levels freed (%.1f MB)\n", purged, purgedBytes / ( 1024.0 * 1024.0 ) );
@@ -1791,6 +1843,9 @@ bool idSoundSystemLocal::SetReverb( int area, const char* reverbName, const char
 
 // jmarshall: Quake 4 specific code
 idSoundWorld* idSoundSystemLocal::GetSoundWorldFromId(int worldId) {
+	if ( session == NULL ) {
+		return NULL;
+	}
 	switch (worldId)
 	{
 	case SOUNDWORLD_GAME:
@@ -1856,6 +1911,9 @@ idSoundReverb::idSoundReverb()
 	efxLoaded = false;
 	numSlots = 0;
 	slotGeneration = 0;
+	cachedPortalWorld = NULL;
+	cachedPortalArea = -1;
+	defaultEffectIndex = -1;
 	ResetSlots();
 }
 
@@ -1867,11 +1925,15 @@ idSoundReverb::Clear
 void idSoundReverb::Clear()
 {
 	effects.Clear();
+	canonicalEffectIndex.Clear();
+	defaultEffectIndex = -1;
 	efxLoaded = false;
 	efxFileName.Clear();
 	areaReverbs.Clear();
 	reverbFileName.Clear();
 	portals.Clear();
+	cachedPortalWorld = NULL;
+	cachedPortalArea = -1;
 	ResetSlots();
 }
 
@@ -2055,6 +2117,7 @@ bool idSoundReverb::ReadEffect( idLexer& src, effect_t& effect )
 		{
 			src.ReadTokenOnLine( &token );
 			src.Error( "idEFXFile::ReadEffect: Invalid parameter in reverb definition" );
+			src.SkipBracedSection( false );
 			return false;
 		}
 	}
@@ -2075,6 +2138,8 @@ warnings so a damaged mod file cannot end the session.
 bool idSoundReverb::LoadEffectFile( const char* fileName )
 {
 	effects.Clear();
+	canonicalEffectIndex.Clear();
+	defaultEffectIndex = -1;
 
 	idLexer src( LEXFL_NOSTRINGCONCAT | LEXFL_NOFATALERRORS );
 	if( !src.LoadFile( fileName ) )
@@ -2099,6 +2164,12 @@ bool idSoundReverb::LoadEffectFile( const char* fileName )
 			effects.Append( effect );
 		}
 	}
+	canonicalEffectIndex.SetNum( effects.Num() );
+	for( int i = 0; i < effects.Num(); i++ )
+	{
+		canonicalEffectIndex[i] = FindEffect( effects[i].name.c_str() );
+	}
+	defaultEffectIndex = FindEffect( "default" );
 	return true;
 }
 
@@ -2225,6 +2296,9 @@ void idSoundReverb::LoadLevel( const char* mapName, const idRenderWorld* renderW
 	}
 
 	LoadAreaTable( mapName, renderWorld != NULL ? renderWorld->NumAreas() : 0 );
+	portals.Clear();
+	cachedPortalWorld = NULL;
+	cachedPortalArea = -1;
 	ResetSlots();
 	soundSystemLocal.hardware.SetPrimaryReverbSlot( 0 );
 }
@@ -2320,13 +2394,19 @@ retail does, else an effect named "default".
 int idSoundReverb::EffectForArea( void* context, int area )
 {
 	const idSoundReverb* reverb = static_cast<const idSoundReverb*>( context );
-	const char* name = reverb->GetReverbName( reverb->GetReverb( area ) );
-	int effect = reverb->FindEffect( name != NULL ? name : "" );
-	if( effect < 0 )
+	if( reverb->efxLoaded )
 	{
-		effect = reverb->FindEffect( "default" );
+		const int areaEffect = reverb->GetReverb( area );
+		if( areaEffect >= 0 && areaEffect < reverb->canonicalEffectIndex.Num() )
+		{
+			const int canonical = reverb->canonicalEffectIndex[areaEffect];
+			if( canonical >= 0 )
+			{
+				return canonical;
+			}
+		}
 	}
-	return effect;
+	return reverb->defaultEffectIndex;
 }
 
 /*
@@ -2377,29 +2457,34 @@ void idSoundReverb::Update( idSoundWorldLocal* world )
 	}
 
 	idRenderWorld* renderWorld = world->renderWorld;
-	portals.SetNum( 0 );
-	if( listener.area < renderWorld->NumAreas() )
+	if( cachedPortalWorld != renderWorld || cachedPortalArea != listener.area )
 	{
-		const int numPortals = renderWorld->NumPortalsInArea( listener.area );
-		for( int p = 0; p < numPortals; p++ )
+		portals.SetNum( 0 );
+		if( listener.area < renderWorld->NumAreas() )
 		{
-			const exitPortal_t exitPortal = renderWorld->GetPortal( listener.area, p );
-			if( exitPortal.w == NULL )
+			const int numPortals = renderWorld->NumPortalsInArea( listener.area );
+			for( int p = 0; p < numPortals; p++ )
 			{
-				continue;
-			}
-			soundReverbPortal_t& portal = portals.Alloc();
-			portal.area = exitPortal.areas[0] == listener.area ? exitPortal.areas[1] : exitPortal.areas[0];
-			const idVec3 center = exitPortal.w->GetCenter();
-			idBounds bounds;
-			exitPortal.w->GetBounds( bounds );
-			for( int i = 0; i < 3; i++ )
-			{
-				portal.center[i] = center[i];
-				portal.mins[i] = bounds[0][i];
-				portal.maxs[i] = bounds[1][i];
+				const exitPortal_t exitPortal = renderWorld->GetPortal( listener.area, p );
+				if( exitPortal.w == NULL )
+				{
+					continue;
+				}
+				soundReverbPortal_t& portal = portals.Alloc();
+				portal.area = exitPortal.areas[0] == listener.area ? exitPortal.areas[1] : exitPortal.areas[0];
+				const idVec3 center = exitPortal.w->GetCenter();
+				idBounds bounds;
+				exitPortal.w->GetBounds( bounds );
+				for( int i = 0; i < 3; i++ )
+				{
+					portal.center[i] = center[i];
+					portal.mins[i] = bounds[0][i];
+					portal.maxs[i] = bounds[1][i];
+				}
 			}
 		}
+		cachedPortalWorld = renderWorld;
+		cachedPortalArea = listener.area;
 	}
 
 	soundReverbListener_t planListener;

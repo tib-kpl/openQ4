@@ -151,27 +151,6 @@ void R_CreateClassicOverlayTriangles( const srfTriangles_t *stri, const idPlane 
 	}
 }
 
-bool R_CopyOverlayVertexPosition( idDrawVert &dst, const srfTriangles_t *baseTri, int vertexNum ) {
-	if ( baseTri == NULL || vertexNum < 0 || vertexNum >= baseTri->numVerts ) {
-		return false;
-	}
-
-#if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
-	if ( baseTri->silTraceVerts != NULL ) {
-		const rvSilTraceVertT *silTraceVerts = reinterpret_cast<const rvSilTraceVertT *>( baseTri->silTraceVerts );
-		dst.xyz = silTraceVerts[vertexNum].xyzw.ToVec3();
-		return true;
-	}
-#endif
-
-	if ( baseTri->verts == NULL ) {
-		return false;
-	}
-
-	dst.xyz = baseTri->verts[vertexNum].xyz;
-	return true;
-}
-
 }
 
 
@@ -412,14 +391,22 @@ void idRenderModelOverlay::AddOverlaySurfacesToModel( idRenderModel *baseModel )
 		}
 
 		newTri = newSurf->geometry;
+		newTri->deformedSurface = true;
+		newTri->deformedFrame = tr.frameCount;
+		// Reused overlay surfaces get new animated vertex positions every frame,
+		// so tangents/normals and face planes must be re-derived rather than frozen on frame 1.
+		newTri->tangentsCalculated = false;
+		newTri->facePlanesCalculated = false;
 		R_GpuSkinning_ClearSurfaceContract( newTri, GPU_SKINNING_FALLBACK_NONE );
 		numVerts = numIndexes = 0;
+		idBounds overlayBounds;
+		overlayBounds.Clear();
 
 		for ( i = 0; i < materials[k]->surfaces.Num(); i++ ) {
 			surf = materials[k]->surfaces[i];
 
 			// get the model surface for this overlay surface
-			if ( surf->surfaceNum < staticModel->NumSurfaces() ) {
+			if ( surf->surfaceNum >= 0 && surf->surfaceNum < staticModel->NumSurfaces() ) {
 				baseSurf = staticModel->Surface( surf->surfaceNum );
 			} else {
 				baseSurf = NULL;
@@ -439,37 +426,98 @@ void idRenderModelOverlay::AddOverlaySurfacesToModel( idRenderModel *baseModel )
 				}
 			}
 
+			const srfTriangles_t *baseTri = baseSurf->geometry;
+			const int baseNumVerts = ( baseTri != NULL ) ? baseTri->numVerts : 0;
+#if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
+			const rvSilTraceVertT *silTraceVerts = ( baseTri != NULL && baseTri->silTraceVerts != NULL )
+				? reinterpret_cast<const rvSilTraceVertT *>( baseTri->silTraceVerts ) : NULL;
+#else
+			const void *silTraceVerts = NULL;
+#endif
+			const idDrawVert *baseVerts = ( baseTri != NULL ) ? baseTri->verts : NULL;
+
 			// copy indexes;
-			for ( j = 0; j < surf->numIndexes; j++ ) {
-				newTri->indexes[numIndexes + j] = numVerts + surf->indexes[j];
+			glIndex_t *dstIndexes = newTri->indexes + numIndexes;
+			const glIndex_t *srcIndexes = surf->indexes;
+			const int surfNumIndexes = surf->numIndexes;
+			for ( j = 0; j < surfNumIndexes; j++ ) {
+				dstIndexes[j] = numVerts + srcIndexes[j];
 			}
-			numIndexes += surf->numIndexes;
+			numIndexes += surfNumIndexes;
 
-			// copy vertices
-			for ( j = 0; j < surf->numVerts; j++ ) {
-				overlayVertex_t *overlayVert = &surf->verts[j];
-
-				newTri->verts[numVerts].st[0] = overlayVert->st[0];
-				newTri->verts[numVerts].st[1] = overlayVert->st[1];
-
-				if ( !R_CopyOverlayVertexPosition( newTri->verts[numVerts], baseSurf->geometry, overlayVert->vertexNum ) ) {
-					// This can happen when playing a demofile and a model has been changed since it was recorded, so just issue a warning and go on.
-					common->Warning( "idRenderModelOverlay::AddOverlaySurfacesToModel: overlay vertex out of range.  Model has probably changed since generating the overlay." );
-					FreeSurface( surf );
-					materials[k]->surfaces.RemoveIndex( i );
-					staticModel->DeleteSurfaceWithId( newSurf->id );
-					return;
+			// copy vertices (hoist source-stream branch outside the inner loop and
+			// accumulate bounds inline to avoid a second pass over newTri->verts)
+			idDrawVert *dstVerts = newTri->verts + numVerts;
+			const overlayVertex_t *overlayVerts = surf->verts;
+			const int surfNumVerts = surf->numVerts;
+			bool vertexOutOfRange = ( baseTri == NULL || ( silTraceVerts == NULL && baseVerts == NULL ) );
+			if ( !vertexOutOfRange ) {
+#if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
+				if ( silTraceVerts != NULL ) {
+					for ( j = 0; j < surfNumVerts; j++ ) {
+						const int vIdx = overlayVerts[j].vertexNum;
+						if ( static_cast<unsigned int>( vIdx ) >= static_cast<unsigned int>( baseNumVerts ) ) {
+							vertexOutOfRange = true;
+							break;
+						}
+						dstVerts[j].st[0] = overlayVerts[j].st[0];
+						dstVerts[j].st[1] = overlayVerts[j].st[1];
+						const idVec3 pos = silTraceVerts[vIdx].xyzw.ToVec3();
+						dstVerts[j].xyz = pos;
+						overlayBounds.AddPoint( pos );
+					}
+				} else
+#endif
+				{
+					for ( j = 0; j < surfNumVerts; j++ ) {
+						const int vIdx = overlayVerts[j].vertexNum;
+						if ( static_cast<unsigned int>( vIdx ) >= static_cast<unsigned int>( baseNumVerts ) ) {
+							vertexOutOfRange = true;
+							break;
+						}
+						dstVerts[j].st[0] = overlayVerts[j].st[0];
+						dstVerts[j].st[1] = overlayVerts[j].st[1];
+						const idVec3 &pos = baseVerts[vIdx].xyz;
+						dstVerts[j].xyz = pos;
+						overlayBounds.AddPoint( pos );
+					}
 				}
-				numVerts++;
 			}
+			if ( vertexOutOfRange ) {
+				// This can happen when playing a demofile and a model has been changed since it was recorded, so just issue a warning and go on.
+				common->Warning( "idRenderModelOverlay::AddOverlaySurfacesToModel: overlay vertex out of range.  Model has probably changed since generating the overlay." );
+				FreeSurface( surf );
+				materials[k]->surfaces.RemoveIndex( i );
+				staticModel->DeleteSurfaceWithId( newSurf->id );
+				return;
+			}
+			numVerts += surfNumVerts;
 		}
 
 		newTri->numVerts = numVerts;
 		newTri->numIndexes = numIndexes;
-		R_BoundTriSurf( newTri );
+		if ( numVerts > 0 ) {
+			newTri->bounds = overlayBounds;
+		} else {
+			newTri->bounds.Clear();
+		}
 
 		staticModel->overlaysAdded++;	// so we don't create an overlay on an overlay surface
 	}
+}
+
+/*
+====================
+idRenderModelOverlay::HasShadowCastingMaterial
+====================
+*/
+bool idRenderModelOverlay::HasShadowCastingMaterial( void ) const {
+	for ( int k = 0; k < materials.Num(); k++ ) {
+		if ( materials[k] != NULL && materials[k]->material != NULL && materials[k]->material->SurfaceCastsShadow() ) {
+			return true;
+		}
+	}
+	return false;
 }
 
 /*
@@ -483,6 +531,9 @@ void idRenderModelOverlay::RemoveOverlaySurfacesFromModel( idRenderModel *baseMo
 	assert( dynamic_cast<idRenderModelStatic *>(baseModel) != NULL );
 	staticModel = static_cast<idRenderModelStatic *>(baseModel);
 
+	if ( staticModel->overlaysAdded == 0 ) {
+		return;
+	}
 	staticModel->DeleteSurfacesWithNegativeId();
 	staticModel->overlaysAdded = 0;
 }
@@ -514,6 +565,10 @@ bool idRenderModelOverlay::ReadFromDemoFile( idDemoFile *f ) {
 			return false;
 		}
 		material->material = ( materialName[0] != '\0' ) ? declManager->FindMaterial( materialName ) : NULL;
+		if ( material->material == NULL ) {
+			R_FreeOverlayMaterial( material );
+			return R_RejectOverlayDemo( f, "missing overlay material" );
+		}
 
 		if ( f->ReadInt( numSurfaces ) != sizeof( numSurfaces ) ) {
 			R_FreeOverlayMaterial( material );
@@ -544,7 +599,7 @@ bool idRenderModelOverlay::ReadFromDemoFile( idDemoFile *f ) {
 				return R_RejectOverlayDemo( f, "truncated surface header" );
 			}
 
-			if ( numVerts < 0 || numVerts > 1 << 20 || numIndexes < 0 || numIndexes > 1 << 21 || ( numIndexes % 3 ) != 0 ) {
+			if ( surface->surfaceNum < 0 || numVerts < 0 || numVerts > 1 << 20 || numIndexes < 0 || numIndexes > 1 << 21 || ( numIndexes % 3 ) != 0 ) {
 				Mem_Free( surface );
 				R_FreeOverlayMaterial( material );
 				return R_RejectOverlayDemo(

@@ -1267,6 +1267,7 @@ void idUserInterfaceManagerLocal::RegisterAllocation( idUserInterfaceManaged *gu
 
 void idUserInterfaceManagerLocal::RegisterGui( idUserInterfaceManaged *gui ) {
 	guis.AddUnique( gui );
+	gui->registeredGui = true;
 	UpdateAlwaysThinkGui( gui );
 }
 
@@ -1277,18 +1278,27 @@ void idUserInterfaceManagerLocal::RegisterDemoGui( idUserInterfaceManaged *gui )
 void idUserInterfaceManagerLocal::UnregisterGui( idUserInterfaceManaged *gui ) {
 	openq4::NativeInputBeforeUiChange(gui->allocationId);
 	RemoveAlwaysThinkGui( gui );
+	gui->registeredGui = false;
 	guis.Remove( gui );
 	demoGuis.Remove( gui );
 	allocations.Remove( gui );
 }
 
 void idUserInterfaceManagerLocal::UpdateAlwaysThinkGui( idUserInterfaceManaged *gui ) {
-	if ( gui == NULL || guis.Find( gui ) == NULL || !gui->AlwaysThink() ) {
+	if ( gui == NULL ) {
+		return;
+	}
+	const bool shouldThink = gui->registeredGui && gui->AlwaysThink();
+	if ( shouldThink == gui->registeredAlwaysThink ) {
+		return;
+	}
+	if ( !shouldThink ) {
 		RemoveAlwaysThinkGui( gui );
 		return;
 	}
 
 	alwaysThinkGUIs.AddUnique( gui );
+	gui->registeredAlwaysThink = true;
 }
 
 void idUserInterfaceManagerLocal::RemoveAlwaysThinkGui( idUserInterfaceManaged *gui ) {
@@ -1296,7 +1306,10 @@ void idUserInterfaceManagerLocal::RemoveAlwaysThinkGui( idUserInterfaceManaged *
 		return;
 	}
 
-	alwaysThinkGUIs.Remove( gui );
+	if ( gui->registeredAlwaysThink ) {
+		alwaysThinkGUIs.Remove( gui );
+		gui->registeredAlwaysThink = false;
+	}
 }
 
 void idUserInterfaceManagerLocal::RunAlwaysThinkGUIs( int time ) {
@@ -2562,13 +2575,17 @@ bool idUserInterfaceLocal::GetMaxTextIndex( const char *windowName, const char *
 	float textScale = 0.0f;
 
 	if ( drawWindow->win != NULL ) {
-		drawWindow->win->SetFont();
 		measureDc = drawWindow->win->dc;
+		if ( measureDc != NULL ) {
+			drawWindow->win->SetFont();
+		}
 		pixelLimit = static_cast<int>( drawWindow->win->textRect.w );
 		textScale = drawWindow->win->textScale;
 	} else if ( drawWindow->simp != NULL ) {
-		drawWindow->simp->dc->SetFont( drawWindow->simp->fontNum );
 		measureDc = drawWindow->simp->dc;
+		if ( measureDc != NULL ) {
+			measureDc->SetFont( drawWindow->simp->fontNum );
+		}
 		pixelLimit = static_cast<int>( drawWindow->simp->textRect.w );
 		textScale = drawWindow->simp->textScale;
 	}

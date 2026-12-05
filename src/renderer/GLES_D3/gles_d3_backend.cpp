@@ -197,19 +197,6 @@ static void RB_GLESD3_PresentSceneTarget( void ) {
 
 /*
 ====================
-RB_GLESD3_SafeStencilClearValue
-
-Mirrors the static helper in tr_render.cpp: some hardware carries fewer than
-8 stencil bits, so the "shadowed" midpoint cannot be assumed to be 128.
-====================
-*/
-static ID_INLINE GLint RB_GLESD3_SafeStencilClearValue( void ) {
-	const int stencilBits = idMath::ClampInt( 1, 30, ( glConfig.stencilBits > 0 ) ? glConfig.stencilBits : 8 );
-	return 1 << ( stencilBits - 1 );
-}
-
-/*
-====================
 RB_GLESD3_BeginDrawingView
 
 RB_BeginDrawingView (tr_render.cpp:737) without the fixed-function halves.
@@ -285,6 +272,23 @@ static GLuint	rb_glesD3TestIbo = 0;
 static bool		rb_glesD3ResourcesReady = false;
 static bool		rb_glesD3ResourcesFailed = false;
 static int		rb_glesD3ContextGeneration = -1;
+
+void RB_GLESD3_Shutdown( void ) {
+	const bool canDelete = glConfig.isInitialized && rb_glesD3ContextGeneration == tr.glContextGeneration;
+	if ( rb_glesD3TestVbo != 0 && canDelete && glDeleteBuffers != NULL ) {
+		glDeleteBuffers( 1, &rb_glesD3TestVbo );
+	}
+	if ( rb_glesD3TestIbo != 0 && canDelete && glDeleteBuffers != NULL ) {
+		glDeleteBuffers( 1, &rb_glesD3TestIbo );
+	}
+	rb_glesD3TestVbo = 0;
+	rb_glesD3TestIbo = 0;
+	rb_glesD3ResourcesReady = false;
+	rb_glesD3ResourcesFailed = false;
+	rb_glesD3ContextGeneration = -1;
+	R_GLESD3_Draw_Shutdown();
+	R_GLESD3_Programs_Shutdown();
+}
 
 /*
 ====================

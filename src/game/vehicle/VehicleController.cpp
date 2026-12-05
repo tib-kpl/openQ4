@@ -67,9 +67,7 @@ bool rvVehicleController::Drive ( rvVehicle* vehicle, idActor* driver ) {
 	vehicle->OnEnter();
 	
 	if ( driver->IsType( idPlayer::GetClassType() ) ) {
-		idPlayer * player = static_cast< idPlayer *>( driver );
-
-		if ( player->GetHud() ) {
+		if ( GetHud() ) {
 			GetHud()->Activate( true, gameLocal.time );
 			GetHud()->HandleNamedEvent( "showExitmessage" );
 		}
@@ -87,11 +85,14 @@ bool rvVehicleController::Eject ( bool force ) {
 	if ( !GetVehicle() ) {
 		return true;
 	}
+	if ( mPosition < 0 || mPosition >= mVehicle->GetNumPositions() ) {
+		mVehicle = NULL;
+		mPosition = 0;
+		return true;
+	}
 	
-	if ( GetDriver()->IsType( idPlayer::GetClassType() ) ) {
-		idPlayer * player = static_cast< idPlayer *>( GetDriver() );
-
-		if ( player->GetHud() ) {
+	if ( GetDriver() && GetDriver()->IsType( idPlayer::GetClassType() ) ) {
+		if ( GetHud() ) {
 			GetHud()->HandleNamedEvent( "hideExitmessage" );
 		}
 	}
@@ -112,6 +113,9 @@ rvVehicleController::FindClearExitPoint
 =====================
 */
 bool rvVehicleController::FindClearExitPoint( idVec3& origin, idMat3& axis ) const {
+	if ( !GetVehicle() || mPosition < 0 || mPosition >= GetVehicle()->GetNumPositions() ) {
+		return false;
+	}
 	return GetVehicle()->FindClearExitPoint( mPosition, origin, axis );
 }
 
@@ -131,6 +135,9 @@ rvVehicleController::DrawHUD
 */
 void rvVehicleController::DrawHUD ( void ) {
 	assert ( mVehicle );
+	if ( !mVehicle.IsValid() || mPosition < 0 || mPosition >= mVehicle->GetNumPositions() ) {
+		return;
+	}
 
 	if ( GetDriver() && GetDriver()->IsType( idPlayer::GetClassType() ) ) {
 		idPlayer * player = static_cast<idPlayer*>( GetDriver() );
@@ -163,8 +170,7 @@ rvVehicleController::StartRadioChatter
 =====================
 */
 void rvVehicleController::StartRadioChatter	( void ) {
-	assert ( mVehicle );
-	if ( mVehicle->GetHud () ) {
+	if ( mVehicle.IsValid() && mVehicle->GetHud () ) {
 		mVehicle->GetHud ()->HandleNamedEvent( "radioChatterUp" );
 	}
 }
@@ -175,8 +181,7 @@ rvVehicleController::StopRadioChatter
 =====================
 */
 void rvVehicleController::StopRadioChatter ( void ) {
-	assert ( mVehicle );
-	if ( mVehicle->GetHud () ) {
+	if ( mVehicle.IsValid() && mVehicle->GetHud () ) {
 		mVehicle->GetHud ()->HandleNamedEvent( "radioChatterDown" );
 	}
 }
@@ -198,7 +203,7 @@ rvVehicleController::GetEyePosition
 =====================
 */
 void rvVehicleController::GetEyePosition ( idVec3& origin, idMat3& axis ) const {
-	if( mVehicle.IsValid() ) {
+	if( mVehicle.IsValid() && mPosition >= 0 && mPosition < mVehicle->GetNumPositions() ) {
 		mVehicle->GetEyePosition ( mPosition, origin, axis );
 	}
 }
@@ -209,7 +214,7 @@ rvVehicleController::GetDriverPosition
 =====================
 */
 void rvVehicleController::GetDriverPosition ( idVec3& origin, idMat3& axis ) const {
-	if( mVehicle.IsValid() ) {
+	if( mVehicle.IsValid() && mPosition >= 0 && mPosition < mVehicle->GetNumPositions() ) {
 		mVehicle->GetDriverPosition ( mPosition, origin, axis );
 	}
 }
@@ -224,7 +229,11 @@ rvVehicle* rvVehicleController::GetVehicle ( void ) const {
 }
 
 idActor* rvVehicleController::GetDriver ( void ) const {
-	return (GetVehicle()) ? GetVehicle()->GetPosition(GetPosition())->GetDriver() : NULL;
+	rvVehicle *vehicle = GetVehicle();
+	if ( !vehicle || mPosition < 0 || mPosition >= vehicle->GetNumPositions() ) {
+		return NULL;
+	}
+	return vehicle->GetPosition( mPosition )->GetDriver();
 }
 
 /*
@@ -233,7 +242,7 @@ rvVehicleController::SetInput
 =====================
 */
 void rvVehicleController::SetInput ( const usercmd_t& cmd, const idAngles &angles ) {
-	if( mVehicle.IsValid() ) {
+	if( mVehicle.IsValid() && mPosition >= 0 && mPosition < mVehicle->GetNumPositions() ) {
 		mVehicle->SetInput ( mPosition, cmd, angles );
 	}
 }
@@ -244,7 +253,7 @@ rvVehicleController::GetInput
 =====================
 */
 void rvVehicleController::GetInput( usercmd_t& cmd, idAngles &newAngles ) const {
-	if( mVehicle.IsValid() ) {
+	if( mVehicle.IsValid() && mPosition >= 0 && mPosition < mVehicle->GetNumPositions() ) {
 		mVehicle->GetInput( mPosition, cmd, newAngles );
 	}
 }
@@ -285,6 +294,10 @@ rvVehicleController::ReadFromSnapshot
 void rvVehicleController::ReadFromSnapshot ( const idBitMsgDelta &msg ) {
 	mPosition = msg.ReadLong ( );
 	mVehicle.SetSpawnId ( msg.ReadLong ( ) );
+	if ( mVehicle.IsValid() && ( mPosition < 0 || mPosition >= mVehicle->GetNumPositions() ) ) {
+		mVehicle = NULL;
+		mPosition = 0;
+	}
 }
 
 /*
@@ -294,6 +307,9 @@ rvVehicleController::UpdateCursorGUI
 */
 void rvVehicleController::UpdateCursorGUI ( idUserInterface* ui ) {
 	assert ( mVehicle );
+	if ( !mVehicle.IsValid() || mPosition < 0 || mPosition >= mVehicle->GetNumPositions() ) {
+		return;
+	}
 	mVehicle->UpdateCursorGUI ( mPosition, ui );
 }
 
@@ -303,7 +319,7 @@ rvVehicleController::SelectWeapon
 ================
 */
 void rvVehicleController::SelectWeapon ( int weapon ) {
-	if( mVehicle.IsValid() ) {
+	if( mVehicle.IsValid() && mPosition >= 0 && mPosition < mVehicle->GetNumPositions() ) {
 		mVehicle->GetPosition( mPosition )->SelectWeapon( weapon );
 	}
 }

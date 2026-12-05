@@ -366,8 +366,8 @@ typedef struct viewEntity_s {
 	// ambient pass and every per-light R_LinkLightSurf evaluate identical
 	// inputs for the same (entity, material) pair within one view. Lives in
 	// cleared frame memory, so it dies with the view by construction.
-	const idMaterial *	shaderRegisterMemoMaterials[4];
-	const float *		shaderRegisterMemoRegs[4];
+	const idMaterial *	shaderRegisterMemoMaterials[16];
+	const float *		shaderRegisterMemoRegs[16];
 	int					numShaderRegisterMemos;
 
 	// openQ4: a GUI drawn on a surface. Its model matrix maps the GUI's
@@ -1287,6 +1287,7 @@ public:
 	// vrTargets (index 0 virtual screen, 1 and 2 the eyes).
 	renderVRFrame_t			vrFrame;
 	renderVRFrameResult_t	vrFrameResult;
+	bool					vrFrameBegun;			// true between BeginVRFrame and FinishVRFrame
 	int						vrFrontEndTarget;		// -1 virtual screen, 0/1 eye
 	int						vrWindowWidth;			// the real window, for the desktop mirror
 	int						vrWindowHeight;
@@ -1734,6 +1735,15 @@ extern idCVar r_rtDebug;					// RT debug view (0 off, 1..10 intermediate signals
 extern idCVar r_rtForceFallback;			// Fault-injection drill: force RT unavailable and test fallback
 extern idCVar r_rayTracingAvailable;		// Read-only runtime flag: 1 when active Vulkan device supports RT
 extern idCVar r_rayTracingStatus;			// Read-only status code: ready, requires_vulkan, no_rt_extensions, fallback_active
+
+// Shape-preserving MD5 mesh refinement for animated characters (REN-14)
+extern idCVar r_md5Subdivision;				// 0 = off, 1 = medium (4x triangles), 2 = high (16x triangles)
+extern idCVar r_md5SubdivisionCreaseAngle;	// dihedral crease threshold in degrees
+extern idCVar r_md5SubdivisionStrength;		// Phong curvature strength (< 1 avoids bulging)
+extern idCVar r_md5SubdivisionScope;		// 0 = animated characters, 1 = all eligible MD5 models
+void R_ReloadMD5ModelsForRefinement( void );
+void R_Md5Refinement_PrintGfxInfo( void );
+void R_Md5Refinement_Status_f( const idCmdArgs &args );
 extern idCVar r_shadowMapFilterMode;	// projected-light filter mode
 extern idCVar r_shadowMapPointFilterMode;	// point-light filter mode
 extern idCVar r_shadowMapDistantFilterScale;	// filter-radius scale for parallel/global projected sources
@@ -1831,6 +1841,7 @@ extern idCVar r_useIndexBuffers;		// if 0, don't use ARB_vertex_buffer_object fo
 extern idCVar r_useEntityCallbacks;		// if 0, issue the callback immediately at update time, rather than defering
 extern idCVar r_lightAllBackFaces;		// light all the back faces, even when they would be shadowed
 extern idCVar r_useDepthBoundsTest;     // use depth bounds test to reduce shadow fill
+extern idCVar r_interactionDepthBounds; // use hardware depth bounds test on opaque light interactions
 
 extern idCVar r_skipPostProcess;		// skip all post-process renderings
 extern idCVar r_skipGlowOverlay;		// skip glow overlay material stages
@@ -2349,6 +2360,8 @@ void R_ListRenderLightDefs_f( const idCmdArgs &args );
 void R_ListRenderEntityDefs_f( const idCmdArgs &args );
 
 bool R_IssueEntityDefCallback( idRenderEntityLocal *def );
+bool R_PushShadowOnlyDynamicModel( bool shadowOnly );
+void R_PopShadowOnlyDynamicModel( bool previous );
 idRenderModel *R_EntityDefDynamicModel( idRenderEntityLocal *def, bool collisionOnly = false );
 
 viewEntity_t *R_SetEntityDefViewEntity( idRenderEntityLocal *def );

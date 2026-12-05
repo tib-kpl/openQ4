@@ -11587,13 +11587,16 @@ bool idMultiplayerGame::CanCapture( int team ) {
 	}
 
 	// since other logic ensures AP's are captured in order, we just need to check the last AP before the enemy flag
+	if ( gameState == NULL || !gameState->IsType( rvCTFGameState::GetClassType() ) ) {
+		return false;
+	}
 	if ( team == TEAM_STROGG ) {
 		// AP 0 is always next to the marine flag
-		return ((rvCTFGameState*)gameState)->GetAPOwner( 0 ) == TEAM_STROGG;
+		return static_cast<rvCTFGameState *>( gameState )->GetAPOwner( 0 ) == TEAM_STROGG;
 	}
 	if ( team == TEAM_MARINE ) {
 		// the last AP is always the one next to the strogg flag
-		return ((rvCTFGameState*)gameState)->GetAPOwner( assaultPoints.Num() - 1 ) == TEAM_MARINE;
+		return static_cast<rvCTFGameState *>( gameState )->GetAPOwner( assaultPoints.Num() - 1 ) == TEAM_MARINE;
 	}
 
 	return false;
@@ -11622,9 +11625,15 @@ void idMultiplayerGame::FlagCaptured( idPlayer *player ) {
 
 		gameLocal.ClearForwardSpawns();
 		
+		rvCTFGameState *ctfState = ( gameState != NULL && gameState->IsType( rvCTFGameState::GetClassType() ) )
+			? static_cast<rvCTFGameState *>( gameState ) : NULL;
 		for( int i = 0; i < assaultPoints.Num(); i++ ) {
-			assaultPoints[ i ]->Reset();
-			((rvCTFGameState*)gameState)->SetAPOwner( i, AS_NEUTRAL );
+			if ( assaultPoints[ i ].IsValid() ) {
+				assaultPoints[ i ]->Reset();
+			}
+			if ( ctfState != NULL ) {
+				ctfState->SetAPOwner( i, AS_NEUTRAL );
+			}
 		}
 
 		statManager->FlagCaptured( player, OpposingTeam( player->team ) );
@@ -12078,6 +12087,7 @@ void idMultiplayerGame::UpdateDMScoreboard( idUserInterface *scoreBoard ) {
 	bool useReady = ( gameLocal.serverInfo.GetBool( "si_useReady" ) &&
 		!IsArenaCampaignMatch() && gameLocal.mpGame.GetGameState()->GetMPGameState() == WARMUP );
 	if( gameLocal.gameType == GAME_DM || gameLocal.gameType == GAME_DUEL || gameLocal.gameType == GAME_HORDE ) {
+		rvHordeGameState *horde = GetHordeState();
 		for ( i = 0; i < MAX_CLIENTS; i++ ) {
 			if( i < rankedPlayers.Num() ) {
 				// ranked player
@@ -12089,6 +12099,9 @@ void idMultiplayerGame::UpdateDMScoreboard( idUserInterface *scoreBoard ) {
 					scoreBoard->SetStateInt( "scores_sel_0", i );
 				}
 
+				const bool hordeEliminated = ( horde != NULL && horde->GetMPGameState() == GAMEON &&
+					rankedPlayer->spectating && !rankedPlayer->wantSpectate &&
+					horde->GetLives( rankedPlayer->entityNumber ) <= 0 );
 				scoreBoard->SetStateString ( 
 					va("scores_item_%i", i), 
 					va("%s\t%s\t%s\t%s\t%s\t%i\t%i\t%i\t",
@@ -12100,6 +12113,7 @@ void idMultiplayerGame::UpdateDMScoreboard( idUserInterface *scoreBoard ) {
 					rankedScore,															 			// score
 					GetPlayerTime( rankedPlayer ),														// time
 					playerState[ rankedPlayer->entityNumber ].ping ) );									// ping
+				scoreBoard->SetStateBool( va( "scores_item_%i_greyed", i ), hordeEliminated );
 			} else {
 				scoreBoard->SetStateString ( va("scores_item_%i", i), "" );
 				scoreBoard->SetStateBool( va( "scores_item_%i_greyed", i ), false );
@@ -12123,7 +12137,6 @@ void idMultiplayerGame::UpdateDMScoreboard( idUserInterface *scoreBoard ) {
 					playerState[ unrankedPlayers[ i ]->entityNumber ].ping ) );								// ping
 			} else {
 				scoreBoard->SetStateString ( va("spectator_scores_item_%i", i), "" );
-				scoreBoard->SetStateBool( va( "scores_item_%i_greyed", i ), false );
 			}
 		}
 	} else if( gameLocal.gameType == GAME_TOURNEY ) {
@@ -13871,6 +13884,18 @@ bool idMultiplayerGame::HordeSelectRespawnPoint( idPlayer *player, idVec3 &origi
 
 /*
 ================
+idMultiplayerGame::HordeRegisterAuxiliaryMonster
+================
+*/
+void idMultiplayerGame::HordeRegisterAuxiliaryMonster( idAI *parent, idAI *child ) {
+	rvHordeGameState *horde = GetHordeState();
+	if ( horde != NULL ) {
+		horde->RegisterAuxiliaryMonster( parent, child );
+	}
+}
+
+/*
+================
 idMultiplayerGame::PlayerDeath
 ================
 */
@@ -14005,6 +14030,14 @@ void idMultiplayerGame::PlayerDeath( idPlayer *dead, idPlayer *killer, int metho
 					AddTeamScore( killer->team, 1 );
 				}			
 			}
+		} else if ( gameLocal.gameType == GAME_HORDE ) {
+			// Co-op Horde scores come from Strogg kills and wave bonuses;
+			// friendly-fire kills (si_teamDamage 1) penalize the teamkiller
+			// instead of awarding a PvP frag.
+			if ( killer != dead ) {
+				AddPlayerScore( killer, -1 );
+				rvScorePlums::ServerSend( killer, plumOrigin, -1 );
+			}
 		} else {
 			// in tourney mode, we don't award points while in the waiting arena
 			if( gameLocal.gameType != GAME_TOURNEY || ((rvTourneyGameState*)gameState)->GetArena( killer->GetArena() ).GetState() != AS_WARMUP ) {
@@ -14026,8 +14059,9 @@ void idMultiplayerGame::PlayerDeath( idPlayer *dead, idPlayer *killer, int metho
 				AddPlayerTeamScore( killer, ( killer == dead ) ? -1 : 1 );
 			}
 		}
-	} else {
-		// e.g. an environmental death
+	} else if ( gameLocal.gameType != GAME_HORDE ) {
+		// e.g. an environmental death (in Horde, Strogg monster kills also
+		// arrive with killer == NULL and must not subtract a suicide point).
 
 		// flag gametypes subtract points from teamscore, not playerscore
 		if( gameLocal.IsFlagGameType() ) {
@@ -19519,6 +19553,20 @@ void idMultiplayerGame::PublishRetainedSummary( idUserInterface *card, bool &cha
 				detail = common->GetLocalizedString( "#str_41315" );
 			}
 		}
+	} else if ( gameLocal.gameType == GAME_HORDE ) {
+		const rvHordeGameState *horde = GetHordeState();
+		const int outcome = horde != NULL ? horde->GetRunOutcome() : 0;
+		const int outcomeWave = horde != NULL ? horde->GetRunOutcomeWave() : 0;
+		if ( outcome == 1 ) {
+			title = va( common->GetLocalizedString( "#str_41420" ), va( "%d", Max( 1, outcomeWave ) ) );
+			color = TEAM_MARINE;
+		} else if ( outcome == 2 ) {
+			title = common->GetLocalizedString( "#str_41419" );
+			color = TEAM_STROGG;
+		} else if ( rankedPlayers.Num() > 0 && rankedPlayers[ 0 ].First() != NULL ) {
+			title = va( common->GetLocalizedString( "#str_41313" ),
+				MPRetainedPlainText( rankedPlayers[ 0 ].First()->GetUserInfo()->GetString( "ui_name" ), 64, 1 ).c_str() );
+		}
 	} else if ( team ) {
 		if ( GetScoreForTeam( TEAM_MARINE ) == GetScoreForTeam( TEAM_STROGG ) ) {
 			title = common->GetLocalizedString( "#str_42871" );
@@ -23577,10 +23625,15 @@ void idMultiplayerGame::UpdateHud( idUserInterface* _mphud ) {
 	// server demos don't have a true local player, but need one for hud updates
 	localPlayer = gameLocal.GetLocalPlayer();
 	if ( !localPlayer ) {
-		assert( gameLocal.IsServerDemoPlaying() );
-		assert( gameLocal.GetDemoFollowClient() >= 0 );
-		assert( gameLocal.entities[ gameLocal.GetDemoFollowClient() ] && gameLocal.entities[ gameLocal.GetDemoFollowClient() ]->IsType( idPlayer::GetClassType() ) );
-		localPlayer = static_cast< idPlayer * >( gameLocal.entities[ gameLocal.GetDemoFollowClient() ] );
+		const int followClient = gameLocal.GetDemoFollowClient();
+		if ( followClient < 0 || followClient >= MAX_CLIENTS ) {
+			return;
+		}
+		idEntity *followEnt = gameLocal.entities[ followClient ];
+		if ( followEnt == NULL || !followEnt->IsType( idPlayer::GetClassType() ) ) {
+			return;
+		}
+		localPlayer = static_cast< idPlayer * >( followEnt );
 	}
 
 //RAVEN BEGIN
@@ -23687,13 +23740,6 @@ void idMultiplayerGame::UpdateHud( idUserInterface* _mphud ) {
 	/// Set "credits" gui element
 	if( gameLocal.mpGame.IsBuyingAllowedInTheCurrentGameMode() ) {
 		int cash = 0;
-		idPlayer* localPlayer = gameLocal.GetLocalPlayer();
-		if ( !localPlayer ) {
-			assert( gameLocal.IsServerDemoPlaying() );
-			assert( gameLocal.GetDemoFollowClient() >= 0 );
-			assert( gameLocal.entities[ gameLocal.GetDemoFollowClient() ] && gameLocal.entities[ gameLocal.GetDemoFollowClient() ]->IsType( idPlayer::GetClassType() ) );
-			localPlayer = static_cast< idPlayer * >( gameLocal.entities[ gameLocal.GetDemoFollowClient() ] );
-		}
 
 		idPlayer* specPlayer = NULL;
 		if ( localPlayer->spectating )
@@ -24060,15 +24106,20 @@ static idStr OQ4_HudInitials( const char *plain ) {
 			c++;
 			continue;
 		}
+		int consumed = 0;
 		for ( int i = 0; i < length && c[ i ] != '\0'; i++ ) {
 			char ch = c[ i ];
 			if ( length == 1 ) {
 				ch = taken == 0 ? idStr::ToUpper( ch ) : idStr::ToLower( ch );
 			}
 			initials.Append( ch );
+			consumed++;
 		}
-		c += length;
+		c += consumed;
 		taken++;
+		if ( consumed < length ) {
+			break;
+		}
 	}
 	return initials;
 }
@@ -24361,7 +24412,8 @@ void idMultiplayerGame::PublishRemasteredCompetitive( idUserInterface *_mphud, i
 			// the ammunition for the weapon in hand, as a percentage, -1 when not known
 			const int ammo = open && !dead && info.ammo != MP_TEAMINFO_AMMO_UNKNOWN
 				? ( info.ammo * 100 + MP_TEAMINFO_AMMO_FULL / 2 ) / MP_TEAMINFO_AMMO_FULL : -1;
-			const char *prefix = va( "oq4_sl%d_%d", side, i );
+			char prefix[ 32 ];
+			idStr::snPrintf( prefix, sizeof( prefix ), "oq4_sl%d_%d", side, i );
 			_mphud->SetStateString( va( "%s_name", prefix ), name.c_str() );
 			_mphud->SetStateString( va( "%s_initials", prefix ), OQ4_HudInitials( name.c_str() ).c_str() );
 			_mphud->SetStateInt( va( "%s_ammo", prefix ), ammo );
@@ -25086,7 +25138,7 @@ void idMultiplayerGame::WriteToSnapshot( idBitMsgDelta &msg ) const {
 					msg.WriteBits( 0, 1 );
 				} else {
 					msg.WriteBits( 1, 1 );
-					value = idMath::ClampInt( 0, MAX_INSTANCES, ent->GetInstance() );
+					value = idMath::ClampInt( 0, MAX_INSTANCES - 1, ent->GetInstance() );
 					msg.WriteBits( value, ASYNC_PLAYER_INSTANCE_BITS );
 					msg.WriteBits( ((idPlayer*)ent)->GetTourneyStatus(), ASYNC_PLAYER_TOURNEY_STATUS_BITS );
 				}
@@ -30405,10 +30457,11 @@ void idMultiplayerGame::SetPlayerWin( idPlayer* player, int value ) {
 
 rvCTF_AssaultPoint* idMultiplayerGame::NextAP( int team ) {
 	for( int i = 0; i < assaultPoints.Num(); i++ ) {
-		if( assaultPoints[ (team ? (assaultPoints.Num() - 1 - i) : i) ]->GetOwner() == team ) {
+		rvCTF_AssaultPoint *ap = assaultPoints[ (team ? (assaultPoints.Num() - 1 - i) : i) ].GetEntity();
+		if( ap == NULL || ap->GetOwner() == team ) {
 			continue;
 		}
-		return assaultPoints[ (team ? (assaultPoints.Num() - 1 - i) : i) ];
+		return ap;
 	}
 	return NULL;
 }
@@ -30417,13 +30470,23 @@ void idMultiplayerGame::ClientSetInstance( const idBitMsg& msg ) {
 	idPlayer* player = gameLocal.GetLocalPlayer();
 
 	int instance = msg.ReadByte();
+	if ( msg.IsReadOverflowed() || instance < 0 || instance >= MAX_INSTANCES ) {
+		gameLocal.Warning( "idMultiplayerGame::ClientSetInstance - invalid instance %d", instance );
+		return;
+	}
 
 	if ( !player ) {
 		gameLocal.Warning( "idMultiplayerGame::ClientSetInstance - NULL local player" );
 		return;
 	}
 
-	gameLocal.GetInstance( 0 )->SetSpawnInstanceID( instance );
+	rvInstance *baseInstance = gameLocal.GetInstance( 0 );
+	if ( baseInstance == NULL ) {
+		gameLocal.Warning( "idMultiplayerGame::ClientSetInstance - NULL base instance" );
+		return;
+	}
+
+	baseInstance->SetSpawnInstanceID( instance );
 	// on the client, we delete all entities, 
 	// the server will send over new ones
 	gameLocal.InstanceClear();
@@ -30435,12 +30498,13 @@ void idMultiplayerGame::ClientSetInstance( const idBitMsg& msg ) {
 	player->SetInstance( instance );
 
 	// spawn the instance entities
-	gameLocal.GetInstance( 0 )->PopulateFromMessage( msg );
+	baseInstance->PopulateFromMessage( msg );
 
 	// players in other instances might have been hidden, update them
 	for( int i = 0; i < MAX_CLIENTS; i++ ) {
-		idPlayer* p = (idPlayer*)gameLocal.entities[ i ];
-		if( p ) {
+		idEntity *ent = gameLocal.entities[ i ];
+		if( ent != NULL && ent->IsType( idPlayer::GetClassType() ) ) {
+			idPlayer* p = static_cast<idPlayer *>( ent );
 			if( p->GetInstance() == instance ) {
 				p->ClientInstanceJoin();
 			} else {

@@ -112,12 +112,20 @@ inline float MinF( float a, float b ) { return a < b ? a : b; }
 inline void TangentBasis( const Vec3 &n, Vec3 &t1, Vec3 &t2 ) {
 	if ( std::fabs( n.z ) > 0.7071f ) {
 		const float a = n.y * n.y + n.z * n.z;
-		const float k = 1.0f / std::sqrt( a );
-		t1 = Vec3( 0.0f, -n.z * k, n.y * k );
+		if ( a > 1e-12f ) {
+			const float k = 1.0f / std::sqrt( a );
+			t1 = Vec3( 0.0f, -n.z * k, n.y * k );
+		} else {
+			t1 = Vec3( 1.0f, 0.0f, 0.0f );
+		}
 	} else {
 		const float a = n.x * n.x + n.y * n.y;
-		const float k = 1.0f / std::sqrt( a );
-		t1 = Vec3( -n.y * k, n.x * k, 0.0f );
+		if ( a > 1e-12f ) {
+			const float k = 1.0f / std::sqrt( a );
+			t1 = Vec3( -n.y * k, n.x * k, 0.0f );
+		} else {
+			t1 = Vec3( 1.0f, 0.0f, 0.0f );
+		}
 	}
 	t2 = n.Cross( t1 );
 }
@@ -140,9 +148,18 @@ inline int SolveBoxedPGS( const float *A, int stride, float *x, const float *b, 
 	if ( n <= 0 ) {
 		return 0;
 	}
-	// project the warm start onto the bounds first
+	// project the warm start onto the bounds first and precompute 1/diag
+	float invDiagStack[256];
+	float *invDiag = invDiagStack;
+	if ( n > 256 ) {
+		invDiag = new float[n];
+	}
 	for ( int i = 0; i < n; i++ ) {
-		if ( !( A[i * stride + i] > 0.0f ) ) {
+		const float diagonal = A[i * stride + i];
+		if ( diagonal > 0.0f ) {
+			invDiag[i] = 1.0f / diagonal;
+		} else {
+			invDiag[i] = 0.0f;
 			x[i] = 0.0f;
 		}
 	}
@@ -151,19 +168,19 @@ inline int SolveBoxedPGS( const float *A, int stride, float *x, const float *b, 
 		float change = 0.0f;
 		float scale = 0.0f;
 		for ( int i = 0; i < n; i++ ) {
-			const float *row = A + i * stride;
-			const float diagonal = row[i];
-			if ( !( diagonal > 0.0f ) ) {
+			const float invDiagonal = invDiag[i];
+			if ( invDiagonal == 0.0f ) {
 				continue;
 			}
+			const float *row = A + i * stride;
 			float sum = 0.0f;
 			for ( int j = 0; j < n; j++ ) {
 				sum += row[j] * x[j];
 			}
 			const float residual = b[i] - sum;		// want A x = b inside the bounds
-			float value = x[i] + residual / diagonal;
+			float value = x[i] + residual * invDiagonal;
 			float low = lo[i], high = hi[i];
-			if ( boxIndex && boxIndex[i] >= 0 ) {
+			if ( boxIndex && boxIndex[i] >= 0 && boxIndex[i] < n ) {
 				const float reference = std::fabs( x[boxIndex[i]] );
 				low = -std::fabs( low * reference );
 				high = std::fabs( high * reference );
@@ -179,6 +196,9 @@ inline int SolveBoxedPGS( const float *A, int stride, float *x, const float *b, 
 			iteration++;
 			break;
 		}
+	}
+	if ( invDiag != invDiagStack ) {
+		delete[] invDiag;
 	}
 	return iteration;
 }
@@ -199,7 +219,7 @@ inline float BoxedLCPError( const float *A, int stride, const float *x, const fl
 		}
 		const float t = sum - b[i];		// A x = b + t
 		float low = lo[i], high = hi[i];
-		if ( boxIndex && boxIndex[i] >= 0 ) {
+		if ( boxIndex && boxIndex[i] >= 0 && boxIndex[i] < n ) {
 			const float reference = std::fabs( x[boxIndex[i]] );
 			low = -std::fabs( low * reference );
 			high = std::fabs( high * reference );
@@ -471,6 +491,23 @@ inline void SolveRigidContacts( rigidBody_t &body, rigidContact_t *contacts, int
 		}
 	}
 
+	float rollLimitScale[RIGID_MAX_CONTACTS];
+	float spinLimitScale[RIGID_MAX_CONTACTS];
+	float frictionLimitScale[RIGID_MAX_CONTACTS];
+	for ( int i = 0; i < count; i++ ) {
+		const rigidContact_t &c = contacts[i];
+		if ( !c.velocityRows ) {
+			rollLimitScale[i] = 0.0f;
+			spinLimitScale[i] = 0.0f;
+			frictionLimitScale[i] = 0.0f;
+			continue;
+		}
+		const float lever = MaxF( c.r.Length(), 1.0f );
+		rollLimitScale[i] = c.grip * s.rollingFriction * lever;
+		spinLimitScale[i] = c.grip * s.spinningFriction * lever;
+		frictionLimitScale[i] = c.grip * s.friction;
+	}
+
 	for ( int iteration = 0; iteration < s.iterations; iteration++ ) {
 		for ( int i = 0; i < count; i++ ) {
 			rigidContact_t &c = contacts[i];
@@ -481,9 +518,8 @@ inline void SolveRigidContacts( rigidBody_t &body, rigidContact_t *contacts, int
 
 			// rolling and spinning resistance, bounded by the normal impulse
 			{
-				const float lever = MaxF( c.r.Length(), 1.0f );
-				const float rollLimit = c.grip * s.rollingFriction * lever * c.impulse[0];
-				const float spinLimit = c.grip * s.spinningFriction * lever * c.impulse[0];
+				const float rollLimit = rollLimitScale[i] * c.impulse[0];
+				const float spinLimit = spinLimitScale[i] * c.impulse[0];
 				const Vec3 axes[3] = { c.tangent[0], c.tangent[1], c.normal };
 				for ( int k = 0; k < 3; k++ ) {
 					if ( c.angularMass[k] <= 0.0f ) {
@@ -499,7 +535,7 @@ inline void SolveRigidContacts( rigidBody_t &body, rigidContact_t *contacts, int
 			}
 
 			// friction, bounded by the normal impulse
-			const float frictionLimit = c.grip * s.friction * c.impulse[0];
+			const float frictionLimit = frictionLimitScale[i] * c.impulse[0];
 			for ( int k = 0; k < 2; k++ ) {
 				if ( c.tangentMass[k] <= 0.0f ) {
 					continue;
@@ -540,18 +576,27 @@ inline void SolveRigidContacts( rigidBody_t &body, rigidContact_t *contacts, int
 		}
 	}
 	if ( penetrating ) {
+		float pseudoMassCache[RIGID_MAX_CONTACTS];
+		float pseudoTargetCache[RIGID_MAX_CONTACTS];
+		for ( int i = 0; i < count; i++ ) {
+			const rigidContact_t &c = contacts[i];
+			if ( c.separation >= 0.0f ) {
+				pseudoMassCache[i] = 0.0f;
+				pseudoTargetCache[i] = 0.0f;
+				continue;
+			}
+			// the body alone is moved out: the other is left where it is
+			pseudoMassCache[i] = EffectiveMass( body, c, c.normal, false );
+			pseudoTargetCache[i] = MinF( s.recoveryRate * ( s.restGap - c.separation ) * invDt, s.maxRecoverySpeed );
+		}
 		for ( int iteration = 0; iteration < s.iterations; iteration++ ) {
 			for ( int i = 0; i < count; i++ ) {
-				rigidContact_t &c = contacts[i];
-				if ( c.separation >= 0.0f ) {
-					continue;
-				}
-				// the body alone is moved out: the other is left where it is
-				const float pseudoMass = EffectiveMass( body, c, c.normal, false );
+				const float pseudoMass = pseudoMassCache[i];
 				if ( pseudoMass <= 0.0f ) {
 					continue;
 				}
-				const float target = MinF( s.recoveryRate * ( s.restGap - c.separation ) * invDt, s.maxRecoverySpeed );
+				rigidContact_t &c = contacts[i];
+				const float target = pseudoTargetCache[i];
 				const float speed = ( body.pseudoLinear + body.pseudoAngular.Cross( c.r ) ).Dot( c.normal );
 				const float previous = c.pseudoImpulse;
 				const float value = MaxF( previous + ( target - speed ) * pseudoMass, 0.0f );

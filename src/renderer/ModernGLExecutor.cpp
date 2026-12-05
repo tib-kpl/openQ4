@@ -610,18 +610,33 @@ struct modernGLSubmitUniformMemo_t {
 	bool	pbrIBLValid;
 	bool	materialFlagsValid;
 	bool	materialEnhancementValid;
+	bool	bakedGridValid;
+	const LightGrid *bakedGrid;
 	float	debugColor[4];
 	float	localParams[4];
 	float	pbrIBL[4];
 	float	materialFlags[4];
 	float	materialEnhancement[4];
+	float	bakedGridParams[7][4];
 };
 static modernGLSubmitUniformMemo_t rg_modernGLSubmitUniformMemo;
 // Programs whose uClassicStage is not identity (REN-02). Uniforms persist per
 // program object, so the next draw without a classic stage resets them.
 static idList<GLuint> rg_modernClassicStagePrograms;
+struct modernClassicStageLocEntry_t {
+	GLuint program;
+	GLint location;
+};
+static idList<modernClassicStageLocEntry_t> rg_modernClassicStageLocCache;
+static int rg_modernClassicStageLocCacheGen = -1;
 static bool rg_modernGLDepthRangeKnown = false;
 static bool rg_modernGLDepthRangeHalf = false;
+
+static void R_ModernGLExecutor_ResetClassicStageCache( void ) {
+	rg_modernClassicStagePrograms.Clear();
+	rg_modernClassicStageLocCache.Clear();
+	rg_modernClassicStageLocCacheGen = tr.glContextGeneration;
+}
 
 static void R_ModernGLExecutor_InvalidateSubmitStateMemos( void ) {
 	rg_modernGLSubmitUniformMemo.valid = false;
@@ -4496,6 +4511,11 @@ static bool R_ModernGLExecutor_QueueGpuDrivenValidationReadback( const modernGLS
 		stats.gpuDrivenValidationSkippedReadbacks++;
 		return false;
 	}
+	if ( R_RendererUpload_Stats().ringBufferCount <= 1 ) {
+		// With a single ring buffer, deferring across frames reads recycled/orphaned storage.
+		stats.gpuDrivenValidationSkippedReadbacks++;
+		return false;
+	}
 	if ( glFenceSync == NULL || glClientWaitSync == NULL ) {
 		// GPU validation readback requires sync objects to be trustworthy
 		stats.gpuDrivenValidationSkippedReadbacks++;
@@ -5051,27 +5071,21 @@ static void R_ModernGLExecutor_SetClassicStage( const modernGLSubmitCommand_t &c
 	if ( !transformed && dirty < 0 ) {
 		return;
 	}
-	struct classicStageLocEntry_t {
-		GLuint program;
-		GLint location;
-	};
-	static idList<classicStageLocEntry_t> locCache;
-	static int locCacheGen = -1;
-	if ( locCacheGen != tr.glContextGeneration ) {
-		locCache.Clear();
-		locCacheGen = tr.glContextGeneration;
+	if ( rg_modernClassicStageLocCacheGen != tr.glContextGeneration ) {
+		rg_modernClassicStageLocCache.Clear();
+		rg_modernClassicStageLocCacheGen = tr.glContextGeneration;
 	}
 	GLint location = -2;
-	for ( int i = 0; i < locCache.Num(); ++i ) {
-		if ( locCache[i].program == command.program ) {
-			location = locCache[i].location;
+	for ( int i = 0; i < rg_modernClassicStageLocCache.Num(); ++i ) {
+		if ( rg_modernClassicStageLocCache[i].program == command.program ) {
+			location = rg_modernClassicStageLocCache[i].location;
 			break;
 		}
 	}
 	if ( location == -2 ) {
 		location = glGetUniformLocation( command.program, "uClassicStage[0]" );
-		classicStageLocEntry_t entry = { command.program, location };
-		locCache.Append( entry );
+		modernClassicStageLocEntry_t entry = { command.program, location };
+		rg_modernClassicStageLocCache.Append( entry );
 	}
 	if ( !transformed ) {
 		memset( &stage, 0, sizeof( stage ) );
@@ -5247,19 +5261,39 @@ void RB_LightGridBakedParams( const LightGrid &grid, const float origin[3], floa
 static void R_ModernGLExecutor_BindBakedGrid( const modernGLSubmitCommand_t &command ) {
 	if ( command.bakedGridLocation < 0 ) { return; }
 	const LightGrid *grid = R_ModernGLExecutor_CommandBakedGrid( command );
-	float params[7][4] = {};
-	if ( grid != NULL ) {
-		RB_LightGridBakedParams( *grid, command.viewDef->renderView.vieworg.ToFloatPtr(), params );
-		idImage *images[] = { grid->irradianceImage, grid->visibilityImage, grid->probeImage };
-		for ( int i = 0; i < 3; ++i ) {
-			R_GLStateCache().BindTexture( 7 + i, GL_TEXTURE_2D, images[i]->GetDeviceHandle() );
-			if ( glBindSampler != NULL ) { R_GLStateCache().BindSampler( 7 + i, 0 ); }
+	if ( grid == NULL ) {
+		if ( rg_modernGLSubmitUniformMemo.valid && rg_modernGLSubmitUniformMemo.bakedGridValid
+				&& rg_modernGLSubmitUniformMemo.bakedGrid == NULL ) {
+			return;
 		}
-		R_GLStateCache().ActiveTextureUnit( 0 );
+		float params[7][4] = {};
+		glUniform4fv( command.bakedGridLocation, 7, &params[0][0] );
+		if ( rg_modernGLSubmitUniformMemo.valid ) {
+			rg_modernGLSubmitUniformMemo.bakedGridValid = true;
+			rg_modernGLSubmitUniformMemo.bakedGrid = NULL;
+			memset( rg_modernGLSubmitUniformMemo.bakedGridParams, 0, sizeof( rg_modernGLSubmitUniformMemo.bakedGridParams ) );
+		}
+		return;
 	}
-	// Always disable for non-receivers and failed admissions, including after
-	// map/image/shader reload. A previous draw's grid is never inherited.
+	float params[7][4] = {};
+	RB_LightGridBakedParams( *grid, command.viewDef->renderView.vieworg.ToFloatPtr(), params );
+	idImage *images[] = { grid->irradianceImage, grid->visibilityImage, grid->probeImage };
+	for ( int i = 0; i < 3; ++i ) {
+		R_GLStateCache().BindTexture( 7 + i, GL_TEXTURE_2D, images[i]->GetDeviceHandle() );
+		if ( glBindSampler != NULL ) { R_GLStateCache().BindSampler( 7 + i, 0 ); }
+	}
+	R_GLStateCache().ActiveTextureUnit( 0 );
+	if ( rg_modernGLSubmitUniformMemo.valid && rg_modernGLSubmitUniformMemo.bakedGridValid
+			&& rg_modernGLSubmitUniformMemo.bakedGrid == grid
+			&& memcmp( rg_modernGLSubmitUniformMemo.bakedGridParams, params, sizeof( params ) ) == 0 ) {
+		return;
+	}
 	glUniform4fv( command.bakedGridLocation, 7, &params[0][0] );
+	if ( rg_modernGLSubmitUniformMemo.valid ) {
+		rg_modernGLSubmitUniformMemo.bakedGridValid = true;
+		rg_modernGLSubmitUniformMemo.bakedGrid = grid;
+		memcpy( rg_modernGLSubmitUniformMemo.bakedGridParams, params, sizeof( params ) );
+	}
 }
 
 static bool R_ModernGLExecutor_ExerciseMaterialTextureTableForSelfTest( modernGLExecutorStats_t &stats ) {
@@ -5375,6 +5409,8 @@ static bool R_ModernGLExecutor_SubmitCommand( const modernGLSubmitCommand_t &com
 		rg_modernGLSubmitUniformMemo.pbrIBLValid = false;
 		rg_modernGLSubmitUniformMemo.materialFlagsValid = false;
 		rg_modernGLSubmitUniformMemo.materialEnhancementValid = false;
+		rg_modernGLSubmitUniformMemo.bakedGridValid = false;
+		rg_modernGLSubmitUniformMemo.bakedGrid = NULL;
 	}
 	if ( !rg_modernGLSubmitUniformMemo.drawRecordZeroed ) {
 		if ( command.drawRecordModeLocation >= 0 && glUniform1ui != NULL ) {
@@ -5863,6 +5899,9 @@ static void R_ModernGLExecutor_SubmitVisibleDepth( modernGLExecutorStats_t &stat
 				stats.sceneMSAADepthResolves++;
 			}
 			stats.visibleDepthResolveOps++;
+		}
+		if ( multisample && r_multiSamples.GetInteger() <= 1 ) {
+			glDisable( GL_MULTISAMPLE );
 		}
 	} else {
 		const int commandCount = rg_modernGLSubmitPlan.NumCommands();
@@ -7287,11 +7326,28 @@ static GLuint R_ModernGLExecutor_CompileClassicLighting( void ) {
 	return program;
 }
 
+static GLuint rg_modernClassicAttachedColor = 0;
+static GLuint rg_modernClassicAttachedDepth = 0;
+static unsigned int rg_modernClassicAllocRevision = 0;
+static bool rg_modernClassicFboComplete = false;
+
 static void R_ModernGLExecutor_DeleteClassicLighting( void ) {
-	if ( rg_modernClassicProgram != 0 && glDeleteProgram != NULL ) { glDeleteProgram( rg_modernClassicProgram ); }
-	if ( rg_modernClassicTexture != 0 ) { glDeleteTextures( 1, &rg_modernClassicTexture ); }
-	if ( rg_modernClassicFramebuffer != 0 && glDeleteFramebuffers != NULL ) { glDeleteFramebuffers( 1, &rg_modernClassicFramebuffer ); }
+	if ( rg_modernClassicProgram != 0 && glDeleteProgram != NULL ) {
+		glDeleteProgram( rg_modernClassicProgram );
+		R_GLStateCache().NotifyProgramDeleted( rg_modernClassicProgram );
+	}
+	if ( rg_modernClassicTexture != 0 ) {
+		glDeleteTextures( 1, &rg_modernClassicTexture );
+		R_GLStateCache().NotifyTextureDeleted( rg_modernClassicTexture );
+	}
+	if ( rg_modernClassicFramebuffer != 0 && glDeleteFramebuffers != NULL ) {
+		glDeleteFramebuffers( 1, &rg_modernClassicFramebuffer );
+		R_GLStateCache().NotifyFramebufferDeleted( rg_modernClassicFramebuffer );
+	}
 	rg_modernClassicProgram = rg_modernClassicTexture = rg_modernClassicFramebuffer = 0;
+	rg_modernClassicAttachedColor = rg_modernClassicAttachedDepth = 0;
+	rg_modernClassicAllocRevision = 0;
+	rg_modernClassicFboComplete = false;
 	rg_modernClassicWidth = rg_modernClassicHeight = 0;
 	rg_modernClassicMVP = rg_modernClassicParams = -1;
 	rg_modernClassicView = NULL;
@@ -7302,12 +7358,14 @@ static void R_ModernGLExecutor_DeleteClassicLighting( void ) {
 
 static bool R_ModernGLExecutor_PrepareClassicTarget( const renderGraphResourceHandle_t &depth ) {
 	if ( depth.texture == 0 || depth.width <= 0 || depth.height <= 0 ) { return false; }
-	idGLPixelTransferScope transfer;
 	if ( rg_modernClassicTexture == 0 ) { glGenTextures( 1, &rg_modernClassicTexture ); }
 	if ( rg_modernClassicFramebuffer == 0 ) { glGenFramebuffers( 1, &rg_modernClassicFramebuffer ); }
 	if ( rg_modernClassicTexture == 0 || rg_modernClassicFramebuffer == 0 ) { return false; }
-	R_GLStateCache().BindTexture( 0, GL_TEXTURE_2D, rg_modernClassicTexture );
+	bool resized = false;
 	if ( rg_modernClassicWidth != depth.width || rg_modernClassicHeight != depth.height ) {
+		idGLPixelTransferScope transfer;
+		R_GLStateCache().ActiveTextureUnit( 0 );
+		R_GLStateCache().BindTexture( 0, GL_TEXTURE_2D, rg_modernClassicTexture );
 		glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA16F, depth.width, depth.height, 0, GL_RGBA, GL_FLOAT, NULL );
 		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
 		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
@@ -7320,13 +7378,24 @@ static bool R_ModernGLExecutor_PrepareClassicTarget( const renderGraphResourceHa
 		if ( width != depth.width || height != depth.height || format != GL_RGBA16F ) { return false; }
 		rg_modernClassicWidth = depth.width;
 		rg_modernClassicHeight = depth.height;
+		resized = true;
 	}
 	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, rg_modernClassicFramebuffer );
-	glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rg_modernClassicTexture, 0 );
-	glFramebufferTexture2D( GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, depth.texture, 0 );
-	glDrawBuffer( GL_COLOR_ATTACHMENT0 );
-	glReadBuffer( GL_COLOR_ATTACHMENT0 );
-	return glCheckFramebufferStatus( GL_FRAMEBUFFER ) == GL_FRAMEBUFFER_COMPLETE;
+	const unsigned int allocRevision = R_RenderGraphResources_AllocationRevision();
+	if ( resized || !rg_modernClassicFboComplete
+			|| rg_modernClassicAllocRevision != allocRevision
+			|| rg_modernClassicAttachedColor != rg_modernClassicTexture
+			|| rg_modernClassicAttachedDepth != depth.texture ) {
+		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rg_modernClassicTexture, 0 );
+		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, depth.texture, 0 );
+		glDrawBuffer( GL_COLOR_ATTACHMENT0 );
+		glReadBuffer( GL_COLOR_ATTACHMENT0 );
+		rg_modernClassicFboComplete = ( glCheckFramebufferStatus( GL_FRAMEBUFFER ) == GL_FRAMEBUFFER_COMPLETE );
+		rg_modernClassicAttachedColor = rg_modernClassicFboComplete ? rg_modernClassicTexture : 0;
+		rg_modernClassicAttachedDepth = rg_modernClassicFboComplete ? depth.texture : 0;
+		rg_modernClassicAllocRevision = rg_modernClassicFboComplete ? allocRevision : 0;
+	}
+	return rg_modernClassicFboComplete;
 }
 
 static void R_ModernGLExecutor_CollectClassicInteraction( const drawInteraction_t *interaction ) {
@@ -7516,11 +7585,14 @@ static void R_ModernGLExecutor_PrepareClassicLighting( const idScenePacketFrame 
 		return;
 	}
 	const backEndState_t savedBackend = backEnd;
+	const bool hasFixedFunction = glConfig.backendCaps.hasFixedFunctionCompatibility;
 	GLint matrixMode = GL_MODELVIEW, scissor[4];
 	glGetIntegerv( GL_SCISSOR_BOX, scissor );
-	glGetIntegerv( GL_MATRIX_MODE, &matrixMode );
-	glMatrixMode( GL_MODELVIEW );
-	glPushMatrix();
+	if ( hasFixedFunction ) {
+		glGetIntegerv( GL_MATRIX_MODE, &matrixMode );
+		glMatrixMode( GL_MODELVIEW );
+		glPushMatrix();
+	}
 	backEnd.viewDef = const_cast<viewDef_t *>( root );
 	backEnd.currentSpace = NULL;
 	RB_DetermineLightScale();
@@ -7597,8 +7669,10 @@ static void R_ModernGLExecutor_PrepareClassicLighting( const idScenePacketFrame 
 			rg_modernClassicStencilLights += segment.stencilShadowed ? 1 : 0;
 		}
 	}
-	glPopMatrix();
-	glMatrixMode( matrixMode );
+	if ( hasFixedFunction ) {
+		glPopMatrix();
+		glMatrixMode( matrixMode );
+	}
 	glScissor( scissor[0], scissor[1], scissor[2], scissor[3] );
 	backEnd = savedBackend;
 	rg_modernClassicCollectCommand = NULL;
@@ -7657,17 +7731,22 @@ static void R_ModernGLExecutor_ClassicStencilShadows( modernGLExecutorStats_t &s
 	viewLight_t *savedLight = backEnd.vLight;
 	const viewEntity_t *savedSpace = backEnd.currentSpace;
 	const idScreenRect savedScissor = backEnd.currentScissor;
+	const bool hasFixedFunction = glConfig.backendCaps.hasFixedFunctionCompatibility;
 	GLint matrixMode = GL_MODELVIEW;
-	glGetIntegerv( GL_MATRIX_MODE, &matrixMode );
+	if ( hasFixedFunction ) {
+		glGetIntegerv( GL_MATRIX_MODE, &matrixMode );
+	}
 	glBindFramebuffer( GL_FRAMEBUFFER, rg_modernClassicFramebuffer );
 	glDrawBuffer( GL_COLOR_ATTACHMENT0 );
 	glReadBuffer( GL_COLOR_ATTACHMENT0 );
 	glViewport( 0, 0, rg_modernClassicWidth, rg_modernClassicHeight );
-	glMatrixMode( GL_PROJECTION );
-	glPushMatrix();
-	glLoadMatrixf( rg_modernClassicView->projectionMatrix );
-	glMatrixMode( GL_MODELVIEW );
-	glPushMatrix();
+	if ( hasFixedFunction ) {
+		glMatrixMode( GL_PROJECTION );
+		glPushMatrix();
+		glLoadMatrixf( rg_modernClassicView->projectionMatrix );
+		glMatrixMode( GL_MODELVIEW );
+		glPushMatrix();
+	}
 	glEnable( GL_SCISSOR_TEST );
 	glEnable( GL_STENCIL_TEST );
 	glStencilMask( 0xff );
@@ -7681,11 +7760,13 @@ static void R_ModernGLExecutor_ClassicStencilShadows( modernGLExecutorStats_t &s
 	if ( shadows != NULL ) {
 		RB_ARB2_StencilShadowPassForLight( rg_modernClassicView, const_cast<viewLight_t *>( light ), shadows );
 	}
-	glMatrixMode( GL_PROJECTION );
-	glPopMatrix();
-	glMatrixMode( GL_MODELVIEW );
-	glPopMatrix();
-	glMatrixMode( matrixMode );
+	if ( hasFixedFunction ) {
+		glMatrixMode( GL_PROJECTION );
+		glPopMatrix();
+		glMatrixMode( GL_MODELVIEW );
+		glPopMatrix();
+		glMatrixMode( matrixMode );
+	}
 	backEnd.viewDef = savedView;
 	backEnd.vLight = savedLight;
 	backEnd.currentSpace = savedSpace;
@@ -7710,6 +7791,9 @@ static void R_ModernGLExecutor_SubmitClassicLighting( modernGLExecutorStats_t &s
 	rg_modernClassicExecuted = true;
 	// Walk the lights in ARB2's order: global volumes, local receivers, local
 	// volumes, global receivers (RB_ARB2_DrawInteractions' stencil branch).
+	const GLint stencilRef = R_ModernGLExecutor_SafeStencilClearValue();
+	const int stencilBits = idMath::ClampInt( 1, 30, ( glConfig.stencilBits > 0 ) ? glConfig.stencilBits : 8 );
+	const GLuint stencilMask = ( 1u << stencilBits ) - 1u;
 	int lightIndex = 0, phase = -1;
 	for ( int i = 0; i <= rg_modernClassicPrimitives.Num() && rg_modernClassicExecuted; ++i ) {
 		while ( lightIndex < rg_modernClassicLights.Num() ) {
@@ -7721,7 +7805,7 @@ static void R_ModernGLExecutor_SubmitClassicLighting( modernGLExecutorStats_t &s
 				if ( i < segment.firstPrimitive ) { break; }
 				if ( segment.stencilShadowed ) {
 					R_ModernGLExecutor_ClassicStencilShadows( stats, segment.light, segment.light->globalShadows, true );
-					glStencilFunc( GL_GEQUAL, 128, 255 );
+					glStencilFunc( GL_GEQUAL, stencilRef, stencilMask );
 					glStencilOp( GL_KEEP, GL_KEEP, GL_KEEP );
 				}
 				R_GLStateCache().SetStencilTestEnabled( segment.stencilShadowed );
@@ -7731,7 +7815,7 @@ static void R_ModernGLExecutor_SubmitClassicLighting( modernGLExecutorStats_t &s
 				if ( i < localEnd ) { break; }
 				if ( segment.stencilShadowed && segment.numGlobal > 0 ) {
 					R_ModernGLExecutor_ClassicStencilShadows( stats, segment.light, segment.light->localShadows, false );
-					glStencilFunc( GL_GEQUAL, 128, 255 );
+					glStencilFunc( GL_GEQUAL, stencilRef, stencilMask );
 					glStencilOp( GL_KEEP, GL_KEEP, GL_KEEP );
 					R_GLStateCache().SetStencilTestEnabled( true );
 				}
@@ -7770,7 +7854,7 @@ static void R_ModernGLExecutor_SubmitClassicLighting( modernGLExecutorStats_t &s
 	if ( !rg_modernClassicExecuted ) { stats.forwardPlusResourceFallbackDraws++; }
 	if ( rg_modernClassicStencilLights > 0 ) {
 		// Leave the stencil as the classic passes that follow expect it.
-		glStencilFunc( GL_ALWAYS, 128, 255 );
+		glStencilFunc( GL_ALWAYS, stencilRef, stencilMask );
 		glStencilOp( GL_KEEP, GL_KEEP, GL_KEEP );
 		R_GLStateCache().SetStencilTestEnabled( false );
 	}
@@ -7791,7 +7875,7 @@ static void R_ModernGLExecutor_SubmitLinearFogBlend( const renderGraphResourceHa
 	rg_modernGLLinearFogBlendExecuted = RB_ClassicFogBlend_DrawLinearView( rg_modernGLLinearFogBlendView, rg_modernGLLinearFogBlendProgram,
 		rg_modernGLLinearFogBlendMVP, rg_modernGLLinearFogBlendMode );
 	const classicFogBlendDomainView_t *view = R_ClassicFogBlendDomain_FindView( rg_modernGLLinearFogBlendView );
-	if ( rg_modernGLLinearFogBlendExecuted ) {
+	if ( rg_modernGLLinearFogBlendExecuted && view != NULL ) {
 		stats.forwardPlusFogBlendDraws += view->drawablePrimitiveCount;
 	} else {
 		stats.forwardPlusResourceFallbackDraws++;
@@ -7884,6 +7968,9 @@ static void R_ModernGLExecutor_SubmitForwardPlus( modernGLExecutorStats_t &stats
 		glEnable( GL_MULTISAMPLE );
 	}
 	if ( !stats.forwardPlusSceneColorReady || !stats.forwardPlusSceneDepthReady || sceneColor == NULL || sceneDepth == NULL || !R_ModernGLExecutor_PrepareForwardPlusFBO( *sceneColor, *sceneDepth, stats ) ) {
+		if ( multisample && r_multiSamples.GetInteger() <= 1 ) {
+			glDisable( GL_MULTISAMPLE );
+		}
 		const int commandCount = rg_modernGLSubmitPlan.NumCommands();
 		for ( int i = 0; i < commandCount; ++i ) {
 			const modernGLSubmitCommand_t &command = rg_modernGLSubmitPlan.Command( i );
@@ -8045,6 +8132,9 @@ static void R_ModernGLExecutor_SubmitForwardPlus( modernGLExecutorStats_t &stats
 	if ( multisample ) {
 		R_ModernGLExecutor_ResolveSceneMSAA( *sceneColor, *resolvedColor, GL_COLOR_BUFFER_BIT );
 		stats.sceneMSAAColorResolves++;
+		if ( r_multiSamples.GetInteger() <= 1 ) {
+			glDisable( GL_MULTISAMPLE );
+		}
 	}
 	R_RendererMetrics_EndGpuTimer();
 
@@ -8438,10 +8528,13 @@ static void R_ModernGLExecutor_PrepareClusteredDecalTransaction(
 		int exactSurfaceCount = 0;
 		int exactPacketCount = 0;
 		const int sceneDrawEnd = scene.firstDrawPacket + scene.drawPacketCount;
+		idHashIndex decalPacketHash( 128, Max( 1, scene.drawPacketCount ) );
 		for ( int packetIndex = scene.firstDrawPacket; packetIndex < sceneDrawEnd; ++packetIndex ) {
 			const drawPacket_t &candidate = packetFrame.DrawPacket( packetIndex );
 			if ( R_ModernGLExecutor_IsAuthoritativeClusteredDecalDraw( candidate ) ) {
 				exactPacketCount++;
+				const int hashKey = static_cast<int>( reinterpret_cast<uintptr_t>( candidate.legacyDrawSurf ) >> 4 ) & 0x7fffffff;
+				decalPacketHash.Add( hashKey, packetIndex - scene.firstDrawPacket );
 			}
 		}
 		for ( int surfaceIndex = 0; surfaceIndex < viewDef->numDrawSurfs; ++surfaceIndex ) {
@@ -8451,10 +8544,10 @@ static void R_ModernGLExecutor_PrepareClusteredDecalTransaction(
 			}
 			exactSurfaceCount++;
 			int matchingPackets = 0;
-			for ( int packetIndex = scene.firstDrawPacket; packetIndex < sceneDrawEnd; ++packetIndex ) {
-				const drawPacket_t &candidate = packetFrame.DrawPacket( packetIndex );
-				if ( R_ModernGLExecutor_IsAuthoritativeClusteredDecalDraw( candidate )
-						&& candidate.legacyDrawSurf == surface ) {
+			const int hashKey = static_cast<int>( reinterpret_cast<uintptr_t>( surface ) >> 4 ) & 0x7fffffff;
+			for ( int relIdx = decalPacketHash.First( hashKey ); relIdx != -1; relIdx = decalPacketHash.Next( relIdx ) ) {
+				const drawPacket_t &candidate = packetFrame.DrawPacket( scene.firstDrawPacket + relIdx );
+				if ( candidate.legacyDrawSurf == surface ) {
 					matchingPackets++;
 				}
 			}
@@ -8533,16 +8626,14 @@ static void R_ModernGLExecutor_PrepareClusteredDecalTransaction(
 			sourceCount, authoritativeCount, generation );
 		return;
 	}
+	idList<const viewDef_t *> seenDecalViews;
 	for ( int sourceIndex = 0; sourceIndex < sourceCount; ++sourceIndex ) {
-		bool firstSourceForView = true;
-		for ( int previous = 0; previous < sourceIndex; ++previous ) {
-			if ( sources[previous].viewDef == sources[sourceIndex].viewDef ) {
-				firstSourceForView = false;
-				break;
-			}
+		const viewDef_t *srcView = sources[sourceIndex].viewDef;
+		if ( seenDecalViews.FindIndex( srcView ) >= 0 ) {
+			continue;
 		}
-		if ( firstSourceForView
-				&& !R_ModernClusteredLighting_BindGridForView( sources[sourceIndex].viewDef ) ) {
+		seenDecalViews.Append( srcView );
+		if ( !R_ModernClusteredLighting_BindGridForView( srcView ) ) {
 			R_ModernGLExecutor_RejectClusteredDecals(
 				RENDERER_CLUSTER_DECAL_REJECT_RESOURCE_UNAVAILABLE,
 				sourceIndex, sourceCount, generation );
@@ -9675,6 +9766,7 @@ void R_ModernGLExecutor_Shutdown( void ) {
 	R_ModernGLShaderLibrary_Shutdown();
 	R_ModernGLExecutor_ResetClusterBlockBindingCache();
 	R_ModernGLExecutor_InvalidateSubmitStateMemos();
+	R_ModernGLExecutor_ResetClassicStageCache();
 	R_ModernGLExecutor_ResetShadowUniformCache();
 
 	rg_modernGLExecutorVAO = 0;
@@ -9741,6 +9833,7 @@ void R_ModernGLExecutor_InvalidatePlans( void ) {
 	rg_modernGLSubmitPlan.Clear();
 	R_ModernGLExecutor_ResetClusterBlockBindingCache();
 	R_ModernGLExecutor_InvalidateSubmitStateMemos();
+	R_ModernGLExecutor_ResetClassicStageCache();
 	R_ModernGLExecutor_ResetShadowUniformCache();
 }
 
@@ -11747,7 +11840,9 @@ static bool R_ModernGLExecutor_RunFrameSelfTest( void ) {
 	fxCmd.next = &swapCmd.commandId;
 	swapCmd.next = NULL;
 
-	idScenePacketFrame packetFrame;
+	const std::unique_ptr<idScenePacketFrame> packetFrameStorage( new idScenePacketFrame );
+
+	idScenePacketFrame &packetFrame = *packetFrameStorage;
 	R_ScenePackets_BuildLegacyCommandStream( reinterpret_cast<const emptyCommand_t *>( &drawCmd ), packetFrame );
 	idRenderGraph graph;
 	R_RenderGraph_BuildFromScenePackets( packetFrame, graph );
@@ -11981,7 +12076,8 @@ static bool R_ModernGLExecutor_RunGpuDrivenBoundsSelfTest( void ) {
 }
 
 bool RendererGpuDriven_RunSelfTest( void ) {
-	idScenePacketFrame emptyFrame;
+	const std::unique_ptr<idScenePacketFrame> emptyFrameStorage( new idScenePacketFrame );
+	idScenePacketFrame &emptyFrame = *emptyFrameStorage;
 	if ( R_ModernGLExecutor_FrameSupportsGpuDrivenValidation( emptyFrame ) ) {
 		common->Printf( "RendererGpuDriven self-test failed: empty frame accepted for validation\n" );
 		return false;
@@ -12181,7 +12277,9 @@ bool RendererGpuDriven_RunSelfTest( void ) {
 	drawCmd.next = &swapCmd.commandId;
 	swapCmd.next = NULL;
 
-	idScenePacketFrame packetFrame;
+	const std::unique_ptr<idScenePacketFrame> packetFrameStorage( new idScenePacketFrame );
+
+	idScenePacketFrame &packetFrame = *packetFrameStorage;
 	R_ScenePackets_BuildLegacyCommandStream( reinterpret_cast<const emptyCommand_t *>( &drawCmd ), packetFrame );
 	idRenderGraph graph;
 	R_RenderGraph_BuildFromScenePackets( packetFrame, graph );
@@ -12483,7 +12581,9 @@ bool RendererVisiblePath_RunSelfTest( void ) {
 		return true;
 	}
 
-	idScenePacketFrame packetFrame;
+	const std::unique_ptr<idScenePacketFrame> packetFrameStorage( new idScenePacketFrame );
+
+	idScenePacketFrame &packetFrame = *packetFrameStorage;
 	idRenderGraph graph;
 	rendererModernGLSelfTestSurfaceScene_t scene;
 	if ( !R_ModernGLExecutor_BuildVisiblePathSelfTestFrame( packetFrame, graph, scene ) ) {
@@ -12637,7 +12737,9 @@ bool RendererGBuffer_RunSelfTest( void ) {
 		return false;
 	}
 
-	idScenePacketFrame packetFrame;
+	const std::unique_ptr<idScenePacketFrame> packetFrameStorage( new idScenePacketFrame );
+
+	idScenePacketFrame &packetFrame = *packetFrameStorage;
 	idRenderGraph graph;
 	rendererModernGLSelfTestSurfaceScene_t scene;
 	const idMaterial *gbufferMaterial = scene.InitOpaqueMaterial( "RendererGBuffer" );
@@ -13070,7 +13172,9 @@ bool RendererDeferredResolve_RunSelfTest( void ) {
 	worldView.scissor.x2 = 639;
 	worldView.scissor.y2 = 479;
 
-	idScenePacketFrame packetFrame;
+	const std::unique_ptr<idScenePacketFrame> packetFrameStorage( new idScenePacketFrame );
+
+	idScenePacketFrame &packetFrame = *packetFrameStorage;
 	if ( !packetFrame.AddScene( &worldView, true ) || !packetFrame.AddPass( RENDER_PASS_AMBIENT, true ) ) {
 		common->Printf( "RendererDeferredResolve self-test failed: could not build packet scene\n" );
 		return false;
@@ -13266,7 +13370,9 @@ bool RendererForwardPlus_RunSelfTest( void ) {
 		worldView.projectionMatrix[i] = ( i % 5 ) == 0 ? 1.0f : 0.0f;
 	}
 
-	idScenePacketFrame packetFrame;
+	const std::unique_ptr<idScenePacketFrame> packetFrameStorage( new idScenePacketFrame );
+
+	idScenePacketFrame &packetFrame = *packetFrameStorage;
 	if ( !packetFrame.AddScene( &worldView, true ) || !packetFrame.AddPass( RENDER_PASS_DEPTH, true ) ) {
 		common->Printf( "RendererForwardPlus self-test failed: could not build depth packet scene\n" );
 		return false;
@@ -13488,7 +13594,9 @@ bool RendererModernVisible_RunSelfTest( void ) {
 	worldView.scissor.x2 = 639;
 	worldView.scissor.y2 = 479;
 
-	idScenePacketFrame packetFrame;
+	const std::unique_ptr<idScenePacketFrame> packetFrameStorage( new idScenePacketFrame );
+
+	idScenePacketFrame &packetFrame = *packetFrameStorage;
 	if ( !packetFrame.AddScene( &worldView, true ) || !packetFrame.AddPass( RENDER_PASS_DEPTH, true ) ) {
 		common->Printf( "RendererModernVisible self-test failed: could not build depth packet scene\n" );
 		return false;
@@ -13851,7 +13959,9 @@ bool RendererModernCompatibility_RunSelfTest( void ) {
 	renderDemoView.drawSurfs = demoDrawSurfPtrs;
 	renderDemoView.numDrawSurfs = 1;
 
-	idScenePacketFrame packetFrame;
+	const std::unique_ptr<idScenePacketFrame> packetFrameStorage( new idScenePacketFrame );
+
+	idScenePacketFrame &packetFrame = *packetFrameStorage;
 	if ( !packetFrame.AddScene( &worldView, true ) ) {
 		common->Printf( "RendererModernCompatibility self-test failed: could not add world scene\n" );
 		return false;
@@ -14240,7 +14350,9 @@ bool RendererLowOverhead_RunSelfTest( void ) {
 	worldView.scissor.x2 = 639;
 	worldView.scissor.y2 = 479;
 
-	idScenePacketFrame packetFrame;
+	const std::unique_ptr<idScenePacketFrame> packetFrameStorage( new idScenePacketFrame );
+
+	idScenePacketFrame &packetFrame = *packetFrameStorage;
 	if ( !packetFrame.AddScene( &worldView, true ) || !packetFrame.AddPass( RENDER_PASS_AMBIENT, true ) ) {
 		common->Printf( "RendererLowOverhead self-test failed: could not build ambient packet scene\n" );
 		return false;

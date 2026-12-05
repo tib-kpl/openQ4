@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include "Model_local.h"
 #include "ShadowMapClassification.h"
 #include "../sound/sound.h"
 #ifdef OPENQ4_RENDERER_VK_MODULE
@@ -154,6 +155,16 @@ idCVar bse_cullPortalSky(
 	"1",
 	CVAR_RENDERER | CVAR_BOOL,
 	"if 1, portal-sky views cull BSE effects by frustum and portal area like any other view; 0 builds every effect for them");
+static idCVar r_deformedFrameTempCache(
+	"r_deformedFrameTempCache",
+	"1",
+	CVAR_RENDERER | CVAR_BOOL,
+	"stream freshly deformed MD5/overlay ambient vertex caches through frame-temp memory on their birth frame and promote to static only if reused across frames; 0 always allocates static vertex cache blocks, for comparison");
+static idCVar r_shadowOnlyDynamicModel(
+	"r_shadowOnlyDynamicModel",
+	"1",
+	CVAR_RENDERER | CVAR_BOOL,
+	"instantiate off-screen shadow-caster-only MD5 models without tangent skinning or non-shadow overlays (upgrading to full if visible in any view); 0 always skins tangents and overlays, for comparison");
 
 #if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
 static void R_CreateVertexProgramShadowCacheFromSilTraceVerts( shadowCache_t *temp, const rvSilTraceVertT *silTraceVerts, int numVerts ) {
@@ -256,6 +267,11 @@ bool R_CreateAmbientCache( srfTriangles_t *tri, bool needsLighting ) {
 	if ( tri == NULL || tri->verts == NULL || tri->numVerts <= 0 ) {
 		return false;
 	}
+	if ( tri->tempAmbientCache && tri->tempAmbientCacheFrame != tr.frameCount ) {
+		tri->ambientCache = NULL;
+		tri->tempAmbientCache = false;
+		tri->tempAmbientCacheFrame = 0;
+	}
 	if ( tri->ambientCache ) {
 		return true;
 	}
@@ -271,11 +287,30 @@ bool R_CreateAmbientCache( srfTriangles_t *tri, bool needsLighting ) {
 		R_DeriveTangents( tri );
 	}
 
+	if ( r_deformedFrameTempCache.GetBool()
+		&& tri->deformedSurface
+		&& tri->deformedFrame == tr.frameCount
+		&& !tri->gpuSkinningDeferred
+		&& !R_RenderThread_FrontEndMayOverlap()
+		&& !R_RenderThread_OnRenderThread() ) {
+		tri->ambientCache = vertexCache.AllocFrameTemp( tri->verts, tri->numVerts * sizeof( tri->verts[0] ) );
+		if ( !tri->ambientCache ) {
+			tri->tempAmbientCache = false;
+			tri->tempAmbientCacheFrame = 0;
+			return false;
+		}
+		tri->tempAmbientCache = true;
+		tri->tempAmbientCacheFrame = tr.frameCount;
+		return true;
+	}
+
 	vertexCache.Alloc( tri->verts, tri->numVerts * sizeof( tri->verts[0] ), &tri->ambientCache );
 	if ( !tri->ambientCache ) {
 		tri->gpuSkinningDeferred = false;
 		return false;
 	}
+	tri->tempAmbientCache = false;
+	tri->tempAmbientCacheFrame = 0;
 	return true;
 }
 
@@ -346,6 +381,7 @@ bool R_CreatePackedSurfaceFrameCaches( srfTriangles_t *tri, bool needsLighting, 
 	}
 
 	tri->tempAmbientCache = true;
+	tri->tempAmbientCacheFrame = tr.frameCount;
 	return true;
 }
 
@@ -405,7 +441,17 @@ static srfTriangles_t *R_CreateFrameSubmitTri( srfTriangles_t *tri, bool needsLi
 		return NULL;
 	}
 	submitTri->tempAmbientCache = true;
+	submitTri->tempAmbientCacheFrame = tr.frameCount;
 
+#ifdef OPENQ4_RENDERER_VK_MODULE
+	// Vulkan streams submitTri->indexes directly into its per-frame index ring
+	// and never consumes indexCache when indexes != NULL; copy into frame memory
+	// so multi-view BSE rebuilds cannot overwrite queued indexes.
+	glIndex_t *submitIndexes = (glIndex_t *)R_FrameAlloc( tri->numIndexes * sizeof( sourceIndexes[0] ) );
+	memcpy( submitIndexes, sourceIndexes, tri->numIndexes * sizeof( sourceIndexes[0] ) );
+	submitTri->indexes = submitIndexes;
+	submitTri->indexCache = NULL;
+#else
 	if ( r_useIndexBuffers.GetBool() ) {
 		submitTri->indexCache = vertexCache.AllocFrameTemp( sourceIndexes, tri->numIndexes * sizeof( sourceIndexes[0] ), true );
 		if ( submitTri->indexCache == NULL ) {
@@ -417,6 +463,7 @@ static srfTriangles_t *R_CreateFrameSubmitTri( srfTriangles_t *tri, bool needsLi
 		submitTri->indexes = submitIndexes;
 		submitTri->indexCache = NULL;
 	}
+#endif
 
 	return submitTri;
 }
@@ -635,11 +682,15 @@ void R_WobbleskyTexGen( drawSurf_t *surf, const idVec3 &viewOrg ) {
 
 	axis[1][0] = -sin( a * 2 ) * sin( wobbleDegrees );
 	axis[1][2] = -s * sin( wobbleDegrees );
-	axis[1][1] = sqrt( 1.0f - ( axis[1][0] * axis[1][0] + axis[1][2] * axis[1][2] ) );
+	const float y2 = 1.0f - ( axis[1][0] * axis[1][0] + axis[1][2] * axis[1][2] );
+	axis[1][1] = ( y2 > 0.0f ) ? idMath::Sqrt( y2 ) : 0.0f;
 
 	// make the second vector exactly perpendicular to the first
 	axis[1] -= ( axis[2] * axis[1] ) * axis[2];
-	axis[1].Normalize();
+	if ( axis[1].Normalize() <= 1e-6f ) {
+		idVec3 dummy;
+		axis[2].NormalVectors( axis[1], dummy );
+	}
 
 	// construct the third with a cross
 	axis[0].Cross( axis[1], axis[2] );
@@ -1067,6 +1118,12 @@ void idRenderWorldLocal::CreateLightDefInteractions( idRenderLightLocal *ldef ) 
 	portalArea_t	*area;
 	idInteraction	*inter;
 
+	const bool hasSkipEntity = r_skipEntity.GetString()[0] != '\0';
+	const bool lightCastsShadows = ldef->lightShader->LightCastsShadows();
+	const bool skipSuppress = r_skipSuppress.GetBool();
+	const bool useInteractionTable = r_useInteractionTable.GetBool() && this->interactionTable != NULL && !ldef->interactionTableDetached;
+	idInteraction **lightTableRow = useInteractionTable ? ( this->interactionTable + ldef->index * this->interactionTableWidth ) : NULL;
+
 	for ( lref = ldef->references ; lref ; lref = lref->ownerNext ) {
 		area = lref->area;
 
@@ -1075,7 +1132,7 @@ void idRenderWorldLocal::CreateLightDefInteractions( idRenderLightLocal *ldef ) 
 			edef = eref->entity;
 
 			// a capture plate drops this entity's shadows along with its surfaces
-			if ( R_EntityIndexInList( r_skipEntity, edef->index ) ) {
+			if ( hasSkipEntity && R_EntityIndexInList( r_skipEntity, edef->index ) ) {
 				continue;
 			}
 
@@ -1086,11 +1143,11 @@ void idRenderWorldLocal::CreateLightDefInteractions( idRenderLightLocal *ldef ) 
 			// if the entity isn't viewed
 			if ( tr.viewDef && edef->viewCount != tr.viewCount ) {
 				// if the light doesn't cast shadows, skip
-				if ( !ldef->lightShader->LightCastsShadows() ) {
+				if ( !lightCastsShadows ) {
 					continue;
 				}
 				// if we are suppressing its shadow in this view, skip
-				if ( !r_skipSuppress.GetBool() ) {
+				if ( !skipSuppress ) {
 					if ( edef->parms.suppressShadowInViewID && edef->parms.suppressShadowInViewID == tr.viewDef->renderView.viewID ) {
 						continue;
 					}
@@ -1108,11 +1165,10 @@ void idRenderWorldLocal::CreateLightDefInteractions( idRenderLightLocal *ldef ) 
 
 			// if any of the edef's interaction match this light, we don't
 			// need to consider it. 
-			if ( r_useInteractionTable.GetBool() && this->interactionTable && !ldef->interactionTableDetached ) {
+			if ( lightTableRow != NULL ) {
 				// allocating these tables may take several megs on big maps, but it saves 3% to 5% of
 				// the CPU time.  The table is updated at interaction::AllocAndLink() and interaction::UnlinkAndFree()
-				int index = ldef->index * this->interactionTableWidth + edef->index;
-				inter = this->interactionTable[ index ];
+				inter = lightTableRow[ edef->index ];
 				if ( inter ) {
 					// if this entity wasn't in view already, the scissor rect will be empty,
 					// so it will only be used for shadow casting
@@ -1144,27 +1200,22 @@ void idRenderWorldLocal::CreateLightDefInteractions( idRenderLightLocal *ldef ) 
 				}
 			}
 
+			// do a check of the entity reference bounds against the light frustum
+			// before linking, so culled pairs go directly onto the empty tail
+			// without head-link -> MakeEmpty() relink or receiver-scan churn
+			const float *m = ( edef->viewCount == tr.viewCount )
+				? edef->viewEntity->modelMatrix
+				: edef->modelMatrix;
+
+			if ( R_CullLocalBox( edef->referenceBounds, m, 6, ldef->frustum ) ) {
+				idInteraction::AllocAndLinkEmpty( edef, ldef );
+				continue;
+			}
+
 			//
 			// create a new interaction, but don't do any work other than bbox to frustum culling
 			//
-			idInteraction *inter = idInteraction::AllocAndLink( edef, ldef );
-
-			// do a check of the entity reference bounds against the light frustum,
-			// trying to avoid creating a viewEntity if it hasn't been already
-			float	modelMatrix[16];
-			float	*m;
-
-			if ( edef->viewCount == tr.viewCount ) {
-				m = edef->viewEntity->modelMatrix;
-			} else {
-				R_AxisToModelMatrix( edef->parms.axis, edef->parms.origin, modelMatrix );
-				m = modelMatrix;
-			}
-
-			if ( R_CullLocalBox( edef->referenceBounds, m, 6, ldef->frustum ) ) {
-				inter->MakeEmpty();
-				continue;
-			}
+			idInteraction::AllocAndLink( edef, ldef );
 
 			// we will do a more precise per-surface check when we are checking the entity
 
@@ -2229,14 +2280,39 @@ static bool R_ShadowMapInteractionBlocksMaps( const idInteraction *inter, const 
 	return R_InteractionReceiverNeedsStencil( inter, generation );
 }
 
+static unsigned int g_shadowMapReceiverCleanEpoch = 1;
+static bool g_shadowMapLastScanAllAlwaysClean = false;
+
+static bool R_ShadowMapInteractionAlwaysClean( const idInteraction *inter, const int generation ) {
+	if ( inter->IsDeferred() ) {
+		idRenderEntityLocal *entityDef = inter->entityDef;
+		if ( entityDef == NULL ) {
+			return false;
+		}
+		const idRenderModel *hModel = entityDef->parms.hModel;
+		if ( hModel != NULL && hModel->IsDynamicModel() == DM_STATIC && entityDef->parms.callback == NULL ) {
+			R_ShadowMapNoteEntityModel( entityDef, hModel );
+		}
+		bool entityNeedsStencil = false;
+		return R_EntityReceiverVerdict( entityDef, generation, entityNeedsStencil ) && !entityNeedsStencil;
+	}
+	return !R_InteractionReceiverNeedsStencil( inter, generation );
+}
+
 // the whole scan: the first interaction on the light's list that blocks maps, or NULL
 static const idInteraction *R_ShadowMapReceiverScanBlocker( const idRenderLightLocal *lightDef, const int generation ) {
+	bool allAlwaysClean = true;
 	for ( const idInteraction *inter = lightDef->firstInteraction; inter != NULL; inter = inter->lightNext ) {
 		shadowMapReceiverScanStats.scanVisits++;
 		if ( R_ShadowMapInteractionBlocksMaps( inter, generation ) ) {
+			g_shadowMapLastScanAllAlwaysClean = false;
 			return inter;
 		}
+		if ( allAlwaysClean && inter->IsDeferred() ) {
+			allAlwaysClean = R_ShadowMapInteractionAlwaysClean( inter, generation );
+		}
 	}
+	g_shadowMapLastScanAllAlwaysClean = allAlwaysClean;
 	return NULL;
 }
 
@@ -2248,6 +2324,18 @@ static bool R_ShadowMapReceiversAllowMaps( const idRenderLightLocal *lightDef ) 
 		return vLight->shadowMapReceiverScanAllowsMaps;
 	}
 	const int generation = VK_MaterialPrograms_NeedsStencilGeneration();
+	if ( vLight != NULL && !vLight->shadowMapReceiverScanValid
+			&& r_shadowMapReceiverScanIncremental.GetInteger() != 0
+			&& lightDef->shadowMapReceiverCleanValid
+			&& lightDef->shadowMapReceiverCleanGeneration == generation
+			&& lightDef->shadowMapReceiverCleanEpoch == g_shadowMapReceiverCleanEpoch ) {
+		vLight->shadowMapReceiverScanValid = true;
+		vLight->shadowMapReceiverScanAllowsMaps = true;
+		vLight->shadowMapReceiverScanBlocker = NULL;
+		if ( !qualify ) {
+			return true;
+		}
+	}
 	if ( qualify ) {
 		// What mode 0 answers here: its memo, read again after any change.
 		if ( !vLight->shadowMapReceiverScanReferenceValid ) {
@@ -2275,12 +2363,36 @@ static bool R_ShadowMapReceiversAllowMaps( const idRenderLightLocal *lightDef ) 
 	shadowMapReceiverScanStats.scans++;
 	const idInteraction *blocker = R_ShadowMapReceiverScanBlocker( lightDef, generation );
 	const bool allowsMaps = blocker == NULL;
+	if ( allowsMaps && g_shadowMapLastScanAllAlwaysClean ) {
+		lightDef->shadowMapReceiverCleanValid = true;
+		lightDef->shadowMapReceiverCleanGeneration = generation;
+		lightDef->shadowMapReceiverCleanEpoch = g_shadowMapReceiverCleanEpoch;
+	}
 	if ( vLight != NULL ) {
 		vLight->shadowMapReceiverScanValid = true;
 		vLight->shadowMapReceiverScanAllowsMaps = allowsMaps;
 		vLight->shadowMapReceiverScanBlocker = blocker;
 	}
 	return allowsMaps;
+}
+
+static void R_ShadowMapReceiverCleanChanged( const idRenderLightLocal *lightDef, const idInteraction *inter, const bool leavingList ) {
+	if ( lightDef == NULL || !lightDef->shadowMapReceiverCleanValid ) {
+		return;
+	}
+	if ( inter == NULL ) {
+		lightDef->shadowMapReceiverCleanValid = false;
+		return;
+	}
+	if ( leavingList ) {
+		return;
+	}
+	const int generation = VK_MaterialPrograms_NeedsStencilGeneration();
+	if ( lightDef->shadowMapReceiverCleanGeneration != generation
+			|| lightDef->shadowMapReceiverCleanEpoch != g_shadowMapReceiverCleanEpoch
+			|| !R_ShadowMapInteractionAlwaysClean( inter, generation ) ) {
+		lightDef->shadowMapReceiverCleanValid = false;
+	}
 }
 #endif
 
@@ -2303,6 +2415,9 @@ nothing asks for a verdict, so the memo is simply dropped there.
 =================
 */
 void R_ShadowMapReceiverScanChanged( const idRenderLightLocal *lightDef, const idInteraction *inter, const bool leavingList ) {
+#ifdef OPENQ4_RENDERER_VK_MODULE
+	R_ShadowMapReceiverCleanChanged( lightDef, inter, leavingList );
+#endif
 	if ( lightDef == NULL || lightDef->viewCount != tr.viewCount || lightDef->viewLight == NULL ) {
 		return;
 	}
@@ -2399,6 +2514,9 @@ void R_ShadowMapNoteEntityModel( idRenderEntityLocal *def, const idRenderModel *
 		return;
 	}
 	def->stencilReceiverNeeded = R_ModelReceiverNeedsStencil( model, def->parms );
+	if ( def->stencilReceiverNeeded ) {
+		g_shadowMapReceiverCleanEpoch++;
+	}
 	def->stencilReceiverGeneration = generation;
 	def->stencilReceiverInstance = model;
 	def->stencilReceiverInstanceFrame = def->dynamicModelFrameCount;
@@ -2954,6 +3072,53 @@ void R_AddLightSurfaces( void ) {
 			}
 		}
 
+		// Compute exact conservative window-depth bounds from all corners of
+		// the light volume (both point and projected lights) so hardware depth
+		// bounds testing never clips visible light edges across frustum planes.
+		// Pad in eye space to cover half-texel bilinear bleed on zero-clamped
+		// falloff/projection maps and decal polygon offset; skip non-zero-clamp
+		// lights whose clamped edge texels may be non-zero outside frustumTris.
+		if ( r_useDepthBoundsTest.GetBool() && !tr.viewDef->obliqueNearPlane
+				&& light->falloffImage != NULL && light->falloffImage->GetRepeat() == TR_CLAMP_TO_ZERO
+				&& !light->lightShader->IsAmbientLight()
+				&& light->frustumTris != NULL && light->frustumTris->numVerts > 0 ) {
+			const float *mv = tr.viewDef->worldSpace.modelViewMatrix;
+			float minEyeZ = 1.0e30f;
+			float maxEyeZ = -1.0e30f;
+			for ( int i = 0; i < light->frustumTris->numVerts; i++ ) {
+				const idVec3 &v = light->frustumTris->verts[i].xyz;
+				const float eyeZ = v.x * mv[2] + v.y * mv[6] + v.z * mv[10] + mv[14];
+				if ( eyeZ < minEyeZ ) {
+					minEyeZ = eyeZ;
+				}
+				if ( eyeZ > maxEyeZ ) {
+					maxEyeZ = eyeZ;
+				}
+			}
+			// Eye-space Z is negative in front of the camera: maxEyeZ is nearest, minEyeZ is farthest.
+			const float eyePad = Max( 4.0f, ( maxEyeZ - minEyeZ ) * 0.025f );
+			maxEyeZ += eyePad;
+			minEyeZ -= eyePad;
+			float lightZMin = 0.0f;
+			float lightZMax = 1.0f;
+			if ( maxEyeZ < -1.0e-3f ) {
+				R_TransformEyeZToWin( maxEyeZ, tr.viewDef->projectionMatrix, lightZMin );
+			}
+			if ( minEyeZ < -1.0e-3f ) {
+				R_TransformEyeZToWin( minEyeZ, tr.viewDef->projectionMatrix, lightZMax );
+			} else {
+				lightZMax = 0.0f;
+			}
+			lightZMin = idMath::ClampFloat( 0.0f, 1.0f, lightZMin );
+			lightZMax = idMath::ClampFloat( lightZMin, 1.0f, lightZMax );
+			if ( lightZMin > vLight->scissorRect.zmin ) {
+				vLight->scissorRect.zmin = lightZMin;
+			}
+			if ( lightZMax < vLight->scissorRect.zmax ) {
+				vLight->scissorRect.zmax = lightZMax;
+			}
+		}
+
 #if 0
 		// this never happens, because CullLightByPortals() does a more precise job
 		if ( vLight->scissorRect.IsEmpty() ) {
@@ -3071,6 +3236,18 @@ unsigned long long R_HashJointMatrices( const idJointMat *joints, int numJoints 
 	return hash;
 }
 
+static bool r_shadowOnlyDynamicModelRequest = false;
+
+bool R_PushShadowOnlyDynamicModel( bool shadowOnly ) {
+	const bool previous = r_shadowOnlyDynamicModelRequest;
+	r_shadowOnlyDynamicModelRequest = shadowOnly;
+	return previous;
+}
+
+void R_PopShadowOnlyDynamicModel( bool previous ) {
+	r_shadowOnlyDynamicModelRequest = previous;
+}
+
 /*
 ===================
 R_EntityDefDynamicModel
@@ -3107,29 +3284,79 @@ idRenderModel *R_EntityDefDynamicModel( idRenderEntityLocal *def, bool collision
 	if ( model->IsDynamicModel() == DM_STATIC ) {
 		def->dynamicModel = NULL;
 		def->dynamicModelFrameCount = 0;
+		def->dynamicModelShadowOnly = false;
+		def->dynamicModelHasTempCache = false;
 		def->dynamicCollisionModel = NULL;
 		return model;
 	}
 
+	const bool wantShadowOnly = !collisionOnly && r_shadowOnlyDynamicModelRequest && r_shadowOnlyDynamicModel.GetBool();
+	const bool upgradeFromShadowOnly = !collisionOnly && def->dynamicModel != NULL && def->dynamicModelShadowOnly && !wantShadowOnly;
+	const bool promoteTempCache = !collisionOnly && def->dynamicModel != NULL && def->dynamicModelHasTempCache && def->dynamicModelFrameCount != tr.frameCount;
+
 	// A rebuild reuses the cached snapshot's surfaces in place, and a frame on
 	// the render thread may still draw them; a tic-time trace waits for it.
-	if ( callbackUpdate || def->dynamicModel == NULL
+	if ( callbackUpdate || def->dynamicModel == NULL || upgradeFromShadowOnly || promoteTempCache
 			|| ( model->IsDynamicModel() == DM_CONTINUOUS && def->dynamicModelFrameCount != tr.frameCount ) ) {
 		R_RenderThread_SyncFrontEnd( "dynamic model" );
 	}
 
 	// continously animating models (particle systems, etc) will have their snapshot updated every single view
-	if ( callbackUpdate || ( model->IsDynamicModel() == DM_CONTINUOUS && def->dynamicModelFrameCount != tr.frameCount ) ) {
+	if ( callbackUpdate || upgradeFromShadowOnly
+			|| ( model->IsDynamicModel() == DM_CONTINUOUS && def->dynamicModelFrameCount != tr.frameCount ) ) {
 		R_ClearEntityDefDynamicModel( def );
+		if ( upgradeFromShadowOnly ) {
+			def->stencilReceiverGeneration = -1;
+		}
+	} else if ( promoteTempCache ) {
+		// This dynamic model kept its pose across a frame boundary (e.g. ragdoll
+		// at rest or repeated-state reuse). Drop the expired birth-frame temp
+		// vertex cache handles so R_CreateAmbientCache promotes them to static
+		// resident buffers on this second frame.
+		const int numSurfaces = def->dynamicModel->NumSurfaces();
+		for ( int i = 0; i < numSurfaces; ++i ) {
+			const modelSurface_t *surf = def->dynamicModel->Surface( i );
+			if ( surf != NULL && surf->geometry != NULL && surf->geometry->tempAmbientCache ) {
+				surf->geometry->ambientCache = NULL;
+				surf->geometry->tempAmbientCache = false;
+				surf->geometry->tempAmbientCacheFrame = 0;
+			}
+		}
+		for ( idInteraction *inter = def->firstInteraction; inter != NULL && !inter->IsEmpty(); inter = inter->entityNext ) {
+			if ( inter->surfaces == NULL || inter->numSurfaces <= 0 ) {
+				continue;
+			}
+			for ( int s = 0; s < inter->numSurfaces; ++s ) {
+				srfTriangles_t *lightTris = inter->surfaces[s].lightTris;
+				if ( lightTris != NULL && lightTris != LIGHT_TRIS_DEFERRED && lightTris->tempAmbientCache ) {
+					lightTris->ambientCache = NULL;
+					lightTris->tempAmbientCache = false;
+					lightTris->tempAmbientCacheFrame = 0;
+				}
+			}
+		}
+		def->dynamicModelHasTempCache = false;
 	}
 
-	if ( collisionOnly && model->HasCollisionSurface( &def->parms ) ) {
-		if ( !def->dynamicCollisionModel ) {
-			def->cachedDynamicCollisionModel = model->InstantiateDynamicModel( &def->parms, tr.viewDef,
-				def->cachedDynamicCollisionModel, SURF_COLLISION );
-			def->dynamicCollisionModel = def->cachedDynamicCollisionModel;
+	if ( collisionOnly ) {
+		if ( model->HasCollisionSurface( &def->parms ) ) {
+			if ( !def->dynamicCollisionModel ) {
+				def->cachedDynamicCollisionModel = model->InstantiateDynamicModel( &def->parms, tr.viewDef,
+					def->cachedDynamicCollisionModel, SURF_COLLISION );
+				def->dynamicCollisionModel = def->cachedDynamicCollisionModel;
+			}
+			return def->dynamicCollisionModel;
 		}
-		return def->dynamicCollisionModel;
+		if ( idRenderModelMD5 *md5Model = dynamic_cast<idRenderModelMD5 *>( model ) ) {
+			if ( md5Model->HasRefinedVisualSurfaces() ) {
+				if ( !def->dynamicCollisionModel ) {
+					def->cachedDynamicCollisionModel = md5Model->InstantiateBaseTraceModel( &def->parms,
+						def->cachedDynamicCollisionModel );
+					def->dynamicCollisionModel = def->cachedDynamicCollisionModel;
+				}
+				return def->dynamicCollisionModel;
+			}
+		}
 	}
 
 	// if we don't have a snapshot of the dynamic model, generate it now
@@ -3137,16 +3364,32 @@ idRenderModel *R_EntityDefDynamicModel( idRenderEntityLocal *def, bool collision
 		// A snapshot that replaces an earlier one is a model changing. The
 		// first one is only the model being looked at for the first time.
 		const bool replacesSnapshot = def->cachedDynamicModel != NULL;
+		bool builtShadowOnly = false;
 
 		// instantiate the snapshot of the dynamic model, possibly reusing memory from the cached snapshot
-		def->cachedDynamicModel = model->InstantiateDynamicModel( &def->parms, tr.viewDef, def->cachedDynamicModel,
-			static_cast<dword>( ~SURF_COLLISION ) );
+		if ( wantShadowOnly ) {
+			if ( idRenderModelMD5 *md5Model = dynamic_cast<idRenderModelMD5 *>( model ) ) {
+				def->cachedDynamicModel = md5Model->InstantiateShadowDynamicModel( &def->parms, tr.viewDef, def->cachedDynamicModel );
+				builtShadowOnly = ( def->cachedDynamicModel != NULL );
+			} else {
+				def->cachedDynamicModel = model->InstantiateDynamicModel( &def->parms, tr.viewDef, def->cachedDynamicModel,
+					static_cast<dword>( ~SURF_COLLISION ) );
+			}
+		} else {
+			def->cachedDynamicModel = model->InstantiateDynamicModel( &def->parms, tr.viewDef, def->cachedDynamicModel,
+				static_cast<dword>( ~SURF_COLLISION ) );
+		}
 
 		if ( def->cachedDynamicModel ) {
 
 			// add any overlays to the snapshot of the dynamic model
 			if ( def->overlay && !r_skipOverlays.GetBool() ) {
-				def->overlay->AddOverlaySurfacesToModel( def->cachedDynamicModel );
+				if ( wantShadowOnly && !def->overlay->HasShadowCastingMaterial() ) {
+					idRenderModelOverlay::RemoveOverlaySurfacesFromModel( def->cachedDynamicModel );
+					builtShadowOnly = true;
+				} else {
+					def->overlay->AddOverlaySurfacesToModel( def->cachedDynamicModel );
+				}
 			} else {
 				idRenderModelOverlay::RemoveOverlaySurfacesFromModel( def->cachedDynamicModel );
 			}
@@ -3166,6 +3409,8 @@ idRenderModel *R_EntityDefDynamicModel( idRenderEntityLocal *def, bool collision
 
 		def->dynamicModel = def->cachedDynamicModel;
 		def->dynamicModelFrameCount = tr.frameCount;
+		def->dynamicModelShadowOnly = builtShadowOnly;
+		def->dynamicModelHasTempCache = ( def->dynamicModel != NULL && r_deformedFrameTempCache.GetBool() );
 		if ( replacesSnapshot ) {
 			def->dynamicModelRegenFrame = tr.frameCount;
 		}
@@ -3680,6 +3925,15 @@ static bool R_EffectCachedRenderBounds( const rvRenderEffectLocal *def, idBounds
 		return false;
 	}
 
+	if ( def->cachedRenderBoundsModel == def->dynamicModel
+		&& def->cachedRenderBoundsFrame == def->dynamicModelFrameCount ) {
+		if ( def->cachedRenderBoundsHasBounds ) {
+			bounds = def->cachedRenderBounds;
+			return true;
+		}
+		return false;
+	}
+
 	bool hasBounds = false;
 	bounds.Clear();
 	const int numSurfaces = def->dynamicModel->NumSurfaces();
@@ -3702,6 +3956,10 @@ static bool R_EffectCachedRenderBounds( const rvRenderEffectLocal *def, idBounds
 		}
 	}
 
+	def->cachedRenderBoundsModel = def->dynamicModel;
+	def->cachedRenderBoundsFrame = def->dynamicModelFrameCount;
+	def->cachedRenderBoundsHasBounds = hasBounds;
+	def->cachedRenderBounds = bounds;
 	return hasBounds;
 }
 
@@ -4040,6 +4298,8 @@ void R_AddEffectSurfaces(void) {
 		}
 
 		def->dynamicModel = bse->RenderEffect(def, tr.viewDef);
+		def->cachedRenderBoundsModel = NULL;
+		def->cachedRenderBoundsFrame = -1;
 		if (!def->dynamicModel) {
 			++dropNoModel;
 			def->dynamicModelFrameCount = 0;
@@ -4544,12 +4804,14 @@ void R_AddModelSurfaces( void ) {
 			}
 		}
 
-		if ( vEntity->scissorRect.IsEmpty() || glConfig.vidWidth <= 0 || glConfig.vidHeight <= 0 ) {
+		const int viewW = tr.viewDef->viewport.x2 - tr.viewDef->viewport.x1 + 1;
+		const int viewH = tr.viewDef->viewport.y2 - tr.viewDef->viewport.y1 + 1;
+		if ( vEntity->scissorRect.IsEmpty() || viewW <= 0 || viewH <= 0 ) {
 			vEntity->screenCoverage = 0.0f;
 		} else {
 			const float sizeY = static_cast<float>( vEntity->scissorRect.y2 - vEntity->scissorRect.y1 );
 			const float sizeX = static_cast<float>( vEntity->scissorRect.x2 - vEntity->scissorRect.x1 );
-			vEntity->screenCoverage = 0.5f * ( sizeY / glConfig.vidHeight + sizeX / glConfig.vidWidth );
+			vEntity->screenCoverage = 0.5f * ( sizeY / static_cast<float>( viewH ) + sizeX / static_cast<float>( viewW ) );
 		}
 
 		if ( lodEntities && vEntity->screenCoverage < lodEntitiesPercent ) {
@@ -4600,13 +4862,13 @@ void R_RemoveUnecessaryViewLights( void ) {
 
 	// go through each visible light
 	for ( vLight = tr.viewDef->viewLights ; vLight ; vLight = vLight->next ) {
-		R_AddOptimizedPrelightShadows( vLight );
-		R_ShadowMapLinkPrelightCaster( vLight );
-
-		// if the light didn't have any lit surfaces visible, there is no need to
-		// draw any of the shadows.  We still keep the vLight for debugging
-		// draws
-		if ( !vLight->localInteractions && !vLight->globalInteractions && !vLight->translucentInteractions ) {
+		// if the light didn't have any lit surfaces visible, skip building
+		// prelight shadows/casters and drop any shadow chains.  We still keep
+		// the vLight for debugging draws.
+		if ( vLight->localInteractions || vLight->globalInteractions || vLight->translucentInteractions ) {
+			R_AddOptimizedPrelightShadows( vLight );
+			R_ShadowMapLinkPrelightCaster( vLight );
+		} else {
 			vLight->localShadows = NULL;
 			vLight->globalShadows = NULL;
 			vLight->localShadowMapStencilSupplements = NULL;
@@ -4617,6 +4879,7 @@ void R_RemoveUnecessaryViewLights( void ) {
 			vLight->globalShadowMapDynamicCasters = NULL;
 			vLight->localTranslucentShadowMapCasters = NULL;
 			vLight->globalTranslucentShadowMapCasters = NULL;
+			vLight->shadowMapCasterCount = 0;
 		}
 	}
 

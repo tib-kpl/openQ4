@@ -774,20 +774,28 @@ int idLexer::ReadEscapeCharacter( char *ch ) {
 		case 'x':
 		{
 			idLexer::script_p++;
+			bool overflow = false;
 			for (i = 0, val = 0; ; i++, idLexer::script_p++) {
 				c = *idLexer::script_p;
 				if (c >= '0' && c <= '9')
 					c = c - '0';
-				else if (c >= 'A' && c <= 'Z')
+				else if (c >= 'A' && c <= 'F')
 					c = c - 'A' + 10;
-				else if (c >= 'a' && c <= 'z')
+				else if (c >= 'a' && c <= 'f')
 					c = c - 'a' + 10;
 				else
 					break;
-				val = (val << 4) + c;
+				if ( val > 0xFF ) {
+					overflow = true;
+				} else {
+					val = (val << 4) + c;
+					if ( val > 0xFF ) {
+						overflow = true;
+					}
+				}
 			}
 			idLexer::script_p--;
-			if (val > 0xFF) {
+			if ( overflow || val > 0xFF ) {
 				idLexer::Warning( "too large value in escape character" );
 				val = 0xFF;
 			}
@@ -799,16 +807,24 @@ int idLexer::ReadEscapeCharacter( char *ch ) {
 			if (*idLexer::script_p < '0' || *idLexer::script_p > '9') {
 				idLexer::Error("unknown escape char");
 			}
+			bool overflow = false;
 			for (i = 0, val = 0; ; i++, idLexer::script_p++) {
 				c = *idLexer::script_p;
 				if (c >= '0' && c <= '9')
 					c = c - '0';
 				else
 					break;
-				val = val * 10 + c;
+				if ( val > 0xFF ) {
+					overflow = true;
+				} else {
+					val = val * 10 + c;
+					if ( val > 0xFF ) {
+						overflow = true;
+					}
+				}
 			}
 			idLexer::script_p--;
-			if (val > 0xFF) {
+			if ( overflow || val > 0xFF ) {
 				idLexer::Warning( "too large value in escape character" );
 				val = 0xFF;
 			}
@@ -3316,6 +3332,7 @@ int Lexer::CheckTokenType(int type, int subtype, idToken *token)
 			*token = tok;
 			return 1;
 		}
+		UnreadToken( &tok );
 		return 0;
 	}
 }
@@ -3802,8 +3819,6 @@ int Lexer::ReadToken(idToken *token)
 							idStr::snPrintf( buffer, buffersize, "%f", token->floatvalue );
 							*token = buffer;
 							token->subtype = TT_FLOAT | TT_DECIMAL | TT_SINGLE_PRECISION | TT_VALUESVALID;
-
-							unreadSize = sizeof(float);
 							break;
 
 						case BTT_SUBTYPE_DOUBLE:
