@@ -239,6 +239,13 @@ For every surface admitted to the RT material table:
      in-world GUI/video/remote-camera surfaces (`surfaceGuiSpace` /
      `entityGui` / `cinematic`) populate `emissiveTexIdx` and evaluated
      `emissiveColor`.
+   - A stage that writes no colour (`maskcolor`, `GLS_COLORMASK`) is never
+     emissive. It only writes destination alpha for a later
+     `blend GL_DST_ALPHA, GL_ONE` stage, and its `makealpha()` image has white
+     RGB. Ambient stages are ordered before a material's diffuse stage, so it
+     would otherwise pass as an unlit stage on a surface without diffuse.
+     Mode `2` does not carry that destination-alpha glow stage either: the
+     G-buffer has no destination alpha to weight it by.
 4. **Alpha-tested cutouts & translucency:**
    - Materials with `hasAlphaTest` mark their BLAS geometry non-opaque and set
      `alphaTestThreshold` in `rtMaterialRecord_t` (evaluated via bindless
@@ -250,7 +257,20 @@ For every surface admitted to the RT material table:
 5. **Sky & Portal Sky:**
    - Materials with `IsPortalSky()` or `MF_SKY` / cubemap sky stages contribute
      sky radiance on miss rays (sampled from the active sky cubemap or procedural
-     calibrated ambient sky gradient when no cubemap stage is present).
+     calibrated ambient sky gradient when no cubemap stage is present). Sky
+     domes stay out of the BLAS (`VK_RayTracing_MaterialIsSky`, the same test
+     as primary visibility below), so a ray that leaves the level misses and
+     samples the sky cubemap (`RT_SampleSky`; a `texgen wobblesky` cube counts)
+     instead of hitting the dome, and the dome never blocks a shadow ray.
+   - Primary visibility (the G-buffer both modes share): a portal sky stays out
+     of the G-buffer, and the Mode `2` composite shows the portal-sky view
+     captured behind the main view. Sky materials (`VK_RayTracing_MaterialIsSky`:
+     the `sky` keyword, or the `texgen skybox` / `texgen wobblesky` cube stage
+     stock Quake 4 skies use without that keyword) enter the G-buffer with the
+     cleared "no surface" values and keep only their depth, so they still hide
+     what lies behind them. The raster draws them as classic does, over the
+     composite in Mode `2`. A Mode `2` pixel with no surface and no captured
+     portal sky composites the classic black clear.
 
 ### 6.2 Lights (`viewLight_t` / `idRenderLightLocal`)
 
@@ -269,6 +289,34 @@ Every active light in the ray-tracing scene set is uploaded to `rtLightRecord_t`
   (default `r_rtLightRadius 1.0`; `0.0` produces exact crisp point shadows) while
   strictly preserving each light's authored box-bounded falloff so light never
   leaks beyond its authored volume.
+- **Sun lights and shadow casters bounded by the light box (RT-07):** classic
+  shadows a point or parallel light only from geometry inside the light's own
+  box. Stencil volumes come from the surfaces that interact with the light, and
+  dmap clips prelight shadows to it. A parallel light comes from
+  `origin + normalize(light_center) * 100000`, and many point lights put their
+  `light_center` outside their box. On these sun lights a wall, ceiling or cliff
+  between the box and the faraway source never darkens the box. Every shadow ray
+  toward a point or parallel light therefore stops where it leaves the light's
+  box (`RT_LightVolumeShadowTMax` in `rt_common.glsl`). Point lights map the box
+  affinely (the `q` row is the constant 1), so the exit is a slab test on the
+  `s`, `t` and falloff planes. Hybrid shadow draws carry the same planes in
+  their shadow block. A parallel ray no longer stops at a fixed 4096 units: it
+  runs to the box exit, so a sun box wider than that (`hangar2`'s
+  `light_8020` spans 2432×5088×2608) keeps its far casters. A projected light's
+  source is the apex of its convex frustum, and its rays are unchanged. In the
+  stock `.map` sources, 50 of the 63 maps have a shadowed light of either kind.
+- **Off-screen shadow casters of the view (RT-07):** classic brings an entity
+  into the view when it casts a shadow into the view, and a visible world area
+  draws only its surfaces inside the view frustum. The ray-tracing scene set used
+  to take only the drawn surfaces of these view entities, while its off-screen
+  walk skipped them as already instantiated. Overhead rocks, roofs and walls that
+  shadow the view from outside the frame, which is where a sun's casters
+  usually are, were missing, so sun patches came out larger and hard-edged. At a
+  locked `q4dm9` view the overhanging `dm6rockwall1b.lwo` rock wall never
+  reached the scene. `R_RayTracing_BuildSceneSet` now adds every view entity's
+  undrawn static surfaces, matched against the draw list by entity and geometry.
+  An animated entity is added only when the view draws none of its surfaces (a
+  shadow-only caster), because a drawn skinned surface can be a per-view copy.
 
 ### 6.3 Shadow Flags & Instance Masks
 
@@ -298,14 +346,31 @@ whose `instanceCustomIndex` matches the receiver's `entityId` when
    attenuated (`0.25×` indirect emission weight) while keeping 100% direct
    visible self-illumination on screen — preventing double lighting from a
    lamp mesh plus its companion point light.
-2. **Ambient / fill lights vs. indirect bounce:** When Mode `2` (Path Traced)
-   traces indirect bounces, ambient lights (`IsAmbientLight()`) are scaled by
-   the load-time calibration factor (`ambientCarry = 0.35`, modulated by the
-   map's ambient-to-direct energy ratio) so they preserve authored minimum floor
-   visibility without stacking full ambient light on top of full GI bounce.
-3. **Baked light grids:** Mode `2` supersedes baked light-grid indirect lighting
-   (since indirect GI is traced live); Mode `1` retains baked light grids if
-   enabled (`r_useLightGrid 1`).
+2. **Ambient / fill lights vs. indirect bounce:** Ambient lights
+   (`IsAmbientLight()`) carry the linear equivalent of the classic ambient
+   interaction in both modes: `pow(color * r_lightScale * 0.780, 2.2)`, where
+   `0.780` is the response of the quantized constant ambient vector
+   (`tr.ambientLightVector`) on an unbumped surface, with `ambientCarry = 1.0`.
+   Instead, the map's ambient-to-direct energy ratio lowers `indirectGain`
+   (`0.16 - 0.06 * ratio`, clamped `[0.08, 0.20]`), so the traced bounce is
+   what yields to the fill light. Until 5 December 2026 Mode `2` scaled ambient
+   lights to about a ninth of classic (`0.42` before the `2.2` power, then
+   `ambientCarry 0.45`), expecting traced bounce light to make up the rest; at
+   the calibrated gain it adds a few percent, so every stock multiplayer map,
+   each lit mostly by one map-wide `ambientLight_nofall`, rendered 1.5 EV
+   darker than classic (RT-07).
+3. **Baked light grids:** Both modes keep the shipped baked light grids
+   (`r_useLightGrid 1`), as classic does. Mode `1` draws them through the
+   normal raster passes. A Mode `2` view composes them after the path tracer: a
+   display-referred frame runs the light-grid pass alone of the pre-fog scene
+   effects (`VK_SceneEffects_DrawPathTracedPreFog`), and a linear HDR view
+   (`r_pbrLinearScene 1`) draws the prepared baked diffuse of its classic
+   receivers in the pre-fog walk. Native PBR receivers keep no grid in Mode
+   `2`, because their baked draw carries environment specular the path tracer
+   already traces. Mode `2` had treated the grid as superseded by traced
+   bounce light, which at the calibrated gain cannot replace it: openQ4 ships
+   grids for every stock multiplayer map, worth about 1 EV of classic's
+   brightness there.
 
 ---
 
@@ -336,9 +401,47 @@ At map load (and smoothly updated per scene light set, never from per-map
 tables), the renderer inspects the loaded map's authored light entities:
 - Computes the median direct light intensity, the ratio of ambient light energy
   to direct light energy, and the total emissive surface area.
-- Derives `indirectGain` (clamped `[0.25, 0.85]`) and `emissiveGain` (clamped
-  `[0.15, 0.75]`) so sparse dark maps keep their dramatic shadow contrast while
-  bright lit bays stay balanced against classic direct lighting.
+- Derives `indirectGain` (`0.16 - 0.06 * ambientRatio`, clamped
+  `[0.08, 0.20]`; `r_rtIndirectScale` multiplies it) with a fixed
+  `emissiveGain` of `0.08`, so sparse dark maps keep their dramatic shadow
+  contrast while bright lit bays stay balanced against classic direct
+  lighting. These gains are small: tripling `r_rtIndirectScale` moves a stock
+  multiplayer view by about `0.04 EV`, which is why traced bounce light does
+  not stand in for ambient lights or baked light grids (section 6.4).
+
+### 7.3 Reference Measurement Protocol
+
+`tools/tests/renderer_vulkan_ray_tracing.py qualify` measures Rule 6 at locked
+camera views (RT-07 evidence in section 9.2 has the numbers):
+
+- Each reference scene is one launch of the staged client, hidden, at
+  1280×720. It captures `r_rayTracing 0`, `1` and `2` in turn at one view, so
+  the three modes render the same frozen scene and ray-tracing scene set, and
+  the Mode `0` capture of that launch is the reference. Captures leave out the
+  HUD, the view weapon and console notify lines.
+- The camera is locked with `noclip`, `notarget` and `setviewpos x y z [yaw]`
+  (z at eye height). The harness checks the camera each capture reports
+  against the lock, and against the view at the end of the settle.
+- A single-player level loads with game time stopped (`com_fixedTic 1`,
+  `g_stopTime 1`), runs exactly 1800 tics (30 s) from its spawn with the
+  player in god mode, and stops again. The camera then moves and one more tic
+  runs, because visibility, and with it the portal sky, follows the camera
+  only on a game tic. The level has to run first: map scripts fade the view
+  in from black, fade lights in and run intro cinematics, and single-player
+  light interactions are generated on the first tic. Freezing a wall-clock
+  delay after the first draw froze each launch at a different game time.
+  The `airdefense1` views also clear global shader parm 1
+  (`script sys.setShaderParm(1, 0)`), which holds the scripted big gun idle.
+- A multiplayer level loads with `+spawnServer`, without bots or warmup. The
+  lock needs `net_allowCheats 1`, `sv_cheats 1` and `developer 1`
+  (`idGameLocal::CheatsOk`). Multiplayer game time cannot stop, so the match
+  is paused (`pause`) 60 frames after the lock, once the teleport flash has
+  faded.
+- The view settles 150 frames before the first capture, and each mode renders
+  30, 60 or 90 frames (Mode `0`, `1`, `2`) before its capture. A second
+  Mode `0` capture closes the launch and must repeat the first within
+  `0.05 EV`, which shows the scene held still. `--repeat N` runs each scene
+  N times and fails when a mode's number moves more than `0.05 EV`.
 
 ---
 
@@ -471,6 +574,287 @@ Path Traced jumped **+27.6%** (`111.0 → 141.6 FPS`).
   - `game/storage2`: Mode `1` `+0.479 EV`, Mode `2` `+2.151 EV` (near-black
     `meanLog2 = -11.089` lift shaft where subtle cyan console bounce illuminates
     previously crushed `0/255` shaft walls).
+- **Rule 6 on stock multiplayer maps (5 December 2026, RT-07):** Mode `2` was
+  1.7–2.1 EV darker than classic on every stock multiplayer map, which the
+  reference scenes missed because they are single-player maps without ambient
+  lights or grids, and the multiplayer scene ran random spawns. Locked views
+  (`setviewpos` after a 150-frame settle, 1280×720, `r_hdrToneMap 0`):
+
+  | View | Mode `1` before / after | Mode `2` before | Mode `2` after |
+  | --- | --- | --- | --- |
+  | `mp/q4dm1` `-3336 3760 260 90` | `-0.049` / `-0.048 EV` | `-1.844 EV` | `-0.332 EV` |
+  | `mp/q4dm2` `352 -32 68 225` | `-0.064` / `-0.070 EV` | `-2.070 EV` | `-0.516 EV` |
+  | `mp/q4dm4` `192 512 68 315` | `-0.045` / `-0.045 EV` | `-1.741 EV` | `-0.340 EV` |
+
+  At the `q4dm1` view classic loses `0.95 EV` without its light grid and a
+  further `1.50 EV` without the map-wide ambient light; Mode `2` lost only
+  `0.03 EV` to the same removal, and tripling `r_rtIndirectScale` gained
+  `0.04 EV`. The grid now adds `+1.04 EV` to Mode `2` there, against
+  `+0.95 EV` in classic. Under the Ultra preset (tone-mapped,
+  display-referred) Mode `2` reads `-0.253 EV`, and runs with
+  `r_vkValidation 1`, including `r_pbrLinearScene 1`, logged no validation
+  errors. The single-player reference views are unchanged by construction, as
+  none has an ambient light or a grid: `mcc_landing` `-0.222 EV`, `hangar1`
+  `-0.023 EV`, `hub1` `+0.302 EV`, and the grid map `airdefense2` `-0.012 EV`
+  at their start views. The `airdefense1` (`+1.241 EV`) and `storage2`
+  (`+1.749 EV`) readings were not regressions since RT-04 (see "Start-view
+  drift" below). The residual on `q4dm2`
+  comes from adding light in linear space, while classic adds each light's
+  display-referred contribution, which matters most where a map-wide fill
+  overlaps direct light. The laboratory linear HDR scene declines every stock
+  grid map (baked lighting `reason='resources'` on the first classic
+  receiver, in classic too), so its Mode `2` baked-receiver path has not run
+  on stock content. Measurement notes: a fresh multiplayer spawn's teleport
+  flash brightens the first frames (`+0.76 EV` when spawning in view), a
+  multiplayer camera lock needs `net_allowCheats 1` and `developer 1`, and
+  repeated Mode `2` launches at one locked `q4dm1` view ranged from `-1.48`
+  to `-1.85 EV` before the fix as the scene set alternated between 46 and 48
+  lights and 353–365 instances.
+- **Single-player camera sweep (5 December 2026, RT-07):** 28 locked views
+  picked from a camera sweep for the 0.16.0 comparison plates (14 on
+  `airdefense1`, 10 on `mcc_landing`, 4 on `hangar1`), each shot in all
+  three modes with the protocol above. Mode `1` stays within ±1/3 EV at 26
+  views (the other two read `+0.39` and `+0.40 EV`). Mode `2` is within
+  tolerance at only 6 of the 23 views the sky fault below leaves clean:
+  `airdefense1` `-0.138`, `-0.034`, `+0.178`, `+0.186` and `+0.314 EV`, and
+  `mcc_landing` `+0.276 EV`. The other views range from `-0.447` to
+  `+1.628 EV`. Mode `2` lifts near-black regions with traced bounce light
+  and dims highlights, so dark interiors read brighter in log luminance
+  while their mean pixel value falls, and bright views read darker. The
+  start-view calibration points do not represent arbitrary views, which
+  the every-map sweep must cover. Five outdoor `mcc_landing` views read
+  `+0.57` to `+2.95 EV` because of a separate fault. Where a view shows sky
+  but no portal sky was drawn this frame (classic draws no sky at these
+  views either), the composite takes the sky backdrop from the uncleared
+  1×1 `dummyRead` image in `vk_RayTracingPasses.cpp`, which read as solid
+  green here. That fault is fixed (next item).
+- **Path Traced sky backdrop (5 December 2026, RT-07):** the 1×1 fallback
+  images are now cleared to zero on first use, and the Mode `2` composite is
+  told whether a portal sky was captured. Without one, a pixel with no surface
+  takes the classic black clear. Fixing it exposed a second sky fault. Stock
+  cube-map skies (a `texgen skybox` stage without the `sky` keyword) entered
+  the G-buffer as a dim lit surface, and Mode `2` never drew them. They now
+  enter it with the cleared "no surface" values and their depth, and the
+  raster draws them as classic does (§6.1 item 5). Locked views at 1280×720
+  with the protocol above, Mode `2` against classic in the same launch:
+
+  | View | Before | After |
+  | --- | --- | --- |
+  | `game/recomp` `1800 100 600 -60 90 0` (cube sky) | `-2.647 EV` | `+0.205 EV` |
+  | `game/mcc_landing` `6656 2904 452 180` | `+0.257 EV` | `+0.257 EV` |
+  | `game/mcc_landing` `6936 2136 468 90` | `-0.603 EV` | `-0.603 EV` |
+  | `game/airdefense1` start (portal sky) | `+0.493 EV` | `+0.367 EV` |
+  | `game/airdefense1` `9645 -6827 68 0` (portal sky) | `-0.004 EV` | `-0.075 EV` |
+
+  At `recomp` the sky was a flat dark grey before. After the fix, 99.94% of
+  its pixels match classic exactly and the rest differ by one level. The
+  before shot also showed the placeholder directly: a solid green
+  (`6, 235, 4`) wedge where a rock edge leaves no surface, which now reads as
+  classic does (about `6, 6, 6`). The placeholder read as black in the other
+  before launches, so both `mcc_landing` views read the same before and
+  after. The frozen scene at `6936 2136` depends on how long the map takes
+  to load. A run under `r_vkValidation 1` loads as slowly as the first
+  before launch and reproduces its frame apart from HUD and crosshair
+  animation; a faster launch freezes another state, where Mode `2` reads
+  `-0.109 EV`.
+  Every `mcc_landing` sky pixel is now exactly black in all three modes, as
+  in classic. Both `airdefense1` views keep their portal sky, and the start view
+  varies by launch. Mode `1` sky pixels no longer receive ray-traced ambient
+  occlusion or reflections: `recomp` reads `+0.077` before and `+0.083 EV`
+  after, with fewer pixels differing from classic, and the other views
+  are unchanged within launch variance. Runs of all five views in all three
+  modes under `r_vkValidation 1` logged no validation errors (`recomp` read
+  `+0.173 EV` there). That slow launch froze a darker classic frame at the
+  `airdefense1` start view, where Mode `2` read `+0.957 EV`: across three
+  launches, classic's mean log2 luminance at that view spans 1.2 EV and
+  Mode `2`'s 0.6 EV. The cause is the map's scripted big gun (next item).
+- **Start-view drift on `airdefense1` and `storage2` (5 December 2026,
+  RT-07):** Mode `2` at the `airdefense1` start view read `+0.294 EV` in
+  the RT-04 evidence and `+1.241 EV` on 5 December. `storage2` read
+  `+2.151 EV`, then `+1.749 EV`. Neither is a code change.
+
+  The `airdefense1` start view is lit by the map script's big gun.
+  `maintainBigGun` (`scripts/maps/airdefense1.script`) sets global shader
+  parm 1 to the current time every 7–9 s (`sys.wait(7 + sys.random(2))`) and
+  clears it 4 s later. Every `lights/airdefense_cannon_flash` light reads
+  `airdefense_global_cannon[(time - global1) * 0.25]` from it. The
+  harnesses freeze time 800 ms of wall-clock time after the first draw, so
+  each launch freezes a different game time, walker pose and gun state.
+  Classic's mean log2 luminance at the view ranges from `-8.0` (gun idle)
+  to `-6.2` (flash peak). Mode `2` lifts the near-black wall below the
+  walker with bounce light, so its lead over classic is largest when the
+  gun is idle.
+
+  Pinned protocol: `+set com_fixedTic 1` and
+  `+set g_autoExecAfterMapLoadDelayMs 0` on the command line, then
+  `wait 48; g_stopTime 1` (the same walker pose in every launch here, though
+  frames run during the load can still shift it). Then
+  `script sys.setShaderParm(1, 0);` for the gun idle, or
+  `script sys.setShaderParm(1, sys.getTime() - 0.4);` for the flash peak,
+  with Mode `0` → `2` → `0` captured in one launch (the second Mode `0`
+  shot repeats the first exactly). Mode `2` against classic at 1280×720,
+  `r_hdrToneMap 0`, one value per launch:
+
+  | Build | Gun idle | Flash peak |
+  | --- | --- | --- |
+  | `bb84aecdd` (RT-04 evidence, 3 December) | `+1.270`, `+1.331`, `+1.394 EV` | `+0.391`, `+0.409 EV` |
+  | `8031c2d1c` (5 December, before the optimisation rounds) | `+1.168`, `+1.190`, `+1.320 EV` | — |
+  | `5957dbac4` (5 December) | `+1.213`, `+1.252`, `+1.355 EV` | `+0.374`, `+0.378 EV` |
+  | `32cc54021` (sky fix) | `+1.237`, `+1.285 EV` | `+0.375 EV` |
+
+  Classic repeats within `0.18 EV` in each state. RT-04's `+0.294 EV` caught
+  the gun firing, and the 5 December `+1.241 EV` caught it idle. With the
+  gun idle, the view is outside Rule 6 on every build since RT-04. That is
+  Mode `2`'s known lift of near-black regions, not a broken calibration. The
+  light-culling change in `25773cb0f` admits one more off-screen light (40
+  against 41–42) without moving the result.
+
+  `storage2` start view on `5957dbac4` and `32cc54021`: `+2.114 EV` twice
+  with the RT-04 harness protocol (separate launch per mode, 35 frames), and
+  `+2.07` to `+2.09 EV` in five pinned paired launches, including
+  Mode `0` → `1` → `2` and the Ultra preset. That matches RT-04's
+  `+2.151 EV`. The sweep's `+1.749 EV` did not reproduce under the Rule 6
+  protocol.
+
+  Measurement notes: unpinned, the `airdefense1` start view ranged from
+  `+0.47` to `+0.94 EV` in paired launches on one build, and from `-0.02`
+  to `+1.10 EV` with a separate launch per mode, which compares different
+  scenes. Freezing time from the command line freezes an empty scene, where
+  the then-uncleared placeholder read `+5.15 EV` in one launch. A client
+  started by another session holds the single-instance lock and makes a
+  launch exit without a log; `win_allowMultipleInstances 1` avoids it.
+- **Locked-view reference harness (6 December 2026, RT-07):**
+  `renderer_vulkan_ray_tracing.py` now measures every reference scene with
+  the protocol of section 7.3. Multiplayer scenes no longer measure a random
+  spawn and its teleport flash, and single-player scenes no longer freeze at
+  a moment that depends on load time. The single-player start views gave way
+  to locked views: the `airdefense1` and `mcc_landing` hall views of the
+  0.16.0 plates, and lit rooms on `storage2` and `hub1` in place of their
+  near-black lift shaft and drop pod. `--full` adds the `airdefense1` yard
+  under the portal sky and lit rooms on `airdefense2` and `tram1`. Two runs of
+  the default suite on the staged client (`5957dbac4`, SHA-256 `412985e6…`;
+  it predates the sky fix `32cc54021`, and no view below shows sky),
+  1280×720, Mode N against Mode `0` of the same launch:
+
+  | Scene | Locked view | Mode `1` | Mode `2` |
+  | --- | --- | --- | --- |
+  | `mp/q4dm1` | `-3336 3760 260 90` | `-0.039` / `-0.039 EV` | `-0.304` / `-0.305 EV` |
+  | `mp/q4dm2` | `352 -32 68 225` | `-0.066` / `-0.062 EV` | `-0.438` / `-0.435 EV` |
+  | `mp/q4dm4` | `192 512 68 315` | `-0.043` / `-0.043 EV` | `-0.343` / `-0.339 EV` |
+  | `game/airdefense1` | `10616 -2536 68 180` | `+0.153` / `+0.154 EV` | `-0.154` / `-0.144 EV` |
+  | `game/mcc_landing` | `7360 960 244 90` | `-0.011` / `-0.014 EV` | `+0.287` / `+0.278 EV` |
+  | `game/storage2` | `-1056 -608 -2684 180` | `-0.006` / `-0.006 EV` | `+0.393` / `+0.393 EV` |
+  | `game/hub1` | `2368 -8752 -2284 270` | `+0.003` / `+0.003 EV` | `-0.070` / `-0.070 EV` |
+
+  Every number repeats within `0.010 EV`. The closing Mode `0` capture is
+  pixel-identical to the first at every single-player view, and within
+  `0.004 EV` on the multiplayer views, where game time keeps running under
+  the match pause. Between launches classic's mean log2 luminance repeats to
+  four decimals at `mcc_landing`, `storage2` and `hub1`, within `0.001 EV`
+  at `airdefense1` (3.6% of its pixels differ) and within `0.003 EV` in
+  multiplayer. Mode `1` is within Rule 6 at every view. Mode `2` is outside
+  it at `q4dm2`, `q4dm4` and `storage2`. Against the 5 December table,
+  `q4dm1` and `q4dm2` read `0.03` and `0.08 EV` closer to classic and
+  `q4dm4` matches; those captures ran the match unpaused. The
+  `airdefense1` hall agrees with the plate measurement (`+0.160` /
+  `-0.138 EV`). Under the earlier timing that hall view spread `0.9 EV` in
+  classic across launches, and an unpaused multiplayer view moved Mode `2`
+  by about `0.07 EV`. One run of the `--full` additions, Mode `1` / Mode `2`:
+  `airdefense1` yard (`9645 -6827 68 0`) `+0.004` / `+0.012 EV`,
+  `airdefense2` (`1336 2200 68 225`) `+0.432` / `+0.431 EV`, the only view
+  where Mode `1` is outside Rule 6, and `tram1` (`13960 -2728 -92 0`)
+  `-0.056` / `+0.044 EV`. Measurement notes: frozen at its first tic, a
+  single-player level renders an empty scene: no light interactions, a stale
+  portal sky, and on `hub1` a view still faded to black. Running only 300
+  tics before the freeze caught the `airdefense1` intro cinematic on some
+  launches.
+- **Burnt wrecks glowing white (6 December 2026, RT-07):** at the
+  `airdefense1` start view two busted Strogg bunkers
+  (`landing_bunker_busted_01.lwo` and `_02.lwo`) rendered solid white in
+  Mode `2` only. They are covered in stock `*_to_smolder` vertex blends
+  (`textures/common_walls/wall1_4_to_smolder` and 18 others). Each has a
+  `maskcolor` stage, `makealpha(textures/common_misc/smolder_g_alpha)` with
+  `inverseVertexColor`, which writes the mask for a following
+  `blend GL_DST_ALPHA, GL_ONE` ember glow. openQ4 orders ambient stages
+  before the diffuse stage, so the G-buffer and the RT material table both
+  met the mask stage first. Its blend bits read as opaque and unlit
+  (`GL_ONE, GL_ZERO`, colour writes masked off), and with no diffuse stage
+  seen yet both took its white `makealpha()` image as the surface's emission.
+  The surfaces were in the G-buffer all along (albedo and normals were
+  correct in `r_rtDebug 4` and `5`). In `r_rtDebug 7` they were saturated
+  emitters, and the path tracer also sampled them as light sources:
+  663 of the view's 1079 emissive triangles. A stage that writes no colour
+  is now never emissive, in both classifiers (§6.1 item 3). The start view
+  is locked with the §7.3 protocol (1800 tics frozen, big gun idle), all
+  three modes in one launch, each compared with classic from the same launch:
+
+  | Measure | Before | After |
+  | --- | --- | --- |
+  | Mode `2`, centre bunker region | `+1.52 EV` | `-0.02 EV` |
+  | Mode `2`, right-edge bunker region | `+1.52 EV` | `+0.20 EV` |
+  | Mode `2`, whole frame | `+1.215`, `+1.208 EV` | `+0.838`, `+0.655 EV` |
+  | Mode `1`, whole frame | `+0.146`, `+0.147 EV` | `+0.039 EV` |
+  | Emissive triangles in the RT scene | `1079` | `416` |
+
+  Part of the gun-idle start-view lead recorded above (`+1.2` to `+1.4 EV`)
+  was this light. The rest is Mode `2`'s lift of near-black regions, so the
+  view stays outside Rule 6. The portal sky is unchanged: within each launch,
+  99.95% of the sky band above the horizon matches classic within two levels
+  (99.83% before), and the rest is smoke drawn over the sky. The `recomp`
+  cube-sky view (`1800 100 600 -60 90 0`) reads `+0.276 EV`, with every sky
+  pixel in the top third matching classic exactly. Runs of both views under
+  `r_vkValidation 1`, and the `--full` reference suite, logged no validation
+  errors. An A/B on the same tree (one launch each, Mode `1` / Mode `2`,
+  without and with the fix) moves the `airdefense1` yard from `+0.003` /
+  `+0.024` to `-0.038` / `-0.027 EV`, the `airdefense1` hall from `+0.155` /
+  `-0.169` to `+0.152` / `-0.200 EV`, and `tram1` from `-0.056` / `+0.054` to
+  `-0.054` / `+0.057 EV`. The yard's RT scene held 442 to 508 emissive
+  triangles across these launches, and the suite read it at `-0.045` /
+  `-0.106 EV`. The suite's other Mode `2` single-player readings are
+  `airdefense1` hall `-0.138`, `mcc_landing` hall `+0.278`, `storage2`
+  `+0.393`, `hub1` `-0.070`, `airdefense2` `+0.384` and `tram1` `+0.042 EV`,
+  within `0.04 EV` of the table above. The multiplayer views read `q4dm1`
+  `-0.367`, `q4dm2` `-0.442` and `q4dm4` `-0.392 EV`. Two further launches
+  of the same build read `-0.335` / `-0.298` (`q4dm1`) and `-0.323` /
+  `-0.335 EV` (`q4dm4`), so these views move up to `0.07 EV` between
+  launches. Away from the start view, Mode `1` moves at most `0.05 EV`. The
+  same rule covers stock materials with the same mask pattern, such as
+  marine helmets, the grunt head's alternate glow (`parm6`) and pickup rings
+  (171 stock materials have a `maskcolor` stage). Those were not captured.
+  Classic draws a faint ember glow on surfaces whose vertex colour leaves
+  the smoulder exposed. Mode `2` now leaves that glow out instead of
+  drawing the mask as white.
+- **Cube-sky domes out of the BLAS (6 December 2026, RT-07):** after the sky
+  backdrop fix, stock cube-map sky domes still sat in the acceleration
+  structure, so a traced ray that left the level hit a dark dome instead of
+  sampling the sky. They are now left out, as `MF_SKY` and portal-sky surfaces
+  already were, and `RT_SampleSky` also takes a `texgen wobblesky` cube. Most
+  stock maps carry such a sky, all three multiplayer reference arenas
+  included. The `--full` locked-view suite plus the `recomp` sky view
+  (`1800 100 600 -60 90 0`), Rule 6 in EV against classic in the same launch,
+  on `8db6f27a6` without and with the change:
+
+  | View | Mode `2` before | Mode `2` after | Mode `1` before | Mode `1` after |
+  | --- | --- | --- | --- | --- |
+  | `q4dm1` (multiplayer) | `-0.420` | `-0.246` | `-0.039` | `-0.042` |
+  | `q4dm2` (multiplayer) | `-0.422` | `-0.447` | `-0.063` | `-0.058` |
+  | `q4dm4` (multiplayer) | `-0.390` | `-0.416` | `-0.043` | `-0.044` |
+  | `airdefense1` hall | `-0.133` | `-0.138` | `+0.160` | `+0.157` |
+  | `mcc_landing` hall | `+0.278` | `+0.284` | `-0.014` | `-0.012` |
+  | `storage2` | `+0.393` | `+0.393` | `-0.006` | `-0.006` |
+  | `hub1` | `-0.070` | `-0.070` | `+0.003` | `+0.003` |
+  | `airdefense1` yard | `-0.048` | `-0.074` | `-0.042` | `-0.036` |
+  | `airdefense2` | `+0.444` | `+0.367` | `+0.439` | `+0.402` |
+  | `tram1` | `+0.049` | `+0.070` | `-0.055` | `-0.053` |
+  | `recomp` sky view | `+0.276` | `+0.157` | `+0.070` | `+0.041` |
+
+  Mode `2` moves toward classic where open sky reaches the view: `q4dm1` by
+  `+0.17`, `recomp` by `+0.12` and `airdefense2` by `+0.08 EV`. `q4dm2` and
+  `q4dm4` read `0.02`–`0.03 EV` darker, the other views move within
+  `0.03 EV`, and the indoor `storage2` and `hub1` views do not move, so no sky
+  light reaches interiors (`storage2` is byte-identical in all three modes).
+  Mode `2` is within ±1/3 EV at 7 of the 11 views, against 6 before. Each
+  build's run logged no validation errors with `r_vkValidation 1`.
 - **Converged 64-frame reference vs. 1-spp denoised Mode `2` (RT-04/RT-05):**
   - `game/mcc_landing`: `PSNR = 42.53 dB`, `RMSE = 0.00747`, `0` validation
     errors (up `+3.36 dB` from `39.17 dB` baseline).

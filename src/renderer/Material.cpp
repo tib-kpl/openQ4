@@ -1050,9 +1050,34 @@ Returns a register index
 =================
 */
 #define	TOP_PRIORITY 4
+
+// openQ4: parentheses, table lookups and right-recursive operator chains all
+// re-enter here, and a material file can nest them without limit; constant
+// folding keeps such text under the op and register limits, so nothing else
+// stops the recursion before the stack runs out. Stock expressions stay far
+// under this depth. Decls may parse on loader threads, hence per thread.
+static const int MATERIAL_MAX_EXPRESSION_DEPTH = 512;
+static thread_local int materialExpressionDepth = 0;
+
+namespace {
+struct MaterialExpressionDepthScope {
+	MaterialExpressionDepthScope() { ++materialExpressionDepth; }
+	~MaterialExpressionDepthScope() { --materialExpressionDepth; }
+};
+}
+
 int idMaterial::ParseExpressionPriority( idLexer &src, int priority ) {
 	idToken token;
 	int		a;
+	MaterialExpressionDepthScope depthScope;
+
+	if ( materialExpressionDepth > MATERIAL_MAX_EXPRESSION_DEPTH ) {
+		if ( !TestMaterialFlag( MF_DEFAULTED ) ) {
+			common->Warning( "material '%s': expression nested more than %d deep", GetName(), MATERIAL_MAX_EXPRESSION_DEPTH );
+			SetMaterialFlag( MF_DEFAULTED );
+		}
+		return 0;
+	}
 
 	if ( priority == 0 ) {
 		return ParseTerm( src );
@@ -5271,6 +5296,13 @@ bool idMaterial::SetDefaultText( void ) {
 		SetText(va("material %s { sort gui twoSided { blend gl_one, gl_one_minus_src_alpha vertexColor "
 			"glslProgram glsl/retained_linear_mask.glsl shaderParm maskConfig parm0, parm1, parm2, parm3 "
 			"shaderTexture Source nearest clamp nopicmip %s } }",GetName(),idStr::Cmp(slot,"0")==0 ? "_white" : va("_retainedLayerImage%s",slot)));
+		return true;
+	}
+	// openQ4: the light shader of the Ambient Light setting (r_forceAmbient), an
+	// ambient light with a flat projection and falloff; see
+	// R_ForcedAmbientLightMaterial in RenderWorld.cpp
+	if ( idStr::Icmp( GetName(), "_forcedAmbientLight" ) == 0 ) {
+		SetText( "material _forcedAmbientLight { ambientLight lightFalloffImage _noFalloff { map _white colored zeroClamp } }" );
 		return true;
 	}
 	// openQ4: a skipped cinematic's captured picture and its blurred copy, added

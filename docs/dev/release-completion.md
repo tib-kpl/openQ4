@@ -12,6 +12,148 @@ does not restore the withdrawn release. See
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Turning VR on no longer looks like a freeze at launch, 6 December 2026
+
+- **Report (Discord playtest, Steam Frame, 0.15.0):** after VR Mode was
+  turned on, every start sat on the splash over a black window, and kept
+  doing so with SteamVR closed. Cause: `vr_enable 1` makes an automatic
+  `r_renderApi` choose OpenGL instead of Vulkan, and 0.15.0's first OpenGL
+  start cold-compiled the modern GL shader library at all four GLSL tiers
+  and started the renderer twice, inside `R_ARB2_Init`, before any frame.
+  A start killed before it finished never warmed the driver cache, so every
+  retry was cold again. SteamVR played no part: this machine has no OpenXR
+  runtime.
+- **Change:** the shader library already builds only its drawn tier (23
+  November) and the renderer starts once. Now, where the driver offers
+  `GL_KHR_parallel_shader_compile` (or the ARB form), the library gives it one
+  compiler thread for the build (restoring the driver's default afterwards)
+  and waits for each shader and program in short steps, calling the new
+  `idCommon::StartupCheckpoint`. That never draws a frame: it keeps the SDL
+  window pumping where the native input fence allows it and calls
+  `Sys_UpdateSplash`, which pumps the splash's own messages and, after half a
+  second, sweeps an orange activity bar through the splash bitmap's dark
+  bottom frame, rising into its three 45-degree tabs (Win32 GDI and the SDL
+  splash; the shape is measured once in `src/sys/sys_splash_frame.h`). The
+  splash also shows the engine name and version in its bottom-right corner.
+  The library's summary line now reports
+  `background`/`blocking` compile and the longest gap between checkpoints.
+- Evidence (RTX 4060 Laptop, driver 591.74, fresh `__GL_SHADER_DISK_CACHE_PATH`,
+  hidden window, `+set vr_enable 1 +quit`, no OpenXR runtime installed):
+  - official 0.15.0 runtime: 243 s to the menu, renderer started twice; the
+    same with `vr_enable 0` (Vulkan): 9 s;
+  - main before this change: 94 s, 87 s of it in the library
+    (`deferredLightResolve` alone 47 s), one blocking call per program;
+  - this change: 58, 67 and 48 s on a quiet machine; the longest gap between
+    checkpoints fell from 19 s (extension present but no compiler thread
+    set, the driver still linked inside `glLinkProgram`) to 1.9-2.7 s; warm
+    restart 180 ms, then airdefense1 loaded in 4.1 s with no warnings;
+  - visible cold starts captured with `PrintWindow`: the first, straight
+    bar spanned x 0-9 and then 82-209 of the 512-pixel splash 0.6 s apart;
+    the final frame-shaped bar moved from the right edge into the middle tab
+    between shots at 15.0 s and 15.8 s, with `openQ4 0.15.0-dev` drawn in the
+    corner, and that start logged no warnings.
+  - Not claimed: on a loaded machine, cold starts took 158-176 s, and
+    `IsHungAppWindow` still flagged the SDL game window for long stretches
+    while it answered sent messages. The likely cause (not traced) is posted
+    input that SDL's pump leaves queued while the native input fence is held,
+    so Windows can still show the window as Not Responding during a cold
+    start. Linux and macOS splash bars are
+    built but have not been run.
+
+## 0.15.0 can update itself to 0.16.0 (PKG-06), 5 December 2026
+
+- **The in-game update from 0.15.0 works again.** 0.15.0's updater refuses
+  the whole `openq4-update.json` over any pack name in `packs` but
+  `pak0`-`pak9`, and 0.16.0's manifest would have listed
+  `zpak_english_awakening.pk4` there, so **Updates** would have failed for
+  every 0.15.0 player. `tools/build/update_manifest.py` now lists language
+  packs under `language_packs`, which 0.15.0 ignores, and refuses a bulk
+  language pack, which 0.15.0 would never fetch. The language pack is not
+  bulk, so it reaches 0.15.0 players inside the update archive, as
+  `verify-update` proves in the release job. The updater reads
+  `language_packs` from 0.16.0 on, and accepts a `zpak_*` name under `packs`.
+- Evidence: `tools/tests/update_manifest_tool.py` builds a manifest with
+  pak0, pak1, pak3 and the language pack and checks it against 0.15.0's pack
+  rule (now also without `cryptography`); `openq4-update-core` parses
+  language packs, rejects a numbered pack, a path or a duplicate among them,
+  and never selects a language pack for download. The live update from a
+  signed 0.15.0 install remains the release-day check.
+
+## Path Traced lighting on multiplayer maps (RT-07), 5 December 2026
+
+- **Path Traced no longer darkens multiplayer maps.** The experimental Path
+  Traced mode rendered every stock multiplayer arena far darker than raster
+  (1.7–2.1 EV, a quarter to a third of the light): it scaled each map's
+  ambient fill light to about a ninth and dropped the shipped light grid,
+  expecting traced bounce light to replace both. Both now carry through, so
+  arenas land within about a third of a stop of raster on `q4dm1` and `q4dm4`
+  and half a stop on `q4dm2`. Hybrid is unchanged.
+- Evidence: locked-view Rule 6 checks (1280×720, `r_hdrToneMap 0`): `q4dm1`
+  `-1.844 → -0.332 EV`, `q4dm2` `-2.070 → -0.516 EV`, `q4dm4`
+  `-1.741 → -0.340 EV`, Hybrid `-0.045` to `-0.070 EV` before and after;
+  `q4dm1` under the Ultra preset `-0.253 EV`; single-player reference views
+  unchanged; no validation errors with `r_vkValidation 1`. Method, residuals
+  and a 28-view single-player sweep in
+  [vulkan-ray-tracing.md](vulkan-ray-tracing.md) §6.4 and its evidence.
+
+## Path Traced skies (RT-07), 5 December 2026
+
+- **Path Traced draws the sky.** On maps with a stock cube-map sky, the
+  experimental Path Traced mode showed a flat dark grey dome where raster
+  shows the sky. Where a view had no surface and no portal sky, it could
+  show stray colour, such as a solid green patch. Path Traced now draws
+  these skies as raster does and shows black wherever raster shows nothing.
+  Portal skies are unchanged, and Hybrid stays within launch variance.
+- Evidence: locked-view Rule 6 checks (1280×720, against classic in the same
+  launch): a `recomp` sky view `-2.647 → +0.205 EV`, with 99.94% of its sky
+  pixels matching classic exactly; `mcc_landing` and `airdefense1` views
+  unchanged within launch variance; no validation errors with
+  `r_vkValidation 1`. Details in
+  [vulkan-ray-tracing.md](vulkan-ray-tracing.md) §9.2; the sky rule is §6.1
+  item 5.
+- **Outdoor Path Traced scenes take light from the sky.** Light bouncing out of
+  the level used to hit the inside of the sky dome, a dark shell, so open
+  areas missed the sky's fill. It now reaches the sky, bringing open views
+  closer to raster (`q4dm1` `-0.42 → -0.25 EV`, the `recomp` sky view
+  `+0.28 → +0.16 EV`, `airdefense2` `+0.44 → +0.37 EV`). Interiors are
+  unchanged, and Hybrid moves by at most 0.04 EV. Same §9.2 evidence, no
+  validation errors.
+
+## Path Traced burnt wreckage (RT-07), 6 December 2026
+
+- **Burnt wreckage no longer glows white in Path Traced.** Scorched Strogg
+  structures, such as the busted bunkers seen from the start of Air Defense
+  Bunker, rendered as solid white shapes in the experimental Path Traced
+  mode and cast false light onto the scene around them. They now look as
+  they do in raster, and Path Traced at that view is closer to raster's
+  brightness overall. The same fix applies to other stock materials built
+  the same way, such as marine helmets. Hybrid also lands slightly closer to
+  raster at that view.
+- Evidence: at the locked `airdefense1` start view (1280×720, against
+  classic in the same launch) the two bunkers went from `+1.52 EV` to
+  `-0.02` and `+0.20 EV`, and the whole view from `+1.21` to `+0.66`–`+0.84 EV`.
+  The portal sky and the `recomp` cube sky are unchanged, and the reference
+  suite and `r_vkValidation 1` runs show no validation errors. Details in
+  [vulkan-ray-tracing.md](vulkan-ray-tracing.md) §9.2; the rule is §6.1
+  item 3.
+
+## Ray-traced sunlight and shadows (RT-07), 6 December 2026
+
+- **Sunlight falls where it does in raster.** In the experimental Hybrid and
+  Path Traced modes, sunlight now leaves the same shadows on the floor that
+  the original renderer does. Before, overhead rocks, roofs and walls outside
+  the camera's view were missing from the ray-traced scene, so sun patches
+  came out too large and hard-edged. Light from a far-off sun was also
+  blocked by sky-box walls that the original renderer ignores.
+- Evidence: at a locked `dispersal` sun view (1280×720, against classic in the
+  same launch) the ray-traced modes lit floor and crates that raster leaves in
+  shade. Hybrid's mean per-pixel distance from classic went from `0.327` to
+  `0.116` log2 units, and Path Traced's Rule 6 offset from `+0.60` to
+  `+0.33 EV`. A locked `q4dm9` sun patch moved from `0.072` to `0.042` on the
+  floor. Two runs repeat exactly, the reference views stay within launch
+  variance, and `r_vkValidation 1` runs show no errors. Rules in
+  [vulkan-ray-tracing.md](vulkan-ray-tracing.md) §6.2.
+
 ## Smarter, cheaper multiplayer bots, 5 December 2026
 
 - **Bots aim and dodge better.** Rockets and the Dark Matter Gun lead a moving
@@ -3510,6 +3652,30 @@ From a player's first report on a real headset (Steam Frame over SteamVR):
   cost the graphics card as much or more, so Vulkan keeps redrawing that map.
 - Details: [Vulkan executor resource profiling](vulkan-resource-profiling.md#shadow-map-savings-from-opengl-24-november-2026)
   and the roadmap under VK-06.
+
+## Ambient Light is a real ambient light again, 6 December 2026
+
+A player reported that **Ambient Light** did nothing and the shadows stayed
+pitch black. In 0.15.0 the setting drew nothing on Vulkan, which Automatic
+picks on desktop (fixed on 24 November, below). On OpenGL it worked, but not
+the way Quake 4's option did.
+
+- **What it does now.** Retail describes `r_forceAmbient` as "a single
+  ambient light throughout the level". While it is above zero, each map gets
+  one shadowless ambient light of that level over the whole map, lit through
+  the ordinary interaction path of whichever renderer draws the view. Surfaces
+  keep their own colour and detail, and the same frame measures the same on
+  OpenGL and Vulkan (Hangar 1 start, mean level 16 at 0, 28 at 0.15, 39 at 0.3,
+  72 at 0.7; near-black pixels 38% → 15% → 9% → 5%).
+- **What it replaces.** The setting used to lift the finished frame toward
+  white. At the menu toggle's 0.7 that left the scene almost white with the
+  textures gone (mean level 170). The lift remains only as OpenGL's rescue for
+  drivers whose interaction programs fail.
+- **Upgrade note.** Players who lowered **Ambient Brightness** to tame the
+  haze may want to raise it again.
+- Details: `idRenderWorldLocal::UpdateForcedAmbientLight` (RenderWorld.cpp);
+  the generated light shader is `_forcedAmbientLight` (Material.cpp). The
+  light stays out of render demos.
 
 ## Vulkan: settings that did nothing now work, and less copying every frame, 24 November 2026
 

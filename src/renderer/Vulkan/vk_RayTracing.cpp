@@ -56,7 +56,7 @@ static_assert( sizeof( vkRTInstanceDesc_t ) == 64, "vkRTInstanceDesc_t must matc
 static_assert( sizeof( vkRTMaterial_t ) == 128, "vkRTMaterial_t must match GLSL RTMaterial" );
 static_assert( sizeof( vkRTLight_t ) == 128, "vkRTLight_t must match GLSL RTLight" );
 static_assert( sizeof( vkRTEmissiveTri_t ) == 64, "vkRTEmissiveTri_t must match GLSL RTEmissiveTri" );
-static_assert( sizeof( vkRTShadowDrawBlock_t ) == 96, "vkRTShadowDrawBlock_t size mismatch" );
+static_assert( sizeof( vkRTShadowDrawBlock_t ) == 144, "vkRTShadowDrawBlock_t size mismatch" );
 
 // Capacities (sized for 8 GB RTX 4060 class within 256 MiB RT memory budget)
 static const uint32_t RT_STATIC_VERT_POOL_BYTES   = 24u * 1024u * 1024u; // ~393K static vertices
@@ -1350,7 +1350,12 @@ static void VK_RT_TranslateMaterial( const idMaterial *material, const float *re
 					VK_RT_EvalTexMatrix( st, regs, outMat.uvMatrixS, outMat.uvMatrixT );
 				}
 			}
-			if ( isAdditive || isSurfaceGui || ( isOpaqueUnlit && !hasDiffuseStage ) || st->texture.cinematic != NULL ) {
+			// A `maskcolor` stage writes only destination alpha, and its makealpha()
+			// image has white RGB; ambient stages precede the diffuse stage, so it
+			// would otherwise pass as an unlit emitter (RT-07).
+			const bool writesColor = ( st->drawStateBits & GLS_COLORMASK ) == 0;
+			if ( writesColor
+					&& ( isAdditive || isSurfaceGui || ( isOpaqueUnlit && !hasDiffuseStage ) || st->texture.cinematic != NULL ) ) {
 				const float eLum = 0.2126f * col[ 0 ] + 0.7152f * col[ 1 ] + 0.0722f * col[ 2 ];
 				if ( eLum > 0.02f || isSurfaceGui ) {
 					outMat.texIndices[ 3 ] = VK_RT_RegisterBindlessImage( stageImg, true );
@@ -1640,6 +1645,10 @@ static void VK_RT_BuildLightRecord( const idVec3 &origin, const idVec3 &radius, 
 	}
 
 	const float lightScale = Max( 0.0f, r_lightScale.GetFloat() );
+	// Classic shades an ambient light with the constant tangent-space ambient
+	// vector (tr.ambientLightVector, quantized like the interaction pass pushes
+	// it); on an unbumped surface its response is the vector's z, 0.780.
+	const float ambientResponse = ( (float)(byte)( 255 * tr.ambientLightVector[ 2 ] ) / 255.0f ) * 2.0f - 1.0f;
 	const int numStages = lightShader->GetNumStages();
 	for ( int s = 0; s < numStages && outLights.size() < RT_MAX_LIGHTS; ++s ) {
 		const shaderStage_t *st = lightShader->GetStage( s );
@@ -1653,8 +1662,13 @@ static void VK_RT_BuildLightRecord( const idVec3 &origin, const idVec3 &radius, 
 			col[ 2 ] = Max( 0.0f, regs[ st->color.registers[ 2 ] ] );
 		}
 		// Calibrate authored light color to linear space matching classic Quake 4's
-		// sRGB-clamped interaction brightness while leaving headroom for RT multi-bounce GI.
-		const float effScale = ambient ? ( lightScale * 0.42f ) : ( lightScale * 0.78f );
+		// sRGB-clamped interaction brightness. Direct lights leave headroom for
+		// traced bounce light. An ambient light is the linear equivalent of the
+		// classic ambient interaction: the bounce gain (0.08-0.20) is far too
+		// small to stand in for a fill light, so scaling the fill down left
+		// every stock multiplayer map, each lit by one map-wide ambient light,
+		// 1.5 EV darker than classic (RT-07, Rule 6).
+		const float effScale = ambient ? ( lightScale * ambientResponse ) : ( lightScale * 0.78f );
 		col[ 0 ] = powf( Max( col[ 0 ] * effScale, 0.0f ), 2.2f );
 		col[ 1 ] = powf( Max( col[ 1 ] * effScale, 0.0f ), 2.2f );
 		col[ 2 ] = powf( Max( col[ 2 ] * effScale, 0.0f ), 2.2f );
@@ -1868,7 +1882,10 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 		if ( instances.size() >= RT_MAX_INSTANCES ) {
 			return;
 		}
-		if ( shader->IsPortalSky() || shader->TestMaterialFlag( MF_SKY ) || shader->GetSort() >= SS_POST_PROCESS ) {
+		// Skies stay out of the BLAS, cube-texgen domes included: a ray that leaves the
+		// level misses and samples the sky (RT_SampleSky) instead of hitting a dark dome,
+		// and shadow rays toward distant lights are not blocked by it.
+		if ( shader->IsPortalSky() || VK_RayTracing_MaterialIsSky( shader ) || shader->GetSort() >= SS_POST_PROCESS ) {
 			return;
 		}
 		// Skip decals & pure particle/beam sprites from BLAS (they composite via raster)
@@ -2518,7 +2535,9 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 	const float ambRatio = sceneSet != NULL ? sceneSet->ambientEnergyRatio : 0.0f;
 	const float indirectGain = idMath::ClampFloat( 0.08f, 0.20f, 0.16f - ambRatio * 0.06f );
 	const float emissiveGain = 0.08f;
-	const float ambientCarry = ( mode == 2 ) ? 0.45f : 1.0f;
+	// Ambient lights carry in full in both modes: the traced bounce, scaled by
+	// indirectGain, adds too little to double-count a fill light (RT-07).
+	const float ambientCarry = 1.0f;
 	fp.calibration[ 0 ] = indirectGain;
 	fp.calibration[ 1 ] = emissiveGain;
 	fp.calibration[ 2 ] = ambientCarry;
@@ -2652,13 +2671,22 @@ int VK_RayTracing_AllocShadowDrawBlock( const viewDef_t *viewDef, const viewLigh
 
 	blk.shadowFlags[ 0 ] = excludeId;
 	blk.shadowFlags[ 1 ] = rayMask;
-	blk.shadowFlags[ 2 ] = vLight->parallel ? 1u : 0u;
+	// Point and parallel lights clip their shadow rays to their own box, as
+	// classic shadows them only from casters inside it (RT_LightVolumeShadowTMax).
+	const bool boxClip = vLight->pointLight || vLight->parallel;
+	blk.shadowFlags[ 2 ] = ( vLight->parallel ? 1u : 0u ) | ( boxClip ? 2u : 0u );
 	blk.shadowFlags[ 3 ] = ( r_rtLightRadius.GetFloat() > 0.01f ) ? 2u : 1u;
 
 	blk.shadowBias[ 0 ] = 0.45f; // normal bias
 	blk.shadowBias[ 1 ] = 0.25f; // tMin
-	blk.shadowBias[ 2 ] = Max( maxR * 2.0f, 4096.0f );
+	// A parallel ray ends where it leaves the light's box, however large the box.
+	blk.shadowBias[ 2 ] = boxClip ? 65536.0f : Max( maxR * 2.0f, 4096.0f );
 	blk.shadowBias[ 3 ] = static_cast<float>( r_rtDebug.GetInteger() );
+	for ( int c = 0; c < 4; ++c ) {
+		blk.lightProjS[ c ] = vLight->lightProject[ 0 ][ c ];
+		blk.lightProjT[ c ] = vLight->lightProject[ 1 ][ c ];
+		blk.lightProjF[ c ] = vLight->lightProject[ 3 ][ c ];
+	}
 
 	memcpy( static_cast<byte *>( vkRT.shadowDrawUboBufs[ slot ].mapped ) + offset, &blk, sizeof( blk ) );
 	return static_cast<int>( offset );

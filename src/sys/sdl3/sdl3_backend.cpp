@@ -1163,11 +1163,7 @@ static void SDL3_QueueKeyboardInput(int key, bool down, int time) {
 	const int next = (s_keyboardHead + 1) & SDL3_INPUT_QUEUE_MASK;
 	if (next == s_keyboardTail) {
 		Sys_InvalidateEventQueue(); // Legacy eviction is observable before loss.
-		if (!s_keyboardDisposition[s_keyboardTail].Empty()) {
-			// Preserve tracked native-input head for explicit retirement.
-			Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
-			return;
-		}
+		// Tracked or not, the oldest input goes; the native owner retires on the changed token.
 		s_keyboardDisposition[s_keyboardTail] = {};
         s_keyboardRetirementSerials[s_keyboardTail] = 0;
 		s_keyboardTail = (s_keyboardTail + 1) & SDL3_INPUT_QUEUE_MASK;
@@ -1189,11 +1185,7 @@ static void SDL3_QueueMouseInput(int action, int value, int time) {
 	const int next = (s_mouseHead + 1) & SDL3_INPUT_QUEUE_MASK;
 	if (next == s_mouseTail) {
 		Sys_InvalidateEventQueue(); // Legacy eviction is observable before loss.
-		if (!s_mouseDisposition[s_mouseTail].Empty()) {
-			// Preserve tracked native-input head for explicit retirement.
-			Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
-			return;
-		}
+		// Tracked or not, the oldest input goes; the native owner retires on the changed token.
 		s_mouseDisposition[s_mouseTail] = {};
         s_mouseRetirementSerials[s_mouseTail] = 0;
 		s_mouseTail = (s_mouseTail + 1) & SDL3_INPUT_QUEUE_MASK;
@@ -3430,8 +3422,17 @@ void Sys_SDL_InterfaceSignals(openq4::ui::InterfaceSignals &signals) {
 #if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
 	signals.mobileBuild = true;
 #endif
-	signals.sdlTablet = SDL_IsTablet();
-	signals.sdlTV = SDL_IsTV();
+	// openQ4: the device class does not change while the game runs, and each
+	// query is a JNI call on Android; the UI asks several times a frame. Keep
+	// the answer once video is up (before that, SDL may not know yet).
+	static bool deviceClassKnown = false, sdlTablet = false, sdlTV = false;
+	if (!deviceClassKnown) {
+		sdlTablet = SDL_IsTablet();
+		sdlTV = SDL_IsTV();
+		deviceClassKnown = SDL_WasInit(SDL_INIT_VIDEO) != 0;
+	}
+	signals.sdlTablet = sdlTablet;
+	signals.sdlTV = sdlTV;
 	signals.touchscreen = s_interface.touchscreen || signals.mobileBuild;
 	signals.keyboard = s_interface.keyboardAttached || s_interface.keyboardUsed;
 	signals.mouse = s_interface.mouseAttached || s_interface.mouseUsed;

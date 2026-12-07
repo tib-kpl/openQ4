@@ -156,6 +156,9 @@ idRenderWorldLocal::idRenderWorldLocal() {
 	interactionTableWidth = 0;
 	interactionTableHeight = 0;
 	pendingDemoTimeOffset = false;
+
+	forcedAmbientLightHandle = -1;
+	forcedAmbientLightLevel = 0.0f;
 }
 
 /*
@@ -314,11 +317,41 @@ ResizeInteractionTable
 ===================
 */
 void idRenderWorldLocal::ResizeInteractionTable() {
-	// we overflowed the interaction table, so dump it
-	// we may want to resize this in the future if it turns out to be common
-	common->Printf( "idRenderWorldLocal::ResizeInteractionTable: overflowed interactionTableWidth, dumping\n" );
+	// openQ4: the table is sized once, with 100 spare entity and light slots,
+	// and id dumped it on overflow ("we may want to resize this in the future
+	// if it turns out to be common"). It is common: The Awakening's maps spawn
+	// past the spare slots, and without the table every visible light walked
+	// each entity's interaction list, every view, for the rest of the map.
+	// Grow it by half instead and refill it from the lights' interaction
+	// chains, which hold exactly what the table held (a light awaiting its
+	// frame's end has already left both lightDefs and the table).
+	const int newWidth = Max( entityDefs.Num() + 100, interactionTableWidth + interactionTableWidth / 2 );
+	const int newHeight = Max( lightDefs.Num() + 100, interactionTableHeight + interactionTableHeight / 2 );
+	const size_t newBytes = static_cast<size_t>( newWidth ) * static_cast<size_t>( newHeight ) * sizeof( *interactionTable );
+	static const size_t MAX_INTERACTION_TABLE_BYTES = 256u * 1024u * 1024u;
+	if ( newBytes > MAX_INTERACTION_TABLE_BYTES ) {
+		common->Printf( "idRenderWorldLocal::ResizeInteractionTable: %d x %d would take %zu bytes; dropping the table\n",
+			newWidth, newHeight, newBytes );
+		R_StaticFree( interactionTable );
+		interactionTable = NULL;
+		return;
+	}
+	idInteraction **newTable = static_cast<idInteraction **>( R_ClearedStaticAlloc( newBytes ) );
+	for ( int i = 0; i < lightDefs.Num(); i++ ) {
+		const idRenderLightLocal *ldef = lightDefs[i];
+		if ( ldef == NULL || ldef->interactionTableDetached ) {
+			continue;
+		}
+		for ( idInteraction *inter = ldef->firstInteraction; inter != NULL; inter = inter->lightNext ) {
+			newTable[ ldef->index * newWidth + inter->entityDef->index ] = inter;
+		}
+	}
 	R_StaticFree( interactionTable );
-	interactionTable = NULL;
+	interactionTable = newTable;
+	common->DPrintf( "idRenderWorldLocal::ResizeInteractionTable: grown to %d entities x %d lights (%zu bytes)\n",
+		newWidth, newHeight, newBytes );
+	interactionTableWidth = newWidth;
+	interactionTableHeight = newHeight;
 }
 
 /*
@@ -1218,6 +1251,126 @@ void idRenderWorldLocal::SetRenderView( const renderView_t *renderView ) {
 
 /*
 ====================
+R_ForcedAmbientLightMaterial
+
+The light shader of the r_forceAmbient light: an ambient light (non-directional
+bump mapping, no specular, no shadows) whose projection and falloff are flat, so
+every surface it covers gets the same level. Generated here rather than taken
+from a material file: lights/ambientLight in the stock lights.mtr projects
+gfx/lights/squarelight1a, which would darken toward the light's edges. The
+definition is the built-in default text idMaterial::SetDefaultText gives this
+name, so it survives a decl purge or reloadDecls, and an implicit declaration
+stays out of the network decl checksum. InitFromMap calls this during the
+level load, so the parse is part of the load and not a non-precached decl.
+====================
+*/
+const idMaterial *R_ForcedAmbientLightMaterial( void ) {
+	const idMaterial *material = declManager->FindMaterial( "_forcedAmbientLight" );
+	return ( material != NULL && material->IsAmbientLight() ) ? material : NULL;
+}
+
+/*
+====================
+idRenderWorldLocal::IsForcedAmbientLight
+====================
+*/
+bool idRenderWorldLocal::IsForcedAmbientLight( const idRenderLightLocal *light ) const {
+	return light != NULL && forcedAmbientLightHandle >= 0 && light->index == forcedAmbientLightHandle
+		&& forcedAmbientLightHandle < lightDefs.Num() && lightDefs[ forcedAmbientLightHandle ] == light;
+}
+
+/*
+====================
+idRenderWorldLocal::UpdateForcedAmbientLight
+
+r_forceAmbient, the Ambient Light setting, as retail describes it: "Force a
+single ambient light throughout the level if > 0 (intensity 0..1)". While it is
+above zero, a map's world holds one ambient light of that intensity covering the
+whole map. It lights every surface through the ordinary interaction path of
+whichever back end draws the view, so surfaces keep their own colour and detail;
+the earlier full-screen lift toward white washed them out instead.
+
+The light is a point light centred on the map with twice its extent as radius,
+so the whole map sits well inside its flat projection. Its area is cleared every
+frame: from the map's centre it could otherwise land in an area behind a closed
+door and be culled for the whole view. Worlds without a map (GUI model windows)
+are left alone.
+====================
+*/
+void idRenderWorldLocal::UpdateForcedAmbientLight( void ) {
+	const float level = idMath::ClampFloat( 0.0f, 1.0f, r_forceAmbient.GetFloat() );
+	idRenderLightLocal *existing = ( forcedAmbientLightHandle >= 0 && forcedAmbientLightHandle < lightDefs.Num() )
+		? lightDefs[ forcedAmbientLightHandle ] : NULL;
+	const idMaterial *material = R_ForcedAmbientLightMaterial();
+	if ( existing != NULL && existing->lightShader != material ) {
+		existing = NULL;	// the handle went with the defs of a previous map
+	}
+	if ( existing == NULL ) {
+		forcedAmbientLightHandle = -1;
+	}
+
+	const bool wanted = level > 0.0f && material != NULL && mapName.Length() > 0
+		&& numPortalAreas > 0 && localModels.Num() > 0;
+	if ( !wanted ) {
+		if ( existing != NULL ) {
+			FreeLightDef( forcedAmbientLightHandle );
+		}
+		forcedAmbientLightHandle = -1;
+		forcedAmbientLightLevel = 0.0f;
+		return;
+	}
+
+	if ( existing != NULL ) {
+		if ( level != forcedAmbientLightLevel ) {
+			// only the colour changes, so the derived data and interactions stay
+			renderLight_t parms = existing->parms;
+			parms.shaderParms[ SHADERPARM_RED ] = level;
+			parms.shaderParms[ SHADERPARM_GREEN ] = level;
+			parms.shaderParms[ SHADERPARM_BLUE ] = level;
+			UpdateLightDef( forcedAmbientLightHandle, &parms );
+			forcedAmbientLightLevel = level;
+		}
+	} else {
+		idBounds bounds;
+		bounds.Clear();
+		for ( int i = 0; i < localModels.Num(); i++ ) {
+			if ( localModels[ i ] != NULL ) {
+				bounds.AddBounds( localModels[ i ]->Bounds() );
+			}
+		}
+		if ( bounds.IsCleared() ) {
+			return;
+		}
+		const idVec3 halfSize = ( bounds[ 1 ] - bounds[ 0 ] ) * 0.5f;
+
+		renderLight_t parms;
+		memset( &parms, 0, sizeof( parms ) );
+		parms.axis.Identity();
+		parms.origin = bounds.GetCenter();
+		parms.pointLight = true;
+		for ( int i = 0; i < 3; i++ ) {
+			parms.lightRadius[ i ] = Max( halfSize[ i ], 64.0f ) * 2.0f + 64.0f;
+		}
+		parms.shader = material;
+		parms.noShadows = true;
+		parms.noSpecular = true;
+		parms.detailLevel = DEFAULT_LIGHT_DETAIL_LEVEL;
+		parms.shaderParms[ SHADERPARM_RED ] = level;
+		parms.shaderParms[ SHADERPARM_GREEN ] = level;
+		parms.shaderParms[ SHADERPARM_BLUE ] = level;
+		parms.shaderParms[ SHADERPARM_ALPHA ] = 1.0f;
+		forcedAmbientLightHandle = AddLightDef( &parms );
+		forcedAmbientLightLevel = level;
+	}
+
+	if ( forcedAmbientLightHandle >= 0 && forcedAmbientLightHandle < lightDefs.Num()
+			&& lightDefs[ forcedAmbientLightHandle ] != NULL ) {
+		lightDefs[ forcedAmbientLightHandle ]->areaNum = -1;
+	}
+}
+
+/*
+====================
 RenderScene
 
 Draw a 3D view into a part of the window, then return
@@ -1270,6 +1423,8 @@ void idRenderWorldLocal::RenderScene( const renderView_t *renderView, int render
 	// close any gui drawing
 	tr.guiModel->EmitFullScreen();
 	tr.guiModel->Clear();
+
+	UpdateForcedAmbientLight();
 
 	int startTime = Sys_Milliseconds();
 	const bool independent = (renderFlags & RF_INDEPENDENT_VIEW) != 0;

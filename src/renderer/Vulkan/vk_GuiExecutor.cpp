@@ -133,6 +133,7 @@ void VK_PostProcess_CaptureWorldDepth( const viewDef_t *viewDef, int fillPhase, 
 bool VK_PostProcess_PrepareSSAOField( const viewDef_t *viewDef );
 bool VK_PostProcess_DrawSceneEffects( const viewDef_t *viewDef );
 bool VK_SceneEffects_DrawPreFog( const viewDef_t *viewDef, int processed );
+bool VK_SceneEffects_DrawPathTracedPreFog( const viewDef_t *viewDef );
 void VK_PostProcess_DrawVolumetricLights( const viewDef_t *viewDef, const char *externalDecline );
 bool VK_PostProcess_CompositeVolumetrics( const viewDef_t *viewDef );
 bool VK_PostProcess_CompositeVolumetricFog( const viewDef_t *viewDef );
@@ -4708,7 +4709,7 @@ static void VK_Ring_MaybeGrowVertexRing( int slot ) {
 			? Min( static_cast<uint64_t>( VK_VERTEX_RING_BYTES ),
 					static_cast<uint64_t>( vkCtx.deviceProperties.limits.maxStorageBufferRange ) )
 			: static_cast<uint64_t>( VK_VERTEX_RING_BYTES );
-	const int nextCapacity = static_cast<int>( Min( maxAllowed, static_cast<uint64_t>( ring.capacity ) * 2ull ) );
+	const int nextCapacity = static_cast<int>( Min( maxAllowed, static_cast<uint64_t>( ring.capacity ) * 2 ) );
 	if ( nextCapacity <= ring.capacity ) {
 		return;
 	}
@@ -4739,7 +4740,7 @@ static void VK_Ring_MaybeGrowIndexRing( int slot ) {
 	ring.growRequested = false;
 	const int nextCapacity = static_cast<int>( Min(
 			static_cast<uint64_t>( VK_INDEX_RING_BYTES ),
-			static_cast<uint64_t>( ring.capacity ) * 2ull ) );
+			static_cast<uint64_t>( ring.capacity ) * 2 ) );
 	if ( nextCapacity <= ring.capacity ) {
 		return;
 	}
@@ -6226,7 +6227,11 @@ bool VK_GuiExecutor_BeginFrame( void ) {
 	VkImageMemoryBarrier2 toAttachment[ 2 ];
 	memset( toAttachment, 0, sizeof( toAttachment ) );
 	toAttachment[ 0 ].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-	toAttachment[ 0 ].srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+	// openQ4: the submission waits on the acquire semaphore at colour-attachment
+	// output, so the swapchain image's layout change must start there too (as
+	// VK_HDROutput_Barrier's does). From the top of the pipe it was ordered
+	// before that wait and could rewrite an image the display still showed.
+	toAttachment[ 0 ].srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
 	toAttachment[ 0 ].dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
 	toAttachment[ 0 ].dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
 	toAttachment[ 0 ].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -12095,67 +12100,6 @@ bool VK_Exec_BindTransientVertices( VkCommandBuffer cmd, const void *data, int b
 	return true;
 }
 
-/*
-====================
-VK_Exec_DrawAmbientFloor
-
-RB_STD_ForceAmbient (draw_common.cpp): r_forceAmbient, the Ambient Light
-setting, lifts the whole view once its ambient and light-grid passes are in,
-dst + ambient * ( 1 - dst ). One triangle covers the view's scissor through
-the GUI pipeline and the white image, with OpenGL's blend and neither depth
-nor stencil tested. OpenGL's other source of the floor, the 0.2 it adds while
-its ARB interaction programs are unusable, has no Vulkan counterpart. Returns
-true when it drew; the caller's next pass latches its own state, as after the
-other overlays of VK_SceneEffects_DrawPreFog.
-====================
-*/
-bool VK_Exec_DrawAmbientFloor( const viewDef_t *viewDef ) {
-	const float ambient = idMath::ClampFloat( 0.0f, 1.0f, r_forceAmbient.GetFloat() );
-	if ( ambient <= 0.0f || viewDef == NULL || viewDef->viewEntitys == NULL
-			|| !vkExec.frameOpen || !vkExec.mainScopeOpen || vkExec.cmd == VK_NULL_HANDLE ) {
-		return false;
-	}
-	VkCommandBuffer cmd = vkExec.cmd;
-	const VkDescriptorSet white = VK_GuiExecutor_GetImageDescriptor( globalImages->whiteImage->GetDeviceHandle() );
-	// a perforated surface drawn just before may have left its coverage flag set
-	vkExec.alphaToCoverageSurface = false;
-	const VkPipeline pipeline = VK_GuiExecutor_GetPipeline( GLS_SRCBLEND_ONE_MINUS_DST_COLOR | GLS_DSTBLEND_ONE );
-	if ( white == VK_NULL_HANDLE || pipeline == VK_NULL_HANDLE ) {
-		return false;
-	}
-	idDrawVert vertices[ 3 ];
-	memset( vertices, 0, sizeof( vertices ) );
-	vertices[ 0 ].xyz.Set( -1.0f, -1.0f, 0.5f );
-	vertices[ 1 ].xyz.Set( 3.0f, -1.0f, 0.5f );
-	vertices[ 2 ].xyz.Set( -1.0f, 3.0f, 0.5f );
-	if ( !VK_Exec_BindTransientVertices( cmd, vertices, sizeof( vertices ) )
-			|| !VK_Exec_SetViewViewport( cmd, viewDef, 1.0f ) ) {
-		return false;
-	}
-	// the scissor may be smaller than the viewport for subviews
-	VK_Exec_SetViewScissor( cmd, viewDef, VK_Exec_ActiveFramebufferHeight() );
-	vkCmdSetDepthTestEnable( cmd, VK_FALSE );
-	vkCmdSetDepthWriteEnable( cmd, VK_FALSE );
-	vkCmdSetDepthCompareOp( cmd, VK_COMPARE_OP_ALWAYS );
-	vkCmdSetDepthBiasEnable( cmd, VK_FALSE );
-	vkCmdSetStencilTestEnable( cmd, VK_FALSE );
-	vkCmdSetCullMode( cmd, VK_CULL_MODE_NONE );	// so mirror views also get it
-
-	vkGuiPushConstants_t push;
-	memset( &push, 0, sizeof( push ) );
-	push.mvp[ 0 ] = push.mvp[ 5 ] = push.mvp[ 10 ] = push.mvp[ 15 ] = 1.0f;
-	push.stageColor[ 0 ] = push.stageColor[ 1 ] = push.stageColor[ 2 ] = ambient;
-	push.stageColor[ 3 ] = 1.0f;
-	push.texMatrixS[ 0 ] = 1.0f;
-	push.texMatrixT[ 1 ] = 1.0f;
-	vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline );
-	vkCmdBindDescriptorSets( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vkExec.pipelineLayout, 0, 1, &white, 0, NULL );
-	vkCmdPushConstants( cmd, vkExec.pipelineLayout,
-			VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( push ), &push );
-	vkCmdDraw( cmd, 3, 1, 0, 0 );
-	return true;
-}
-
 // VK_Exec_CurrentPipelineTarget().samples for passes outside this file
 bool VK_Exec_ActiveTargetMultisampled( void ) {
 	return VK_Exec_CurrentPipelineTarget().samples != VK_SAMPLE_COUNT_1_BIT;
@@ -17392,8 +17336,7 @@ static bool VK_ClassicWorldAmbient_Preflight( const viewDef_t *viewDef ) {
 			|| r_skipAmbient.GetBool() || r_skipRender.GetBool()
 			|| r_skipRenderContext.GetBool()
 			|| r_portalsDistanceCull.GetBool()
-			|| r_celShading.GetBool() || r_celShadingWorld.GetBool()
-			|| r_forceAmbient.GetFloat() > 0.0f ) {
+			|| r_celShading.GetBool() || r_celShadingWorld.GetBool() ) {
 		return VK_ClassicWorldAmbient_Fail( viewDef,
 			CLASSIC_WORLD_AMBIENT_FAILURE_BACKEND_REJECTED,
 			VK_CLASSIC_WORLD_AMBIENT_REJECT_VIEW_MUTATION );
@@ -18721,9 +18664,11 @@ void VK_GuiExecutor_Draw3DView( const viewDef_t *viewDef ) {
 			vkGpuPhaseScope compositionTiming( cmd, VK_GPU_PHASE_WORLD_COMPOSITION, profileMainView );
 			// ---- light grid, player visibility effects, cel shells ----
 			// RB_STD_DrawView draws them between the pre-fog material
-			// passes and the fog (vk_SceneEffects.cpp). In Path Traced mode,
-			// multi-bounce GI supersedes light-grid indirect lighting.
-			if ( !rtPathTracedOwned && VK_SceneEffects_DrawPreFog( viewDef, processed ) ) {
+			// passes and the fog (vk_SceneEffects.cpp). A Path Traced view
+			// keeps only the light grid, as baked bounce light its own
+			// calibrated bounce cannot replace (RT-07).
+			if ( rtPathTracedOwned ? VK_SceneEffects_DrawPathTracedPreFog( viewDef )
+					: VK_SceneEffects_DrawPreFog( viewDef, processed ) ) {
 				backEnd.currentRenderCopied = false;
 			}
 			if ( !VK_HDRScene_EndOpaque( viewDef ) ) {
@@ -18889,6 +18834,7 @@ void VK_GuiExecutor_Draw3DView( const viewDef_t *viewDef ) {
 					continue;
 				}
 
+				bool pathTracedBakedOnly = false;
 				if ( pass < 2 ) {
 					// pre-fog: decals + sort < SS_MEDIUM; post-fog:
 					// SS_MEDIUM..<SS_POST_PROCESS.
@@ -18904,13 +18850,24 @@ void VK_GuiExecutor_Draw3DView( const viewDef_t *viewDef ) {
 					// In Path Traced mode, opaque emissive/ambient surfaces were already
 					// composited by the path tracer. Retain only decals, in-world GUIs,
 					// and skybox brushes during pre-fog pass 0 to prevent double-counting.
+					// Skies include the cube-texgen skies stock maps use without the
+					// `sky` keyword; the G-buffer leaves them as background.
+					// A classic receiver of a linear HDR view also draws its prepared
+					// baked light-grid diffuse, and nothing else: the display-referred
+					// frame adds the same grid in VK_SceneEffects_DrawPathTracedPreFog
+					// (RT-07). Native PBR receivers would add environment specular the
+					// path tracer already traces, so they keep the exclusion.
 					if ( rtPathTracedOwned && pass == 0
 							&& !isDecal
 							&& ( drawSurf->space == NULL || !drawSurf->space->surfaceGuiSpace )
-							&& !shader->TestMaterialFlag( MF_SKY ) ) {
-						continue;
+							&& !VK_RayTracing_MaterialIsSky( shader ) ) {
+						if ( shader->HasPBR() || shader->Coverage() == MC_TRANSLUCENT
+								|| !VK_PBR_BakedSurfaceOwned( viewDef, drawSurf ) ) {
+							continue;
+						}
+						pathTracedBakedOnly = true;
 					}
-					if ( shader->TestMaterialFlag( MF_NEED_CURRENT_RENDER )
+					if ( !pathTracedBakedOnly && shader->TestMaterialFlag( MF_NEED_CURRENT_RENDER )
 							&& shader->GetSort() < SS_POST_PROCESS
 							&& !backEnd.currentRenderCopied ) {
 						if ( VK_Exec_AutomaticCaptureAllowed() ) {
@@ -18967,7 +18924,11 @@ void VK_GuiExecutor_Draw3DView( const viewDef_t *viewDef ) {
 				// RB_STD_T_RenderShaderPasses brackets every ambient stage
 				// of a perforated surface with alpha-to-coverage
 				vkExec.alphaToCoverageSurface = VK_Exec_UseAlphaToCoverage( shader );
-				VK_Exec_DrawAmbientStages( viewDef, drawSurf, tri, mvp, true );
+				if ( pathTracedBakedOnly ) {
+					(void)VK_PBR_DrawEnvironment( cmd, viewDef, drawSurf, tri, mvp );
+				} else {
+					VK_Exec_DrawAmbientStages( viewDef, drawSurf, tri, mvp, true );
+				}
 				vkExec.alphaToCoverageSurface = false;
 
 				if ( shader->TestMaterialFlag( MF_POLYGONOFFSET ) ) {

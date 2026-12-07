@@ -331,6 +331,10 @@ static void VideoCapture_AfterPresent(){}
 static void RetainedUI_FrameSubmitted(){++completedFrames;}
 static double LoadingPresentation_Now(){return 0.0;}
 static void LoadingPresentation_Presented(double,double){}
+// no video recording: the capture hooks around an in-sequence update return at
+// once, as VideoCapture.cpp does while its state is VIDEO_CAPTURE_IDLE
+static void VideoCapture_BeforePresent(){}
+static void VideoCapture_AfterPresent(){}
 // no headset session: the VR frame bracket around the update is inert (VRSystem.h)
 struct FrameVRSystem {
     void BeginFrame(){} void DrawMenuPointer(){} void EndFrame(){}
