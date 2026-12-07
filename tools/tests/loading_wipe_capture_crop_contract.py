@@ -66,8 +66,6 @@ int com_ticNumber=500;
 int com_editors=0;
 bool Sys_IsWindowVisible(){return true;}
 void Sys_GrabMouseCursor(bool){}
-void VideoCapture_BeforePresent(){}
-void VideoCapture_AfterPresent(){}
 void RetainedUI_FrameSubmitted(){}
 // No video recording runs: VideoCapture.cpp's present hooks return at once while idle.
 void VideoCapture_BeforePresent(){}

@@ -128,4 +128,3 @@ public:
     bool mouseDown=false;usercmd_t cmd;
 } localUsercmdGen;
 idEventLoop* eventLoop=nullptr;
-static bool VR_HasInputFocus(){return false;}
