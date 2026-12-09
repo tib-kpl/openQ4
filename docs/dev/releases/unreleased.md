@@ -10,6 +10,8 @@ the [development roadmap](../roadmap.md) for current scope.
 
 ## Highlights
 
+- **The Android app is now named "Quake 4" and listed as a game.** The launcher label reads Quake 4 instead of openQ4, and the app declares itself a game, so Android handhelds and launchers file it under Games. The package name is unchanged, so an update keeps your settings and game files.
+
 - **A damaged settings recovery file no longer stops the game at startup.** When `ui-settings-recovery.dat` cannot be read by any known format (truncated, or left by a much older build), openQ4 now renames it to `ui-settings-recovery.dat.corrupt` and starts with your last saved settings, instead of refusing to start until you delete it by hand, which Android players could not do.
 
 - **VR usability, Steam Frame controllers, Blaster two-handed grip and 3D interact brackets.**
