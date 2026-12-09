@@ -1,0 +1,139 @@
+# GitLab mirror of .github/workflows/android-release-on-commit.yml + android-build.yml:
+# every commit on the default branch builds the signed release APK and publishes it as a
+# GitLab release tagged android-v<version> (the APK and the corresponding dependency sources).
+#
+# Needs, in Settings > CI/CD > Variables (masked, and protected if main is protected):
+#   ANDROID_RELEASE_KEYSTORE_BASE64   the release key (PKCS#12), base64 on one line
+#   ANDROID_RELEASE_STORE_PASSWORD    its password (a PKCS#12 key shares the store password)
+#   ANDROID_RELEASE_KEY_ALIAS         its alias
+# Use the same key as the GitHub builds or the APKs cannot be installed over each other.
+# Optional: CI_UPLOAD_BASE, an API address that reaches GitLab without the 100 MB-per-request proxy
+# (for example http://192.168.1.10:8929/api/v4): the APK is about 800 MB.
+#
+# Versions are 0.14.5xx so they never collide with the GitHub builds (0.14.1xx), which share the tags
+# of this mirror; the release job below keeps them apart on purpose.
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+stages: [android]
+
+variables:
+  GIT_DEPTH: "0"
+  ANDROID_NDK_VERSION: "30.0.16248370"
+  ANDROID_CMDLINE_TOOLS: "11076708"
+  GRADLE_VERSION: "8.12"
+  ANDROID_HOME: "$CI_PROJECT_DIR/.cache/android-sdk"
+  ANDROID_SDK_ROOT: "$CI_PROJECT_DIR/.cache/android-sdk"
+  GRADLE_USER_HOME: "$CI_PROJECT_DIR/.cache/gradle-home"
+  DEBIAN_FRONTEND: noninteractive
+
+android-release:
+  stage: android
+  image: ubuntu:24.04
+  timeout: 2h
+  # A cancelled run would leave a commit without its APK: queue instead.
+  resource_group: android-release
+  interruptible: false
+  cache:
+    key: openq4-android-toolchain
+    paths:
+      - .cache/android-sdk/
+      - .cache/gradle-$GRADLE_VERSION/
+  script:
+    - |
+      set -euo pipefail
+      : "${ANDROID_RELEASE_KEYSTORE_BASE64:?Set the ANDROID_RELEASE_KEYSTORE_BASE64 CI/CD variable}"
+      : "${ANDROID_RELEASE_STORE_PASSWORD:?Set the ANDROID_RELEASE_STORE_PASSWORD CI/CD variable}"
+      : "${ANDROID_RELEASE_KEY_ALIAS:?Set the ANDROID_RELEASE_KEY_ALIAS CI/CD variable}"
+
+      # Three numeric components, each at most 999 (versionCode = major*1e6 + minor*1e3 + patch).
+      patch=$((500 + CI_PIPELINE_IID))
+      if [ "${patch}" -gt 999 ]; then
+        echo "Pipeline ${CI_PIPELINE_IID} no longer fits the CI version scheme; raise the minor base." >&2
+        exit 1
+      fi
+      export OPENQ4_ANDROID_VERSION="0.14.${patch}"
+      # tools/build/build_android_release.sh reads the commit from this name.
+      export GITHUB_SHA="${CI_COMMIT_SHA}"
+
+      echo "== Toolchains"
+      apt-get update
+      apt-get install -y --no-install-recommends ca-certificates curl git jq unzip xz-utils \
+        python3 python3-pip python3-venv python-is-python3 openjdk-17-jdk-headless \
+        cmake pkg-config ninja-build build-essential
+      python3 -m venv "${CI_PROJECT_DIR}/.venv"
+      . "${CI_PROJECT_DIR}/.venv/bin/activate"
+      python -m pip install --quiet meson ninja
+      export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+
+      mkdir -p .cache
+      if [ ! -x ".cache/gradle-${GRADLE_VERSION}/bin/gradle" ]; then
+        curl --fail --location --retry 3 -o .cache/gradle.zip \
+          "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip"
+        unzip -q .cache/gradle.zip -d .cache
+        rm -f .cache/gradle.zip
+        mv ".cache/gradle-${GRADLE_VERSION}" ".cache/gradle-${GRADLE_VERSION}.tmp" 2>/dev/null || true
+        mv ".cache/gradle-${GRADLE_VERSION}.tmp" ".cache/gradle-${GRADLE_VERSION}"
+      fi
+      export PATH="${CI_PROJECT_DIR}/.cache/gradle-${GRADLE_VERSION}/bin:${PATH}"
+
+      sdkmanager="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+      if [ ! -x "${sdkmanager}" ]; then
+        curl --fail --location --retry 3 -o .cache/cmdline-tools.zip \
+          "https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_CMDLINE_TOOLS}_latest.zip"
+        mkdir -p "${ANDROID_HOME}/cmdline-tools"
+        unzip -q .cache/cmdline-tools.zip -d "${ANDROID_HOME}/cmdline-tools"
+        mv "${ANDROID_HOME}/cmdline-tools/cmdline-tools" "${ANDROID_HOME}/cmdline-tools/latest"
+        rm -f .cache/cmdline-tools.zip
+      fi
+      yes | "${sdkmanager}" --licenses >/dev/null || true
+      "${sdkmanager}" "ndk;${ANDROID_NDK_VERSION}" 'platforms;android-35' 'build-tools;35.0.0'
+      export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}"
+
+      echo "== Build ${OPENQ4_ANDROID_VERSION}"
+      bash tools/build/build_android_release.sh
+
+      echo "== Sign and verify"
+      umask 077
+      key_file="${CI_PROJECT_DIR}/.tmp/android-release/release.p12"
+      trap 'rm -f -- "${key_file}"' EXIT
+      printf '%s' "${ANDROID_RELEASE_KEYSTORE_BASE64}" | base64 --decode > "${key_file}"
+      tools_dir="${ANDROID_HOME}/build-tools/35.0.0"
+      apk="${CI_PROJECT_DIR}/.tmp/android-release/output/openq4-${OPENQ4_ANDROID_VERSION}-android-arm64-experimental.apk"
+      export ANDROID_RELEASE_STORE_PASSWORD
+      "${tools_dir}/zipalign" -P 16 -f 4 \
+        builddir/android-apk/app/outputs/apk/release/app-release-unsigned.apk "${apk}"
+      "${tools_dir}/apksigner" sign --ks "${key_file}" \
+        --ks-key-alias "${ANDROID_RELEASE_KEY_ALIAS}" \
+        --ks-pass env:ANDROID_RELEASE_STORE_PASSWORD \
+        --v4-signing-enabled false "${apk}"
+      python tools/build/verify_android_apk.py --apk "${apk}" \
+        --stage .install/android/arm64-v8a --version "${OPENQ4_ANDROID_VERSION}" \
+        --build-tools "${tools_dir}" --certificate mobile/android/release-signing-cert.pem
+
+      echo "== Publish"
+      api="${CI_UPLOAD_BASE:-${CI_API_V4_URL}}"
+      tag="android-v${OPENQ4_ANDROID_VERSION}"
+      links='[]'
+      for f in .tmp/android-release/output/*.apk .tmp/android-release/output/*-dependency-sources.tar.xz; do
+        name="$(basename "${f}")"
+        url="${api}/projects/${CI_PROJECT_ID}/packages/generic/openq4-android/${OPENQ4_ANDROID_VERSION}/${name}"
+        curl --fail --silent --show-error --retry 3 --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file "${f}" "${url}"
+        # The release page links the address people reach, not the (possibly internal) upload address.
+        public="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/openq4-android/${OPENQ4_ANDROID_VERSION}/${name}"
+        links="$(printf '%s' "${links}" | jq -c --arg n "${name}" --arg u "${public}" '. + [{name: $n, url: $u, link_type: "package"}]')"
+      done
+      body="$(jq -n --arg tag "${tag}" --arg sha "${CI_COMMIT_SHA}" --arg ver "${OPENQ4_ANDROID_VERSION}" --argjson links "${links}" \
+        '{tag_name: $tag, ref: $sha, name: ("openQ4 Android " + $ver),
+          description: ("Android build of commit " + $sha + ". Install the signed APK; it needs your own Quake 4 game files."),
+          assets: {links: $links}}')"
+      code="$(printf '%s' "${body}" | curl --silent --output .tmp/release-response.json --write-out '%{http_code}' \
+        --request POST --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --header 'Content-Type: application/json' \
+        --data-binary @- "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/releases")"
+      case "${code}" in
+        2*) echo "Release ${tag} created." ;;
+        *) echo "Release creation refused (${code}): $(head -c 400 .tmp/release-response.json)" >&2; exit 1 ;;
+      esac
