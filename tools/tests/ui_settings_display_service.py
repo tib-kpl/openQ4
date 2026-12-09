@@ -85,6 +85,11 @@ bool DurableReplaceExact(const std::string& path,const std::string& bytes,std::s
     if(!replaceFailure || replacePublishes)files[path]=bytes;
     if(replaceFailure){error="uncertain replacement";return false;}error.clear();return true;
 }
+bool DurableMoveExact(const std::string& from,const std::string& to,bool& moved,std::string& error){
+    trace.push_back("move-journal");Check(leases.contains(lockFile),"journal move requires process lease");moved=false;
+    if(!files.contains(from) || files.contains(to)){error="move refused";return false;}
+    files[to]=files.at(from);files.erase(from);moved=true;error.clear();return true;
+}
 bool DurableRemoveExact(const std::string& path,std::string& error){
     trace.push_back("remove-journal");Check(leases.contains(lockFile),"journal removal requires process lease");
     if(removeFailure){error="remove failure";return false;}files.erase(path);error.clear();return true;
@@ -263,6 +268,11 @@ static SettingsAttempt PendingForStartup(SystemSettingsHost& settings,bool confi
     configWrites=0;writes=0;trace.clear();return a;
 }
 static void StartupCases(){
+    // A journal no known schema decodes is set aside and startup continues, rather than blocking every launch.
+    {ResetFixture();SystemSettingsHost settings;files[journalFile]="not a settings journal";
+      EngineSettingsDisplayHost host(settings);
+      Check(host.Startup(error) && !files.contains(journalFile) && files.contains(journalFile+".corrupt") && !host.RecoveryActive() && leases.empty(),
+        "undecodable recovery journal is quarantined and startup proceeds");}
     // A pre-preferences schema-1 record owns only its original 53 keys.
     // Replay the real service, including byte ownership and final persistence.
     for(bool confirmed:{false,true}){ResetFixture();SystemSettingsHost settings;auto a=PendingForStartup(settings,confirmed);

@@ -618,6 +618,21 @@ bool EngineSettingsDisplayHost::Finish(bool restoring, std::string& error) {
 	return FinishJournal(error);
 }
 
+// A journal no known schema or catalog decodes (truncated, from a build whose catalog is gone) can never be
+// replayed, and refusing to start until the player deletes it - impossible on Android, where the save folder is
+// private - recovers nothing. Set it aside under a free name, keeping the evidence, and start with the saved settings.
+static bool QuarantineUndecodableJournal(const std::string& journalPath,std::string& error) {
+	for (int n=0;n<9;++n) {
+		const std::string target=journalPath+(n?".corrupt."+std::to_string(n):std::string(".corrupt"));
+		bool moved=false; std::string moveError;
+		if (DurableMoveExact(journalPath,target,moved,moveError) || moved) {
+			common->Warning("UI settings startup recovery: the recovery journal could not be decoded (%s); moved to %s and starting with the saved settings",
+				error.c_str(),target.c_str());
+			return true;
+		}
+	}
+	return false;
+}
 bool EngineSettingsDisplayHost::Startup(std::string& error) {
 	if (RecoveryActive() || placementToken) return Fail(error,"Previous in-process settings recovery is unresolved");
 	if (!Paths(error) || !processLease.TryAcquire(lockPath,error)) { blocked=true; return false; }
@@ -642,7 +657,12 @@ bool EngineSettingsDisplayHost::Startup(std::string& error) {
 		}
 	}
 	StateValues currentCatalog;
-	if (!settings.Read(currentCatalog,error) || !DecodeSystemSettingsJournal(bytes,currentCatalog,journal,error)) return false;
+	if (!settings.Read(currentCatalog,error)) return false;
+	if (!DecodeSystemSettingsJournal(bytes,currentCatalog,journal,error)) {
+		SettingsJournalRecord undecodable; std::string recordError;
+		if (DecodeSettingsJournalRecord(bytes,SystemSettingsHost::Schema(),undecodable,recordError) || !QuarantineUndecodableJournal(journalPath,error)) return false;
+		Clear(); return true;
+	}
 	return StartupDisplay(bytes,false,error);
 }
 bool EngineSettingsDisplayHost::StartupDisplay(const std::string& bytes, bool combined, std::string& error) {
