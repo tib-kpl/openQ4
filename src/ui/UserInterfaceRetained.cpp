@@ -424,7 +424,7 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		// The stock GAME OPTIONS page, in its order (mouse and controller
 		// now on CONTROLS).
 		{"in_freeLook",{1}},{"ui_autoReload",{1}},{"ui_autoSwitch",{0,0,2,true,{},{0,1,2}}},{"in_toggleZoom",{1}},{"pm_zoomedSlow",{0,1,100,true}},
-		{"g_decals",{1}},{"ui_showGun",{1}},{"g_simpleItems",{0,0,3,true,{},{0,1,2,3}}},{"g_aimAssist",{0,0,3,true,{},{0,1,2,3}}},
+		{"g_decals",{1}},{"ui_showGun",{1}},{"g_simpleItems",{0,0,5,true,{},{0,1,2,3,4,5}}},{"g_aimAssist",{0,0,3,true,{},{0,1,2,3}}},
 		{"g_mpFlatOpponentWeapons",{0,0,1,true,{},{0,1}}},{"m_pitch",{2,0,0,false,{"0.022","-0.022"}}},{"m_smooth",{0,1,8,true}},
 		{"sensitivity",{0,0.01,30,false}},{"m_cpi",{0,0,32000,false}},{"m_filter",{0,0,31,true}},{"cl_mouseAccel",{0,-5,5,false}},
 		{"cl_mouseAccelOffset",{0,0,50,false}},{"cl_mouseAccelPower",{0,1,8,false}},{"cl_mouseSensCap",{0,0,100,false}},
@@ -486,6 +486,7 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"vr_hapticStrength",{2,0,0,false,{"0","0.5","1"}}},{"vr_twoHanded",{1}},
 		{"vr_comfortVignette",{2,0,0,false,{"0","0.5","1"}}},{"vr_physicalCrouch",{1}},
 		{"vr_playSpace",{0,0,2,true,{},{0,1,2}}},{"vr_body",{0,0,2,true,{},{0,1,2}}},{"vr_hudMode",{0,0,1,true,{},{1,0}}},{"vr_hrtf",{1}},
+		{"vr_weaponPitch",{0,-45,45,false}},{"vr_weaponYaw",{0,-30,30,false}},{"vr_hudWidth",{0,0.8,3.0,false}},
 		// GENERAL's VIDEO CAPTURE section (recordVideo, src/framework/VideoCapture.cpp).
 		{"com_videoFormat",{2,0,0,false,{"mp4","mkv","webm","mov","avi","gif"}}},{"com_videoQuality",{0,1,100,true}},
 		{"com_videoFPS",{0,24,120,true,{},{24,30,60,120}}},{"com_videoHeight",{0,0,2160,true,{},{0,480,720,1080,1440,2160}}},

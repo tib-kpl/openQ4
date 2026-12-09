@@ -23514,7 +23514,11 @@ bool idMultiplayerGame::Draw( int clientNum ) {
 	}
 
 	if ( player->spectating ) {
-		idEntity *specEnt = ( player->spectator >= 0 && player->spectator < MAX_CLIENTS ) ? gameLocal.entities[ player->spectator ] : NULL;
+		// A free-flying spectator views from its own slot. The multi-view demo
+		// viewer's slot is ENTITYNUM_NONE, past the client range, so it is
+		// matched by itself rather than by the client bounds check.
+		idEntity *specEnt = ( player->spectator == player->entityNumber ) ? player :
+			( player->spectator >= 0 && player->spectator < MAX_CLIENTS ) ? gameLocal.entities[ player->spectator ] : NULL;
 		viewPlayer = ( specEnt && specEnt->IsType( idPlayer::GetClassType() ) ) ? static_cast<idPlayer *>( specEnt ) : NULL;
 		if ( viewPlayer == NULL ) {
 			return false;
@@ -25024,7 +25028,8 @@ void idMultiplayerGame::PrintChatLine( const char *message, const bool teamChat 
 		body.RemoveEscapes();
 		bool you = false;
 		idPlayer *local = gameLocal.GetLocalPlayer();
-		if ( local && split > 0 ) {
+		// a multiview demo's viewer has no userinfo of its own
+		if ( local && split > 0 && local->GetUserInfo() != NULL ) {
 			const idStr own = OQ4_HudPlain( local->GetUserInfo()->GetString( "ui_name" ) );
 			you = !own.IsEmpty() && ( name == own || !idStr::Cmpn( name.c_str(), va( "%s (", own.c_str() ), own.Length() + 2 ) );
 		}

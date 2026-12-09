@@ -10,6 +10,28 @@ the [development roadmap](../roadmap.md) for current scope.
 
 ## Highlights
 
+- **VR usability, Steam Frame controllers, Blaster two-handed grip and 3D interact brackets.**
+  Based on Steam Frame playtest feedback: adds native `XR_VALVE_frame_controller_interaction`
+  support (full right A/B/X/Y + Menu, left four-way D-pad + View, and bumpers
+  instead of collapsed Touch fallback); moves the weapon wheel to the
+  weapon-hand grip (with off-hand grip dedicated to two-handed rifle foregrip
+  and new **two-handed Blaster pistol grip**); preserves `previousWeapon` across
+  campaign level loads and accepts either thumbstick on the single-player weapon
+  wheel; fixes the flickering double-cursor in VR menus (suppresses OS desktop
+  mouse sync/motion and hides the flat stock arrow cursor on menu GUIs while VR
+  owns the pointer); exposes **Weapon Aim Pitch** (`vr_weaponPitch`, now tilting
+  shots, laser sight, world-GUI rays and the weapon together), **Weapon Aim
+  Yaw** (`vr_weaponYaw`), and **VR HUD Size** (`vr_hudWidth`, enlarged from
+  `1.2` m to `2.0` m with one-time migration) on the Virtual Reality settings
+  tab in all 12 languages; replaces the misaligned flat 2D HUD terminal
+  brackets with per-eye **3D world-space "INTERACT" brackets** projected onto
+  the focused terminal itself; magnetically docks the health/armor wrist
+  display cleanly above the weapon/ammo block with smooth spring clip/unclip
+  motion whenever the hands come close together (such as the Blaster's
+  two-handed pistol grip); and adds analytic sub-pixel edge antialiasing across
+  VR wrist displays, world brackets, hit arcs, pointers, and laser beams under
+  a unified `ui_antialias` control (on by default).
+
 - **Co-op Horde Mode (`MP-26`).** Quake 4's Strogg army enters multiplayer in a
   12-wave or endless co-operative survival mode (solo with bots or co-op with
   friends), featuring flanking swarm AI (`g_hordeSwarmCoord`), jump-pad and
@@ -148,6 +170,14 @@ the [development roadmap](../roadmap.md) for current scope.
   (MP4, MKV, WebM, MOV, AVI, GIF), quality, frame rate, resolution, sound and
   timing are under Video Capture in Settings > Game Options. See
   [Record Video](../../user/video-capture.md).
+
+- **Film your matches like a cinematographer.** Camera rigs (`camRigPlay`)
+  play a scripted camera while you watch a multi-view demo or play single
+  player: crane shots, orbits round a player, a pull-out from a player's
+  eyes to over their shoulder, telephoto tracking and monster close-ups, with
+  depth of field that follows the subject and cameras that keep clear of
+  walls. Video of a multi-view demo now records one demo step per frame, so
+  every move is smooth. See [Camera Rigs](../../user/camera-rig.md).
 
 - **VR finds your headset, and the menus fit the headset.** VR Mode now
   has Off, On and **Automatic**: Automatic starts in VR when your headset

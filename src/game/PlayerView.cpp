@@ -696,7 +696,7 @@ void idPlayerView::SingleView( idUserInterface *hud, const renderView_t *view, i
 		idPresentationRendererScope rendererScope;
 		// The wheel's scene focus is part of how this view renders. The scene
 		// pass is often RF_NO_GUI, with the wheel drawn by a later GUI-only pass.
-		RequestViewDepthOfField( !pm_thirdPerson.GetBool() && !g_skipViewEffects.GetBool(),
+		RequestViewDepthOfField( !pm_thirdPerson.GetBool() && !g_skipViewEffects.GetBool() && !gameCameraRig.IsActive(),
 			*view, ScriptedDepthOfField::Evaluate( view->vieworg, view->viewaxis ) );
 		// jscott: portal sky rendering with KRABS
 		if ( gameLocal.isMultiplayer ) {
@@ -718,8 +718,12 @@ void idPlayerView::SingleView( idUserInterface *hud, const renderView_t *view, i
 		return;
 	}
 
-	// draw screen blobs
-	if ( !pm_thirdPerson.GetBool() && !g_skipViewEffects.GetBool() ) {
+	// draw screen blobs (a camera rig films the world without them). A rig's
+	// stretch through a player's own eyes is that player's view, so with the
+	// HUD on it keeps their HUD, as following them without a rig does.
+	const bool rigHidesOverlay = gameCameraRig.IsActive() &&
+		!( gameCameraRig.ShowsPlayerView() && g_showHud.GetBool() );
+	if ( !pm_thirdPerson.GetBool() && !g_skipViewEffects.GetBool() && !rigHidesOverlay ) {
 		// Soften the scene before damage indicators, HUD and wheel artwork.
 		DrawRetainedViewEffects( true );
 		if ( !gameLocal.isMultiplayer ) {
@@ -1172,6 +1176,7 @@ void idPlayerView::VRView( idUserInterface *hud, const renderView_t *view, const
 	// of sight, as in head aim, wherever the weapon hand points; multiplayer
 	// has no vehicle in stereo, and a single player seat must not leave it there
 	cvarSystem->SetCVarBool( "vr_hudOnSight", !gameLocal.isMultiplayer && player->IsInVehicle() );
+	cvarSystem->SetCVarBool( "vr_weaponPistolGrip", player->IsVRPistolGrip() );
 
 	idVec3 eyeOrigin;
 	idMat3 eyeAxis;
@@ -1229,6 +1234,12 @@ void idPlayerView::VRView( idUserInterface *hud, const renderView_t *view, const
 		player->GetVRWristStatus( wristStatus );
 	}
 	VRWrist_Prepare( wristStatus, vrFrame, eyeOrigin, trackingYaw, wrists && !vrFrame.menuUp, wrists && !vrFrame.menuUp );
+	vrInteractBrackets_t interactBrackets;
+	interactBrackets.valid = false;
+	if ( !vrFrame.menuUp ) {
+		player->GetVRInteractBrackets( interactBrackets );
+	}
+	VRWrist_PrepareBrackets( interactBrackets, zoomScale );
 	const idMaterial *whiteMaterial = ( drawAimMarker || pointerValid || vignette > 0.01f ) ? declManager->FindMaterial( "_white" ) : NULL;
 	const idMaterial *aimMaterial = ( drawAimMarker || pointerValid ) ? whiteMaterial : NULL;
 	const idMaterial *vignetteMaterial = vignette > 0.01f ? whiteMaterial : NULL;

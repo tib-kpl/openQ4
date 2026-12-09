@@ -1757,8 +1757,10 @@ static bool VK_Post_EnsureEarlyWorldTarget( int width, int height ) {
 	return target != NULL && target->EnsureDeviceHandle();
 }
 
-// Depth 1 where the captured world depth or a neighbour is far, else 0;
-// colour is untouched (blend ZERO, ONE).
+// Depth 1 where the captured world depth or a neighbour is far, else 0.
+// Depth-only: every colour channel is masked and the shader writes none.
+// The gl_FragDepth write needs RADV's epilog cache, which exists only with
+// extendedDynamicState enabled (VK_Device_Init, #267).
 static bool VK_Post_DrawSkyMask( const viewDef_t *portal, idImage *worldDepth ) {
 	const VkShaderModule fragModule = VK_Post_SceneModule( VK_POST_MODULE_SKY_MASK );
 	VkCommandBuffer cmd = VK_Exec_ActiveCmd();
@@ -1769,7 +1771,7 @@ static bool VK_Post_DrawSkyMask( const viewDef_t *portal, idImage *worldDepth ) 
 	const VkDescriptorSet sets[ 1 ] = { VK_Post_Descriptor( worldDepth ) };
 	const int uniformOffset = VK_Exec_InteractionUniformAlloc( block, sizeof( block ) );
 	const VkPipeline pipeline = VK_Exec_PostPipeline( VK_POST_SKY_MASK, vkPost.fullscreenVert, fragModule,
-			GLS_SRCBLEND_ZERO | GLS_DSTBLEND_ONE );
+			GLS_COLORMASK | GLS_ALPHAMASK );
 	if ( !VK_Post_SetsReady( pipeline, sets, 1, uniformOffset ) ) {
 		return false;
 	}
@@ -4344,8 +4346,11 @@ typedef struct vkPostUnderwaterBlock_s {
 } vkPostUnderwaterBlock_t;
 
 bool VK_PostProcess_DrawUnderwater( const viewDef_t *viewDef ) {
-	const float amount = idMath::ClampFloat( 0.0f, 1.0f, tr.underwaterAmount );
-	if ( amount <= 0.001f || viewDef == NULL || !RB_UnderwaterViewAvailable()
+	if ( viewDef == NULL ) {
+		return false;
+	}
+	const float amount = idMath::ClampFloat( 0.0f, 1.0f, viewDef->underwaterAmount );
+	if ( amount <= 0.001f || !RB_UnderwaterViewAvailable()
 			|| !VK_Post_IsMainSceneView( viewDef ) || !VK_GuiExecutor_FrameIsOpen() ) {
 		return false;
 	}
@@ -4374,10 +4379,10 @@ bool VK_PostProcess_DrawUnderwater( const viewDef_t *viewDef ) {
 	block.depthInfo[ 2 ] = amount;
 	// the view's own clock, not a count of rendered frames (as on OpenGL)
 	block.depthInfo[ 3 ] = viewDef->floatTime;
-	block.tint[ 0 ] = idMath::ClampFloat( 0.0f, 1.0f, tr.underwaterTint.x );
-	block.tint[ 1 ] = idMath::ClampFloat( 0.0f, 1.0f, tr.underwaterTint.y );
-	block.tint[ 2 ] = idMath::ClampFloat( 0.0f, 1.0f, tr.underwaterTint.z );
-	block.fogParams[ 0 ] = Max( 1.0f, tr.underwaterFogDistance * Max( 0.01f, r_underwaterVisibility.GetFloat() ) );
+	block.tint[ 0 ] = idMath::ClampFloat( 0.0f, 1.0f, viewDef->underwaterTint.x );
+	block.tint[ 1 ] = idMath::ClampFloat( 0.0f, 1.0f, viewDef->underwaterTint.y );
+	block.tint[ 2 ] = idMath::ClampFloat( 0.0f, 1.0f, viewDef->underwaterTint.z );
+	block.fogParams[ 0 ] = Max( 1.0f, viewDef->underwaterFogDistance * Max( 0.01f, r_underwaterVisibility.GetFloat() ) );
 	block.fogParams[ 1 ] = depthImage != NULL ? 1.0f : 0.0f;
 	block.fogParams[ 2 ] = (float)width / (float)height;
 	block.effectParams0[ 0 ] = idMath::ClampFloat( 0.0f, 4.0f, r_underwaterWarp.GetFloat() ) * 0.0035f;

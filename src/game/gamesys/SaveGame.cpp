@@ -2955,6 +2955,9 @@ void idRestoreGame::ReadContactInfo( contactInfo_t &contactInfo ) {
 	ReadInt( contactInfo.modelFeature );
 	ReadInt( contactInfo.trmFeature );
 	ReadInt( contactInfo.entityNum );
+	if ( contactInfo.entityNum < 0 || contactInfo.entityNum >= MAX_GENTITIES ) {
+		contactInfo.entityNum = ENTITYNUM_NONE;
+	}
 	ReadInt( contactInfo.id );
 	ReadMaterialType( contactInfo.materialType );
 }
@@ -3280,6 +3283,18 @@ unstamped payload is only ever read by the build that wrote it.
 */
 bool idRestoreGame::HasOpenQ4InterpolatorCacheSaveLayout( void ) const {
 	return OpenQ4_SaveGameHasInterpolatorCacheFlag( openQ4SaveGameLayoutBuild );
+}
+
+/*
+=====================
+idRestoreGame::UsesOpenQ4LegacyScriptReturnOps
+
+Whether the payload was saved before build 3058 fixed implicit return-conversion
+opcode selection in idCompiler::ParseReturnStatement.
+=====================
+*/
+bool idRestoreGame::UsesOpenQ4LegacyScriptReturnOps( void ) const {
+	return OpenQ4_SaveGameUsesLegacyScriptReturnOps( openQ4SaveGameLayoutBuild );
 }
 
 /*

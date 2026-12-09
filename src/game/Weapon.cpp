@@ -778,6 +778,7 @@ rvWeapon::rvWeapon ( void ) {
 	
 	forceGUIReload = false;
 	vrHoldKnown = false;
+	vrPistolGrip = false;
 	vrArmsMirrorable = false;
 	vrArmsValid = false;
 	vrArmSurfaces = 0;
@@ -1115,6 +1116,7 @@ void rvWeapon::InitViewModel( void ) {
 
 	// openQ4 VR: a new view model holds its gun its own way
 	vrHoldKnown = false;
+	vrPistolGrip = false;
 	vrArmsMirrorable = false;
 
 	// Eject offset
@@ -1671,6 +1673,7 @@ void rvWeapon::GetVRHold( idVec3 &barrel, idVec3 &grip, bool leftHand ) const {
 	}
 	if ( !vrHoldKnown ) {
 		vrHoldKnown = true;
+		vrPistolGrip = false;
 		vrHoldBarrel = barrel;
 		vrHoldGrip = grip;
 		vrHoldGripLeft = idVec3( grip.x, -grip.y, grip.z );
@@ -1752,12 +1755,27 @@ void rvWeapon::GetVRHold( idVec3 &barrel, idVec3 &grip, bool leftHand ) const {
 					vrArmsMirrorable = vrArmsValid && vrArmSurfaces != 0;
 				}
 			}
+			// A weapon whose animated support wrist sits on the weapon hand's
+			// grip rather than out on a foregrip (e.g. the Blaster) uses two-handed
+			// pistol-grip aiming instead of rifle foregrip aiming.
+			if ( leftWrist != INVALID_JOINT && flashJointView != INVALID_JOINT ) {
+				const float supportAlong = ( joints[ leftWrist ].ToVec3() - joints[ wrist ].ToVec3() ) * vrHoldBarrel;
+				vrPistolGrip = supportAlong < 4.5f;
+			}
 		}
-		gameLocal.DPrintf( "VR hold %s: barrel %s, grip %s\n", spawnArgs.GetString( "classname" ),
-			vrHoldBarrel.ToString( 3 ), vrHoldGrip.ToString( 1 ) );
+		gameLocal.DPrintf( "VR hold %s: barrel %s, grip %s%s\n", spawnArgs.GetString( "classname" ),
+			vrHoldBarrel.ToString( 3 ), vrHoldGrip.ToString( 1 ), vrPistolGrip ? " (pistol grip)" : "" );
 	}
 	barrel = vrHoldBarrel;
 	grip = leftHand && vrArmsMirrorable ? vrHoldGripLeft : vrHoldGrip;
+}
+
+bool rvWeapon::IsVRPistolGrip( void ) const {
+	if ( !vrHoldKnown ) {
+		idVec3 barrel, grip;
+		GetVRHold( barrel, grip );
+	}
+	return vrPistolGrip;
 }
 
 /*
@@ -3510,16 +3528,18 @@ void rvWeapon::UpdateCrosshairGUI( idUserInterface* gui ) const {
 
 	// COMMENTED OUT until Custom crosshair GUI is implemented.
 	if ( g_crosshairCustom.GetBool() ) {										// If there's a custom crosshair, use it.
-		gui->SetStateString( "crossImage", g_crosshairCustomFile.GetString());
+		const char *crosshairName = g_crosshairCustomFile.GetString();
+		gui->SetStateString( "crossImage", crosshairName );
 
-		const idMaterial *material = declManager->FindMaterial( g_crosshairCustomFile.GetString() );
+		const idMaterial *material = declManager->FindMaterial( crosshairName );
 		if ( material ) {
 			material->SetSort( SS_GUI );
 		}			
 	} else {
-		gui->SetStateString( "crossImage", spawnArgs.GetString( "mtr_crosshair" ) );
+		const char *crosshairName = spawnArgs.GetString( "mtr_crosshair" );
+		gui->SetStateString( "crossImage", crosshairName );
 
-		const idMaterial *material = declManager->FindMaterial( spawnArgs.GetString( "mtr_crosshair" ) );
+		const idMaterial *material = declManager->FindMaterial( crosshairName );
 		if ( material ) {
 			material->SetSort( SS_GUI );
 		}			
@@ -3670,6 +3690,28 @@ int rvWeapon::GetAmmoIndexForName( const char *ammoname ) {
 	}
 
 	return num;
+}
+
+/*
+================
+rvWeapon::IsAmmoTypeDeclared
+
+openQ4: whether GetAmmoIndexForName would accept ammoname, asked without the
+error. A game's ammo_types need not hold every ammo the loaded defs name: The
+Awakening's gives Quake 4's ammo_napalmgun slot to its own weapons. With no
+ammo_types at all there is nothing to judge by, so the answer is yes.
+================
+*/
+bool rvWeapon::IsAmmoTypeDeclared( const char *ammoname ) {
+	if ( ammoname == NULL || !ammoname[ 0 ] ) {
+		return true;
+	}
+	const idDict *ammoDict = gameLocal.FindEntityDefDict( "ammo_types", false );
+	if ( !ammoDict ) {
+		return true;
+	}
+	int num;
+	return ammoDict->GetInt( ammoname, "-1", num ) && num >= 0 && num < MAX_AMMOTYPES;
 }
 
 /*

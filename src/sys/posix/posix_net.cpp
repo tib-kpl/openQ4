@@ -529,8 +529,8 @@ Sys_NetAdrToString
 =============
 */
 const char *Sys_NetAdrToString( const netadr_t a ) {
-	static char s[4][128];
-	static int index = 0;
+	static thread_local char s[4][128];
+	static thread_local int index = 0;
 	char *buffer = s[index++ & 3];
 
 	if ( a.type == NA_LOOPBACK ) {
@@ -1282,6 +1282,9 @@ static bool Net_SendDatagram( int ipv4Socket, int ipv6Socket, const netadr_t &to
 		ret = sendto( socketFd, data, size, 0, reinterpret_cast<struct sockaddr *>( &addr ), addrLen );
 	} while ( ret == -1 && errno == EINTR );
 	if ( ret == -1 ) {
+		if ( errno == EAGAIN || errno == EWOULDBLOCK || ( errno == EADDRNOTAVAIL && to.type == NA_BROADCAST ) ) {
+			return false;
+		}
 		common->Printf( "idPort::SendPacket ERROR: to %s: %s\n", Sys_NetAdrToString( to ), strerror( errno ) );
 		return false;
 	}

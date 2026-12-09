@@ -101,6 +101,7 @@ private:
 	double previousX = 0, previousY = 0; // Its whole output translation.
 	double localScale = 0; // A local mesh's output scale at its last render.
 	bool valid = false;
+	bool cachedAntialias = true;
 	std::array<float,6> renderInputs{};
 	Rml::Matrix4f renderTransform=Rml::Matrix4f::Identity(), cachedTransform=Rml::Matrix4f::Identity();
 	Rml::Rectanglei renderScissor;
@@ -146,7 +147,12 @@ private:
 	bool legacyText=false, legacyTextClip=false;
 	Host* textHost=nullptr;
 	std::string text;
-	std::vector<HudPrimitive> textItems;
+	struct LegacyTextItem {
+		std::string material;
+		std::array<float,8> quad{};
+		std::array<float,4> uv{0,0,1,1}, colour{1,1,1,1};
+	};
+	std::vector<LegacyTextItem> textItems;
 	std::vector<Rml::Geometry> textGeometry;
 	std::vector<Rml::Texture> textTextures;
 	std::array<float,12> textSignature{};

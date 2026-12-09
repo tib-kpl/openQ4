@@ -115,6 +115,9 @@ TOOLTIPS = {
     "game_vrbody": "#str_233062",
     "game_vrhud": "#str_233562",
     "game_vrhrtf": "#str_233571",
+    "game_vrweaponpitch": "#str_234135",
+    "game_vrweaponyaw": "#str_234137",
+    "game_vrhudwidth": "#str_234139",
     # VR SETUP's rows on GAME OPTIONS (retained_vr) share the tab's tooltips.
     "vrsetup_playspace": "#str_233061",
     "vrsetup_turn": "#str_233052",
@@ -426,7 +429,6 @@ TOOLTIPS = {
     "mpprefs_enemy_brightskin": "#str_234107",
     "mpprefs_enemy_brightskin_color": "#str_234108",
     "mpprefs_outline_width": "#str_234109",
-    "mpprefs_opponentweapons": "#str_233013",
     "mpprefs_team_outline": "#str_234110",
     "mpprefs_team_rimlight": "#str_234111",
     "mpprefs_team_color": "#str_234112",

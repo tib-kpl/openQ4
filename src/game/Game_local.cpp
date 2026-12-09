@@ -3734,6 +3734,9 @@ void idGameLocal::MapShutdown( void ) {
 		return;
 	}
 
+	// openQ4: a camera rig ends with its level, and puts its lens back
+	gameCameraRig.MapShutdown();
+
 	// openQ4 (PAD-03): no aim assistance outlives the map
 	cvarSystem->SetCVarFloat( "in_aimAssistSlow", 1.0f );
 	cvarSystem->SetCVarFloat( "in_aimAssistYaw", 0.0f );
@@ -6196,9 +6199,6 @@ void idGameLocal::CheckAutoExecAfterMapLoad( void ) {
 	}
 
 	const char *execPath = g_autoExecAfterMapLoad.GetString();
-	if ( !execPath || execPath[ 0 ] == '\0' ) {
-		execPath = cvarSystem->GetCVarString( "g_autoExecAfterMapLoad" );
-	}
 	const bool wantAutoExec = execPath && execPath[ 0 ] != '\0';
 
 	if ( wantAutoExec ) {
@@ -6268,9 +6268,7 @@ Take a one-shot machinegun impact effect sample after map load, for deterministi
 ================
 */
 void idGameLocal::CheckAutoMachinegunImpact( void ) {
-	const bool autoMachinegunImpact = g_autoMachinegunImpact.GetBool();
-	const bool autoMachinegunImpactCvar = cvarSystem->GetCVarBool( "g_autoMachinegunImpact" );
-	const bool wantAutoMachinegunImpact = autoMachinegunImpact || autoMachinegunImpactCvar;
+	const bool wantAutoMachinegunImpact = g_autoMachinegunImpact.GetBool();
 
 	if ( wantAutoMachinegunImpact ) {
 		if ( !autoMachinegunImpactPending ) {
@@ -6367,10 +6365,12 @@ Take a one-shot screenshot after map load, for automated diagnostics.
 ================
 */
 void idGameLocal::CheckAutoScreenshot( void ) {
-	const bool gAutoScreenshot = g_autoScreenshot.GetBool();
-	const bool gAutoScreenshotCvar = cvarSystem->GetCVarBool( "g_autoScreenshot" );
-	const bool comAutoScreenshot = cvarSystem->GetCVarBool( "com_autoScreenshot" );
-	const bool wantAutoScreenshot = gAutoScreenshot || gAutoScreenshotCvar || comAutoScreenshot;
+	static idCVar *cvComAutoScreenshot = NULL;
+	if ( cvComAutoScreenshot == NULL ) {
+		cvComAutoScreenshot = cvarSystem->Find( "com_autoScreenshot" );
+	}
+	const bool comAutoScreenshot = ( cvComAutoScreenshot != NULL ) ? cvComAutoScreenshot->GetBool() : false;
+	const bool wantAutoScreenshot = g_autoScreenshot.GetBool() || comAutoScreenshot;
 
 	if ( wantAutoScreenshot ) {
 		if ( !autoScreenshotPending ) {
@@ -7780,11 +7780,106 @@ const idDict *idGameLocal::FindEntityDefDict( const char *name, bool makeDefault
 
 /*
 ================
+OpenQ4_PickupUndeclaredAmmo
+
+openQ4: the ammo a weapon or ammo pickup hands out that the game's ammo_types
+does not declare, or NULL. Nobody can carry such a pickup, and the first touch
+or bot appraisal of it would end the map with "Unknown ammo type". The
+Awakening's ammo_types gives Quake 4's napalm gun slot to the spike, goob and
+freeze guns, so the 1.4 patch's napalm gun and napalm ammo (q4dz1-q4dz4) are
+such pickups when Horde runs over it. Stock Quake 4 content declares every
+ammo it hands out.
+================
+*/
+static const char *OpenQ4_PickupUndeclaredAmmo( const char *classname ) {
+	if ( idStr::FindText( classname, "weapon_" ) != 0 && idStr::FindText( classname, "ammo_" ) != 0 ) {
+		return NULL;
+	}
+	const idDict *dict = gameLocal.FindEntityDefDict( classname, false );
+	if ( dict == NULL ) {
+		return NULL;
+	}
+	for ( const idKeyValue *kv = dict->MatchPrefix( "inv_ammo_" ); kv != NULL;
+		  kv = dict->MatchPrefix( "inv_ammo_", kv ) ) {
+		const char *ammo = kv->GetKey().c_str() + 4;	// strip "inv_"
+		if ( !rvWeapon::IsAmmoTypeDeclared( ammo ) ) {
+			return ammo;
+		}
+	}
+	const char *weapon = dict->GetString( "inv_weapon" );
+	if ( weapon[ 0 ] ) {
+		const idDict *weaponDict = gameLocal.FindEntityDefDict( weapon, false );
+		const char *ammo = weaponDict != NULL ? weaponDict->GetString( "ammoType" ) : "";
+		if ( !rvWeapon::IsAmmoTypeDeclared( ammo ) ) {
+			return ammo;
+		}
+	}
+	return NULL;
+}
+
+/*
+================
+OpenQ4_SubstituteAwakeningPickup
+
+openQ4: multiplayer over The Awakening places its napalm launcher, the goob
+gun, where a Quake 4 map places the napalm gun, and the goob gun's ammo where
+it places napalm ammo. The Awakening's own maps already do; the 1.4 patch's
+DeadZone maps carry Quake 4's napalm gun, whose ammo The Awakening does not
+declare. Runs on the server and on every client alike, ahead of the entity
+def lookup, so entity numbering stays in step. A pickup with no substitute is
+left out instead (InhibitEntitySpawn).
+================
+*/
+static void OpenQ4_SubstituteAwakeningPickup( idDict &args ) {
+	if ( !gameLocal.isMultiplayer || !FS_AwakeningActive() ) {
+		return;
+	}
+	static const struct {
+		const char *	from;
+		const char *	to;
+	} substitutes[] = {
+		{ "weapon_napalmgun",		"weapon_goobgun" },
+		{ "weapon_napalmgun_mp",	"weapon_goobgun_mp" },
+		{ "ammo_napalmgun",			"ammo_goobgun" },
+		{ "ammo_napalmgun_mp",		"ammo_goobgun_mp" },
+	};
+	const char *classname = args.GetString( "classname" );
+	for ( int i = 0; i < (int)( sizeof( substitutes ) / sizeof( substitutes[ 0 ] ) ); i++ ) {
+		if ( idStr::Icmp( classname, substitutes[ i ].from ) != 0 ) {
+			continue;
+		}
+		if ( OpenQ4_PickupUndeclaredAmmo( classname ) == NULL ||
+			 gameLocal.FindEntityDefDict( substitutes[ i ].to, false ) == NULL ||
+			 OpenQ4_PickupUndeclaredAmmo( substitutes[ i ].to ) != NULL ) {
+			return;
+		}
+		gameLocal.Printf( "'%s' placed as The Awakening's '%s'\n", classname, substitutes[ i ].to );
+		args.Set( "classname", substitutes[ i ].to );
+		return;
+	}
+}
+
+/*
+================
+OpenQ4_PickupAmmoUndeclared
+================
+*/
+static bool OpenQ4_PickupAmmoUndeclared( const char *classname ) {
+	const char *undeclared = OpenQ4_PickupUndeclaredAmmo( classname );
+	if ( undeclared != NULL ) {
+		gameLocal.Printf( "'%s' left out: this game declares no ammo type '%s'\n", classname, undeclared );
+		return true;
+	}
+	return false;
+}
+
+/*
+================
 idGameLocal::InhibitEntitySpawn
 ================
 */
 bool idGameLocal::InhibitEntitySpawn( idDict &spawnArgs ) {
-	
+
 	bool result = false;
 
 	if ( isMultiplayer ) {
@@ -7882,6 +7977,10 @@ bool idGameLocal::InhibitEntitySpawn( idDict &spawnArgs ) {
 			idStr::Icmp( spawnclass, "riDeadZonePowerup" ) == 0;
 
 		if ( !objective && mpGame.PickupInhibited( classname ) ) {
+			return true;
+		}
+
+		if ( !objective && OpenQ4_PickupAmmoUndeclared( classname ) ) {
 			return true;
 		}
 	}
@@ -8065,6 +8164,7 @@ void idGameLocal::SpawnMapEntities( int instance, unsigned short* entityNumIn, u
 		Awakening_DirectLateMissionEntity( args );
 		Awakening_CorrectLateMissionMedia( args );
 		Awakening_CorrectEntitySounds( args );
+		OpenQ4_SubstituteAwakeningPickup( args );
 		if ( profileMapSpawn ) {
 			mapCopyTimer.Stop();
 			mapDefLookupTimer.Start();
@@ -10842,11 +10942,15 @@ const idDecl *idGameLocal::GetEffect ( const idDict& args, const char* effectNam
 		}
 		if ( result && *result) {
 			effectDecl = ( const idDecl * )declManager->FindEffect( result, false );
-			if ( effectDecl ) {
+			// openQ4: stock defs name some surface effects Quake 4 never shipped
+			// (projectile_blaster's fx_impact_armor). Precaching leaves them as
+			// implicit decls; in multiplayer one cannot go on the wire, so fall
+			// back to the plain impact as the material had no effect of its own.
+			if ( effectDecl && !( isMultiplayer && effectDecl->IsImplicit() ) ) {
 				return effectDecl;
 			}
 		}
-	}	
+	}
 
 	// grab the non material effect name
 	idStr alternateEffect = effectName;
@@ -11223,6 +11327,13 @@ rvClientEffect* idGameLocal::PlayEffect(
 	}
 
 	if ( !gameLocal.isNewFrame ) {
+		return NULL;
+	}
+
+	// openQ4: an effect the assets lack is an implicit decl. It draws nothing,
+	// and multiplayer cannot send one (WriteDecl stops the server), so skip it.
+	if ( isMultiplayer && effect->IsImplicit() ) {
+		DWarning( "PlayEffect: skipping missing effect '%s'", effect->GetName() );
 		return NULL;
 	}
 

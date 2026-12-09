@@ -279,6 +279,15 @@ void VectorGeometry::Render(Rml::Element& element, bool inheritOpacity) {
 	// will require projected subdivision and their own surface-density contract.
 	if (origin.w <= 0 || std::abs(x.w) > 1e-6f || std::abs(y.w) > 1e-6f) return;
 	VectorOptions options;
+	const bool hostAntialias = !host || host->Antialias();
+	options.antialias = hostAntialias;
+	if (hostAntialias != cachedAntialias) {
+		cachedAntialias = hostAntialias;
+		cache.clear();
+		valid = false;
+		renderReady = false;
+		++compileGeneration;
+	}
 	// A mask edge can cut across high-contrast glyphs and every descendant.
 	// Use a tighter physical-pixel curve bound before analytic area coverage.
 	if (!inheritOpacity) options.tolerancePixels = .025;
@@ -292,8 +301,8 @@ void VectorGeometry::Render(Rml::Element& element, bool inheritOpacity) {
 	// edges to rebuild. Compile it in local pixels and let the render manager
 	// transform the cached triangles. Keep analytic masks and strokes (whose
 	// width can depend on the output transform) on their exact output-space path.
-	const bool localMesh = inheritOpacity && std::all_of(paths.begin(),paths.end(),[](const VectorPath& path) {
-		return !path.antialias && path.stroke.paint.type == PaintType::None;
+	const bool localMesh = inheritOpacity && std::all_of(paths.begin(),paths.end(),[&](const VectorPath& path) {
+		return !(hostAntialias && path.antialias) && path.stroke.paint.type == PaintType::None;
 	});
 	Rml::Matrix4f localTransform = Rml::Matrix4f::Identity();
 	if (localMesh) {
@@ -402,9 +411,6 @@ void VectorGeometry::Render(Rml::Element& element, bool inheritOpacity) {
 	}
 	if (localMesh) cachedBounds = {}; // Final clipping belongs to the render manager.
 	else options.pixelBounds = cachedBounds;
-	// Fully transparent geometry adds nothing under any blend: neither
-	// tessellate nor submit it (a HUD keeps many faded nodes at zero).
-	if (opacity <= 0 && !deferred) return;
 	std::array<double,12> signature{options.widthDp,options.heightDp,options.transform.a,options.transform.b,
 		options.transform.c,options.transform.d,options.transform.tx,options.transform.ty,
 		static_cast<double>(cachedBounds.left),static_cast<double>(cachedBounds.top),static_cast<double>(cachedBounds.right),static_cast<double>(cachedBounds.bottom)};
@@ -531,6 +537,8 @@ void VectorGeometry::Render(Rml::Element& element, bool inheritOpacity) {
 }
 bool VectorGeometry::UpdateReplayProjection(Rml::Element& element, const Rml::Matrix4f& transform) {
 	if (paths.empty()) return true;
+	const bool hostAntialias = !host || host->Antialias();
+	if (hostAntialias != cachedAntialias) return false;
 	const auto* context=element.GetContext();
 	if (!context) return false;
 	const float density=context->GetDensityIndependentPixelRatio();
@@ -672,7 +680,8 @@ void VectorElement::RenderImage() {
 }
 void VectorElement::RenderLegacyText() {
 	if (!textHost || !GetContext()) return;
-	if (measurements && text.find('^')!=std::string::npos) ++measurements->liveTextRuns;
+	const bool hasEscape=text.find('^')!=std::string::npos;
+	if (measurements && hasEscape) ++measurements->liveTextRuns;
 	const float unit=1.5f*GetContext()->GetDensityIndependentPixelRatio();
 	const auto size=GetBox().GetSize(Rml::BoxArea::Border);
 	Rml::Array<Rml::Vector2f,4> quad;
@@ -685,14 +694,22 @@ void VectorElement::RenderLegacyText() {
 	// Plain glyph layout depends only on these inputs. Escapes can refer to
 	// live key bindings, so those continue to ask the host every frame.
 	const bool relayout=!textLayoutValid || layoutText!=text || layoutFamily!=css.font_family() ||
-		textLayoutSignature!=layoutSignature || text.find('^')!=std::string::npos;
+		textLayoutSignature!=layoutSignature || hasEscape;
 	bool changed=false;
 	if (relayout) {
 		std::vector<HudPrimitive> items;
 		if (!textHost->LayoutLegacyText(text,css.font_family(),scale,size.x/unit,size.y/unit,align,legacyTextClip,items)) return;
 		changed=items.size()!=textItems.size() || !std::equal(items.begin(),items.end(),textItems.begin(),
 			[](const auto& a,const auto& b) { return a.material==b.material && a.quad==b.quad && a.uv==b.uv && a.colour==b.colour; });
-		textItems=std::move(items); layoutText=text; layoutFamily=css.font_family();
+		if (changed) {
+			textItems.resize(items.size());
+			for (size_t i=0;i<items.size();++i) {
+				auto& dst=textItems[i]; const auto& src=items[i];
+				if (dst.material!=src.material) dst.material.assign(src.material.data(),src.material.size());
+				dst.quad=src.quad; dst.uv=src.uv; dst.colour=src.colour;
+			}
+		}
+		layoutText=text; layoutFamily=css.font_family();
 		textLayoutSignature=layoutSignature; textLayoutValid=true;
 	}
 	std::array<float,12> signature{quad[0].x,quad[0].y,quad[1].x,quad[1].y,quad[3].x,quad[3].y,

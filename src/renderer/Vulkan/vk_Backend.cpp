@@ -516,9 +516,12 @@ bool VK_InitRenderDevice( void ) {
 VK_ShutdownRenderDevice
 ====================
 */
+static vkWindowReconcile_t vkWindowReconcile;
+
 void VK_ShutdownRenderDevice( void ) {
 	R_RendererMetrics_ShutdownGpuTimers();
 	VK_Device_Shutdown();
+	memset( &vkWindowReconcile, 0, sizeof( vkWindowReconcile ) );
 	// The module owns a separate backend state from the engine. Its view,
 	// space and light pointers refer to frame memory retired by video restart;
 	// console GPU work can run before another view replaces those pointers.
@@ -634,8 +637,6 @@ and again after it (VulkanWindowReconcile.h). Returns false only when a rebuild
 was tried and failed.
 ====================
 */
-static vkWindowReconcile_t vkWindowReconcile;
-
 static bool VK_PollWindowAndReconcileSwapchain( void ) {
 	// A frame on the render thread (r_vkRenderThread) uses the state its
 	// hand-off polled on the main thread; otherwise poll the window here.
@@ -1626,11 +1627,13 @@ void R_GLDebug_LabelVertexArray( unsigned int name, const char *label ) {
 idGLStateCache::idGLStateCache() {
 }
 
+void idGLStateCache::InvalidateTextureUnit( int unit ) { (void)unit; }
 void idGLStateCache::NotifyTextureDeleted( GLuint texture ) { (void)texture; }
 void idGLStateCache::NotifyFramebufferDeleted( GLuint fbo ) { (void)fbo; }
 void idGLStateCache::NotifyBufferDeleted( GLuint buffer ) { (void)buffer; }
 void idGLStateCache::NotifyProgramDeleted( GLuint prog ) { (void)prog; }
 void idGLStateCache::NotifyVertexArrayDeleted( GLuint vao ) { (void)vao; }
+void idGLStateCache::NotifySamplerDeleted( GLuint sampler ) { (void)sampler; }
 void idGLStateCache::SyncActiveTextureUnit( int unit ) { (void)unit; }
 bool idGLStateCache::TryGetProgram( GLuint &outProgram ) const { (void)outProgram; return false; }
 bool idGLStateCache::TryGetBufferBase( GLenum target, GLuint index, GLuint &outBuffer, GLintptr &outOffset, GLsizeiptr &outSize, bool &outRange ) const {

@@ -900,14 +900,28 @@ carried now so the Phase G stencil-shadow work needs no format churn.
 ====================
 */
 static bool VK_Device_CreateDepthImages( void ) {
+	static bool depthSupportsTransferSrc = true;
 	if ( vkCtx.depthFormat == VK_FORMAT_UNDEFINED ) {
 		const VkFormat candidates[ 2 ] = { VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT };
 		for ( int i = 0; i < 2; i++ ) {
 			VkFormatProperties props;
 			vkGetPhysicalDeviceFormatProperties( vkCtx.physicalDevice, candidates[ i ], &props );
-			if ( props.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT ) {
+			if ( ( props.optimalTilingFeatures & ( VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT ) )
+					== ( VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT ) ) {
 				vkCtx.depthFormat = candidates[ i ];
+				depthSupportsTransferSrc = true;
 				break;
+			}
+		}
+		if ( vkCtx.depthFormat == VK_FORMAT_UNDEFINED ) {
+			for ( int i = 0; i < 2; i++ ) {
+				VkFormatProperties props;
+				vkGetPhysicalDeviceFormatProperties( vkCtx.physicalDevice, candidates[ i ], &props );
+				if ( props.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT ) {
+					vkCtx.depthFormat = candidates[ i ];
+					depthSupportsTransferSrc = ( props.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT ) != 0;
+					break;
+				}
 			}
 		}
 		if ( vkCtx.depthFormat == VK_FORMAT_UNDEFINED ) {
@@ -929,7 +943,8 @@ static bool VK_Device_CreateDepthImages( void ) {
 		ici.arrayLayers = 1;
 		ici.samples = VK_SAMPLE_COUNT_1_BIT;
 		ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-		ici.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+		ici.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+			| ( depthSupportsTransferSrc ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0 );
 
 		VmaAllocationCreateInfo vaci;
 		memset( &vaci, 0, sizeof( vaci ) );
@@ -2525,9 +2540,12 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 				portabilityFeatures.imageViewFormatSwizzle == VK_TRUE;
 		vkCtx.portabilityMutableComparisonSamplers =
 				portabilityFeatures.mutableComparisonSamplers == VK_TRUE;
-		common->Printf( "Vulkan: portability subset active (imageViewFormatSwizzle=%d mutableComparisonSamplers=%d)\n",
+		vkCtx.portabilitySamplerMipLodBias =
+				portabilityFeatures.samplerMipLodBias == VK_TRUE;
+		common->Printf( "Vulkan: portability subset active (imageViewFormatSwizzle=%d mutableComparisonSamplers=%d samplerMipLodBias=%d)\n",
 				vkCtx.portabilityImageViewFormatSwizzle ? 1 : 0,
-				vkCtx.portabilityMutableComparisonSamplers ? 1 : 0 );
+				vkCtx.portabilityMutableComparisonSamplers ? 1 : 0,
+				vkCtx.portabilitySamplerMipLodBias ? 1 : 0 );
 	}
 
 	VkPhysicalDeviceVulkan12Features features12;
@@ -2578,7 +2596,24 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 			vkCtx.rtMinScratchAlignment = Max( 16u, asProps.minAccelerationStructureScratchOffsetAlignment );
 			vkCtx.rtMaxInstanceCount = asProps.maxInstanceCount;
 			vkCtx.rtMaxPrimitiveCount = asProps.maxPrimitiveCount;
-			vkCtx.rtMaxBindlessImages = Min( (uint32_t)4096u, diProps.maxDescriptorSetUpdateAfterBindSampledImages );
+			uint32_t maxBindless = Min( (uint32_t)4096u, diProps.maxDescriptorSetUpdateAfterBindSampledImages );
+			maxBindless = Min( maxBindless, diProps.maxPerStageDescriptorUpdateAfterBindSampledImages );
+			maxBindless = Min( maxBindless, diProps.maxPerStageDescriptorUpdateAfterBindSamplers );
+			// The RT scene descriptor set currently shares binding 10 (combined
+			// image sampler array) with a dynamic UBO without UPDATE_AFTER_BIND,
+			// so honor non-UAB per-stage and per-set sampler/sampled-image limits too.
+			const uint32_t reservedSamplers = 16u;
+			const uint32_t nonUabCap = Min(
+				Min( vkCtx.deviceProperties.limits.maxPerStageDescriptorSamplers,
+					vkCtx.deviceProperties.limits.maxPerStageDescriptorSampledImages ),
+				Min( vkCtx.deviceProperties.limits.maxDescriptorSetSamplers,
+					vkCtx.deviceProperties.limits.maxDescriptorSetSampledImages ) );
+			if ( nonUabCap > reservedSamplers ) {
+				maxBindless = Min( maxBindless, nonUabCap - reservedSamplers );
+			} else {
+				maxBindless = 0u;
+			}
+			vkCtx.rtMaxBindlessImages = maxBindless;
 			if ( vkCtx.rtMaxBindlessImages >= 512u ) {
 				enableRayTracing = true;
 				accelFeatures.accelerationStructureCaptureReplay = VK_FALSE;
@@ -2678,6 +2713,7 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 	// of the 1.3 features to enable them back.
 	features2.pNext = vkCtx.portabilitySubset ? (void *)&portabilityFeatures : coreFeaturesChain;
 	features2.features.samplerAnisotropy = supported.samplerAnisotropy;
+	vkCtx.samplerAnisotropySupported = supported.samplerAnisotropy == VK_TRUE;
 	features2.features.depthClamp = supported.depthClamp;
 	features2.features.depthBounds = supported.depthBounds;
 	features2.features.pipelineStatisticsQuery = supported.pipelineStatisticsQuery && r_vkGpuPipelineStatistics.GetBool();
@@ -2719,6 +2755,37 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 	}
 	common->Printf( "Vulkan: clip-space depth %s\n", depthClipControl
 			? "[-1, 1] (VK_EXT_depth_clip_control)" : "[0, 1] (remapped projections)" );
+
+	// Every pipeline takes depth test enable, depth write enable, compare op,
+	// cull mode, front face and stencil op as core 1.3 dynamic state, which
+	// needs no feature. RADV still compiles a fragment shader that writes
+	// gl_FragDepth under a dynamic depth test with a separate epilog (the
+	// portal-sky mask and both shadow casters), but it creates the device's
+	// epilog cache only when extendedDynamicState (or graphics pipeline
+	// libraries, shader objects, some EDS3 features) is enabled. Without it
+	// the first such draw dereferences a NULL cache (Mesa 26.3.1, #267).
+	// Enabling the feature changes nothing else: the same core entry points
+	// are called either way.
+	VkPhysicalDeviceExtendedDynamicStateFeaturesEXT extendedDynamicStateFeatures;
+	memset( &extendedDynamicStateFeatures, 0, sizeof( extendedDynamicStateFeatures ) );
+	extendedDynamicStateFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT;
+	bool extendedDynamicState = false;
+	if ( selected.hasExtendedDynamicState ) {
+		VkPhysicalDeviceFeatures2 extendedDynamicStateQuery;
+		memset( &extendedDynamicStateQuery, 0, sizeof( extendedDynamicStateQuery ) );
+		extendedDynamicStateQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+		extendedDynamicStateQuery.pNext = &extendedDynamicStateFeatures;
+		vkGetPhysicalDeviceFeatures2( vkCtx.physicalDevice, &extendedDynamicStateQuery );
+		extendedDynamicStateFeatures.pNext = NULL;
+		extendedDynamicState = extendedDynamicStateFeatures.extendedDynamicState == VK_TRUE;
+	}
+	if ( extendedDynamicState ) {
+		deviceExtensions[ deviceExtensionCount++ ] = VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME;
+		extendedDynamicStateFeatures.pNext = features2.pNext;
+		features2.pNext = &extendedDynamicStateFeatures;
+	}
+	common->Printf( "Vulkan: extended dynamic state feature %s\n", extendedDynamicState
+			? "enabled (VK_EXT_extended_dynamic_state)" : "unavailable (core 1.3 dynamic state only)" );
 	vkCtx.depthBoundsSupported = supported.depthBounds == VK_TRUE;
 	vkCtx.textureCompressionBCSupported = supported.textureCompressionBC == VK_TRUE;
 	vkCtx.wideLinesSupported = supported.wideLines == VK_TRUE;
@@ -2886,6 +2953,8 @@ void VK_Device_Shutdown( void ) {
 	VK_PresentTiming_Stop();
 	if ( vkCtx.device != VK_NULL_HANDLE ) {
 		vkDeviceWaitIdle( vkCtx.device );
+		extern void VK_GpuFrameTiming_Shutdown( void );
+		VK_GpuFrameTiming_Shutdown();
 	}
 	if ( vkCtx.pipelineCache != VK_NULL_HANDLE ) {
 		VK_Device_PersistPipelineCache( "this session" );

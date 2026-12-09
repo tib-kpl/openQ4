@@ -376,7 +376,15 @@ static const botWeaponSlotCache_t &BotWeaponSlotCache( const idPlayer *self ) {
 			}
 		}
 	}
+	// Only a weapon the player def carries has an ammo index worth knowing, and
+	// only its ammo is sure to be declared: The Awakening has no napalm gun
+	// slot and no ammo_napalmgun in its ammo_types, yet Quake 4's weapon_napalmgun
+	// def still resolves, so looking up every table entry ends the map with
+	// "Unknown ammo type".  Every reader checks tableIdxToSlot first.
 	for ( int i = 0; i < BOT_NUM_WEAPON_RANGES; i++ ) {
+		if ( botWeaponSlots.tableIdxToSlot[i] < 0 ) {
+			continue;
+		}
 		botWeaponSlots.tableIdxToAmmoIdx[i] =
 			const_cast<idPlayer *>( self )->inventory.AmmoIndexForWeaponClass( botWeaponRanges[i].name );
 	}
@@ -463,12 +471,17 @@ static float BotPreferredCombatRange( const idPlayer *self, const botTraits_t &t
 	}
 
 	const int currentSlot = self->GetCurrentWeapon();
-	const char *currentWeapon = self->spawnArgs.GetString( va( "def_weapon%d", currentSlot ), "" );
-	for ( int i = 0; i < BOT_NUM_WEAPON_RANGES; i++ ) {
-		if ( idStr::Icmp( currentWeapon, botWeaponRanges[i].name ) != 0 ) {
-			continue;
+	int i = ( currentSlot >= 0 && currentSlot < MAX_WEAPONS ) ? BotWeaponSlotCache( self ).slotToTableIdx[currentSlot] : -1;
+	if ( i < 0 || i >= BOT_NUM_WEAPON_RANGES ) {
+		const char *currentWeapon = self->spawnArgs.GetString( va( "def_weapon%d", currentSlot ), "" );
+		for ( int j = 0; j < BOT_NUM_WEAPON_RANGES; j++ ) {
+			if ( idStr::Icmp( currentWeapon, botWeaponRanges[j].name ) == 0 ) {
+				i = j;
+				break;
+			}
 		}
-
+	}
+	if ( i >= 0 && i < BOT_NUM_WEAPON_RANGES ) {
 		// A weapon with a hard reach is used inside it whatever the personality
 		// prefers: a gauntlet held at a sniper's distance is no weapon at all.
 		const botWeaponInfo_t &info = BotWeaponInfo( i );

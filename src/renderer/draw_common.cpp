@@ -1470,6 +1470,7 @@ static bool RB_TemporalDepthStampIsCurrent( const idRenderTexture *target,
 static GLuint rbHDRExposureReadbackPBOs[2] = { 0, 0 };
 static bool rbHDRExposureReadbackPrimed[2] = { false, false };
 static int rbHDRExposureReadbackIndex = 0;
+static int rbHDRExposureReadbackContextGeneration = -1;
 
 struct rbSceneScaleState_t {
 	bool active;
@@ -3252,23 +3253,33 @@ static bool RB_DrawSSAOOcclusion( idImage *depthImage, idImage *finalDepthImage,
 	const GLboolean scissorTest = glIsEnabled( GL_SCISSOR_TEST );
 	idRenderTexture *sceneTarget = backEnd.renderTexture;
 
+	bool occlusionOk = true;
 	backEnd.renderTexture = rbSSAOOcclusionRenderTexture;
-	rbSSAOOcclusionRenderTexture->MakeCurrent();
-	glViewport( 0, 0, targetWidth, targetHeight );
-	RB_DrawSSAOPass( 3.0f, NULL, depthImage, finalDepthImage, NULL, NULL,
-		targetWidth, targetHeight, targetWidth, targetHeight, false, halfInfo, true );
-	if ( R_SSAOFiltered() ) {
-		// The brute-force reference (r_ssaoMethod 3) stays unfiltered.
-		static const GLfloat horizontal[2] = { 1.0f, 0.0f };
-		static const GLfloat vertical[2] = { 0.0f, 1.0f };
-		backEnd.renderTexture = rbSSAOFilterRenderTexture;
-		rbSSAOFilterRenderTexture->MakeCurrent();
-		RB_DrawSSAOPass( 5.0f, NULL, depthImage, finalDepthImage, NULL, rbSSAOOcclusionImage,
-			targetWidth, targetHeight, targetWidth, targetHeight, false, halfInfo, true, horizontal );
-		backEnd.renderTexture = rbSSAOOcclusionRenderTexture;
-		rbSSAOOcclusionRenderTexture->MakeCurrent();
-		RB_DrawSSAOPass( 5.0f, NULL, depthImage, finalDepthImage, NULL, rbSSAOFilterImage,
-			targetWidth, targetHeight, targetWidth, targetHeight, false, halfInfo, true, vertical );
+	if ( !rbSSAOOcclusionRenderTexture->MakeCurrent() ) {
+		occlusionOk = false;
+	} else {
+		glViewport( 0, 0, targetWidth, targetHeight );
+		RB_DrawSSAOPass( 3.0f, NULL, depthImage, finalDepthImage, NULL, NULL,
+			targetWidth, targetHeight, targetWidth, targetHeight, false, halfInfo, true );
+		if ( R_SSAOFiltered() ) {
+			// The brute-force reference (r_ssaoMethod 3) stays unfiltered.
+			static const GLfloat horizontal[2] = { 1.0f, 0.0f };
+			static const GLfloat vertical[2] = { 0.0f, 1.0f };
+			backEnd.renderTexture = rbSSAOFilterRenderTexture;
+			if ( !rbSSAOFilterRenderTexture->MakeCurrent() ) {
+				occlusionOk = false;
+			} else {
+				RB_DrawSSAOPass( 5.0f, NULL, depthImage, finalDepthImage, NULL, rbSSAOOcclusionImage,
+					targetWidth, targetHeight, targetWidth, targetHeight, false, halfInfo, true, horizontal );
+				backEnd.renderTexture = rbSSAOOcclusionRenderTexture;
+				if ( !rbSSAOOcclusionRenderTexture->MakeCurrent() ) {
+					occlusionOk = false;
+				} else {
+					RB_DrawSSAOPass( 5.0f, NULL, depthImage, finalDepthImage, NULL, rbSSAOFilterImage,
+						targetWidth, targetHeight, targetWidth, targetHeight, false, halfInfo, true, vertical );
+				}
+			}
+		}
 	}
 
 	backEnd.renderTexture = sceneTarget;
@@ -3285,7 +3296,7 @@ static bool RB_DrawSSAOOcclusion( idImage *depthImage, idImage *finalDepthImage,
 	} else {
 		glDisable( GL_SCISSOR_TEST );
 	}
-	return true;
+	return occlusionOk;
 }
 
 /*
@@ -3347,18 +3358,20 @@ static void RB_PrepareSSAOIndirectField( void ) {
 	const GLboolean scissorTest = glIsEnabled( GL_SCISSOR_TEST );
 
 	backEnd.renderTexture = rbSSAOFieldRenderTexture;
-	rbSSAOFieldRenderTexture->MakeCurrent();
-	glViewport( viewport[0], viewport[1], viewport[2], viewport[3] );
-	// Outside the view nothing is occluded.
-	glDisable( GL_SCISSOR_TEST );
-	glClearColor( 1.0f, 1.0f, 0.0f, 1.0f );
-	glClear( GL_COLOR_BUFFER_BIT );
-	rbSSAOFieldWidth = targetWidth;
-	rbSSAOFieldHeight = targetHeight;
+	const bool fieldBound = rbSSAOFieldRenderTexture->MakeCurrent();
+	if ( fieldBound ) {
+		glViewport( viewport[0], viewport[1], viewport[2], viewport[3] );
+		// Outside the view nothing is occluded.
+		glDisable( GL_SCISSOR_TEST );
+		glClearColor( 1.0f, 1.0f, 0.0f, 1.0f );
+		glClear( GL_COLOR_BUFFER_BIT );
+		rbSSAOFieldWidth = targetWidth;
+		rbSSAOFieldHeight = targetHeight;
 
-	RB_DrawSSAOPass( 1.0f, NULL, rbSSAOWorldDepthImage, finalDepthImage, rbSSAOClassicDepthImage, rbSSAOOcclusionImage,
-		viewportWidth, viewportHeight, rbSSAOWorldDepthImage->GetOpts().width, rbSSAOWorldDepthImage->GetOpts().height,
-		false, halfInfo );
+		RB_DrawSSAOPass( 1.0f, NULL, rbSSAOWorldDepthImage, finalDepthImage, rbSSAOClassicDepthImage, rbSSAOOcclusionImage,
+			viewportWidth, viewportHeight, rbSSAOWorldDepthImage->GetOpts().width, rbSSAOWorldDepthImage->GetOpts().height,
+			false, halfInfo );
+	}
 
 	backEnd.renderTexture = sceneTarget;
 	sceneTarget->MakeCurrent();
@@ -3375,8 +3388,10 @@ static void RB_PrepareSSAOIndirectField( void ) {
 	glMatrixMode( GL_MODELVIEW );
 	backEnd.glState.forceGlState = true;
 
-	rbSSAOFieldFrame = backEnd.frameCount;
-	rbSSAOFieldView = backEnd.viewDef;
+	if ( fieldBound ) {
+		rbSSAOFieldFrame = backEnd.frameCount;
+		rbSSAOFieldView = backEnd.viewDef;
+	}
 }
 
 static void RB_STD_SSAO( void ) {
@@ -5447,13 +5462,23 @@ static float RB_UpdateHDRAutoExposure( idImage *sceneImage, int viewportWidth, i
 
 	float averageLogLuminance = 0.0f;
 	bool haveLuminanceSample = false;
-	const bool asyncReadbackSupported = glConfig.pixelBufferObjectAvailable;
+	const bool asyncReadbackSupported = glConfig.pixelBufferObjectAvailable
+		&& glGenBuffersARB != NULL && glBindBufferARB != NULL && glBufferDataARB != NULL
+		&& glMapBufferARB != NULL && glUnmapBufferARB != NULL;
 	bool hdrAsyncReadbackActive = r_hdrAutoExposureAsync.GetBool() && asyncReadbackSupported;
 	if ( hdrAsyncReadbackActive ) {
 		// queue this frame's 1x1 luminance read into a pixel-pack buffer and
 		// consume the previous frame's sample; exposure adaptation is a slow
 		// temporal filter, so one frame of latency is invisible while the
 		// synchronous glReadPixels stall it replaces is not
+		if ( rbHDRExposureReadbackContextGeneration != tr.glContextGeneration ) {
+			rbHDRExposureReadbackPBOs[0] = 0;
+			rbHDRExposureReadbackPBOs[1] = 0;
+			rbHDRExposureReadbackPrimed[0] = false;
+			rbHDRExposureReadbackPrimed[1] = false;
+			rbHDRExposureReadbackIndex = 0;
+			rbHDRExposureReadbackContextGeneration = tr.glContextGeneration;
+		}
 		if ( rbHDRExposureReadbackPBOs[0] == 0 ) {
 			glGenBuffersARB( 2, rbHDRExposureReadbackPBOs );
 		}
@@ -5473,6 +5498,8 @@ static float RB_UpdateHDRAutoExposure( idImage *sceneImage, int viewportWidth, i
 		if ( !hdrAsyncReadbackActive ) {
 			if ( glDeleteBuffersARB != NULL ) {
 				glDeleteBuffersARB( 2, rbHDRExposureReadbackPBOs );
+				R_GLStateCache().NotifyBufferDeleted( rbHDRExposureReadbackPBOs[0] );
+				R_GLStateCache().NotifyBufferDeleted( rbHDRExposureReadbackPBOs[1] );
 			}
 			rbHDRExposureReadbackPBOs[0] = 0;
 			rbHDRExposureReadbackPBOs[1] = 0;
@@ -5501,6 +5528,9 @@ static float RB_UpdateHDRAutoExposure( idImage *sceneImage, int viewportWidth, i
 		glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, 0 );
 		rbHDRExposureReadbackIndex = readIndex;
 	} else {
+		if ( glConfig.pixelBufferObjectAvailable && glBindBufferARB != NULL ) {
+			glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, 0 );
+		}
 		GLfloat pixel[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 		glReadPixels( 0, 0, 1, 1, GL_RGBA, GL_FLOAT, pixel );
 		averageLogLuminance = pixel[0];
@@ -7785,7 +7815,10 @@ skies and 2D passes, so a mirror or an in-world monitor is not dunked along with
 =====================
 */
 static void RB_STD_Underwater( void ) {
-	const GLfloat amount = idMath::ClampFloat( 0.0f, 1.0f, tr.underwaterAmount );
+	if ( backEnd.viewDef == NULL ) {
+		return;
+	}
+	const GLfloat amount = idMath::ClampFloat( 0.0f, 1.0f, backEnd.viewDef->underwaterAmount );
 	if ( amount <= 0.001f ) {
 		return;
 	}
@@ -7877,16 +7910,16 @@ static void RB_STD_Underwater( void ) {
 		static_cast<GLfloat>( viewportHeight ) / static_cast<GLfloat>( textureHeight )
 	};
 	const GLfloat tint[3] = {
-		idMath::ClampFloat( 0.0f, 1.0f, tr.underwaterTint.x ),
-		idMath::ClampFloat( 0.0f, 1.0f, tr.underwaterTint.y ),
-		idMath::ClampFloat( 0.0f, 1.0f, tr.underwaterTint.z )
+		idMath::ClampFloat( 0.0f, 1.0f, backEnd.viewDef->underwaterTint.x ),
+		idMath::ClampFloat( 0.0f, 1.0f, backEnd.viewDef->underwaterTint.y ),
+		idMath::ClampFloat( 0.0f, 1.0f, backEnd.viewDef->underwaterTint.z )
 	};
 	const GLfloat depthProjection[2] = {
 		backEnd.viewDef->projectionMatrix[10],
 		backEnd.viewDef->projectionMatrix[14]
 	};
 	const GLfloat fogParams[4] = {
-		Max( 1.0f, tr.underwaterFogDistance * Max( 0.01f, r_underwaterVisibility.GetFloat() ) ),
+		Max( 1.0f, backEnd.viewDef->underwaterFogDistance * Max( 0.01f, r_underwaterVisibility.GetFloat() ) ),
 		( depthImage != NULL ) ? 1.0f : 0.0f,
 		( viewportHeight > 0 ) ? ( static_cast<GLfloat>( viewportWidth ) / static_cast<GLfloat>( viewportHeight ) ) : 1.0f,
 		0.0f
@@ -9513,9 +9546,11 @@ void RB_ShutdownScenePostProcess( void ) {
 	rbHDRLastAdaptationTime = -1.0f;
 	rbHDRExposureInitialized = false;
 	rbHDRExposureUpdatedFrame = -1;
-	if ( rbHDRExposureReadbackPBOs[0] != 0 ) {
-		if ( glDeleteBuffersARB != NULL ) {
+	if ( rbHDRExposureReadbackPBOs[0] != 0 || rbHDRExposureReadbackPBOs[1] != 0 ) {
+		if ( glConfig.isInitialized && rbHDRExposureReadbackContextGeneration == tr.glContextGeneration && glDeleteBuffersARB != NULL ) {
 			glDeleteBuffersARB( 2, rbHDRExposureReadbackPBOs );
+			R_GLStateCache().NotifyBufferDeleted( rbHDRExposureReadbackPBOs[0] );
+			R_GLStateCache().NotifyBufferDeleted( rbHDRExposureReadbackPBOs[1] );
 		}
 	}
 	rbHDRExposureReadbackPBOs[0] = 0;
@@ -9523,6 +9558,7 @@ void RB_ShutdownScenePostProcess( void ) {
 	rbHDRExposureReadbackPrimed[0] = false;
 	rbHDRExposureReadbackPrimed[1] = false;
 	rbHDRExposureReadbackIndex = 0;
+	rbHDRExposureReadbackContextGeneration = -1;
 }
 
 static GLboolean rbRVSpecialCaptureBlendWasEnabled = GL_TRUE;
@@ -10493,6 +10529,8 @@ static int RB_RenderDrawSurfListWithFilter( drawSurf_t **drawSurfs, int numDrawS
 
 		if ( drawSurf->space != backEnd.currentSpace ) {
 			glLoadMatrixf( drawSurf->space->modelViewMatrix );
+			backEnd.currentSpace = drawSurf->space;
+			RB_SetSurfaceWinding( backEnd.currentSpace );
 		}
 
 		if ( drawSurf->space->weaponDepthHack ) {
@@ -10518,8 +10556,6 @@ static int RB_RenderDrawSurfListWithFilter( drawSurf_t **drawSurfs, int numDrawS
 			RB_LeaveDepthHack();
 		}
 
-		backEnd.currentSpace = drawSurf->space;
-		RB_SetSurfaceWinding( backEnd.currentSpace );
 		rendered++;
 	}
 
@@ -18054,7 +18090,7 @@ static void RB_WindowView_MirrorSamplePositions( unsigned int framebuffer, int s
 	if ( glGetError() != GL_NO_ERROR ) {
 		// leave the object's own pattern rather than a half-set one
 		glFramebufferParameteri( GL_DRAW_FRAMEBUFFER, GL_FRAMEBUFFER_PROGRAMMABLE_SAMPLE_LOCATIONS_ARB, GL_FALSE );
-		while ( glGetError() != GL_NO_ERROR ) {
+		for ( int errGuard = 0; errGuard < 64 && glGetError() != GL_NO_ERROR; ++errGuard ) {
 		}
 	}
 }

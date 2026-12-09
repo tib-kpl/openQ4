@@ -597,8 +597,11 @@ void VK_MaterialPrograms_Reload() {
         std::lock_guard<std::mutex> lock( arbTranslatableMutex );
         arbTranslatable.clear();
     }
-    diagnostics.clear();
-    suppressedDiagnostics = 0;
+    {
+        std::lock_guard<std::mutex> lock( diagnosticMutex );
+        diagnostics.clear();
+        suppressedDiagnostics = 0;
+    }
     capacityRejections = 0;
     for ( auto &program : programs ) {
         if ( program == nullptr ) { continue; }
@@ -760,6 +763,9 @@ bool BindProgram( Program *program, idImage *const images[oq4material::MaxTextur
         // No descriptor or command references this reservation. Repeated
         // refusals must leave the remaining ring available to later draws.
         VK_Exec_InteractionUniformRestore( uniformCheckpoint );
+        // Leave frame.draws alone. Pools are sized exactly and DrawPool chains a new
+        // one every MaxDrawsPerPool draws, so a pool never fills early; a refusal here
+        // is the driver's, and the next draw must still be able to use this pool.
         return Fail( *program, "material descriptor allocation failed" );
     }
     ++framePools[slot].draws;
@@ -924,7 +930,12 @@ void VK_MaterialPrograms_Shutdown() {
         nativeFamilies.clear();
         ++nativeFamilyGeneration;
     }
-    diagnostics.clear(); suppressedDiagnostics = capacityRejections = evictions = peakDraws = 0;
+    {
+        std::lock_guard<std::mutex> lock( diagnosticMutex );
+        diagnostics.clear();
+        suppressedDiagnostics = 0;
+    }
+    capacityRejections = evictions = peakDraws = 0;
     compilerBytes = 0; frameSerial = 1;
 }
 #endif

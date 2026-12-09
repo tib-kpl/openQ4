@@ -330,7 +330,7 @@ static const std::set<std::string> PlayerSettings = {"ui_handicap","ui_identity"
 	"cl_player_outline_width","s_voiceChatSend","s_voiceChatReceive","s_voiceChatEcho","s_voiceVolume","s_micInputLevel",
 	"s_voiceChatCapture","s_voiceChatTest",
 	"in_freeLook","ui_autoReload","ui_autoSwitch","in_toggleZoom","pm_zoomedSlow","g_decals","ui_showGun","g_simpleItems",
-	"g_mpFlatOpponentWeapons","m_pitch","m_smooth","sensitivity","m_cpi","m_filter","cl_mouseAccel","cl_mouseAccelOffset",
+	"m_pitch","m_smooth","sensitivity","m_cpi","m_filter","cl_mouseAccel","cl_mouseAccelOffset",
 	"cl_mouseAccelPower","cl_mouseSensCap","in_joystick","in_joystickSouthpaw","in_joystickDeadZone","in_joystickLookSensitivity",
 	"in_weaponWheelSensitivity","ui_weaponWheelOffset","in_joystickLookCurve","in_joystickInvertLook","in_joystickTriggerThreshold",
 	"in_joystickRumble","in_joystickRumbleScale","in_gyro","in_gyroSensitivity","in_touchpadMode","in_touchpadSensitivity",
@@ -343,7 +343,7 @@ static const std::set<std::string> PlayerSettings = {"ui_handicap","ui_identity"
 	"ui_subtitles","ui_subtitleScale","ui_subtitleBackground","ui_subtitleSpeakers","ui_subtitleUntranscribed","g_corpseSink","con_allowConsole","r_screenshotFormat","g_autoSkipCinematics","ui_cinematicShake","g_screenShake","g_enhancedPhysics","cl_gunfov","cl_gunfov_adjust","cl_gun_x",
 	"cl_gun_y","cl_gun_z","g_weaponMuzzleKick","g_viewKick","vr_enable","vr_aimMode","vr_leftHanded","vr_turnMode","vr_snapTurnAngle",
 	"vr_moveDirection","vr_roomScale","vr_aimLaser","vr_hapticStrength","vr_twoHanded","vr_comfortVignette","vr_physicalCrouch",
-	"vr_playSpace","vr_body","vr_hudMode","vr_hrtf",
+	"vr_playSpace","vr_body","vr_hudMode","vr_hrtf","vr_weaponPitch","vr_weaponYaw","vr_hudWidth",
 	// openQ4: GENERAL's VIDEO CAPTURE section
 	"com_videoFormat","com_videoQuality","com_videoFPS","com_videoHeight","com_videoAudio","com_videoTiming",
 	// openQ4: VIRTUAL REALITY's STEREOSCOPIC 3D section
@@ -5575,7 +5575,8 @@ static void CheckMpPreferencesPage(ScreenHost& host, const char* path) {
 	CheckCvarRows(document,{{"mpprefs_autojoin","ui_autoJoin"},{"mpprefs_announcer","g_announcer"},
 		{"mpprefs_hitsound","hud_hitSound"},{"mpprefs_scoreplums","hud_scorePlums"},
 		{"mpprefs_damagenumbers","hud_damageNumbers"},{"mpprefs_horderadar","hud_hordeRadar"},
-		{"mpprefs_simpleitems","g_simpleItems"},{"mpprefs_opponentweapons","g_mpFlatOpponentWeapons"}});
+		{"mpprefs_simpleitems","g_simpleItems"}});
+	Check(!document.Model().FindNode("mpprefs_opponentweapons"),"opponent held weapons are merged into mpprefs_simpleitems");
 	for (const auto& [control, cvar] : {std::pair{"mpprefs_playershadows","g_skipPlayerShadowsMP"},
 		std::pair{"mpprefs_itemshadows","g_skipItemShadowsMP"}}) {
 		const auto* node = document.Model().FindNode(control);

@@ -12,6 +12,244 @@ does not restore the withdrawn release. See
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Unified multiplayer pickup and opponent held-weapon style, 8 December 2026
+
+- **Consolidated Pickup Style (`g_simpleItems` 0–5).** Folded multiplayer
+  opponent held-weapon coloring into `g_simpleItems` (`0` Original, `1` Simple
+  Icons, `2` Colored Pickups, `3` Pickups & Held Weapons, `4` Sweep Pickups,
+  `5` Sweep + Held Weapons) and removed the separate `g_mpFlatOpponentWeapons`
+  CVar and **Opponent Weapon Style** menu row across **Multiplayer →
+  Preferences → Appearance** (desktop and touch retained UI) and Stock UI
+  **Settings → Game Options**.
+- **Visual rules preserved.** Opponent-held world weapons receive flat
+  icon-derived diffuse coloring in modes `3` and `5` without the upward sweep
+  (which remains pickup-only in modes `4` and `5`), and first-person view
+  weapons are never affected.
+- **Evidence:** `renderer_mp_flat_items.py`,
+  `mp_preferences_and_volumes_contract.py`, `settings_menu_coverage.py`,
+  `lang_table_encoding.py`, `openq4-ui-retained-screens-pages`, and
+  `openq4-ui-retained-screens-mp-pages` pass, and live staged `.install/`
+  multiplayer (`mp/q4dm1`) and retained-menu captures verified live switching
+  across styles `0`, `2`, `3`, and `5`.
+
+## VR wrist HUD magnetic docking and analytic UI antialiasing, 8 December 2026
+
+- **Request:** snap the two VR wrist HUD modules together cleanly (health/armor
+  aligned directly above the weapon/ammo block) with elegant clip/unclip motion
+  whenever they come close enough to overlap (such as cupping the Blaster's
+  two-handed pistol grip), and ensure the UI can be antialiased.
+- **Changes:**
+  - *Wrist HUD magnetic docking & spring motion*
+    ([VRWristCore.h](../../src/game/VRWristCore.h),
+    [VRWristDisplay.h](../../src/game/VRWristDisplay.h),
+    [VRWristDisplay.cpp](../../src/game/VRWristDisplay.cpp),
+    [Player.cpp](../../src/game/Player.cpp)):
+    `VRWrist_ShouldDock` detects 3D wrist proximity, view-plane overlap within
+    16 cm depth, and two-handed pistol grips (`status.pistolGrip`) with ~30%
+    release hysteresis (leaving rifle foregrip holds at ~24 cm undocked and
+    dimmed). `VRWrist_StepDock` drives a sub-stepped $C^1$-continuous spring
+    (`omega 12.0 / zeta 0.85` clip-in, `omega 10.5 / zeta 1.0` critically
+    damped unclip, mid-flight vertical arc so panels never cut sideways through
+    each other, and a brief seam gleam on arrival; honors
+    `ui_retainedReducedMotion` and `ui_reducedFlashing`). When docked, the
+    vitals block aligns flush above the ammo block in its exact plane, the
+    ammo block's top-left chamfer smoothly closes to `0`, a continuous
+    left-edge coupler bridges the 4-unit seam, and vitals stay full brightness.
+  - *Analytic sub-pixel UI antialiasing (`ui_antialias`, default `1`)*
+    ([VRWristDisplay.cpp](../../src/game/VRWristDisplay.cpp),
+    [OpenXRSystem.cpp](../../src/sys/openxr/OpenXRSystem.cpp),
+    [VRSystem.h](../../src/framework/VRSystem.h),
+    [RetainedUI.cpp](../../src/ui/RetainedUI.cpp),
+    [PointerCursor.cpp](../../src/ui/PointerCursor.cpp),
+    [Runtime.h](../../src/ui/retained/Runtime.h),
+    [Runtime.cpp](../../src/ui/retained/Runtime.cpp),
+    [VectorElement.h](../../src/ui/retained/VectorElement.h),
+    [VectorElement.cpp](../../src/ui/retained/VectorElement.cpp),
+    [HudElement.h](../../src/ui/retained/HudElement.h),
+    [HudElement.cpp](../../src/ui/retained/HudElement.cpp)):
+    renders VR wrist plates (as seamless 5-gon/4-gon shapes), continuous
+    mitered rims, magnetic coupler seam, bars, world-space `Interactive`
+    brackets, continuous arched damage-direction hit arcs, VR menu pointer dot,
+    and VR laser/pointer beams with exact eye/screen pixel premultiplied edge
+    fringes via `_retainedSolid` (working independently of `r_multiSamples` and
+    `r_postAA` on both OpenGL and Vulkan), and wires `ui_antialias` into
+    retained vector elements, HUD elements, and desktop cursor with live cache
+    invalidation on toggle.
+- **Evidence:** `openq4-vr-wrist-core` (expanded with docking proximity,
+  hysteresis, rifle-foregrip non-docking, pistol-grip docking, spring clip/unclip,
+  mid-flight reversal, arc, seam gleam, and reduced-motion/flashing checks),
+  `openq4-vr-math-core`, `openq4-ui-retained-settings`, `openq4-ui-retained-game`,
+  `openq4-ui-retained-screens-pointer-reach`, `openxr_vr_contract.py`,
+  `openxr_vr_smoke.py`, `openxr_vr_menu_smoke.py`,
+  `openxr_vr_wrist_smoke.py --cases sp` (all 8 shots cleanly separated and
+  antialiased), and `verify_dock_and_aa.py` (confirming docking/undocking log
+  transitions, left-handed docking, smooth mid-flight motion frames, and
+  `2,654` antialiased edge pixels on an exact frozen-frame `ui_antialias 1` vs
+  `0` comparison, visually verified at 3x zoom).
+- **Not covered:** physical headset feel of spring timing and docking margins
+  (`VR-02`), Vulkan renderer capture pass, and Linux/macOS builds.
+
+## VR player-feedback fixes (Steam Frame, 0.15.0 report), 8 December 2026
+
+- **Report (Discord, Steam Frame on release 0.15.0, played to Airdefense Trenches):**
+  nine items covering weapon switching after a level load, flickering offset
+  double menu cursors, weapon angle controls, two-handed Blaster pistol grip,
+  floating 2D HUD size, arm scale, misaligned 2D "Interact" terminal highlight,
+  and weapon-wheel grip collisions plus Steam Frame controller bindings. Two of
+  the nine (arm scale via `vr_weaponScale 1.75` and `vr_body 2`, and wrist
+  status displays via `vr_hudMode 1` / `vr_hudHeightOffset -0.3`, plus stick
+  weapon-wheel selection via `vr_wheelStickX/Y`) were already addressed in
+  unreleased work after 0.15.0; the remaining seven are resolved or improved
+  here.
+- **Changes:**
+  - *Single clean VR menu cursor:* `src/sys/sdl3/sdl3_backend.cpp` suppresses
+    OS cursor sync/warp and stray desktop mouse motion while VR owns the
+    pointer and keeps menu mouse tracking aligned in `Sys_PostVRPointer`;
+    `src/ui/UserInterface.cpp` suppresses the flat Quake 4 arrow cursor on menu
+    GUIs while VR owns input focus; `src/sys/openxr/OpenXRSystem.cpp` bypasses
+    pointer deadband on active GUI switches (`lastPointerGui`) and restores
+    `SetUseUIViewportFor2D(false)` around `DrawMenuPointer()`.
+  - *Weapon-hand grip weapon wheel, dual-stick SP wheel and level-load swap:*
+    `src/game/Player.cpp` persists `previousWeapon` across SP level transitions
+    (`SavePersistantInfo` / `SpawnFromSpawnSpot` / `SetWeapon`);
+    `src/sys/openxr/OpenXRSystem.cpp` moves the gameplay Weapon Wheel (`K_JOY1`)
+    to **Weapon-Hand Grip** (and Off-Hand Bumper on Steam Frame) so **Off-Hand
+    Grip** stays dedicated to Two-Handed Grip when `vr_twoHanded 1`, and reads
+    whichever thumbstick is pushed stronger while the SP weapon wheel is open.
+  - *Native Steam Frame controller profile:* `src/sys/openxr/OpenXRSystem.cpp`
+    enables optional `XR_VALVE_frame_controller_interaction` and binds
+    `/interaction_profiles/valve/frame_controller_valve` (right A/B/X/Y/Menu,
+    left 4-way D-pad/View, and bumpers on both hands; 8 new localized OpenXR
+    actions in all 12 language tables).
+  - *Weapon Aim Pitch/Yaw and larger floating VR HUD:*
+    `src/framework/VRMathCore.h`, `src/framework/VRSystem.cpp` and
+    `src/sys/openxr/OpenXRSystem.cpp` apply `vr_weaponPitch` (-45..45°) and new
+    `vr_weaponYaw` (-30..30°) directly to `frame.aim[weaponHand].axis` and the
+    OpenXR menu pointer ray (`frame.weaponPitch = 0`), keeping shots, laser
+    sight, world-GUI ray, menu pointer and view weapon aligned; `vr_hudWidth`
+    default rises from `1.2` m to `2.0` m with one-time config migration
+    (`Common_MigrateLegacyVRHudWidth()` in `src/framework/Common.cpp`). All
+    three sliders (**Weapon Aim Pitch**, **Weapon Aim Yaw**, **VR HUD Size**)
+    are exposed on Settings > Game Options > Virtual Reality (retained and
+    stock UIs, all 12 languages).
+  - *Two-handed Blaster pistol grip:* `src/game/Weapon.cpp` identifies pistol
+    grips from the animated support-wrist offset (`IsVRPistolGrip()` -> ROM
+    CVar `vr_weaponPistolGrip`); `src/framework/VRMathCore.h` and
+    `src/sys/openxr/OpenXRSystem.cpp` support cupping the weapon hand within
+    22 cm with zero snap (`VR_OffHandOnPistolGrip`, `VR_PistolGripOffset`,
+    `VR_PistolTwoHandedAxis`) while folding Kane's off hand onto the Blaster's
+    animated grip.
+  - *World-space 3D stereo Interactive terminal brackets:*
+    `src/game/Player.cpp` suppresses the flat 2D HUD `focusBrackets` overlay in
+    VR and projects the focused terminal's real 3D quad
+    (`idPlayer::GetVRInteractBrackets`); `src/game/VRWristDisplay.cpp` draws
+    per-eye stereo 3D `[` `]` brackets and localized `#str_200277` text on the
+    terminal in both `vr_hudMode 0` and `1` and under zoom.
+- **Evidence:** Windows x64 `builddir` compile + `.install/` staging; native
+  tests (`openq4-vr-math-core`, `openq4-vr-wrist-core`,
+  `openq4-openxr-runtime-probe`, 19 `openq4-xr-lifecycle-*` tests,
+  `openq4-ui-retained-settings`, `openq4-ui-retained-game`,
+  `openq4-ui-retained-screens-pointer-reach`, `weapon_wheel_behavior.py` 106
+  checks); static contracts (`openxr_vr_contract.py`,
+  `settings_menu_coverage.py`, `lang_table_encoding.py`,
+  `roadmap_index_contract.py`, `repository_path_portability.py`); simulated
+  OpenXR smokes (`openxr_vr_controller_profiles_smoke.py` across `frame`,
+  `index`, `touch`, `vive`, `wmr`, `openxr_vr_smoke.py`,
+  `openxr_vr_menu_smoke.py`, `openxr_vr_wrist_smoke.py --cases sp`,
+  `openxr_vr_touch_smoke.py --quick`); retained and stock settings captures
+  (`capture_retained_screens.py` for `game-stereo`, `game-stereo-stock`,
+  `game-video-stock`); and a targeted OpenXR verification run confirming
+  Blaster pistol grip engagement (`OpenXR: two-handed aim held (pistol grip)`),
+  `vr_weaponPitch +15` / `vr_weaponYaw -12` live laser shift (`dx=+84.5 px,
+  dy=+115.4 px`), `game/airdefense1` -> `game/airdefense2` quick-tap weapon
+  swap from Machinegun back to Blaster, `vr_hudWidth` default `2.0`, and
+  single-cursor rendering on both retained and stock VR menus. Stereo eye
+  captures visually verified world-space `Interactive` brackets on
+  `airdefense1`'s exit terminal, Blaster one-handed vs two-handed pistol grip,
+  Virtual Reality settings tab layout, and stock VR menu pointer.
+- **Not covered:** physical Steam Frame hardware/SteamVR runtime verification
+  (ergonomic feel of pitch/yaw defaults, grip thresholds, and native Steam
+  Frame interaction profile acceptance on SteamVR), Vulkan renderer pass for
+  the new captures, and Linux/macOS runtime builds.
+
+## Horde over The Awakening demos mount it, 7 December 2026
+
+- **Report (promo filming):** multi-view demos of Horde over The Awakening
+  played only with `+set net_serverAwakening 1`; a plain client refused them
+  with a content checksum mismatch, which pointed at the wrong cause.
+- **Change** (`src/framework/async/MultiViewDemo.cpp`): `playMVD`,
+  `playNetTimeDemo`, `demoExport`, `timeDemo`/`timeDemoQuit` of a `.mvd` and
+  the **Demos** menu read the server info the recording's map state kept
+  (`fs_game`/`fs_game_base` `q4xbase`, or Horde with `si_hordeAwakening`).
+  When it differs from the campaign mounted now, one `reloadEngine menu`
+  mounts it as a client following that server does (`net_serverAwakening`,
+  `fs_game q4xbase`, `com_nextGameModule game_mp`) or leaves it, and replays
+  the command; a guard stops a mount that does not take from reloading again.
+  Without The Awakening the demo is refused with `#str_234131` (all 12
+  languages), and the library lists it as **Needs The Awakening**
+  (`#str_234132`) with that reason instead of a checksum error. The library no longer compares the content checksum of a
+  recording made under the other campaign, since playback remounts first.
+  The MVD format is unchanged: the server info was already recorded.
+- Evidence: headless probes (hidden window, no input, no sound device,
+  staged client, its own save path) of the promo kit's
+  `dm1_awak_w8.mvd` and `dm1_w4_squad.mvd`. A plain client with defaults
+  given `+playMVD dm1_awak_w8` reloads once into The Awakening and plays it;
+  the Demos menu's own Play action (`openq4_demoLibrary play`) lists it as
+  Playable and does the same. `dm1_w4_squad` plays with no reload, and from
+  a client already over The Awakening it reloads out first and plays; the
+  kit's `net_serverAwakening 1` launch still plays without a reload. With
+  `fs_awakeningpath` at an empty folder, `playMVD` and the menu refuse it
+  with the localized reason and no checksum warning. `lang_table_encoding`,
+  the MVD contracts, `retail_netdemo_contract` and `campaign_demo_contract`
+  pass. Not covered: Linux and macOS, and a client-view recording of such a
+  match.
+
+## Camera rigs and frame-exact multi-view demo video, 7 December 2026
+
+- **Camera rigs** (`src/game/CameraRig.cpp`, [player guide](../user/camera-rig.md)):
+  `cameras/<name>.camrig` keyframes played by `camRigPlay <rig> [then <commands>]`
+  replace the player view with a Catmull-Rom camera: fixed points, orbits
+  round players, entities or `class:` monsters (optionally nearest a named
+  target), a player's own `pov` with pull-outs, tracking, roll, field of view,
+  depth of field (track, auto or a distance), easing, cuts, handheld shake and
+  demo speed. A `clip` orbit swings round its subject to a clear side, else
+  pulls in and widens the lens, keeps out of the subject's bounds, and keeps
+  moves between keys on the subject's side of walls. `camRigHere` prints a key
+  for the current view and `camRigScene` lists players and living monsters,
+  for tools that plan shots.
+- **Multi-view demo video is frame-exact.** `com_videoTiming fixed` (and
+  `auto`) now applies during multi-view demo playback, which advances by the
+  capture step and honours `demoSpeed`; a back-to-back `recordVideo` finishes
+  the previous file instead of refusing; watching a multi-view demo counts as
+  cheats on, so the viewer may use depth of field and other cheat-protected
+  camera settings.
+- **Horde fixes found filming:** a multiplayer server no longer stops on an
+  effect the stock assets reference but never shipped (the blaster's
+  `fx_impact_armor`, a `WriteDecl` of an implicit effect); a multi-view demo
+  no longer crashes on a chat line (the viewer has no userinfo).
+- Evidence: headless MVD probes of `dm4_w5_champions` filmed 11 planned shots
+  at 60 fps with fixed timing; every clip's frame count matches its rig
+  length (for example 242 frames for a 4.016 s rig), with tracked depth of
+  field, pov pull-outs and anchored monster close-ups checked on contact
+  sheets. Not covered: rigs in single player, and sound in rig recordings
+  (the probes ran without an audio device).
+- **HUD in multi-view demos, 7 December.** Following a player already drew
+  their HUD; the "no HUD" seen while filming came from the rig, which hid the
+  whole 2D layer. A rig's stretch through a player's eyes
+  (`idCameraRig::ShowsPlayerView`) now keeps that layer, HUD, plums and damage
+  numbers, while `g_showHud` is on; the film kit's `g_showHud 0` is unchanged.
+  Also fixed: free roam in a multi-view demo drew nothing (a black screen)
+  since the 2 December hardening bounded `idMultiplayerGame::Draw`'s
+  spectator lookup to client slots, which excluded the viewer's own
+  `ENTITYNUM_NONE` slot; a free-flying spectator now views from itself.
+  Evidence: headless `dm1_w4_squad` and `dm5_boss_makron` probes show the
+  status bar, radar, wave, objective markers and Makron boss bar while
+  following, across switching, follow next/prev and seeks back and forward,
+  with no crash; free roam renders with only the spectator strip and match
+  clock; a `pov` rig shows the HUD at `g_showHud 1` and the gun only at 0; a
+  10 s `recordVideo` while following carries the HUD. Not covered: score plums
+  and damage numbers were not caught on a still, and Vulkan.
+
 ## Turning VR on no longer looks like a freeze at launch, 6 December 2026
 
 - **Report (Discord playtest, Steam Frame, 0.15.0):** after VR Mode was
@@ -886,6 +1124,10 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   plays its sounds and effects and ragdolls locally.
 - [x] Stock multiplayer maps get monster navigation built once and saved on
   the first Horde load (`aasEnsure`, `g_hordeBuildNav`).
+- [x] Horde servers on q4dm7, q4dm8 and q4dm10 no longer crash while building
+  that navigation: thin scenery left the navigation compiler freeing part of
+  its tree while still using it
+  ([evidence](aas-compiler.md#thin-cells-and-the-leaf-merge-7-december-2026)).
 - [x] Horde over The Awakening (`si_hordeAwakening 1`): The Awakening's Strogg
   and two bosses join; the browser hides such servers from players without The
   Awakening and a direct connect is refused with the reason.

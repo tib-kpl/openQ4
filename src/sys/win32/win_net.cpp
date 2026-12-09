@@ -630,7 +630,6 @@ static SOCKET NET_IPSocketForFamily( const char *net_interface, int port, int fa
 				common->DPrintf( "UDP_OpenSocket: setsockopt IPV6_MULTICAST_IF: %s\n", NET_ErrorString() );
 			}
 		}
-		Net_JoinDiscoveryGroup( newsocket );
 	}
 
 	if( bind( newsocket, (const struct sockaddr *)&address, addressLen ) == SOCKET_ERROR ) {
@@ -639,6 +638,11 @@ static SOCKET NET_IPSocketForFamily( const char *net_interface, int port, int fa
 		}
 		closesocket( newsocket );
 		return INVALID_SOCKET;
+	}
+
+	if ( family == AF_INET6 ) {
+		// Winsock requires the socket to be bound before IPV6_JOIN_GROUP.
+		Net_JoinDiscoveryGroup( newsocket );
 	}
 
 	if ( quiet ) {
@@ -808,16 +812,23 @@ void NET_OpenSocks( int port ) {
 		return;
 	}
 
+	auto closeSocksSocket = []() {
+		if ( socks_socket != INVALID_SOCKET ) {
+			closesocket( socks_socket );
+			socks_socket = INVALID_SOCKET;
+		}
+	};
+
 	if ( !Net_StringToSockaddr( net_socksServer.GetString(), &address, &addressLen, true, AF_INET, net_socksPort.GetInteger(), SOCK_STREAM ) ) {
 		common->Printf( "WARNING: NET_OpenSocks: could not resolve IPv4 server '%s'\n", net_socksServer.GetString() );
-		closesocket( socks_socket );
-		socks_socket = INVALID_SOCKET;
+		closeSocksSocket();
 		return;
 	}
 
 	if ( connect( socks_socket, (struct sockaddr *)&address, addressLen ) == SOCKET_ERROR ) {
 		err = WSAGetLastError();
 		common->Printf( "NET_OpenSocks: connect: %s\n", NET_ErrorString() );
+		closeSocksSocket();
 		return;
 	}
 
@@ -845,6 +856,7 @@ void NET_OpenSocks( int port ) {
 	if ( send( socks_socket, (const char *)buf, len, 0 ) == SOCKET_ERROR ) {
 		err = WSAGetLastError();
 		common->Printf( "NET_OpenSocks: send: %s\n", NET_ErrorString() );
+		closeSocksSocket();
 		return;
 	}
 
@@ -853,10 +865,12 @@ void NET_OpenSocks( int port ) {
 	if ( len == SOCKET_ERROR ) {
 		err = WSAGetLastError();
 		common->Printf( "NET_OpenSocks: recv: %s\n", NET_ErrorString() );
+		closeSocksSocket();
 		return;
 	}
 	if ( len != 2 || buf[0] != 5 ) {
 		common->Printf( "NET_OpenSocks: bad response\n" );
+		closeSocksSocket();
 		return;
 	}
 	switch( buf[1] ) {
@@ -866,6 +880,7 @@ void NET_OpenSocks( int port ) {
 		break;
 	default:
 		common->Printf( "NET_OpenSocks: request denied\n" );
+		closeSocksSocket();
 		return;
 	}
 
@@ -879,6 +894,7 @@ void NET_OpenSocks( int port ) {
 		plen = strlen( net_socksPassword.GetString() );
 		if ( ulen > 255 || plen > 255 || 3 + ulen + plen > sizeof( buf ) ) {
 			common->Printf( "NET_OpenSocks: username/password too long\n" );
+			closeSocksSocket();
 			return;
 		}
 
@@ -896,6 +912,7 @@ void NET_OpenSocks( int port ) {
 		if ( send( socks_socket, (const char *)buf, (int)( 3 + ulen + plen ), 0 ) == SOCKET_ERROR ) {
 			err = WSAGetLastError();
 			common->Printf( "NET_OpenSocks: send: %s\n", NET_ErrorString() );
+			closeSocksSocket();
 			return;
 		}
 
@@ -904,14 +921,17 @@ void NET_OpenSocks( int port ) {
 		if ( len == SOCKET_ERROR ) {
 			err = WSAGetLastError();
 			common->Printf( "NET_OpenSocks: recv: %s\n", NET_ErrorString() );
+			closeSocksSocket();
 			return;
 		}
 		if ( len != 2 || buf[0] != 1 ) {
 			common->Printf( "NET_OpenSocks: bad response\n" );
+			closeSocksSocket();
 			return;
 		}
 		if ( buf[1] != 0 ) {
 			common->Printf( "NET_OpenSocks: authentication failed\n" );
+			closeSocksSocket();
 			return;
 		}
 	}
@@ -928,6 +948,7 @@ void NET_OpenSocks( int port ) {
 	if ( send( socks_socket, (const char *)buf, 10, 0 ) == SOCKET_ERROR ) {
 		err = WSAGetLastError();
 		common->Printf( "NET_OpenSocks: send: %s\n", NET_ErrorString() );
+		closeSocksSocket();
 		return;
 	}
 
@@ -936,19 +957,23 @@ void NET_OpenSocks( int port ) {
 	if( len == SOCKET_ERROR ) {
 		err = WSAGetLastError();
 		common->Printf( "NET_OpenSocks: recv: %s\n", NET_ErrorString() );
+		closeSocksSocket();
 		return;
 	}
-	if( len < 2 || buf[0] != 5 ) {
+	if( len < 10 || buf[0] != 5 ) {
 		common->Printf( "NET_OpenSocks: bad response\n" );
+		closeSocksSocket();
 		return;
 	}
 	// check completion code
 	if( buf[1] != 0 ) {
 		common->Printf( "NET_OpenSocks: request denied: %i\n", buf[1] );
+		closeSocksSocket();
 		return;
 	}
 	if( buf[3] != 1 ) {
 		common->Printf( "NET_OpenSocks: relay address is not IPV4: %i\n", buf[3] );
+		closeSocksSocket();
 		return;
 	}
 	((struct sockaddr_in *)&socksRelayAddr)->sin_family = AF_INET;
@@ -1494,8 +1519,8 @@ Sys_NetAdrToString
 =============
 */
 const char *Sys_NetAdrToString( const netadr_t a ) {
-	static int index = 0;
-	static char buf[ 4 ][ 128 ];	// flip/flop
+	static thread_local int index = 0;
+	static thread_local char buf[ 4 ][ 128 ];	// flip/flop
 	char *s;
 
 	s = buf[index];
