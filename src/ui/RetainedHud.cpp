@@ -462,15 +462,20 @@ struct idRemasteredHud::Impl {
 	// HUD text reaches the stock GUI with its color and icon escapes. A key
 	// escape (^ikHH or ^iKHH, HH the bound key's number in hex) reaches the
 	// document whole: the retained state names the key, or gives a prompt's
-	// chip its glyph (UserInterfaceRetained.cpp). Every other escape goes.
+	// chip its glyph (UserInterfaceRetained.cpp). Color escapes stay intact
+	// for retained rainbow rendering; non-keybind icons and repeats are removed.
 	static idStr PlainText(const char* value) {
 		if (!value || !std::strchr(value,'^')) return idStr(value ? value : "");
 		idStr text=value;
 		text.Replace("^ik","\x01k");
 		text.Replace("^iK","\x01K");
-		text.RemoveEscapes();
+		text.Replace("^ij","\x01j");
+		text.Replace("^iJ","\x01J");
+		text.RemoveEscapes(S_ESCAPE_ICON | S_ESCAPE_COMMAND);
 		text.Replace("\x01k","^ik");
 		text.Replace("\x01K","^iK");
+		text.Replace("\x01j","^ij");
+		text.Replace("\x01J","^iJ");
 		return text;
 	}
 	void Forward(const char* name,const char* value) {
@@ -650,16 +655,24 @@ bool idRemasteredHud::Draw(const idUserInterfaceLocal& legacy,int time) {
 		{viewport.safeLeft,viewport.safeTop,viewport.safeRight,viewport.safeBottom},ui_hudWidth.GetInteger(),
 		safeInset ? safeInset->GetFloat() : 0.f,hudScale ? hudScale->GetFloat() : 1.f);
 	float top=layout.top,bottom=layout.bottom;
+	// Touch plates and mobile shell top-corner chrome span the SDL window; the
+	// HUD may occupy an inset, scaled drawable viewport. Keep top readouts
+	// below active touch chrome and portrait bottom readouts above thumb decks
+	// without altering saved safe-area preferences.
+	float touchTopPts=Sys_GetTouchHudTopInset();
+	float deckEdgePts=Sys_GetTouchHudBottomEdge();
 #if defined(__ANDROID__)
-	// Touch plates span the SDL window; the HUD may occupy an inset, scaled
-	// drawable viewport. Keep top readouts below the active targets without
-	// changing the player's saved safe-area preference.
-	const float touchTop=AndroidTouchControls_HudTop()*viewport.pixelDensityY;
-	top=Max(top,Max(0.f,touchTop-viewport.originY)/ratio);
-	// In portrait the bottom readouts rise above the thumb deck (section 13.6).
-	const float deckEdge=AndroidTouchControls_HudBottomEdge()*viewport.pixelDensityY;
-	if (deckEdge>0) bottom=Max(bottom,Max(0.f,viewport.originY+float(viewport.height)-deckEdge)/ratio);
+	touchTopPts=Max(touchTopPts,AndroidTouchControls_HudTop());
+	deckEdgePts=Max(deckEdgePts,AndroidTouchControls_HudBottomEdge());
 #endif
+	if (touchTopPts>0) {
+		const float touchTop=touchTopPts*viewport.pixelDensityY;
+		top=Max(top,Max(0.f,touchTop-viewport.originY)/ratio);
+	}
+	if (deckEdgePts>0) {
+		const float deckEdge=deckEdgePts*viewport.pixelDensityY;
+		bottom=Max(bottom,Max(0.f,viewport.originY+float(viewport.height)-deckEdge)/ratio);
+	}
 	const float nextHudLayout[8]={layout.width,layout.height,layout.left,layout.right,top,bottom,layout.scale,layout.centerScale};
 	static const char* const hudLayoutKeys[8]={"hud.width","hud.height","hud.left","hud.right","hud.top","hud.bottom","hud.scale","hud.centerScale"};
 	for (int i=0;i<8;++i) {

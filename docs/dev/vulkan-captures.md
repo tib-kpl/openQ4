@@ -14,6 +14,7 @@ under roadmap item VK-07.
 | `r_showIntensity`, `r_showDepth` | A GPU pass over a copy | No CPU readback | Not read by the CPU |
 | HDR auto-exposure | Scene luminance | Asynchronous by default | Generation and frame; stale samples are rejected |
 | `screenshot image` / `screenshot linear` (`VK_Exec_ReadImage`) | A named image or the linear scene | Synchronous | Frame, restart count, image generation and handle |
+| `levelshotProbe` depth (`VK_Exec_CaptureLevelshotDepth`) | Main view's active depth attachment (resolved automatically when multisampled) | Synchronous, before `VK_DebugTools_DrawView`, then resumes the frame | Main view only (`!isSubview`, not `RF_PORTAL_SKY`); linear view-axis distance top-row-first, `-1` for empty sky |
 | PBR probe source | Atlas faces on a cache miss | Synchronous upload-fence wait | Stamped and re-checked |
 | `benchmark` | Whole-frame GPU timing | Deliberate `vkDeviceWaitIdle` | Frame and generation |
 
@@ -412,3 +413,59 @@ The earlier unpinned `debug-gl0-extents/` attempt remains failed: an automatic
 first-run preset restart emitted 65 uncached menu/model/crosshair warnings.
 Pinning the balanced preset removed those warnings from the controlled runs;
 it does not resolve that separate first-run initialization issue.
+
+## `levelshotProbe` depth and `VK_EXT_debug_utils` capture labels (9 December 2026)
+
+- **`levelshotProbe` depth on Vulkan.** `VK_Exec_CaptureLevelshotDepth` runs
+  immediately before `VK_DebugTools_DrawView`, matching OpenGL's
+  `RB_CaptureLevelshotDepth`. It reads the active main-view depth attachment
+  (resolving MSAA depth automatically via `VK_Exec_ResolveDepthImage`), decodes
+  D16, D24S8 and D32/D32S8 formats in the attachment's row orientation, inverts
+  `viewDef->projectionMatrix` into top-row-first linear distances along the view
+  axis (`-1` for empty sky), and resumes the active frame cleanly. On `mp/q4dm1`
+  (RTX 4060 Laptop, `r_vkValidation 1`), GL 0x vs VK 0x match at `100.00%` sky
+  agreement and `depth_rel_p95 = 0.000018`, and VK 4x MSAA matches VK 0x with
+  `depth_rel_p95 = 0.000000`.
+- **`VK_EXT_debug_utils` object naming and pass labels.** `VK_EXT_debug_utils`
+  is requested whenever the loader advertises it (including under RenderDoc or
+  Nsight without `r_vkValidation 1`). Core Vulkan objects (device, queue,
+  swapchain, command pool/buffers, sync primitives, rings, pipeline layouts,
+  images/views, authored shader modules and `idRenderTexture::ApplyDebugLabel`
+  targets) receive human-readable names, and every `vkGpuPhaseScope` plus
+  2D/GUI, portal fades, volumetrics, ray tracing, underwater, debug tools,
+  temporal presentation and HDR output passes emit balanced, colour-coded
+  command-buffer debug regions (auto-closed ahead of `vkEndCommandBuffer` on
+  mid-frame readbacks so validation stays error-free).
+
+## Oversized tiled screenshots, direct mirrors, and depth-texture parity (9 December 2026)
+
+- **Oversized tiled Vulkan screenshots (`10240x5760`) and `VK-05` linear-HDR tiled captures.**
+  `VK_GuiExecutor_ReadPixels` retires the slot fence between tiles when
+  `resumeAfterReadback` is set, but previously left the per-slot vertex, index,
+  and 4 MiB uniform rings, transient descriptor pools (`VK_PBRProbes`,
+  `VK_Exec_Baked`, `VK_Exec_PBRBlend`, `VK_MaterialPrograms`), ray-tracing/static-geometry
+  slot cursors, and deferred destroys unreset across tiles—causing the uniform
+  ring to overflow at tile 31 of 64 on a `10240x5760` (`8x8` tile) capture and
+  leaving the remaining tiles black. `resumeAfterReadback` now performs full
+  per-slot retirement and ring/pool reset matching `VK_GuiExecutor_BeginFrame`.
+  Verified on `mp/q4dm1` (RTX 4060 Laptop, `r_vkValidation 1`) at `10240x5760`
+  in both default `post` (SMAA + SSAO, 64/64 tiles, 8x downscale correlation
+  `0.9862`) and `direct` (`corr = 0.9937`, `mean_abs = 2.17`) with zero empty
+  tiles, zero overflows, and zero validation errors. Also verified via
+  `tools/tests/renderer_tiled_capture.py` across `direct`, `post`, `restored`,
+  `linear-post`, and `linear-direct` (`VK-05` linear HDR scene admission): all
+  5/5 cases pass independently on GL and Vulkan and all 45/45 per-tile
+  comparisons match within 1 display level (`max = 0` on all 18 `direct` and
+  `linear-direct` tiles).
+- **Direct mirrors (`SS_SUBVIEW`) under SSAO/cel world-depth captures.**
+  Views containing an `SS_SUBVIEW` surface now run phased world-depth snapshots
+  depth-only (`colorWriteOff = true`), clear only depth back to `1.0`, and then
+  run the full sort-ordered depth fill so opaque walls behind a mirror cannot
+  overwrite the mirror reflection with black before `SS_SUBVIEW` writes depth.
+- **Depth-texture luminance swizzle parity (`_currentDepth`).** Sampled depth
+  `VkImageView`s (`FMT_DEPTH`, `FMT_DEPTH_STENCIL`, and
+  `VK_Image_MakeDepthCopyTarget`) now apply `(R, R, R, 1)` to match OpenGL's
+  default `GL_DEPTH_TEXTURE_MODE = GL_LUMINANCE`, while separate attachment
+  views retain `VK_SWIZZLE_IDENTITY` for dynamic rendering compliance. On the
+  REN-01 subview validation rooms (`panels_base`, `nested_base`), full-frame
+  GL/Vulkan error drops to `mean = 0.11`, `p99 = 1.0`.

@@ -13,6 +13,21 @@ the [development roadmap](../roadmap.md) for current scope.
 - **The Android app is now named "Quake 4" and listed as a game.** The launcher label reads Quake 4 instead of openQ4, and the app declares itself a game, so Android handhelds and launchers file it under Games. The package name is unchanged, so an update keeps your settings and game files.
 
 - **A damaged settings recovery file no longer stops the game at startup.** When `ui-settings-recovery.dat` cannot be read by any known format (truncated, or left by a much older build), openQ4 now renames it to `ui-settings-recovery.dat.corrupt` and starts with your last saved settings, instead of refusing to start until you delete it by hand, which Android players could not do.
+- **Complete mobile and touch menu overhaul (`AND-04`).** Every retained menu
+  screen now has a dedicated physical-dp touch layout in Quake 4's Marine,
+  Strogg and *The Awakening* styles — from Title, Mods, Updates and Pause
+  Objectives through Load/Save, Chapters, Arena Campaign, Demos, Credits,
+  on-screen keyboard, Multiplayer with 3D Player Setup, Join Game, Create
+  Server and all in-match multiplayer menus (Welcome, Escape, Buy and Match
+  Summary) — adapting cleanly from 360 dp portrait phones to landscape phones
+  and tablets without clipping or horizontal overflow. Touch interaction adds
+  finger drag and fling scrolling inside dropdown choice lists, vertical-scroll
+  vs. slider disambiguation, 500 ms long-press tooltip pinning and family-aware
+  prefetching; Display hides desktop-only window and resolution rows on phones
+  and tablets, Controls leads with **Touch / On-Screen Controls** and hides
+  keyboard/mouse-only rows and binding tabs until a keyboard, mouse or
+  controller connects, and loading screens prompt **Tap to continue** in all 12
+  languages.
 
 - **VR usability, Steam Frame controllers, Blaster two-handed grip and 3D interact brackets.**
   Based on Steam Frame playtest feedback: adds native `XR_VALVE_frame_controller_interaction`
@@ -758,6 +773,16 @@ the [development roadmap](../roadmap.md) for current scope.
 - Czech, Hungarian, Turkish and Ukrainian always use openQ4's scalable fonts. They ignore `r_useTrueTypeFonts 0`, because Quake 4's original bitmap fonts lack their letters. Chat and the console cannot yet type Cyrillic letters, or the Czech, Hungarian and Turkish letters outside the Western European set.
 
 ## Change Log
+
+- **JPEG screenshots and compact savegame thumbnails.** **Settings → Game
+  Options → General → Screenshot Format** now offers **JPG**
+  (`r_screenshotFormat 2`) alongside **TGA** (`0`, default) and **PNG** (`1`),
+  making 1440p and 4K screenshots roughly 8× smaller than PNG for easy sharing.
+  Adjust screenshot quality with `r_screenshotJpgQuality` (1–100, default 90),
+  or save an individual shot as JPEG anytime with `screenshot <name>.jpg` (or
+  `.jpeg`). Savegame thumbnails are now also saved as compact low-quality
+  JPEGs (~5 KB instead of 300 KB TGA) while continuing to display existing TGA
+  thumbnails from earlier saves.
 
 - **Quake III Arena–style score plums in multiplayer.** Whenever you earn or
   lose points during a live match—frags, flag captures, returns and carrier
@@ -1821,3 +1846,4 @@ the [development roadmap](../roadmap.md) for current scope.
 - If your settings cannot be saved, for example because the drive is full or read-only, openQ4 warns once and tries again every few seconds instead of on every frame.
 - Damaged or hand-edited bot navigation (`.aas`) files, map export blocks, materials and menu scripts that loop on themselves are now refused with a warning instead of crashing or hanging the game.
 - The Vulkan renderer no longer starts drawing a frame into an image the display may still be showing, which could cause rare flicker or tearing on some drivers.
+- A brush model that meets its room along only one face, such as a pane or a floor built into the surrounding wall, is now drawn. It used to be left out of every room, so it was invisible though it still blocked you. From openPR06, thanks to Zekken01.

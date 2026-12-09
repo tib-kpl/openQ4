@@ -474,6 +474,17 @@ public:
 
 	idEntityPtr<idPlayer>	lastKiller;
 
+	// openQ4: transient MP presentation state to focus, briefly follow, and
+	// hold DoF focus on the player who killed us (never saved or networked).
+	idEntityPtr<idEntity>	deathFocusKiller;
+	int						deathFocusStartTime;
+	int						deathFocusLastUpdateTime;
+	idVec3					deathFocusTarget;
+	idVec3					deathFocusDofTarget;
+	idAngles				deathFocusAngles;
+	bool					deathFocusHasTarget;
+	bool					deathFocusAnglesInit;
+
 	// timers
 	int						minRespawnTime;			// can respawn when time > this, force after g_forcerespawn
 	int						maxRespawnTime;			// force respawn after this time
@@ -934,6 +945,7 @@ bool					AimAssistRedirect( const idVec3 &origin, idMat3 &axis );
 	// not right beside viewer cannot be seen by monsters (Quake 2 rerelease rule)
 	bool					HiddenFromMonsters			( const idVec3 &viewer ) const;
 	bool					IsFlagCarrier				( void ) const { return PowerUpActive( POWERUP_CTF_MARINEFLAG ) || PowerUpActive( POWERUP_CTF_STROGGFLAG ) || PowerUpActive( POWERUP_CTF_ONEFLAG ); }
+	bool					IsStrogg					( void ) const { return isStrogg; }
 	float					PowerUpModifier				( int type );
 	void					ClearPowerup				( int i );
 	const char*				GetArenaPowerupString		( void );
@@ -1128,6 +1140,12 @@ bool					AimAssistRedirect( const idVec3 &origin, idMat3 &axis );
 	// for very specific usage. != GetPhysics()
 	idPhysics				*GetPlayerPhysics( void );
  	void					TeleportDeath( int killer );
+	// openQ4: MP death killer focus & DoF target tracking (presentation only).
+	void					NoteDeathKiller( idEntity *killer, const idAngles *initialAngles = NULL );
+	void					ResetDeathKillerFocus( void );
+	void					UpdateDeathKillerFocus( void );
+	bool					HasDeathKillerFocus( void ) const;
+	bool					GetDeathKillerFocus( idVec3 &target ) const;
  	void					SetLeader( bool lead );
  	bool					IsLeader( void );
 

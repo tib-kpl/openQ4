@@ -40,13 +40,14 @@ struct Viewport {
 	// the safe view sources; nothing else moves.
 	float safeLeft = 0, safeTop = 0, safeRight = 0, safeBottom = 0;
 	// The interface variant and device class (InterfaceVariant.h), and the
-	// keyboard and mouse present, which documents read through the variant,
-	// device, keyboard and mouse view sources. The touch and VR variants also
-	// give small controls a reach of at least TouchTargetDp physical dp
-	// (displayScale pixels each) for a press that lands beside them.
+	// keyboard, mouse and gamepad present, which documents read through the
+	// variant, device, keyboard, mouse and gamepad view sources. The touch
+	// and VR variants also give small controls a reach of at least
+	// TouchTargetDp physical dp (displayScale pixels each) for a press that
+	// lands beside them.
 	InterfaceVariant variant = InterfaceVariant::Desktop;
 	InterfaceDeviceClass device = InterfaceDeviceClass::Desk;
-	bool keyboard = true, mouse = true;
+	bool keyboard = true, mouse = true, gamepad = false;
 	float SafeWidth() const;
 	float SafeHeight() const;
 	float DpRatio() const;
@@ -254,6 +255,21 @@ public:
 	// surface, as soft focus can; the same contract.
 	virtual bool CanGlitchBackdropDirect(const Bounds& region) const { return false; }
 	virtual bool GlitchBackdropDirect(float dither, float strength, float phase, const Bounds& region) { return false; }
+	// Death optics (backdrop-filter: death()): single-pass focal-aware
+	// peripheral optical defocus, impact streak, lens chromatic split, filmic
+	// split-tone with selective crimson/ember retention, elliptical tunnel
+	// vignette, dying pulse and fine visor grain/scanlines (retained_death.glsl).
+	// Values are [grade, trauma, tunnel, pulse, focusX, focusY, strogg, defocus].
+	virtual bool DeathBackdrop(std::uint32_t destination, const std::array<float,8>& values, const Bounds& region) { return false; }
+	virtual bool CanDeathBackdropDirect(const Bounds& region) const { return false; }
+	virtual bool DeathBackdropDirect(const std::array<float,8>& values, const Bounds& region) { return false; }
+	// Wake / consciousness optics (backdrop-filter: wake()): single-pass curved
+	// opening/closing eyelids, concussive defocus, binocular convergence drift
+	// and warm bloom (glsl/retained_wake.glsl).
+	// Values are [focus, lids, drift, warmth].
+	virtual bool WakeBackdrop(std::uint32_t destination, const std::array<float,4>& values, const Bounds& region) { return false; }
+	virtual bool CanWakeBackdropDirect(const Bounds& region) const { return false; }
+	virtual bool WakeBackdropDirect(const std::array<float,4>& values, const Bounds& region) { return false; }
 private:
 	// Target identities must survive a last-context close/reopen within one
 	// host submission frame, even though RmlUi services can be shut down then.
@@ -286,6 +302,9 @@ public:
     // Registered view destruction revokes input now; resource cleanup waits
     // until an active callback has unwound. This flag cannot be reset.
     void RetireCanvasOwner() noexcept;
+    // Transfers canvas and system thread affinity to the calling thread when no
+    // preparation or retirement is in progress (used by Sys_AdoptEngineThread).
+    bool AdoptCanvasThread() noexcept;
     bool ObserveNumberNativeCandidate(NumberNativeCandidate&) const noexcept;
     // Source/path are borrowed until any mutating operation, never native authority.
     bool SourceMatches(const std::string&,const std::string&) const noexcept;
@@ -432,6 +451,8 @@ public:
 	// Word commands fail until the run provider supplies explicit word stops.
 	bool NumberCommand(const std::string& id, NumberEditIdentity expected,
 		TextEditCommand command, bool extendSelection, std::string& error, double seconds);
+	bool ApplyNumberColor(const std::string& id, NumberEditIdentity expected,
+		NumberColorAction action, int swatchIndex, std::string& error, double seconds);
 	bool UndoNumberEdit(const std::string& id, NumberEditIdentity expected, bool redo,
 		std::string& error, double seconds);
 	bool CommitNumberEdit(const std::string& id, NumberEditIdentity expected,

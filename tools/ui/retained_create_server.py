@@ -351,13 +351,16 @@ def among(types: tuple) -> dict:
 
 
 def text_row(doc: Document, ident: str, label_key: str, width: float, value_x: float, state: str, event: str, max_bytes: int,
-             row_h: float, allow_empty: bool = False, masked: bool = False, caption: bool = True) -> dict:
+             row_h: float, allow_empty: bool = False, masked: bool = False, caption: bool = True,
+             color_escapes: bool = False) -> dict:
     """A text setting (section 7 with the Save page's text field): the label in
     its column and the field in the value column, which Enter commits into the
     page's own `state` and then runs `event`, which asks the session to take it.
     `allow_empty` lets the text be empty; `masked` shows it as one * a character.
     Without `caption` the row shows no label (an entry dialog's lone field,
     which its title names); `label_key` still names it for assistive output."""
+    import retained_mp_menus as _mp
+    touch = _mp.TOUCH_CHOICE_POPUP
     shape = [(6, 1), ({"fraction": 1}, 1), ({"fraction": 1}, {"fraction": 1, "dp": -1}), (0, {"fraction": 1, "dp": -1}), (0, 7)]
     plate = vector(f"{ident}-plate", FULL, [path("plate", shape, fill=solid(rgb(OLIVE, 0.12)), stroke=stroke(solid(rgb(OLIVE, 0.32)), 1))])
     wash = vector(f"{ident}-wash", {**FULL, "opacity": number(0)}, [
@@ -365,10 +368,10 @@ def text_row(doc: Document, ident: str, label_key: str, width: float, value_x: f
     rail = vector(f"{ident}-focus", {**absolute(left=0, top=0, width=4, height=row_h), "opacity": number(0)}, [
         path("rail", [(0, 7), (6, 1), (6, row_h - 1), (0, row_h - 1)], fill=solid(rgb(ORANGE)))])
     caption_node = label(f"{ident}-label", label_key, {"position": keyword("relative"), "display": keyword("block"), "flex-shrink": number(1),
-                         "min-width": length(0), **row_face(False, row_h), "overflow": keyword("hidden")})
+                         "min-width": length(0), **row_face(touch, row_h), "overflow": keyword("hidden")})
     head = group(f"{ident}-head", {**absolute(left=21, top=0, width=value_x - 29, height=row_h), "display": keyword("flex"),
                                    "flex-direction": keyword("row"), "align-items": keyword("center")}, [caption_node])
-    field_w, field_h = width - value_x - 12, 22.0
+    field_w, field_h = width - value_x - 12, 38.0 if touch else 22.0
     whole = [(0, 0), ({"fraction": 1}, 0), ({"fraction": 1}, {"fraction": 1}), (0, {"fraction": 1})]
     ink = lambda name, tint, w, h: vector(name, {**absolute(left=0, top=0, width=w, height=h), "display": keyword("block"),
                                                  "opacity": number(1), "pointer-events": keyword("none")},
@@ -377,8 +380,16 @@ def text_row(doc: Document, ident: str, label_key: str, width: float, value_x: f
     field_plate = vector(f"{ident}-field", {**FULL, "pointer-events": keyword("none")},
                          [path("field", whole, fill=solid([0, 0, 0, 0.6]), stroke=stroke(solid(rgb(OLIVE, 0.45)), 1))])
     text_node = label(parts["text"], PLACEHOLDER, {**absolute(left=6, top=0, width=4096, height=field_h),
-                      **typeface("lowpixel", 15, field_h, rgb(VALUE)), "white-space": keyword("pre"), "text-align": keyword("left")})
-    viewport = group(parts["viewport"], {**absolute(left=value_x - 8, top=(row_h - field_h) / 2, width=field_w, height=field_h),
+                      **typeface("lowpixel", 16 if touch else 15, field_h, rgb(VALUE)), "white-space": keyword("pre"),
+                      "text-align": keyword("left")})
+    if touch:
+        vp_box = absolute(left=max(value_x - 8, 8) if not caption else value_x - 8, top=(row_h - field_h) / 2, right=12, height=field_h)
+    elif not caption:
+        vp_left = max(value_x, 8)
+        vp_box = absolute(left=vp_left, top=(row_h - field_h) / 2, width=width - vp_left - 8, height=field_h)
+    else:
+        vp_box = absolute(left=value_x - 8, top=(row_h - field_h) / 2, width=field_w, height=field_h)
+    viewport = group(parts["viewport"], {**vp_box,
                                          "display": keyword("block"), "overflow": keyword("hidden")},
                      [field_plate, ink(parts["selection"], rgb(ORANGE, 0.4), 0, field_h), text_node,
                       ink(parts["caret"], [1, 1, 1, 1], 1, field_h), ink(parts["composition"], rgb(ORANGE), 0, 1)])
@@ -389,7 +400,8 @@ def text_row(doc: Document, ident: str, label_key: str, width: float, value_x: f
     doc.actions[action] = {"input": "string", "operation": "ui.state.set", "arguments": {"key": state, "value": {"input": "value"},
                                                                                          "event": event}}
     control = {"role": "text", "label": label_key, "action": action, "value": {"state": state}, "maxBytes": max_bytes,
-               **({"allowEmpty": True} if allow_empty else {}), **({"masked": True} if masked else {}), "parts": parts,
+               **({"allowEmpty": True} if allow_empty else {}), **({"masked": True} if masked else {}),
+               **({"colorEscapes": True} if color_escapes else {}), "parts": parts,
                "states": setting_states(doc, ident, caption)}
     return group(ident, {"position": keyword("relative"), "display": keyword("block"), "width": length(width), "height": length(row_h),
                          "opacity": number(1), "flex-shrink": number(0)}, [plate, wash, rail, *([head] if caption else []), viewport, validation],
@@ -420,12 +432,14 @@ def slider_entry_row(doc: Document, ident: str, label_key: str, width: float, va
         if child["id"] == f"{ident}-value":
             child["properties"]["display"] = keyword("none")
         elif child["id"] == f"{ident}-track":
-            old = child["properties"]["width"]["value"]
+            old = child["properties"].get("width", {}).get("value")
+            child["properties"].pop("right", None)
             child["properties"]["width"] = length(track_w)
             child["properties"]["top"] = length((row_h - child["properties"]["height"]["value"]) / 2)
-            for drawn in next(part for part in child["children"] if part["id"] == f"{ident}-ramp")["paths"]:
-                for command in drawn["commands"]:
-                    command["points"] = [[round(x * track_w / old, 3), y] for x, y in command["points"]]
+            if old:
+                for drawn in next(part for part in child["children"] if part["id"] == f"{ident}-ramp")["paths"]:
+                    for command in drawn["commands"]:
+                        command["points"] = [[round(x * track_w / old, 3) if isinstance(x, (int, float)) else x, y] for x, y in command["points"]]
     paired = f"{ident}_number"
     field_h = 22.0
     top = (row_h - field_h) / 2
@@ -471,16 +485,19 @@ def revert_mark(doc: Document, row_parts: list, ident: str, state: str, width: f
     doc.state[modified_key] = {"type": "boolean", "initial": False}
     modified = {"state": modified_key}
     button = f"{ident}_reset"
+    import retained_mp_menus as _mp
+    touch = _mp.TOUCH_CHOICE_POPUP
     whole = [(0, 0), ({"fraction": 1}, 0), ({"fraction": 1}, {"fraction": 1}), (0, {"fraction": 1})]
-    arrow = vector(f"{button}-arrow", {**absolute(left=1, top=(row_h - 12) / 2, width=12, height=12), "opacity": number(0.85),
+    arrow = vector(f"{button}-arrow", {**absolute(left=6 if touch else 1, top=(row_h - 12) / 2, width=12, height=12), "opacity": number(0.85),
                                        "pointer-events": keyword("none")}, return_arrow_paths(rgb(ORANGE)))
-    focus = vector(f"{button}-focus", {**absolute(left=0, top=(row_h - 16) / 2, width=16, height=16), "opacity": number(0),
+    focus = vector(f"{button}-focus", {**absolute(left=2 if touch else 0, top=(row_h - (20 if touch else 16)) / 2,
+                                                  width=20 if touch else 16, height=20 if touch else 16), "opacity": number(0),
                                        "pointer-events": keyword("none")},
                    [path("focus", whole, fill=solid(rgb(ORANGE, 0.18)), stroke=stroke(solid(rgb(ORANGE)), 1))])
     states = doc.states(button, {name: [(f"{button}-arrow", "opacity", number(ink)), (f"{button}-focus", "opacity", number(ring))]
                                  for name, ink, ring in (("default", 0.85, 0), ("hover", 1, 0.55), ("focus", 1, 1), ("pressed", 1, 1),
                                                          ("disabled", 0.4, 0))})
-    mark = group(button, {**absolute(left=4, top=0, width=16, height=row_h), "display": keyword("none"), "opacity": number(1)},
+    mark = group(button, {**absolute(left=0 if touch else 4, top=0, width=32 if touch else 16, height=row_h), "display": keyword("none"), "opacity": number(1)},
                  [focus, arrow], control={"role": "button", "label": "#str_233995", "event": f"revert.{ident}", "states": states,
                                           "navigation": {"left": button, "right": ident}})
     doc.events[f"revert.{ident}"] = [{"op": "if", "condition": modified, "then": [
@@ -808,8 +825,7 @@ def ban_list_modal(doc: Document, prefix: str = "create", pick_key: str | None =
         doc.events[event] = [{"op": "if", "condition": {"op": "==", "args": [{"state": f"{prefix}.ban_selected"}, index]},
                               "then": [{"op": "focus", "control": "banModal_yes"}],
                               "else": [{"op": "setState", "values": {pick_key: index}}, {"op": "action", "action": pick_verb}]}]
-        ids = row_states(doc, ident, (f"{ident}-name", f"{ident}-guid", *([f"{ident}-detail"] if details else [])),
-                         (*tints, *([tints[1]] if details else [])))
+        ids = row_states(doc, ident, (f"{ident}-name",), (tints[0],))
         rows.append(group(ident, {"position": keyword("relative"), "display": keyword("none"), "width": length(width), "height": length(height),
                                   "flex-shrink": number(0)}, [*row_plates(ident, width, height, selectable=True), *cells],
                           control={"role": "button", "label": PLACEHOLDER, "event": event, "states": ids}))
@@ -852,7 +868,7 @@ def settings_tabs(doc: Document, width: float, value_x: float, row_h: float) -> 
     by_state = {state: node for (state, *_), (_ident, node) in zip(SETTINGS, entries)}
     doc.events["nameEntered"] = [{"op": "action", "action": "createName"}]
     entries.append(("create-name", revert_mark(doc, [text_row(doc, "create-name", "#str_200052", width, value_x, "create.name",
-                                                              "nameEntered", NAME_BYTES, row_h)], "create-name", "name", width, row_h)))
+                                                              "nameEntered", NAME_BYTES, row_h, color_escapes=True)], "create-name", "name", width, row_h)))
     entries += [(f"create-{password[0]}", revert_mark(doc, [password_row(doc, *password, width, value_x, row_h)],
                                                       f"create-{password[0]}", password[0], width, row_h))
                 for password in PASSWORDS]
@@ -861,7 +877,7 @@ def settings_tabs(doc: Document, width: float, value_x: float, row_h: float) -> 
     doc.session("createMotd", "createMotd")
     doc.events["motdEntered"] = [{"op": "action", "action": "createMotd"}]
     entries.append(("create-motd", revert_mark(doc, [text_row(doc, "create-motd", "#str_233826", width, value_x, "create.motd",
-                                                              "motdEntered", MOTD_BYTES, row_h, allow_empty=True)],
+                                                              "motdEntered", MOTD_BYTES, row_h, allow_empty=True, color_escapes=True)],
                                                "create-motd", "motd", width, row_h)))
     entries += [(ident, heading_row(ident, key, width)) for ident, key in HEADINGS.items()]
     doc.state["create.mapcycle"] = {"type": "string", "initial": ""}

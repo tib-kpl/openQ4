@@ -1361,10 +1361,13 @@ typedef enum {
 	STEREO3D_TOP_BOTTOM,			// half-height eyes, left on top
 	STEREO3D_ANAGLYPH,				// red/cyan glasses (Dubois colour matrices)
 	STEREO3D_INTERLACED,			// alternate window rows, left on the top row (passive 3D)
+	STEREO3D_EXTERNAL_PANEL,		// decoupled offscreen eye pair published to an external compositor (visionOS)
 	STEREO3D_LAYOUT_COUNT
 } stereo3DLayout_t;
 // The backend can composite a desktop stereo frame into the window.
 bool	R_VR_BackendCanPresentDesktopStereo( void );
+// The backend can publish decoupled stereo eye targets to an external panel compositor.
+bool	R_VR_BackendCanPresentExternalStereoPanel( void );
 // A capture of a desktop stereo frame's screen layer reads the left eye
 // between these (RenderSystem_vr.cpp); false when there is nothing to read.
 bool	R_DesktopStereo_BeginCapture( void );
@@ -1586,6 +1589,7 @@ extern idCVar r_lightScale;				// all light intensities are multiplied by this, 
 extern idCVar r_lightDetailLevel;		// minimum light detailLevel to include in view lists
 extern idCVar r_flareSize;				// scale the flare deforms from the material def
 
+extern idCVar r_dofProfile;				// OpenGL depth of field GPU timer query logging (0 off, 1 summary, 2 per-sample)
 extern idCVar r_gamma;					// changes gamma tables
 extern idCVar r_brightness;				// changes gamma tables
 
@@ -1644,7 +1648,10 @@ const int MODERN_CLASSIC_SHAPE_STAGES = 1;	// stage transforms on cutouts and ba
 const int MODERN_CLASSIC_SHAPE_STENCIL_SHADOWS = 2;	// stencil-shadowed lights
 const int MODERN_CLASSIC_SHAPE_OVERLAYS = 4;	// additive ambient overlay stages, drawn by ARB2 over the composed frame
 const int MODERN_CLASSIC_SHAPE_CPU_SKINNED = 8;	// CPU-skinned and other front-end-deformed receivers
-const int MODERN_CLASSIC_SHAPE_ALL = 15;
+const int MODERN_CLASSIC_SHAPE_UNLIT_AMBIENT = 16;	// unlit classic ambient surfaces (decals, sky, glass, effects) handed to ARB2 in sort order
+const int MODERN_CLASSIC_SHAPE_TRANSLUCENT_INTERACTIONS = 32;	// lit classic translucent receivers (vLight->translucentInteractions)
+const int MODERN_CLASSIC_SHAPE_SHADOW_MAPPED = 64;	// shadow-mapped lights drawn via ARB2 shadow-map path into corridor target
+const int MODERN_CLASSIC_SHAPE_ALL = 127;
 extern idCVar r_rendererOwnershipCompose;	// REN-02 step 5: compose the aggregate executor with the shared world domains
 extern idCVar r_rendererModernAutoPromote;	// allow gated default modern-visible promotion
 extern idCVar r_rendererPromotionEvidence;	// Phase 8 evidence token required before auto-promotion
@@ -2210,6 +2217,11 @@ typedef struct rendererShadowTextureBindings_s {
 
 bool RB_ShadowMapTextureBindings( rendererShadowTextureBindings_t &bindings );
 
+// Invalidate the ARB2 shadow-map depth-sampling parameter cache for texnum
+// whenever another pass (e.g. ModernGLExecutor) mutates GL_TEXTURE_COMPARE_MODE
+// or filter parameters directly on a shared shadow depth texture.
+void RB_ShadowMapInvalidateDepthSamplingState( unsigned int texnum );
+
 // Establish the render-world ownership scope for the persistent ARB2 shadow
 // caches. Returns true when a world transition invalidated resident entries.
 // Modern GL calls this before planning or sampling so it cannot observe the
@@ -2220,6 +2232,7 @@ bool RB_ShadowMapPrepareCacheView( const viewDef_t *viewDef );
 // must be called before GLimp_Shutdown while the old context is still current
 // so the names cannot alias FBOs of a recreated context after vid_restart
 void R_PurgeFramebufferCopyFBOs( void );
+void R_InvalidateFramebufferCopyFBO( GLuint texnum );
 
 // true when geometry owned by this entity def may allocate a STATIC index
 // VBO (r_useIndexBuffers 1 limits that to static models; per-frame
@@ -2567,6 +2580,9 @@ void RB_StencilShadowPass( const drawSurf_t *drawSurfs );
 // for the modern classic-lighting corridor.
 bool RB_ARB2_LightShadowsByStencilPolicy( const viewLight_t *vLight );
 void RB_ARB2_StencilShadowPassForLight( const viewDef_t *viewDef, viewLight_t *vLight, const drawSurf_t *shadows );
+bool RB_ARB2_DrawModernClassicShadowMappedLight( const viewDef_t *viewDef, viewLight_t *vLight,
+	unsigned int targetFramebuffer, int targetWidth, int targetHeight,
+	bool drawOpaque, bool drawTranslucent, bool skipPBRReceivers, bool isFirstLightInView );
 void RB_STD_DrawView( void );
 // Temporarily use the same scene coordinates while building/submitting modern
 // packets that the later legacy scene target uses. End restores all rectangles.

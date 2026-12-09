@@ -238,7 +238,7 @@ static const char *const RETAINED_MP_APPEARANCE_VALUES[] = {
 	"mpModelSelf", "mpModelEnemy", "mpModelTeam", "mpCrosshair"
 };
 // The stock rail color swatches (card.rail); the game holds their settings.
-static const int RETAINED_MP_RAIL_COLORS = 7;
+static const int RETAINED_MP_RAIL_COLORS = 26;
 // The Players page names players by client number (card.client), which the
 // game checks against its lists again.
 static const int RETAINED_MP_CLIENTS = MAX_ASYNC_CLIENTS;
@@ -2156,12 +2156,7 @@ bool idSessionLocal::PublishRetainedPlayerSetup( idUserInterface *gui, bool rebu
 	gui->SetStateString( "setup.observed_strogg", stroggCurrent.c_str() );
 	const char *tint = cvarSystem->GetCVarString("ui_hitscanTint");
 	gui->SetStateString( "setup.observed_rail", tint );
-	float hue=0,saturation=0,brightness=0;
-	int rail = -1;
-	if ( sscanf(tint,"%f %f %f",&hue,&saturation,&brightness)==3 && saturation==1 && brightness==1 ) {
-		static const int hues[7] = {0,30,60,120,180,240,330};
-		for ( int i = 0; i < 7; ++i ) if ( fabs(hue-hues[i]) < .001f ) rail=i;
-	}
+	const int rail = idStr::RailTintToRainbowIndex( tint );
 	gui->SetStateInt( "setup.rail", rail );
 	gui->SetStateFloat( "setup.rotation", retainedSetupRotation );
 	gui->StateChanged( common->GetPresentationTime() );
@@ -2223,8 +2218,10 @@ void idSessionLocal::HandleRetainedPlayerSetupRequest( idUserInterface *gui, con
 			cvar = "ui_model_strogg"; retainedSetupPreviewTeam = 1; break;
 		}
 		case PlayerSetupField::Rail: {
-			static const int hues[7] = {0,30,60,120,180,240,330};
-			cvar="ui_hitscanTint"; wanted=va("%d 1 1",hues[int(std::get<double>(request.value))]); break;
+			cvar="ui_hitscanTint";
+			const char *railTint = idStr::RainbowRailTint( int(std::get<double>(request.value)) );
+			wanted = railTint ? railTint : "120 1 1";
+			break;
 		}
 		case PlayerSetupField::Page: {
 			const bool next=std::get<double>(request.value)>0;
@@ -4165,6 +4162,7 @@ void idSessionLocal::SetMainMenuGuiVars( bool refreshCatalogs ) {
 	guiMainMenu->SetStateString( "ingame", inGameState );
 	// the in-game Difficulty page opens on the difficulty being played
 	guiMainMenu->SetStateInt( "currentSkill", idMath::ClampInt( 0, 4, cvarSystem->GetCVarInteger( "g_skill" ) ) );
+	guiMainMenu->SetStateInt( "ui_hitscanTint_idx", idStr::RailTintToRainbowIndex( cvarSystem->GetCVarString( "ui_hitscanTint" ) ) );
 
 #ifdef ID_DEMO_BUILD
 	guiMainMenu->SetStateString( "nightmare", "0" );
@@ -4279,7 +4277,12 @@ bool idSessionLocal::HandleSaveGameMenuCommand( idCmdArgs &args, int &icmd ) {
 				screenshot = "";
 			}
 			if ( screenshot.Length() == 0 ) {
-				screenshot = va("savegames/%s.tga", loadGameList[choice].c_str());
+				const idStr jpgPreview = va( "savegames/%s.jpg", loadGameList[choice].c_str() );
+				if ( fileSystem->ReadFile( jpgPreview.c_str(), NULL, NULL ) > 0 ) {
+					screenshot = jpgPreview;
+				} else {
+					screenshot = va( "savegames/%s.tga", loadGameList[choice].c_str() );
+				}
 			}
 			material = declManager->FindMaterial( screenshot );
 			if ( material ) {
@@ -7414,6 +7417,11 @@ static idStr Session_RetainedSaveShot( const idStr &slot, const sessionMenuSaveD
 		return UI_RetainedImageSource( description.screenshot.c_str() ) ? description.screenshot : idStr( fallback );
 	}
 	if ( !sessLocal.FinishPendingSave( true ) ) return fallback;
+	const idStr jpgPreview = va( "savegames/%s.jpg", slot.c_str() );
+	if ( UI_RetainedImageSource( jpgPreview.c_str() ) && fileSystem->ReadFile( jpgPreview.c_str(), NULL, NULL ) > 0 ) {
+		UI_RetainedReloadImage( jpgPreview.c_str() );
+		return jpgPreview;
+	}
 	const idStr preview = va( "savegames/%s.tga", slot.c_str() );
 	if ( UI_RetainedImageSource( preview.c_str() ) && fileSystem->ReadFile( preview.c_str(), NULL, NULL ) > 0 ) {
 		UI_RetainedReloadImage( preview.c_str() );
@@ -11286,7 +11294,7 @@ void idSessionLocal::PublishRetainedJoinGame( idUserInterface *gui ) {
 		retainedJoinRowAddresses[ row ] = server != NULL ? Sys_NetAdrToString( server->adr ) : "";
 		idStr name, ping, players, type, map;
 		if ( server != NULL ) {
-			name = Session_RetainedPlayerText( server->serverInfo.GetString( "si_name" ), 96, 1 );
+			name = Session_RetainedColoredText( server->serverInfo.GetString( "si_name" ), 96, 1 );
 			if ( name.Length() == 0 ) {
 				name = Sys_NetAdrToString( server->adr );
 			}
@@ -12195,9 +12203,9 @@ void idSessionLocal::PublishRetainedJoinDetail( idUserInterface *gui ) {
 	gui->SetStateString( "join.detail.address", Session_RetainedPlayerText( address.c_str(), 64, 1 ).c_str() );
 	// The server's name in full, which its row cuts (section 13.13).
 	gui->SetStateString( "join.detail.name", described ?
-		Session_RetainedPlayerText( idAsyncNetwork::client.serverList[ index ].serverInfo.GetString( "si_name" ), 96, 1 ).c_str() : "" );
+		Session_RetainedColoredText( idAsyncNetwork::client.serverList[ index ].serverInfo.GetString( "si_name" ), 96, 1 ).c_str() : "" );
 	for ( int i = 0; i < RETAINED_JOIN_DETAIL_PLAYERS; ++i ) {
-		const idStr player = i < players.Num() ? Session_RetainedPlayerText( players[ i ].c_str(), 64, 1 ) : idStr();
+		const idStr player = i < players.Num() ? Session_RetainedColoredText( players[ i ].c_str(), 64, 1 ) : idStr();
 		gui->SetStateString( va( "join.detail.player%d", i ), player.c_str() );
 	}
 	for ( int i = 0; i < RETAINED_JOIN_DETAIL_SETTINGS; ++i ) {
@@ -13646,6 +13654,9 @@ void idSessionLocal::UpdateRetainedMultiplayer() {
 		return;
 	}
 	// The game writes only what changed, under a new revision.
+	if ( retainedSummaryTyping && retainedMultiplayerSummary && guiRetainedMultiplayer->State().GetInt( "card.tab" ) != 0 ) {
+		EndRetainedSummaryChat( false );
+	}
 	game->HandleMainMenuCommands( "retainedMultiplayerState", guiRetainedMultiplayer );
 	const int revision = guiRetainedMultiplayer->State().GetInt( "mp.revision" );
 	if ( revision != retainedMultiplayerRevision ) {
@@ -13755,9 +13766,64 @@ void idSessionLocal::HandleRetainedMultiplayerRequest( idUserInterface *gui, con
 		return;
 	}
 	if ( !idStr::Icmp( request, "mpSummaryChat" ) ) {
-		// The summary's chat field starts typing, which the session owns.
+		// On touch, a real retained text field supplies card.summary.chat_entry
+		// directly (preserving OSK/IME and avoiding mouse-down dismissal); on
+		// desktop, the chat bar starts session-owned summary typing.
 		if ( RetainedSummaryCovers() ) {
-			BeginRetainedSummaryChat( false );
+			const idStr direct = gui->State().GetString( "card.summary.chat_entry" );
+			if ( direct.Length() > 0 ) {
+				gui->SetStateString( "card.summary.chat_entry", "" );
+				gui->StateChanged( common->GetPresentationTime() );
+				idStr trimmed;
+				for ( int i = 0; i < direct.Length(); ) {
+					const unsigned char b = static_cast<unsigned char>( direct[ i ] );
+					int len = 1;
+					if ( b == '\n' || b == '\r' || b == '\t' ) {
+						if ( trimmed.Length() + 1 > RETAINED_SUMMARY_CHAT_LIMIT ) {
+							break;
+						}
+						trimmed += ' ';
+						i++;
+						continue;
+					} else if ( b < 0x20 || b == 0x7f ) {
+						i++;
+						continue;
+					} else if ( b < 0x80 ) {
+						len = 1;
+					} else if ( ( b & 0xe0 ) == 0xc0 && i + 1 < direct.Length() &&
+						( static_cast<unsigned char>( direct[ i + 1 ] ) & 0xc0 ) == 0x80 ) {
+						len = 2;
+					} else if ( ( b & 0xf0 ) == 0xe0 && i + 2 < direct.Length() &&
+						( static_cast<unsigned char>( direct[ i + 1 ] ) & 0xc0 ) == 0x80 &&
+						( static_cast<unsigned char>( direct[ i + 2 ] ) & 0xc0 ) == 0x80 ) {
+						len = 3;
+					} else if ( ( b & 0xf8 ) == 0xf0 && i + 3 < direct.Length() &&
+						( static_cast<unsigned char>( direct[ i + 1 ] ) & 0xc0 ) == 0x80 &&
+						( static_cast<unsigned char>( direct[ i + 2 ] ) & 0xc0 ) == 0x80 &&
+						( static_cast<unsigned char>( direct[ i + 3 ] ) & 0xc0 ) == 0x80 ) {
+						len = 4;
+					} else {
+						i++;
+						continue;
+					}
+					if ( trimmed.Length() + len > RETAINED_SUMMARY_CHAT_LIMIT ) {
+						break;
+					}
+					trimmed.Append( direct.c_str() + i, len );
+					i += len;
+				}
+				if ( trimmed.Length() > 0 ) {
+					const bool team = gui->State().GetBool( "card.summary.chat_team" ) &&
+						gui->State().GetBool( "mp.summary.channels" );
+					guiActive->SetStateInt( "messagemode", team ? 1 : 0 );
+					guiActive->SetStateString( "chattext", trimmed.c_str() );
+					DispatchCommand( guiActive, "chatmessage" );
+					retainedSummaryCaret = 0;
+					PublishRetainedSummaryChat();
+				}
+			} else {
+				BeginRetainedSummaryChat( false );
+			}
 		}
 		return;
 	}
@@ -13926,8 +13992,14 @@ void idSessionLocal::HandleRetainedMultiplayerRequest( idUserInterface *gui, con
 		// A model or the crosshair changes, and the menu stays open.
 		gameCommand = voteField < 3 ? va( "retained appearance %d %d", voteField, voteValue ) : va( "retained crosshair %d", voteValue );
 		command = gameCommand.c_str();
-	} else if ( !idStr::Icmp( request, "mpRail" ) ) {
-		const int rail = gui->State().GetInt( "card.rail", "-1" );
+	} else if ( !idStr::Icmp( request, "mpRail" ) || !idStr::Icmpn( request, "mpRail ", 7 ) ) {
+		static const char *const RETAINED_MP_RAIL_VERB[] = { "mpRail" };
+		int rail = -1;
+		if ( !idStr::Icmp( request, "mpRail" ) ) {
+			rail = gui->State().GetInt( "card.rail", "-1" );
+		} else if ( Session_RetainedValueRequest( request, RETAINED_MP_RAIL_VERB, 1, voteField, voteValue ) ) {
+			rail = voteValue;
+		}
 		if ( rail < 0 || rail >= RETAINED_MP_RAIL_COLORS ) {
 			common->Warning( "retained UI: the multiplayer card asked for rail color %d", rail );
 			return;
@@ -13958,23 +14030,41 @@ void idSessionLocal::HandleRetainedMultiplayerRequest( idUserInterface *gui, con
 		// The player's name or clan from the Settings pages' fields, as the
 		// stock fields set them; the game publishes the result.
 		const bool name = !idStr::Icmp( request, "mpSettingsName" );
-		const idStr text = gui->State().GetString( name ? "mp.settings.name_edit" : "mp.settings.clan_edit" );
+		const char *stateKey = name ? "mp.settings.name_edit" : "mp.settings.clan_edit";
+		const char *cvarKey = name ? "ui_name" : "ui_clan";
+		const idStr text = gui->State().GetString( stateKey );
 		if ( ( name && text.Length() == 0 ) || text.Length() > ( name ? RETAINED_MP_NAME_BYTES : RETAINED_MP_CLAN_BYTES ) ) {
+			// Restore the accepted setting immediately so a refused edit does
+			// not linger in the input when the game's delta cache sees no change.
+			gui->SetStateString( stateKey, cvarSystem->GetCVarString( cvarKey ) );
+			gui->StateChanged( common->GetPresentationTime() );
 			return;
 		}
-		cvarSystem->SetCVarString( name ? "ui_name" : "ui_clan", text.c_str() );
+		cvarSystem->SetCVarString( cvarKey, text.c_str() );
 		cvarSystem->SetCVarString( name ? "gui_ui_name" : "gui_ui_clan", text.c_str() );
 		return;
 	} else if ( !idStr::Icmp( request, "mpAdminConsole" ) ) {
-		// The console's command, through the stock console's own input.
+		// The console's command (or Tab completion when card.admin.command_tab
+		// is set), through the stock console's own input.
+		const bool tabComplete = gui->State().GetBool( "card.admin.command_tab" );
 		const idStr text = gui->State().GetString( "card.admin.command" );
-		gui->SetStateString( "card.admin.command", "" );
-		gui->StateChanged( common->GetPresentationTime() );
-		if ( text.Length() == 0 || text.Length() > RETAINED_MP_COMMAND_BYTES ) {
-			return;
+		if ( tabComplete ) {
+			gui->SetStateBool( "card.admin.command_tab", false );
+			gui->StateChanged( common->GetPresentationTime() );
+			if ( text.Length() > RETAINED_MP_COMMAND_BYTES ) {
+				return;
+			}
+			guiActive->SetStateString( "admin_console_input", text.c_str() );
+			command = "retained adminConsoleTab";
+		} else {
+			gui->SetStateString( "card.admin.command", "" );
+			gui->StateChanged( common->GetPresentationTime() );
+			if ( text.Length() == 0 || text.Length() > RETAINED_MP_COMMAND_BYTES ) {
+				return;
+			}
+			guiActive->SetStateString( "admin_console_input", text.c_str() );
+			command = "retained adminConsole";
 		}
-		guiActive->SetStateString( "admin_console_input", text.c_str() );
-		command = "retained adminConsole";
 	} else if ( !idStr::Icmp( request, "mpAdminBanPick" ) ) {
 		const int row = gui->State().GetInt( "card.admin_ban_pick", "-1" );
 		if ( row < 0 || row >= RETAINED_MP_ADMIN_BANS ) {
@@ -14068,8 +14158,11 @@ void idSessionLocal::BeginRetainedSummaryChat( bool team ) {
 	}
 	if ( !retainedSummaryTyping ) {
 		retainedSummaryTyping = true;
-		retainedSummaryCaret = idStr::Length( guiActive->State().GetString( "chattext" ) );
-		guiActive->SetStateInt( "messagemode", team && guiRetainedMultiplayer->State().GetBool( "mp.summary.channels" ) ? 1 : 0 );
+		const idStr existing = guiActive->State().GetString( "chattext" );
+		retainedSummaryCaret = existing.Length();
+		const bool channels = guiRetainedMultiplayer->State().GetBool( "mp.summary.channels" );
+		const bool keepTeam = !team && channels && existing.Length() > 0 && guiActive->State().GetInt( "messagemode" ) != 0;
+		guiActive->SetStateInt( "messagemode", ( ( team && channels ) || keepTeam ) ? 1 : 0 );
 		guiActive->HandleNamedEvent( "oq4_chatFocus" );
 	}
 	PublishRetainedSummaryChat();
@@ -14094,6 +14187,9 @@ void idSessionLocal::EndRetainedSummaryChat( bool clear ) {
 		guiActive->HandleNamedEvent( "oq4_chatBlur" );
 	}
 	PublishRetainedSummaryChat();
+	if ( typing && guiRetainedMultiplayer != NULL ) {
+		guiRetainedMultiplayer->HandleNamedEvent( "chatStop" );
+	}
 #endif
 }
 
@@ -14159,6 +14255,10 @@ bool idSessionLocal::RetainedSummaryChatEvent( const sysEvent_t *event ) {
 	if ( !retainedSummaryTyping || !RetainedSummaryCovers() ) {
 		return false;
 	}
+	if ( guiRetainedMultiplayer->State().GetInt( "card.tab" ) != 0 ) {
+		EndRetainedSummaryChat( false );
+		return false;
+	}
 	idStr text = guiActive->State().GetString( "chattext" );
 	int caret = idMath::ClampInt( 0, text.Length(), retainedSummaryCaret );
 	const auto insert = [&]( const char *bytes ) {
@@ -14171,7 +14271,8 @@ bool idSessionLocal::RetainedSummaryChatEvent( const sysEvent_t *event ) {
 	};
 	if ( event->evType == SE_CHAR ) {
 		const int code = event->evValue;
-		if ( code < 0x20 || code == 0x7f || code > 0xff || code == Sys_GetConsoleKey( false ) || code == Sys_GetConsoleKey( true ) ) {
+		if ( code < 0x20 || code == 0x7f || code > 0xff ||
+			( !openq4::Console_IgnoreConsoleKey() && ( code == Sys_GetConsoleKey( false ) || code == Sys_GetConsoleKey( true ) ) ) ) {
 			// Control characters arrive as keys too.
 			return true;
 		}
@@ -14243,20 +14344,49 @@ bool idSessionLocal::RetainedSummaryChatEvent( const sysEvent_t *event ) {
 		} else if ( ctrl && ( key == 'v' || key == 'V' ) ) {
 			char *clipboard = Sys_GetClipboardData();
 			if ( clipboard != NULL ) {
-				// One line of the clipboard's UTF-8 text.
+				// One line of valid UTF-8 text bounded to the remaining room in O(limit).
+				const int room = Max( 0, RETAINED_SUMMARY_CHAT_LIMIT - text.Length() );
 				idStr paste;
-				for ( const char *c = clipboard; *c != '\0'; c++ ) {
+				for ( const char *c = clipboard; *c != '\0' && paste.Length() < room; ) {
 					const unsigned char byte = static_cast<unsigned char>( *c );
 					if ( byte == '\n' || byte == '\r' || byte == '\t' ) {
+						if ( paste.Length() + 1 > room ) {
+							break;
+						}
 						paste += ' ';
-					} else if ( byte >= 0x20 && byte != 0x7f ) {
-						paste += static_cast<char>( byte );
+						c++;
+						continue;
 					}
+					if ( byte < 0x20 || byte == 0x7f ) {
+						c++;
+						continue;
+					}
+					int seqLen = 1;
+					if ( byte < 0x80 ) {
+						seqLen = 1;
+					} else if ( ( byte & 0xe0 ) == 0xc0 && byte >= 0xc2 &&
+						( static_cast<unsigned char>( c[ 1 ] ) & 0xc0 ) == 0x80 ) {
+						seqLen = 2;
+					} else if ( ( byte & 0xf0 ) == 0xe0 &&
+						( static_cast<unsigned char>( c[ 1 ] ) & 0xc0 ) == 0x80 &&
+						( static_cast<unsigned char>( c[ 2 ] ) & 0xc0 ) == 0x80 ) {
+						seqLen = 3;
+					} else if ( ( byte & 0xf8 ) == 0xf0 && byte <= 0xf4 &&
+						( static_cast<unsigned char>( c[ 1 ] ) & 0xc0 ) == 0x80 &&
+						( static_cast<unsigned char>( c[ 2 ] ) & 0xc0 ) == 0x80 &&
+						( static_cast<unsigned char>( c[ 3 ] ) & 0xc0 ) == 0x80 ) {
+						seqLen = 4;
+					} else {
+						c++;
+						continue;
+					}
+					if ( paste.Length() + seqLen > room ) {
+						break;
+					}
+					paste.Append( c, seqLen );
+					c += seqLen;
 				}
 				Mem_Free( clipboard );
-				while ( paste.Length() > 0 && text.Length() + paste.Length() > RETAINED_SUMMARY_CHAT_LIMIT ) {
-					paste = paste.Left( paste.Length() - Session_Utf8Step( paste, paste.Length(), true ) );
-				}
 				insert( paste.c_str() );
 			}
 		} else {

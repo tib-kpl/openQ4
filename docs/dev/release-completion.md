@@ -12,6 +12,538 @@ does not restore the withdrawn release. See
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Vulkan render-thread `glConfig` repair, snapshot vertex deduplication & HF-07 1440p Quality floor (REN-07 / HF-07), 9 December 2026
+
+- **Restored live Vulkan submission on `r_vkRenderThread 1` & `2` (`vk_RenderThread.cpp`).**
+  Fixed a silent regression from `2af852fcf` (2 December) where removing `rt_config = glConfig`
+  left the worker's `thread_local glConfig.isInitialized` false (`0` Vulkan frames submitted in
+  modes 1 and 2). Restored the mutex-guarded handoff and tightened
+  `tools/tests/renderer_render_thread_runtime.py` to guard against regression.
+- **Eliminated double vertex validation/copying & restored Mode 2 static-geometry residency (`FrameSnapshot.cpp`, `FrameSnapshotRetain.h`, `VertexCache.h/.cpp`, `vk_GuiExecutor.cpp`).**
+  `viewSnapshot_t::Geometry()` now freezes `copy->ambientCache` first and aliases `copy->verts`
+  directly to `copy->ambientCache->virtMem`, while never-rewritten static `TAG_USED` snapshots
+  carry their opaque header key (`vertCache_t::snapshotSource`) so `VK_StaticGeo` serves Mode 2
+  draws directly from resident buffers (`r_vkStaticGeometry 2` verified `1,704` draws / `17.9 MB`,
+  `0` mismatches). On 1280×720 Quality `airdefense1` (quiet host), Mode 2 flipped from `2.670 ms`
+  (+17.3% over Mode 0) to `2.257 ms` (-10.5% faster than Mode 0 `2.521 ms`; Mode 1 `2.144 ms`),
+  cutting copied bytes `-45.0%`, retained static vertex bytes `-46.9%`, snapshot CPU cycles
+  `-27.6%`, resident cache `-35.7%`, and Mode 2 ring vertex traffic `-61.1%`, with bit-identical
+  4-map `r_vkValidation 1` parity (`0` validation errors).
+- **Native 2560×1440 fullscreen Quality `HF-07` floor cleared on Vulkan (`airdefense_performance.py`).**
+  Vulkan default Mode 0 passed `4/4` quiet runs (`225.1–232.7 FPS` mean, `5.85–6.55 ms` p99 <=
+  `6.67 ms`, `8.60–11.71 ms` max; official `--runs 3`: `6.45 / 6.55 / 6.50 ms` p99) and Vulkan
+  Mode 1 passed (`229.0 FPS`, `6.65 ms` p99), down from `7.30–8.40 ms` p99 on 28 November; see
+  [performance-report.md](performance-report.md#42-render-thread-glconfig-repair-snapshot-vertex-deduplication-and-hf-07-1440p-floor-ren-07--hf-07-9-december-2026).
+
+## Cross-backend render-state overhead & OpenGL DoF GPU timing (VK-06 / FPS-08 / REN-12), 9 December 2026
+
+- **OpenGL persistent copy-target FBO cache & zero-copy brightness mapping (`FPS-08`).**
+  Replaced per-copy `glFramebufferTexture2D` attach/detach in `CopyFramebuffer` and
+  `CopyDepthbuffer` with persistent 16-slot color and 8-slot depth FBO caches invalidated
+  on `idImage::PurgeImage()` and `vid_restart` (`0` GL errors). On OpenGL, gamma-`1.0`
+  brightness scaling (`r_brightness <= 2.0`) now blends directly onto the backbuffer in
+  one quad without allocating or copying a full-window `RGBA16F` scratch texture
+  (`maxDiff = 1`, `0.0000% > 1` vs the GLSL copy path at `0.65`, `1.45`, and `1.80`).
+- **Vulkan executor bind deduplication (`VK-06` / `FPS-08`).**
+  `vk_GuiExecutor.cpp` now tracks bound vertex/index buffers per command buffer and caches
+  ambient pipelines, set-0 descriptors, and dynamic depth state across world and 2D draws
+  (with skip counts reported by `rendererVulkanMemoryInfo`), skipping `49.4–57.1%` of
+  ambient pipeline binds and `4.6–21.1%` of set-0 binds across `airdefense1`, `hub2`, and
+  `convoy1` with `r_vkValidation 1` reporting `0` errors.
+- **OpenGL non-blocking `GL_TIMESTAMP` Depth of Field profiling (`REN-12`, `r_dofProfile`).**
+  Added `r_dofProfile` (`0` default) driving a 4-slot `GL_TIMESTAMP` GPU timer ring around
+  `RB_STD_DepthOfField` that coexists with `RendererMetrics` and cleanly survives
+  `vid_restart`. Resolved REN-12's unmeasured OpenGL saving at `2538x1312` Ultra on
+  `game/airdefense1`: spaced gather samples cut screen-focus DoF from `1.186` to `0.854 ms`
+  (`-28.0%`) and cinematic 85 mm DoF from `1.211` to `1.018 ms` (`-15.9%`), with `0` GL
+  errors; see [performance-report.md](performance-report.md#41-cross-backend-render-state-overhead--opengl-dof-gpu-timing-vk-06--fps-08--ren-12-9-december-2026).
+
+## Vulkan ray tracing fidelity: shadow-only casters, exact `noSelfShadow`, destination-alpha embers, pre-fog flares & Rule 6 calibration (RT-07), 9 December 2026
+
+- **10/10 Hybrid & 9/10 Path Traced Rule 6 reference pass (`r_vkValidation 1`, 0 errors).**
+  Resolved six fidelity gaps across `RayTracingScene`, `vk_RayTracing`, `vk_RayTracingPasses`, `vk_Interactions`,
+  `vk_GuiExecutor`, and the pinned RT SPIR-V shaders (`rt_shaders_spv.h`, `vk_shader_header_pin: ok`):
+  invisible `textures/common/shadow` proxy brushes across 25 stock `.proc` maps now cast RT shadows without
+  affecting primary/GI/reflection rays (`airdefense2` Hybrid shadows-only `+0.358 -> -0.002 EV`, `maxCell 3.29 -> 0.22`);
+  exact id Tech 4 `noSelfShadow` ownership (`RT_SHADOW_SKIP_NOSELF_BIT`) stops world `_area*` `MF_NOSELFSHADOW`
+  surfaces from excluding their entire BSP portal area; Mode `2` pre-fog pass `0` replays active `maskcolor` +
+  `GL_DST_ALPHA` overlay stage pairs and retains pre-fog `MC_TRANSLUCENT`/`DFRM_FLARE` surfaces skipped by the
+  opaque G-buffer, restoring glowing `*_to_smolder` bunker embers (`airdefense1` bunker `-0.209 EV`, `0` cells > 1 EV)
+  and `sort far` fluorescent light flares; beyond-view/occluded lights (`RT_LIGHT_OFFSCREEN`) illuminate secondary
+  bounces and reflections only; classic non-PBR metal/direct energy is calibrated (`q4dm1` `-0.382 -> -0.163 EV`,
+  `q4dm4` `-0.342 -> -0.318 EV`, `q4dm2` `-0.437 -> -0.366 EV`); and rough-specular first-bounce scaling
+  (`glossWeight`) plus relative SVGF shadow-edge stopping remove the dark-shadow lift (`airdefense2` Mode `1`
+  `+0.458 -> +0.143 EV`, Mode `2` `+0.458 -> +0.312 EV`; `storage2` `+0.101 EV`; `hub1` `-0.002 EV`; `tram1`
+  `-0.004 EV`; `mcc_landing` 64-frame converged reference `PSNR = 40.67 dB`). See
+  [vulkan-ray-tracing.md](vulkan-ray-tracing.md) §9.2.
+
+## Modern OpenGL classic-lighting corridor: shadow-mapped lights, sealed interaction stream & `P * (MV * v)` depth invariance (REN-02), 9 December 2026
+
+- **Shadow-mapped owned stock OpenGL gameplay views (`r_rendererModernClassicShapes` default `63` -> `127`).**
+  Added rollback bit 64 (`MODERN_CLASSIC_SHAPE_SHADOW_MAPPED`) to execute shadow-mapped lights directly in
+  the opt-in modern OpenGL classic-lighting corridor (`r_rendererModernVisible`, off by default), added a
+  cached point-cube atlas copy fast path in `RB_ModernShadowMapRender`, wired `PrepareClassicLighting` to
+  consume `ClassicInteractionDomain`'s sealed interaction stream (`stream=1`) under
+  `r_rendererOwnershipCompose 1 && r_rendererSharedWorldInteraction 1`, and unified `P * (MV * v)` clip
+  transforms across `ModernGLShaderLibrary`, `ModernClassicLightingGLSL`, `CompileLinearFogBlendProgram`,
+  and corridor shadow-interaction vertex shaders to eliminate float32 world-origin depth cancellation at
+  large coordinates. Verified all 8/8 shadowed `game/airdefense1` poses (`0.0013–0.1271` mean abs levels vs
+  ARB2 standalone, `0.0065–0.2077` on `stream=1`, 4.4× fewer legacy draws), clean bit-64/`hub2`/`q4dm1`
+  rollbacks, 38/38 PBR laboratory controls (`production-fixed-shadowmap-display` byte-identical `0.0/0`),
+  and 9/9 GL renderer self-tests; see [modern-lit-frame-inventory.md](modern-lit-frame-inventory.md).
+
+## Modern OpenGL classic-lighting corridor: unlit ambient & lit translucent stock shapes (REN-02), 9 December 2026
+
+- **First modern-owned stock OpenGL gameplay views (`r_rendererModernClassicShapes` default `15` -> `63`).**
+  Expanded the opt-in modern OpenGL classic-lighting corridor (`r_rendererModernVisible`, off by default —
+  zero impact on the shipped default OpenGL/Vulkan renderers) with rollback bit 16 (unlit classic ambient
+  surfaces: opaque screens/glass, pre-fog decals, post-fog smoke/effects) and bit 32 (lit classic
+  translucent receivers such as `textures/decals/stain01bwet`), plus five parity fixes (sidecar/`RF_PORTAL_SKY`
+  isolation, `FinishVisibleComposition` buffer/sampler/vertex-cache invalidation, `shouldCreateBackSides`
+  culling, `MaterialResourceTable` `alphaTestRegister` capture, and 1-ULP overlay depth invariance).
+  Verified 8/8 owned unshadowed `game/airdefense1` poses (`0.0017–0.0098` mean level parity against ARB2),
+  41/41 PBR laboratory controls, 9/9 GL renderer self-tests, and clean bit-16/32 rollbacks; see
+  [modern-lit-frame-inventory.md](modern-lit-frame-inventory.md).
+
+## Apple mobile (iOS, iPadOS, visionOS) integration — 12 rounds (IOS-01..IOS-06), 9 December 2026
+
+- **Shared Vulkan diagnostics, host mobile services, and platform policy (IOS-02, IOS-03).**
+  Added `VulkanRecreateAccounting.h`, `VulkanPassTrace.h`, `RENDERER_PRESENT_SUBMIT` / `queueSubmitUs`,
+  `r_vkPassTrace`, `r_vkResourceProfile`, `DiagnosticSafeArea.h`, `HostMobileServices.h`, non-archived
+  `Sys_SetHostAudioDuckGain` / `Sys_SetTouchHudInsets`, `con_fpsCompact` / `con_diagnosticCorner`,
+  `PlatformIdentity.h`, `SDL3WindowPolicy.h`, `Sys_UpdateChecksDisabled()`, managed-update messaging in
+  `Updater.cpp`, and 12 `content/baseoq4/pak0/strings/<lang>_mobile.lang` tables (`#str_235001`–`#str_235003`).
+- **Static Vulkan renderer module, unified thread adoption, and Apple platform layer (IOS-03).**
+  Added `-Dstatic_renderer_vk=true` (`OPENQ4_RENDERER_MODULE_STATIC`), `EngineThreadAdoption.h` unifying
+  all eight thread-affinity owners under `Sys_AdoptEngineThread()`, `TARGET_OS_IPHONE` support in
+  `src/sys/macos/`, `openq4_profile_ios.cfg`, four zero-fuzz SDL 3.4.18 Apple patches under
+  `subprojects/packagefiles/sdl3/apple/`, `tools/build/apple_mobile_cross.py`, and
+  `tools/build/prepare_apple_mobile_deps.sh`.
+- **iOS/iPadOS & visionOS shells, shared external stereo panel seam, localization, CI, and IOS-05 tooling (IOS-03, IOS-04, IOS-05, IOS-06).**
+  Added `mobile/apple/shell/` (onboarding, atomic retail 1.4.2 import, data-only mod manager, injection-safe
+  `openq4://` deep links, App Intents, `AVAudioSession` ducking, UIKit touch overlay + CoreMotion gyro unified
+  with `openq4::touch::MotionState`, `NSUserDefaults` settings sheet), `mobile/apple/shell-visionos/`
+  (SwiftUI `@main`, CompositorServices dedicated + layered foveated Metal compositor, window-park curtain,
+  front-stage spatial audio), `VulkanStereoPanel.h` + `STEREO3D_EXTERNAL_PANEL` + `Com_DeferTeardownWhile3D`,
+  `mobile/apple/project.yml` + Info plists + all 12 `.lproj` localization bundles (`sync_apple_localization.py`),
+  `build_apple_mobile.sh`, `package_apple_ipa.py`, `verify_apple_bundle.py`, `.github/workflows/apple-mobile-build.yml`,
+  third-party `LICENSES/` notices (`MoltenVK.txt`, `openal-soft.txt`, `volk.txt`, `VulkanMemoryAllocator.txt`),
+  `tools/apple/validate_ios_qualification_report.py`, `docs/dev/ios-device-qualification-checklist.md`,
+  and player guides (`docs/user/ios-setup.md`, `docs/user/visionos-setup.md`).
+- **Evidence (Windows x64 MSVC + WSL Linux GCC; no physical Apple hardware claimed):**
+  All 13 Apple/mobile native and contract Meson tests (`openq4-vulkan-diagnostics-core`,
+  `openq4-host-mobile-services`, `openq4-apple-platform-policy`, `openq4-engine-thread-adoption`,
+  `openq4-apple-mobile-core`, `openq4-apple-touch-bridge`, `openq4-vulkan-stereo-panel`,
+  `openq4-apple-mobile-build-contract`, `openq4-apple-visionos-contract`, `openq4-apple-localization-contract`,
+  `openq4-apple-bundle-verify`, `openq4-apple-ipa-package`, `openq4-ios-qualification-validator`),
+  static-Vulkan build (`builddir-ios-static-vk` with zero dynamic `renderer-*.dll`), and live Windows x64 Vulkan
+  runs on `game/airdefense2` (including compact top-left FPS, `r_stereo3D 1` SBS capture, and decoupled 1920x1080
+  `r_stereoExternalPanel 1`) pass cleanly. Physical iPhone, iPad, and Apple Vision Pro hardware qualification
+  remains open under IOS-05.
+
+## Death optics refinement, airdefense1 wake-up overhaul, MP killer focus & DoF, and effect optimizations, 9 December 2026
+
+- **Visor slip removal & optimized `retained_death.glsl`.** Updated
+  [retained_death.glslvp](../../content/baseoq4/pak0/glprogs/glsl/retained_death.glslvp),
+  [retained_death.glslfp](../../content/baseoq4/pak0/glprogs/glsl/retained_death.glslfp),
+  [Document.h](../../src/ui/retained/Document.h) /
+  [Document.cpp](../../src/ui/retained/Document.cpp),
+  [VectorElement.h](../../src/ui/retained/VectorElement.h) /
+  [VectorElement.cpp](../../src/ui/retained/VectorElement.cpp),
+  [Runtime.h](../../src/ui/retained/Runtime.h) /
+  [Runtime.cpp](../../src/ui/retained/Runtime.cpp), and
+  [RetainedUI.cpp](../../src/ui/RetainedUI.cpp) to remove all horizontal
+  visor tearing, signal-slip faults, mosaic blocks, and flickering phase
+  jitter in favor of clean optical defocus, subtle outer-rim chromatic
+  dispersion, shadow-preserving bleach-bypass grading, faction split-toning,
+  and an organic arterial closing iris. Replaced the 27-fetch chroma loop with
+  an adaptive 1–9 tap Vogel disc + 2 conditional outer-rim RGB taps,
+  precomputed quad aspect/scanline metrics on CPU, replaced animated noise
+  with static spatial grain (preserving retained replay cache when settled),
+  and added focal UV + `defocus` gating (`backdrop-death-{focus-x,focus-y,defocus}`)
+  so 2D peripheral defocus skips automatically when 3D hardware DoF is active.
+- **Reworked `airdefense1` intro consciousness wake-up (`retained_wake.glsl`).**
+  Added [retained_wake.glslvp](../../content/baseoq4/pak0/glprogs/glsl/retained_wake.glslvp) /
+  [retained_wake.glslfp](../../content/baseoq4/pak0/glprogs/glsl/retained_wake.glslfp),
+  built-in materials `_retainedBlur/wake` and `_retainedBlur/wakeWindow` in
+  [Material.cpp](../../src/renderer/Material.cpp), and 4-channel
+  `backdrop-wake-{focus,lids,drift,warmth}` support in the retained runtime.
+  Replaces the 4-pass / ~98-tap Gaussian + vector-veil crash blackout with a
+  single direct pass (0–9 taps, zero texture fetches inside closed eyelids)
+  featuring an organic curved upper/lower eyelid SDF aperture, warm
+  subcutaneous eyelid rim translucency, concussive defocus with binocular
+  convergence double-vision drift (suppressed under reduced motion/flashing),
+  warm smoke/highlight bloom, and progressive 3-wake choreography across
+  `cin_opening`'s three wakes and two blackouts in
+  [RetainedViewEffects.inl](../../src/game/gamesys/RetainedViewEffects.inl).
+- **Multiplayer killer focus, brief follow, and persistent hardware 3D DoF.**
+  Added transient, presentation-only killer focus state in
+  [Player.h](../../src/game/Player.h), [Player.cpp](../../src/game/Player.cpp),
+  [MultiplayerGame.cpp](../../src/game/MultiplayerGame.cpp),
+  [PlayerView.h](../../src/game/PlayerView.h), and
+  [RetainedViewEffects.inl](../../src/game/gamesys/RetainedViewEffects.inl)
+  (zero save-game or network wire format changes; remote clients capture the
+  killer from `ReceiveDeathMessage`). On non-VR MP deaths caused by another
+  player, the death camera smoothly turns and tilts toward the killer, briefly
+  follows them (`1.05 s` full follow easing out by `1.75 s`) only while line
+  of sight holds (`MASK_OPAQUE` anti-wallhack guard and teleport-jump rejection),
+  and locks real 3D hardware thin-lens DoF (`SetViewDepthOfField`) onto the
+  killer's depth — continuing to hold DoF focus while they remain visible
+  within the settled view cone and falling back to 2D killer-UV focal centering
+  when `r_depthOfField 0`.
+- **End-to-end view-effect GPU & CPU optimizations.** Added weight early-out
+  (`weight < 0.0005`) to [retained_blur.glslfp](../../content/baseoq4/pak0/glprogs/glsl/retained_blur.glslfp)
+  (cutting small-sigma Gaussian taps by 50–75%), eliminated Frame-1 scratch
+  allocations for whole-window `DeathBackdropDirect` / `WakeBackdropDirect` in
+  [RetainedUI.cpp](../../src/ui/RetainedUI.cpp), added `lastViewFxState[17]`
+  change caching in [RetainedViewEffects.inl](../../src/game/gamesys/RetainedViewEffects.inl)
+  so settled frames skip redundant state notifications, and added `display: none`
+  elision in [build_retained_effects.py](../../tools/ui/build_retained_effects.py) /
+  [view_effects.rui](../../content/baseoq4/pak0/guis/hud/view_effects.rui) for
+  inactive faction visors and fallback/periphery veils.
+- **Evidence:** `build_retained_effects.py --check`, `retained_view_effects.py`,
+  `ui_retained_layer_pool.py`, `openq4-material-compiler` (including SPIR-V
+  compilation for both `retained_death` and `retained_wake`),
+  `openq4-retained-ui`, `openq4-ui-view-effects`, `openq4-ui-status-bar`,
+  `openq4-ui-remastered-hud`, `openq4-ui-remastered-hud-generated`, and live
+  OpenGL and Vulkan captures across SP Marine (`airdefense1`), SP Strogg
+  (`dispersal`), SP reduced motion, `airdefense1` full 3-wake `cin_opening`,
+  and MP killer focus + hardware DoF (`q4dm1`) pass with zero errors or
+  warnings.
+
+## Multiplayer in-game menus — Round 2 refinements, fixes and optimizations, 9 December 2026
+
+- **Multiplayer C++ safety, sync, Admin Tab completion & Tourney fixes.**
+  Hardened redirect safety, authorization, and state publication across
+  [AsyncServer.cpp](../../src/framework/async/AsyncServer.cpp),
+  [AsyncClient.cpp](../../src/framework/async/AsyncClient.cpp),
+  [Session.cpp](../../src/framework/Session.cpp),
+  [Session_menu.cpp](../../src/framework/Session_menu.cpp),
+  [Player.cpp](../../src/game/Player.cpp), and
+  [MultiplayerGame.h](../../src/game/MultiplayerGame.h) /
+  [MultiplayerGame.cpp](../../src/game/MultiplayerGame.cpp):
+  - Added RAII redirect guards (`rconRedirect_t`, `localRedirectGuard_t`) so
+    `common->EndRedirect()` always runs on error/exception paths; revoked
+    cached client admin auth on rcon password change, auth failure, or rcon2
+    timeout; added `id:<16-hex>` unban handling and listen-server ban-list
+    gating; initialized `serverAdminData_s` via explicit default constructor.
+  - Added Admin Console Tab completion (`card.admin.command_tab` →
+    `retained adminConsoleTab`) for both desktop `Tab` and touch `TAB`, plus
+    touch Summary direct chat submission (`card.summary.chat_entry`,
+    `card.summary.chat_team`), accepted name/clan writeback, UTF-8-safe summary
+    chat clamping and single-pass paste, `chatStop` on chat exit, and
+    `AutoJoinTeam` / Tourney summary & rank fixes.
+  - Added dirty-hash/signature and tic-gated publishing (`PublishRetainedVoice`,
+    `PublishRetainedAdmin`, `PublishRetainedPlayers`), snapshot-gated
+    `RedrawLocalBuyMenu`, and C++-published top-weapon icon/tint fields
+    (`w<0-2>_img`, `w<0-2>_r/g/b`) for Match Summary standings.
+- **Retained UI text-edit, Color Editor, and runtime optimizations.**
+  Updated [TextEdit.h](../../src/ui/retained/TextEdit.h) /
+  [TextEdit.cpp](../../src/ui/retained/TextEdit.cpp),
+  [ColorText.cpp](../../src/ui/retained/ColorText.cpp),
+  [Interaction.h](../../src/ui/retained/Interaction.h) /
+  [Interaction.cpp](../../src/ui/retained/Interaction.cpp),
+  [NumberControlView.h](../../src/ui/retained/NumberControlView.h) /
+  [NumberControlView.cpp](../../src/ui/retained/NumberControlView.cpp),
+  [Document.h](../../src/ui/retained/Document.h) /
+  [Document.cpp](../../src/ui/retained/Document.cpp),
+  [VectorElement.h](../../src/ui/retained/VectorElement.h) /
+  [VectorElement.cpp](../../src/ui/retained/VectorElement.cpp),
+  [ScrollbarView.h](../../src/ui/retained/ScrollbarView.h) /
+  [ScrollbarView.cpp](../../src/ui/retained/ScrollbarView.cpp),
+  [ValueControlView.cpp](../../src/ui/retained/ValueControlView.cpp),
+  [State.h](../../src/ui/retained/State.h) /
+  [State.cpp](../../src/ui/retained/State.cpp),
+  [Runtime.cpp](../../src/ui/retained/Runtime.cpp), and
+  [UserInterfaceRetained.cpp](../../src/ui/UserInterfaceRetained.cpp):
+  - Enabled word-jump navigation (`Ctrl+Left`/`Ctrl+Right`) for `role: "text"`
+    fields (preserving `role: "number"` scalar boundaries), fixed escape-only
+    `colorEscapes` caret runs, flushed dirty touch text drafts on button
+    dispatch (`SEND`/`TAB`), cancelled number edits on `K_TAB` for
+    `admin-command`, and cleared stale touch hover in the Color Editor.
+  - Shared immutable symbol `VectorPath` storage (`sharedPaths`), replaced
+    `O(N)` tree walks with pre-indexed maps, skipped JSON comment collection,
+    cached incremental control-dependency and modal-display dependency sets in
+    `State` / `Runtime`, and preserved per-document `StyleSheetContainer`
+    isolation so RmlUi's `decorator_cache` never shares `Texture` handles
+    across contexts.
+- **Document footprint reduction, localization & Desktop/Touch UI polish.**
+  Updated [build_retained_screens.py](../../tools/ui/build_retained_screens.py),
+  [retained_mp_menus.py](../../tools/ui/retained_mp_menus.py),
+  [retained_mp_summary.py](../../tools/ui/retained_mp_summary.py),
+  [retained_mp_admin.py](../../tools/ui/retained_mp_admin.py),
+  [retained_mp_buy.py](../../tools/ui/retained_mp_buy.py),
+  [retained_create_server.py](../../tools/ui/retained_create_server.py),
+  [retained_player_setup.py](../../tools/ui/retained_player_setup.py),
+  [retained_system.py](../../tools/ui/retained_system.py),
+  [retained_touch_mp.py](../../tools/ui/retained_touch_mp.py), and five
+  language tables (`brazilian`, `french`, `italian`, `polish`, `spanish`):
+  - Deduplicated identical `pressed`/`disabled` state timelines, emitted
+    compact JSON for documents above 256 KiB, consolidated 15 `match*Modal`
+    duplicates into one shared `matchConfirmModal`, removed 29 dead read-only
+    Match controls, stripped 320 no-op ban-list tracks, reused `mp.ping_meter`
+    on Summary Scoreboard, replaced Touch `choice_popup` vector dividers with
+    CSS borders, and introduced a shared 4-column Touch Scoreboard header.
+    Compared to Round 1 (`a01ffe69e`), idle document footprints and total load
+    times dropped substantially: `mp_escape.rui` `13,373 KB → 6,694 KB`
+    (`-49.9%`, total load `848.3 ms → 612.8 ms`, `-27.8%`, timelines
+    `3,274 → 1,954`), `mp_summary.rui` `6,032 KB → 3,460 KB` (`-42.6%`, total
+    `417.9 ms → 308.8 ms`, `-26.1%`), `touch/mp_escape.rui`
+    `11,552 KB → 6,238 KB` (`-46.0%`, total `720.8 ms → 566.3 ms`, `-21.4%`),
+    and `touch/mp_summary.rui` `4,893 KB → 2,706 KB` (`-44.7%`, total
+    `297.6 ms → 224.4 ms`, `-24.6%`).
+  - Added Marine/Strogg faction marks on `player_stats` bands, compact 14 dp
+    scrollbars on Match Teams & Series actions, over-budget red `PRICE` tint on
+    Buy detail pane, widened Weapon Order modal plates (`240 dp`) for French
+    and German, dynamic FFA/Spectator band title alignment, empty model-list
+    disabling, clamped Voice meter, centered captionless desktop Admin Console
+    input, and Touch parity upgrades (100%-width responsive toggles/choices,
+    direct Summary chat input + `ALL`/`TEAM` chip + `SEND`, hidden empty
+    console rows + `TAB`/`SEND` buttons, non-ellipsizing auto-width score/clock
+    labels, and definite `28 dp` framed end-of-match award plates).
+- **Evidence:** `build_retained_screens.py --check`, `lang_table_encoding.py`,
+  `repository_path_portability.py`, `ui_retained_gate.check_retained_multiplayer`,
+  `mp_buying_rules_contract.py`, all 28 Meson UI/MP native tests and 10
+  standalone native suites (`UiNumberRuntimeTest`, `UiValueRuntimeTest`,
+  `UiScrollbarRuntimeTest`, `UiDocumentTest`, `UiStateTest`, `UiTextEditTest`,
+  `UiTextEditCommandTest`, `UiTextFieldTest`, `UiModalRuntimeTest`,
+  `RestoreRecoveryTest`), and live staged OpenGL, Vulkan, French-localized,
+  Touch Phone (`472×840`), and Touch Tablet (`960×640`) captures pass with zero
+  errors and zero retained-UI warnings.
+
+## Retained UI optical death screen effects and HUD EKG flatline, 8 December 2026
+
+- **Single-pass optical death post-process & `backdrop-death-*` filter.** Added
+  [retained_death.glslvp](../../content/baseoq4/pak0/glprogs/glsl/retained_death.glslvp) /
+  [retained_death.glslfp](../../content/baseoq4/pak0/glprogs/glsl/retained_death.glslfp),
+  built-in materials `_retainedBlur/death` and `_retainedBlur/deathWindow` in
+  [Material.cpp](../../src/renderer/Material.cpp), and live paint-only
+  `backdrop-death-{grade,trauma,tunnel,fault,pulse,strogg,phase}` properties in
+  [Document.h](../../src/ui/retained/Document.h),
+  [Document.cpp](../../src/ui/retained/Document.cpp),
+  [VectorElement.h](../../src/ui/retained/VectorElement.h),
+  [VectorElement.cpp](../../src/ui/retained/VectorElement.cpp),
+  [Runtime.h](../../src/ui/retained/Runtime.h),
+  [Runtime.cpp](../../src/ui/retained/Runtime.cpp), and
+  [RetainedUI.cpp](../../src/ui/RetainedUI.cpp). The single-pass filter draws
+  directly over the base scene with radial peripheral optical defocus (keeping
+  center framing legible), concussion streak and RGB chromatic edge dispersion,
+  edge-tapered horizontal visor signal fault with subtle mid-periphery mosaic
+  glitches, shadow-preserving bleach-bypass grading with selective crimson/ember
+  retention, organic closing iris vignette, fine visor scanlines, and faction
+  split-toning (cold steel-slate for Marine, obsidian bio-teal for Strogg),
+  eliding completely at rest and falling back cleanly to linear veils when
+  `ui_retainedSoftFocus 0` or VR stereo is active.
+- **Multi-phase death choreography & faction visor framing.** Added
+  `idPlayer::IsStrogg()` in [Player.h](../../src/game/Player.h) and expanded
+  death state publication in
+  [RetainedViewEffects.inl](../../src/game/gamesys/RetainedViewEffects.inl) and
+  [build_retained_effects.py](../../tools/ui/build_retained_effects.py)
+  ([view_effects.rui](../../content/baseoq4/pak0/guis/hud/view_effects.rui))
+  with a fast impact shock + visor slip, a single dying double-beat arterial
+  pulse (*lub-dub*) and secondary power-drop slip, subtle diegetic visor corner
+  brackets and side calibration rails (45° chamfered crimson Marine brackets vs.
+  30° angular burnt-amber-crimson Strogg chevrons positioned clear of SP and MP
+  HUDs), and full suppression of shock/glitch/pulse flicker under
+  `ui_retainedReducedMotion` or `ui_reducedFlashing`.
+- **Health HUD EKG flatline on death.** Updated
+  [remastered_hud_status.py](../../tools/ui/remastered_hud_status.py) and
+  [build_retained_status_bar.py](../../tools/ui/build_retained_status_bar.py)
+  (regenerating `remastered_{marine,strogg}.rui`, `status_bar_{marine,strogg}.rui`,
+  and Awakening `remastered_{marine_awakening,strogg_awakening,chaingun_turret}.rui`)
+  to hide the scrolling heartbeat waveform and display a glowing horizontal
+  crimson/amber-red EKG flatline whenever health reaches `0`.
+- **Evidence:** `build_retained_effects.py --check`, `build_remastered_hud.py --check`,
+  `build_retained_status_bar.py --check`, `openq4-material-compiler` (40/40 cases
+  including `retained_death` SPIR-V compilation), `openq4-retained-ui`,
+  `openq4-ui-view-effects`, `openq4-ui-status-bar`, `openq4-ui-remastered-hud`,
+  `openq4-ui-remastered-hud-generated`, `retained_view_effects.py`,
+  `ui_retained_layer_pool.py`, and live OpenGL and Vulkan SP Marine
+  (`airdefense1`), SP Strogg (`hub2`), SP reduced-motion, and MP (`q4dm1`)
+  captures pass with zero errors or warnings.
+
+## Multiplayer in-game menus refinement, fixes and optimizations, 8 December 2026
+
+- **Multiplayer game, session & admin fixes.** Fixed in-match menu rules and
+  state handling in [MultiplayerGame.cpp](../../src/game/MultiplayerGame.cpp),
+  [Buying.cpp](../../src/game/mp/Buying.cpp), [Game_local.cpp](../../src/game/Game_local.cpp),
+  [Session.cpp](../../src/framework/Session.cpp), and
+  [Session_menu.cpp](../../src/framework/Session_menu.cpp): added Tourney and
+  Horde match-limit/summary/slot handling, `wantSpectate` guards (preventing
+  CA/FT death from swapping lists and respecting `ui_team` on Welcome),
+  spectator-lock/Red Rover/Scout-rune localized refusals (`#str_234149`–`#str_234152`
+  across all 12 language tables), passed-vote 2 s execution-window lockout,
+  remote rcon2 batched server-setting apply & safe `idCmdArgs` console dispatch,
+  GUID-pinned ban selection & managed-match unban rejection, UTF-8-safe name/clan
+  clamping, `^0` color resets before winner/vote suffixes, first-5 s remote stat
+  fetching, negative-ping clamping, and automatic summary chat-typing exit on
+  tab switch.
+- **Per-frame publishing & document parse optimizations.** Added single-lookup
+  `PublishRetainedValue` with a pre-sized dictionary, card/active-tab publish
+  gating (with full refresh on cover/tab change), high-water empty-row clearing,
+  static weapon/crosshair/model caches, backwards chat/rcon tail scanning, and
+  skipping hidden legacy GUI updates while covered. Hoisted repeated vector
+  paths into `Document.symbols` (`dedupe_symbols`) and replaced solid-rect
+  vectors with `group` + `background-color` across desktop and touch MP menus
+  ([retained_mp_menus.py](../../tools/ui/retained_mp_menus.py),
+  [retained_mp_admin.py](../../tools/ui/retained_mp_admin.py),
+  [retained_mp_summary.py](../../tools/ui/retained_mp_summary.py),
+  [retained_mp_buy.py](../../tools/ui/retained_mp_buy.py),
+  [retained_touch_mp.py](../../tools/ui/retained_touch_mp.py),
+  [retained_touch_screens.py](../../tools/ui/retained_touch_screens.py)),
+  shrinking `touch/mp_escape.rui` by 26.6% (`16.11 MB` → `11.83 MB`, parse
+  `-37.5%`), `mp_summary.rui` by 27.9% (parse `-32.2%`), `mp_welcome.rui` by
+  22.3% (parse `-28.3%`), `mp_buy.rui` by 13.0% (parse `-10.9%`), and cutting
+  `mp_escape.rui` parse time by 19.4% (`205.0 ms` → `165.3 ms`).
+- **Desktop, Touch & Color Editor visual polish.** Added Marine/Strogg faction
+  emblems on Team, Summary, and Scoreboard bands; compact 14 dp scrollbars on
+  Vote, Match Control, and Admin lists; live color swatch chips and dependent
+  row dimming on Escape Settings → Appearance; restored controller prompt
+  glyphs and dynamic 12-language scoreboard column widths on Match Summary;
+  isolated Buy plate shake from its steady detail pane with 1 ms detail swaps
+  and empty-tab focus fallback; fixed touch Admin Kick/Ban confirmation to send
+  frozen `card.admin_confirm_*` identity, fixed reversed touch Buy tab focus,
+  upgraded touch Team/Match/Settings/Voice/Summary/Scoreboard parity and 360 dp
+  phone alignment (right-anchored choice chevrons and 38 dp touch text fields),
+  fixed a pre-existing duplicate `setup-rail` ID in `touch/multiplayer.rui`,
+  and updated the Color Editor in
+  [NumberControlView.cpp](../../src/ui/retained/NumberControlView.cpp) with
+  dynamic 12-language header/button sizing and a 4×7 swatch + 2-row 40 dp touch
+  layout.
+- **Evidence:** `build_retained_screens.py --check`, all 24 native UI tests
+  (`openq4-ui-retained-{summary,buy,touch,rosters}`,
+  `openq4-ui-retained-screens-{mp-card,mp-vote-match,mp-admin,mp-settings-welcome,mp-pages,pointer-reach}`,
+  `openq4-ui-number-{native-view,runtime,control}`, `openq4-ui-value-{schema,runtime}`,
+  `openq4-ui-document`, `openq4-ui-document-files`, `openq4-retained-ui`), all
+  10 MP contract suites (`ui_player_identity.py`, `ui_player_targets.py`,
+  `mp_buying_rules_contract.py`, `mp_vote_security_contract.py`,
+  `mp_moderation.py`, `mp_match_legacy_admin_contract.py`,
+  `mp_modifiers_contract.py`, `mp_instagib_contract.py`,
+  `mp_map_database_contract.py`, `mp_preferences_and_volumes_contract.py`, plus
+  `ui_retained_gate.check_retained_multiplayer`), `openq4-retained-ui-benchmark --load`,
+  and live staged `.install/` OpenGL and Vulkan captures (desktop CTF Escape,
+  Color Editor, Buy Menu, Clan Arena Match Summary + Xbox controller prompts +
+  Scoreboard, and 360 dp portrait touch Escape & Buy) pass with zero errors or
+  warnings.
+
+## Quake Live 26-color rainbow palette and bespoke UI Color Editor, 8 December 2026
+
+- **26-color QL rainbow text and rail color system.** Replaced the 7-color rail
+  picker and extended the text color system across engine, game, console, and
+  retained/classic UIs with Quake Live's 26-color rainbow palette (`^a`–`^z` /
+  `^A`–`^Z`, 24 hues at 15° steps plus white `^y` and light gray `^z`, with
+  `^0` reset and legacy `^1`–`^9`/`^:` preserved). Uppercase `^C` (Orange) and
+  `^I` (Green) remain collision-free 2-byte escapes alongside 5-byte RGB
+  (`^cDDD`) and builtin/keybind icons (`^i<icon>`). `ui_hitscanTint` accepts
+  both `"H S V"` strings and QL `[1-26]` indices (default `"120 1 1"`, Green).
+  Fixed `idStr::RemoveEscapes` in [Str.cpp](../../src/idlib/Str.cpp) so
+  selective escape stripping preserves non-stripped color codes intact, and
+  fixed classic console color-index decoding in
+  [Console.cpp](../../src/framework/Console.cpp).
+- **Retained UI color rendering across menus and HUD.** Added pure-C++20
+  [ColorText.h](../../src/ui/retained/ColorText.h) /
+  [ColorText.cpp](../../src/ui/retained/ColorText.cpp) and extended
+  [VectorElement.cpp](../../src/ui/retained/VectorElement.cpp) so retained
+  menus, server browser, loading roster/MOTD, scoreboard, chat, Escape menu,
+  and HUD render 26-color escapes cleanly while keeping `console.rui` literal.
+- **Bespoke rainbow rail color slider (RUI) & hidden-caret textbox Color Editor.**
+  Added first-class `rainbow: true` slider runtime support (`swatch` and
+  `thumbFill` parts) in [Document.h](../../src/ui/retained/Document.h),
+  [Document.cpp](../../src/ui/retained/Document.cpp), and
+  [ValueControlView.cpp](../../src/ui/retained/ValueControlView.cpp) so every
+  retained menu rail picker (`multiplayer.rui`, `mp_escape.rui`,
+  `mp_welcome.rui` and `touch/` siblings) pairs a chamfered live-illuminated
+  current-color preview block with a 26-stop Quake Live rainbow spectrum slider
+  and precision reticle thumb (updating live while dragging), while stock GUIs
+  (`mainmenu.gui`, `mpmain.gui`) retain the 2×13 26-color swatch grid. Added
+  `colorEscapes: true` on editable multiplayer name, clan tag, server name, and
+  server MOTD fields across desktop and touch screens (`multiplayer.rui`,
+  `createserver.rui`, `mp_escape.rui`, `mp_welcome.rui` and `touch/` siblings).
+  Editing hides raw `^` escapes, provides mouse selection and a chamfered Quake 4
+  popover with live byte telemetry (`used/maxBytes` and hover projections),
+  automatic per-swatch budget dimming, optimal whitespace-aware run merging,
+  collision-safe `^C`/`^I` encoding, single-step undo/redo, gradient generator,
+  and `Alt+Left/Right/0/G/Backspace` shortcuts. Localized `#str_234140`–`#str_234148`
+  across all 12 language tables and updated player guides
+  ([multiplayer-client-options.md](../user/multiplayer-client-options.md),
+  [server-setup.md](../user/server-setup.md),
+  [multiplayer.md](../user/multiplayer.md)).
+- **Evidence:** `openq4-ui-number-runtime-test` (26,582 checks),
+  `openq4-ui-player-setup-request-test` (62 checks),
+  `openq4-ui-number-control-test`, `openq4-ui-number-native-view-test`,
+  `openq4-ui-number-draft`, `openq4-ui-number-native`,
+  `openq4-ui-number-snapshot`, `openq4-ui-number-command`,
+  `openq4-ui-text-edit-test`, `openq4-ui-text-field-test`,
+  `openq4-ui-document-test`, `openq4-ui-vector-test`,
+  `openq4-ui-retained-screens-{mp-pages,mp-settings-welcome,mp-card,pointer-reach,pages,loading-hud}`,
+  `idstr_last_color_code.py`, `mp_moderation.py`, `ui_number_clipboard.py`,
+  `ui_player_targets.py`, `lang_table_encoding.py`, `mp_create_server_contract.py`,
+  `mp_preferences_and_volumes_contract.py`, `settings_menu_coverage.py`,
+  `choice_gui_value_contract.py`, `crosshair_picker_contract.py`,
+  `performance_cvar_defaults.py`, `repository_path_portability.py`, and
+  `build_retained_screens.py --check` pass; live staged `.install/` OpenGL runs
+  verified Player Setup 26-color rail swatches, Color Editor partial-selection
+  painting and byte budgeting, Create Server colored fields, and live
+  `mp/q4dm1` Deathmatch railgun beams, HUD, chat, and Escape Settings.
+
+## Compact low-quality JPEG savegame thumbnails, 8 December 2026
+
+- **Savegame previews saved as low-quality JPEG (`Q50`).** Switched both
+  synchronous manual/quick save previews (`CaptureRenderToFile`) and deferred
+  checkpoint thumbnails (`PollSavePreview`) in
+  [RenderSystem.cpp](../../src/renderer/RenderSystem.cpp) to write 320×240
+  baseline JPEG thumbnails (`SAVE_PREVIEW_JPG_QUALITY = 50`) when staging
+  `.jpg` previews, shrinking thumbnails from 307 KB uncompressed TGA to ~5 KB
+  (~57–60× smaller).
+- **Save validation, checkpoint worker, deletion & legacy TGA compatibility.**
+  Updated [Session.cpp](../../src/framework/Session.cpp) so staged preview
+  validation and `Session_PersistCheckpointPreview` validate JPEG SOI/SOF/SOS/EOI
+  frames (keeping TGA validation for legacy previews), `WriteSaveGame` commits
+  `.jpg` previews and cleans up any stale `.tga` left by an older build on
+  overwrite, `LoadGame` recovers interrupted `.jpg` and legacy `.tga` files, and
+  `DeleteGame` removes both `.jpg` and `.tga`. Updated
+  [Session_menu.cpp](../../src/framework/Session_menu.cpp) (Stock UI and
+  Retained UI `Session_RetainedSaveShot`) to prefer `savegames/<slot>.jpg` with
+  automatic `.tga` fallback for existing saves, and added `.jpg` (plus `.jpg`/
+  `.jpeg` screenshots) to the pure-mode allowlist in
+  [FileSystem.cpp](../../src/framework/FileSystem.cpp).
+- **Evidence:** `openq4-checkpoint-preview`, `openq4-checkpoint-storage`,
+  `openq4-checkpoint-commit`, `stock_asset_baseline.py`,
+  `savegame_corruption_contract.py`, `savegame_v3_contract.py`,
+  `renderer_screenshot_readback.py`, and `loading_wipe_capture_crop_contract.py`
+  pass; live staged `.install/` OpenGL and Vulkan runs (`game/airdefense1`)
+  verified 5.1–5.4 KB 320×240 `.jpg` thumbnails (upright RMSE 5.1–5.3 vs
+  flipped 80–89), stale `.tga` cleanup on overwrite, Continue card and Load Game
+  preview display, and `.jpg` removal on Delete Game.
+
+## JPEG screenshot format (`r_screenshotFormat 2`, `r_screenshotJpgQuality`), 8 December 2026
+
+- **JPEG screenshot output (`r_screenshotFormat` 0–2, `r_screenshotJpgQuality` 1–100).**
+  Added `R_WriteJPG` in [Image_files.cpp](../../src/imagetools/Image_files.cpp)
+  using the in-tree `jpeg-6` encoder (handling `RGB_PIXELSIZE == 4`, 3- and
+  4-channel input, `flipVertical`, entropy-optimized Huffman coding, and
+  `setjmp`-isolated error recovery) and extended
+  [RenderSystem_init.cpp](../../src/renderer/RenderSystem_init.cpp) so
+  `r_screenshotFormat` accepts `2 = JPG` alongside `0 = TGA` (default) and
+  `1 = PNG`, controlled by archived `r_screenshotJpgQuality` (default `90`).
+  Explicit `.jpg`/`.jpeg` filenames work regardless of `r_screenshotFormat`,
+  including `screenshot image` via `R_WriteImageFile`.
+- **Settings UI & localization.** Extended **Settings → Game Options →
+  Screenshot Format** to offer **TGA**, **PNG**, and **JPG** in the retained
+  desktop/touch/Awakening menus ([retained_game.py](../../tools/ui/retained_game.py),
+  [UserInterfaceRetained.cpp](../../src/ui/UserInterfaceRetained.cpp)), Stock UI
+  ([game.gui](../../content/baseoq4/pak0/guis/menu/settings/game.gui)), all 12
+  language tables (`#str_231776`, `#str_233011`), settings registry, and
+  [display-settings.md](../user/display-settings.md).
+- **Evidence:** `renderer_screenshot_readback.py`, `settings_menu_coverage.py`,
+  `choice_gui_value_contract.py`, `lang_table_encoding.py`,
+  `filesystem_write_qpath_safety.py`, `performance_cvar_defaults.py`,
+  `openq4-renderer-contracts`, and `openq4-ui-retained-screens-pages` pass;
+  live staged `.install/` OpenGL and Vulkan captures in `game/airdefense1`
+  verified TGA/PNG/JPG auto-numbering, quality scaling (`Q40 < Q90 < PNG < TGA`,
+  2560×1440 JPG ~8× smaller than PNG at RMSE 1.2–1.6), explicit `.jpg`/`.jpeg`/`.png`,
+  `screenshot image ...jpg`, and selecting **JPG** in the retained Settings menu.
+
 ## Unified multiplayer pickup and opponent held-weapon style, 8 December 2026
 
 - **Consolidated Pickup Style (`g_simpleItems` 0–5).** Folded multiplayer

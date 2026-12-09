@@ -881,7 +881,7 @@ idCVar r_rendererSharedSubview( "r_rendererSharedSubview", "0", CVAR_RENDERER | 
 idCVar r_rendererSharedDeform( "r_rendererSharedDeform", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable optional, default-off backend-neutral material-deform ownership; incomplete or unsupported work retains the complete classic path" );
 idCVar r_rendererSharedFaultInject( "r_rendererSharedFaultInject", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_CHEAT, "qualification diagnostic: make the selected shared classic domains decline at their backend boundary with a named fallback, so the complete classic path runs (1 = subview, 2 = render-demo/Raven special frame, 4 = cinematic/authored post)", 0, 7, idCmdSystem::ArgCompletion_Integer<0,7> );
 idCVar r_rendererModernLightingParity( "r_rendererModernLightingParity", "0", CVAR_RENDERER | CVAR_INTEGER, "diagnostic override forcing modern lighting-ownership parity contracts proven for bring-up capture: 1 = interaction, 2 = fog/blend, 4 = light grid, 8 = shadow receivers; 0 keeps every unproven domain on the ARB2 bridge", 0, 15, idCmdSystem::ArgCompletion_Integer<0,15> );
-idCVar r_rendererModernClassicShapes( "r_rendererModernClassicShapes", "15", CVAR_RENDERER | CVAR_INTEGER, "rollback mask for shapes the classic-lighting corridor may own inside a modern visible frame: 1 = cutouts and baked-light receivers whose stage carries a texture matrix, vertex colour or stage expression, 2 = stencil-shadowed lights, 4 = lit materials with additive overlay stages (glows), which ARB2 draws over the composed frame, 8 = CPU-skinned and other front-end-deformed receivers; clearing a bit hands frames with that shape back to the complete ARB2 path", 0, 15, idCmdSystem::ArgCompletion_Integer<0,15> );
+idCVar r_rendererModernClassicShapes( "r_rendererModernClassicShapes", "127", CVAR_RENDERER | CVAR_INTEGER, "rollback mask for shapes the classic-lighting corridor may own inside a modern visible frame: 1 = cutouts and baked-light receivers whose stage carries a texture matrix, vertex colour or stage expression, 2 = stencil-shadowed lights, 4 = lit materials with additive overlay stages (glows), which ARB2 draws over the composed frame, 8 = CPU-skinned and other front-end-deformed receivers, 16 = unlit classic ambient surfaces (decals, sky, glass, effects) handed to ARB2 in sort order, 32 = lit classic translucent receivers (translucentInteractions), 64 = shadow-mapped lights; clearing a bit hands frames with that shape back to the complete ARB2 path", 0, 127, idCmdSystem::ArgCompletion_Integer<0,127> );
 idCVar r_rendererOwnershipCompose( "r_rendererOwnershipCompose", "0", CVAR_RENDERER | CVAR_BOOL, "let the aggregate modern executor and the shared classic world domains be requested together: the aggregate executor is asked first, and a view's pass goes to its shared domain or to ARB2 only when the aggregate did not compose the frame; 0 keeps the two ownership models mutually exclusive" );
 idCVar r_rendererModernAutoPromote( "r_rendererModernAutoPromote", "0", CVAR_RENDERER | CVAR_BOOL, "allow r_glTier auto and r_renderer best to request the guarded modern visible path after promotion evidence and sign-off; off keeps ARB2 default" );
 idCVar r_rendererPromotionEvidence( "r_rendererPromotionEvidence", "", CVAR_RENDERER, "Phase 8 validation evidence token required with r_rendererModernAutoPromote before automatic modern visible promotion" );
@@ -3115,8 +3115,9 @@ bool VK_Device_DrawableSize( int &width, int &height );
 r_screenshotFormat
 
 The file format of automatically named screenshots. Explicit names choose by
-extension: "screenshot shots/view.png" always writes PNG. TGA stays the
-default because capture harnesses read screenshots/shot<n>.tga.
+extension: "screenshot shots/view.png" always writes PNG and
+"screenshot shots/view.jpg" (or .jpeg) writes JPEG. TGA stays the default
+because capture harnesses read screenshots/shot<n>.tga.
 ====================
 */
 // openQ4: the screenshot command puts the console away, as the stock one does;
@@ -3124,10 +3125,19 @@ default because capture harnesses read screenshots/shot<n>.tga.
 idCVar r_screenshotConsole( "r_screenshotConsole", "0", CVAR_RENDERER | CVAR_BOOL,
 	"1 keeps the console in a screenshot command's capture instead of putting it away first" );
 idCVar r_screenshotFormat( "r_screenshotFormat", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
-		"file format of automatically named screenshots: 0 = TGA, 1 = PNG (compressed by image_pngCompressionLevel)", 0, 1 );
+		"file format of automatically named screenshots: 0 = TGA, 1 = PNG (compressed by image_pngCompressionLevel), 2 = JPG (quality set by r_screenshotJpgQuality)", 0, 2 );
+idCVar r_screenshotJpgQuality( "r_screenshotJpgQuality", "90", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
+		"JPEG quality for JPEG screenshots (1 = smallest, 100 = highest quality; default 90)", 1, 100 );
 
 static const char *R_ScreenshotExtension() {
-	return r_screenshotFormat.GetInteger() == 1 ? ".png" : ".tga";
+	switch ( r_screenshotFormat.GetInteger() ) {
+	case 1:
+		return ".png";
+	case 2:
+		return ".jpg";
+	default:
+		return ".tga";
+	}
 }
 
 // TakeScreenshot's verdict for the commands that report "Wrote".
@@ -3438,9 +3448,19 @@ void idRenderSystemLocal::TakeScreenshot( int width, int height, const char *fil
 		return;
 	}
 
-	if ( idStr( fileName ).CheckExtension( ".png" ) ) {
+	idStr outName( fileName );
+	if ( outName.CheckExtension( ".png" ) ) {
 		// RGB rows come bottom-up from glReadPixels
 		if ( !R_WritePNG( fileName, buffer + 18, width, height, 3, true,
+				strstr( fileName, "viewnote" ) ? "fs_cdpath" : "fs_savepath" ) ) {
+			r_screenshotCaptureFailed = true;
+			common->Warning( "TakeScreenshot: could not write %s", fileName );
+		}
+		return;
+	}
+	if ( outName.CheckExtension( ".jpg" ) || outName.CheckExtension( ".jpeg" ) ) {
+		// RGB rows come bottom-up from glReadPixels
+		if ( !R_WriteJPG( fileName, buffer + 18, width, height, 3, r_screenshotJpgQuality.GetInteger(), true,
 				strstr( fileName, "viewnote" ) ? "fs_cdpath" : "fs_savepath" ) ) {
 			r_screenshotCaptureFailed = true;
 			common->Warning( "TakeScreenshot: could not write %s", fileName );
@@ -4359,11 +4379,12 @@ screenshot
 screenshot [filename]
 screenshot [width] [height]
 screenshot [width] [height] [samples]
-screenshot image <imageName> screenshots/<name>.tga|.png
+screenshot image <imageName> screenshots/<name>.tga|.png|.jpg
 ==================
 
 Automatically named shots use r_screenshotFormat; an explicit filename picks
-the format by its extension (.png writes PNG, anything else TGA).
+the format by its extension (.png writes PNG, .jpg/.jpeg writes JPEG, anything
+else TGA).
 */ 
 #define	MAX_BLENDS	256	// to keep the accumulation in shorts
 void R_ScreenShot_f( const idCmdArgs &args ) {
@@ -4371,13 +4392,15 @@ void R_ScreenShot_f( const idCmdArgs &args ) {
 	idStr checkname;
 	if ( args.Argc() >= 2 && !idStr::Icmp( args.Argv( 1 ), "image" ) ) {
 		if ( args.Argc() != 4 ) {
-			common->Printf( "usage: screenshot image <imageName> screenshots/<name>.tga|.png\n" );
+			common->Printf( "usage: screenshot image <imageName> screenshots/<name>.tga|.png|.jpg\n" );
 			return;
 		}
 		idStr path( args.Argv( 3 ) );
 		if ( path.Icmpn( "screenshots/", 12 ) != 0 || path.Find( ".." ) >= 0
-				|| path.Find( ':' ) >= 0 || path.Find( '\\' ) >= 0 || ( !path.CheckExtension( ".tga" ) && !path.CheckExtension( ".png" ) ) ) {
-			common->Printf( "screenshot image: use screenshots/<name>.tga or screenshots/<name>.png\n" );
+				|| path.Find( ':' ) >= 0 || path.Find( '\\' ) >= 0
+				|| ( !path.CheckExtension( ".tga" ) && !path.CheckExtension( ".png" )
+					&& !path.CheckExtension( ".jpg" ) && !path.CheckExtension( ".jpeg" ) ) ) {
+			common->Printf( "screenshot image: use screenshots/<name>.tga, .png or .jpg\n" );
 			return;
 		}
 		idImage *image = globalImages->GetImage( args.Argv( 2 ) );

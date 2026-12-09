@@ -219,6 +219,13 @@ static bool VK_Image_GetFormatInfo( const idImageOpts &opts,
 		case FMT_DEPTH:
 			info.format = VK_FORMAT_D32_SFLOAT;
 			info.bytesPerBlock = 4;
+			// Match OpenGL's default GL_DEPTH_TEXTURE_MODE = GL_LUMINANCE
+			// (d, d, d, 1) when sampled in colour material stages (e.g.
+			// _currentDepth). Attachment views keep identity swizzle below.
+			info.swizzle.r = VK_COMPONENT_SWIZZLE_R;
+			info.swizzle.g = VK_COMPONENT_SWIZZLE_R;
+			info.swizzle.b = VK_COMPONENT_SWIZZLE_R;
+			info.swizzle.a = VK_COMPONENT_SWIZZLE_ONE;
 			break;
 		case FMT_DEPTH_STENCIL:
 			// Match the device-selected attachment format. Some Vulkan
@@ -227,6 +234,10 @@ static bool VK_Image_GetFormatInfo( const idImageOpts &opts,
 			info.format = vkCtx.depthFormat != VK_FORMAT_UNDEFINED
 					? vkCtx.depthFormat : VK_FORMAT_D24_UNORM_S8_UINT;
 			info.bytesPerBlock = 4;
+			info.swizzle.r = VK_COMPONENT_SWIZZLE_R;
+			info.swizzle.g = VK_COMPONENT_SWIZZLE_R;
+			info.swizzle.b = VK_COMPONENT_SWIZZLE_R;
+			info.swizzle.a = VK_COMPONENT_SWIZZLE_ONE;
 			break;
 		case FMT_RGB565:
 			// CPU packs big-endian byte pairs (GL compensates with
@@ -611,6 +622,8 @@ vkImageEntry_t *VK_Image_AcquireDepthResolveScratch( int width, int height,
 	vkDepthResolveScratch.everUploaded = false;
 	vkDepthResolveScratch.inUse = false;
 	vkDepthResolveScratch.generation = 0;
+	VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE, (uint64_t)newImage, "vk.depthResolveScratch" );
+	VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE_VIEW, (uint64_t)attachmentView, "vk.depthResolveScratch.view" );
 	return &vkDepthResolveScratch;
 }
 
@@ -1261,12 +1274,19 @@ void idImage::AllocImage( void ) {
 		return;
 	}
 	entry.attachmentView = entry.view;
-	if ( attachmentAspect != sampledAspect ) {
+	const bool nonIdentitySwizzle = info.swizzle.r != VK_COMPONENT_SWIZZLE_IDENTITY
+			|| info.swizzle.g != VK_COMPONENT_SWIZZLE_IDENTITY
+			|| info.swizzle.b != VK_COMPONENT_SWIZZLE_IDENTITY
+			|| info.swizzle.a != VK_COMPONENT_SWIZZLE_IDENTITY;
+	const bool canBeAttachment = ( ici.usage
+			& ( VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT ) ) != 0;
+	if ( attachmentAspect != sampledAspect || ( nonIdentitySwizzle && canBeAttachment ) ) {
+		ivci.components = VK_SWIZZLE_IDENTITY;
 		ivci.subresourceRange.aspectMask = attachmentAspect;
 		const VkResult attachmentResult = vkCreateImageView( vkCtx.device, &ivci, NULL, &entry.attachmentView );
-	if ( attachmentResult != VK_SUCCESS ) {
-		R_ImagePolicyObserveError( "Vulkan image resource creation failed", attachmentResult );
-			common->Warning( "Vulkan: depth/stencil attachment view creation failed" );
+		if ( attachmentResult != VK_SUCCESS ) {
+			R_ImagePolicyObserveError( "Vulkan image resource creation failed", attachmentResult );
+			common->Warning( "Vulkan: attachment view creation failed" );
 			vkDestroyImageView( vkCtx.device, entry.view, NULL );
 			vmaDestroyImage( vkCtx.allocator, entry.image, entry.allocation );
 			memset( &entry, 0, sizeof( entry ) );
@@ -1288,6 +1308,13 @@ void idImage::AllocImage( void ) {
 	entry.isCube = isCube;
 	entry.viewType = viewType;
 	entry.depth = isVolume ? layeredDepth : 1;
+	if ( imgName.Length() > 0 ) {
+		VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE, (uint64_t)entry.image, va( "img:%s", imgName.c_str() ) );
+		VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE_VIEW, (uint64_t)entry.view, va( "view:%s", imgName.c_str() ) );
+		if ( entry.attachmentView != entry.view ) {
+			VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE_VIEW, (uint64_t)entry.attachmentView, va( "attach:%s", imgName.c_str() ) );
+		}
+	}
 	entry.everUploaded = false;
 	entry.generation = vkImageGenerationCounter++;
 	entry.sampler = VK_Image_GetSampler( filter, repeat, entry.numMips > 1, false, SamplerLodBiasStep() );
@@ -1400,7 +1427,11 @@ bool VK_Image_MakeDepthCopyTarget( idImage *image, int width, int height,
 	ivci.image = newImage;
 	ivci.viewType = isCube ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D;
 	ivci.format = depthFormat;
-	ivci.components = VK_SWIZZLE_IDENTITY;
+	// Match OpenGL's default GL_DEPTH_TEXTURE_MODE = GL_LUMINANCE when sampled.
+	ivci.components.r = VK_COMPONENT_SWIZZLE_R;
+	ivci.components.g = VK_COMPONENT_SWIZZLE_R;
+	ivci.components.b = VK_COMPONENT_SWIZZLE_R;
+	ivci.components.a = VK_COMPONENT_SWIZZLE_ONE;
 	ivci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
 	ivci.subresourceRange.levelCount = 1;
 	ivci.subresourceRange.layerCount = numLayers;
@@ -1412,10 +1443,14 @@ bool VK_Image_MakeDepthCopyTarget( idImage *image, int width, int height,
 		return false;
 	}
 
+	// Dynamic rendering requires identity component swizzle on attachment views.
 	VkImageView newAttachmentView = newView;
-	if ( canResolveAttachment && hasStencil ) {
+	if ( canResolveAttachment ) {
 		VkImageViewCreateInfo avci = ivci;
-		avci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+		avci.components = VK_SWIZZLE_IDENTITY;
+		avci.subresourceRange.aspectMask = hasStencil
+				? ( VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT )
+				: VK_IMAGE_ASPECT_DEPTH_BIT;
 		if ( vkCreateImageView( vkCtx.device, &avci, NULL, &newAttachmentView ) != VK_SUCCESS ) {
 			common->Warning( "Vulkan: depth-copy attachment view creation failed" );
 			vkDestroyImageView( vkCtx.device, newView, NULL );
@@ -1448,6 +1483,13 @@ bool VK_Image_MakeDepthCopyTarget( idImage *image, int width, int height,
 	entry->depth = 1;
 	entry->everUploaded = false;
 	entry->generation = vkImageGenerationCounter++;
+	if ( image->GetName() != NULL && image->GetName()[ 0 ] != '\0' ) {
+		VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE, (uint64_t)newImage, va( "img:%s", image->GetName() ) );
+		VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE_VIEW, (uint64_t)newView, va( "view:%s", image->GetName() ) );
+		if ( newAttachmentView != newView ) {
+			VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE_VIEW, (uint64_t)newAttachmentView, va( "attach:%s", image->GetName() ) );
+		}
+	}
 	return true;
 }
 

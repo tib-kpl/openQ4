@@ -4034,10 +4034,11 @@ static void VK_DrawCustomLightingStage( const shaderStage_t *surfaceStage,
 		// Keep its depth, culling, bias and stencil state while changing only
 		// the program/descriptors; customLighting always accumulates ONE/ONE.
 		oq4material::UniformBlock uniforms = {};
+		std::array<float, 4> arrayParameters[oq4material::MaxArrayParameters * oq4material::MaxArrayElements] = {};
 		if ( !VK_Exec_BuildAuthoredMaterialUniforms( interPass.viewDef, customInter.surf,
-				surfaceStage, &customInter, uniforms )
+				surfaceStage, &customInter, uniforms, arrayParameters )
 				|| !VK_MaterialPrograms_Bind( newStage, uniforms,
-					GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK, false, &customInter ) ) { return; }
+					GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK, false, &customInter, arrayParameters ) ) { return; }
 		const srfTriangles_t *geo = customInter.surf->geo;
 		VK_Device_CountDrawIndexed( geo->numIndexes, geo->numVerts );
 		vkCmdDrawIndexed( interPass.cmd, VK_Device_DrawIndexCount( geo->numIndexes ), 1, 0, 0, 0 );
@@ -5075,11 +5076,14 @@ static void VK_CreateSingleDrawInteractions( const drawSurf_t *surf ) {
 	}
 	if ( !preparing && interPass.shadowActive && interPass.shadowMode == 3 ) {
 		const idRenderEntityLocal *rtEnt = surf->space->entityDef;
+		const bool rtIsWorldArea = rtEnt != NULL && rtEnt->parms.hModel != NULL
+			&& idStr::Icmpn( rtEnt->parms.hModel->Name(), "_area", 5 ) == 0;
 		const bool rtNoSelf = interPass.rtLocalReceiver
 			|| ( rtEnt != NULL && rtEnt->parms.noSelfShadow )
 			|| ( surfaceShader != NULL && surfaceShader->TestMaterialFlag( MF_NOSELFSHADOW ) );
-		const uint32_t rtExcludeId = ( rtNoSelf && rtEnt != NULL && rtEnt->index > 0 )
+		const uint32_t rtEntityEx = ( rtNoSelf && !rtIsWorldArea && rtEnt != NULL && rtEnt->index > 0 )
 			? ( static_cast<uint32_t>( rtEnt->index ) & 0xFFFFu ) : 0xFFFFu;
+		const uint32_t rtExcludeId = rtEntityEx | ( rtNoSelf ? RT_SHADOW_SKIP_NOSELF_BIT : 0u );
 		if ( interPass.rtCachedLight == vLight
 			&& interPass.rtCachedSpace == surf->space
 			&& interPass.rtCachedExcludeId == rtExcludeId

@@ -57,7 +57,7 @@ BASE = {
     'r_rendererModernOpaque': '1', 'r_rendererModernDeferred': '1',
     'r_rendererForwardPlus': '1', 'r_rendererModernVisible': '1',
     'r_rendererModernLightingParity': '0', 'r_rendererModernQuality': '1',
-    'r_rendererModernClassicShapes': '15',
+    'r_rendererModernClassicShapes': '127',
     'r_rendererModernAutoPromote': '0', 'r_rendererClusteredDecals': '0',
     'r_rendererSharedWorldFogBlend':'0',
     'r_rendererSharedWorldAmbient':'0',
@@ -82,7 +82,7 @@ BASE = {
     'r_hdrKeyValue':'0.18',
     'r_hdrAdaptUpSpeed':'3', 'r_hdrAdaptDownSpeed':'1.5',
     'r_hdrVibrance':'0', 'r_hdrSaturation':'1', 'r_hdrContrast':'1',
-    'r_useShadowMap': '0', 'r_shadowMapCSM': '0', 'r_rendererShaderReload': '0',
+    'r_useShadowMap': '0', 'r_shadowMapPointLights': '1', 'r_shadowMapCSM': '0', 'r_rendererShaderReload': '0',
     'g_renderFastNoPost': '1', 'g_renderFastNoPostDirect': '1',
     'r_useLightGrid': '0', 'r_skipPlayerVisibilityEffects': '1',
     'r_skipAmbient':'0',
@@ -132,15 +132,36 @@ if os.environ.get('OPENQ4_LAB_VK_DEVICE', '').strip():
 SSAO_SETTINGS = {'r_ssao': '1', 'r_ssaoRadius': '64', 'r_ssaoIntensity': '2', 'r_ssaoMaxDistance': '2048',
                  'r_ssaoResolution': '1'}
 SSAO_FADED = {**SSAO_SETTINGS, 'r_ssaoMaxDistance': '16'}
-# REN-05 bounded exception (6 November 2026). On Intel Iris Xe Vulkan
-# (driver 101.5590) the native-PBR field pass and the classic pass give a few
-# isolated classic pixels a different occlusion: 4 of 833,291 changed and 6
-# debug-view pixels, the same handful recorded on 4 October. NVIDIA and
-# lavapipe are exact. Making the occlusion arithmetic precise did not change
-# them, and both passes read the same prepass depth pipeline. Allow at most
-# this many on an Intel Vulkan device only; every other device stays exact.
-INTEL_VULKAN_SSAO_CLASSIC_PIXELS = 8
-INTEL_VULKAN_SSAO_DEBUG_PIXELS = 12
+# REN-05 bounded cutout-silhouette exception (updated 9 December 2026).
+# In the overview camera (1280x800), the cutout station sits at (707, 580)
+# spanning roughly x=[656..758], y=[529..632] (disjoint from all neighbouring
+# stations). When r_pbrMaterials is 0 its alpha-tested depth prepass binds the
+# classic diffuse image (FMT_RGBA8, R_MipMap truncates 50% mips 4-6 to 127),
+# whereas when r_pbrMaterials is 1 it binds the PBR albedo (FMT_SRGBA8,
+# openq4SRGB::Downsample rounds mips 4-6 to 128). On drivers whose grazing
+# silhouette LOD reaches those mips or splits the 0.5 threshold differently
+# (Intel Iris Xe Vulkan and Mesa llvmpipe/lavapipe), 1-3 grazing silhouette
+# texels of cutout flip between solid and hole in depth, and the AO kernel plus
+# bilateral filter spreads that flip into cutout's immediate neighbourhood
+# (measured x=[670..753], y=[531..643]):
+#   Intel Iris Xe VK : ssao 2c/9d,   hbao 7c/43d,  gtao 10c/68d (0 outside, 0 direct)
+#   Mesa llvmpipe GL : ssao 7c/21d,  hbao 13c/49d, gtao 12c/77d (0 outside, 0 direct)
+#   Mesa lavapipe VK : ssao 7c/21d,  hbao 12c/49d, gtao 15c/76d (0 outside, 0 direct)
+#   NVIDIA GL & VK   : 0c/0d across all three methods.
+# Bound these pixels strictly to cutout's AO neighbourhood and only on Intel
+# Vulkan or Mesa llvmpipe/lavapipe; every pixel outside cutout, every directly
+# lit PBR pixel, and every other GPU stays exact (0).
+SSAO_CUTOUT_BOUNDS = (655, 520, 765, 655)
+INTEL_VULKAN_SSAO_CUTOUT_LIMITS = {
+    'ssao': (8, 12),
+    'hbao': (12, 56),
+    'gtao': (16, 84),
+}
+MESA_LLVMP_SSAO_CUTOUT_LIMITS = {
+    'ssao': (12, 32),
+    'hbao': (20, 64),
+    'gtao': (24, 96),
+}
 # REN-02 classic cutout parity: hole-edge texels may flip between the modern
 # alpha-test shader and ARB2's depth prepass (5 of 6,073 disc pixels measured
 # on 6 November 2026, all on edges). Allow at most this many edge pixels.
@@ -184,7 +205,8 @@ CASES = {
     **{f'production-fixed{kind}{suffix}': {'r_rendererModernLightingParity':'0','r_hdrToneMap':'1','r_lightScale':'0.1',
           **({'r_pbrMaterials':'0','r_rendererReflectionProbes':'0'} if suffix else {})}
        for kind in ('','-bump','-diffuse','-colored','-cutout','-cutout-bump','-vertex','-texmatrix','-condition','-multistage','-ambient','-fog',
-                    '-cutout-texmatrix','-cutout-vertex','-cutout-condition','-overlay','-overlay-condition','-overlay-mask') for suffix in ('','-native')},
+                    '-cutout-texmatrix','-cutout-vertex','-cutout-condition','-overlay','-overlay-condition','-overlay-mask',
+                    '-unlit-opaque','-unlit-decal','-unlit-postfog','-translucent') for suffix in ('','-native')},
     'production-curved': {'r_rendererModernLightingParity':'0'},
     'production-curved-native': {'r_rendererModernLightingParity':'0','r_pbrMaterials':'0','r_rendererReflectionProbes':'0'},
     **{f'production-{light}{suffix}': {'r_rendererModernLightingParity':'0',
@@ -319,12 +341,19 @@ GRID_STAGE_KINDS = ('-grid-texmatrix', '-grid-vertex', '-grid-condition', '-grid
 # declines them in the laboratory's linear scene and they are proven in the
 # display frame only (`-display` against `-native`), alone and over baked light.
 OVERLAY_KINDS = ('-overlay', '-overlay-condition', '-overlay-mask', '-grid-overlay')
+# REN-02: stock unlit classic ambient surfaces (bit 16: opaque unlit, pre-fog
+# decals, post-fog blends) and lit classic translucent receivers (bit 32).
+# Like overlays, their ambient walker writes display-referred values, so they
+# decline in the laboratory's linear scene and are proven in the display frame.
+UNLIT_AMBIENT_KINDS = ('-unlit-opaque', '-unlit-decal', '-unlit-postfog')
+TRANSLUCENT_KINDS = ('-translucent',)
 # At the laboratory's 0.2 grid intensity the baked term is 1 to 4 levels on
 # the specimen, the size of the comparison's own tolerance. These repeat the
 # flat-bump baseline and the diffuse stage state at ten times that intensity.
 GRID_STRONG_KINDS = ('-grid-strong', '-grid-flat-stage', '-grid-flat-vertex')
 DISPLAY_CORRIDOR_KINDS = ('', '-bump', '-cutout-bump', '-vertex', '-texmatrix', '-condition', '-multistage', '-ambient', '-grid', '-fog',
-                          *CUTOUT_STAGE_KINDS, *GRID_STAGE_KINDS, *GRID_STRONG_KINDS, '-stencil', '-compose', *OVERLAY_KINDS)
+                          *CUTOUT_STAGE_KINDS, *GRID_STAGE_KINDS, *GRID_STRONG_KINDS, '-stencil', '-shadowmap', '-compose', *OVERLAY_KINDS,
+                          *UNLIT_AMBIENT_KINDS, *TRANSLUCENT_KINDS)
 # Mixed-material model (REN-05): one skinned mesh, PBR above its equator and
 # classic below, on CPU skinning and packed MD5R.
 for backend in ('cpu','md5r'):
@@ -361,7 +390,7 @@ for suffix in ('master-off','restored','image-reload','shader-reload','partial-r
     CASES['production-fixed-'+suffix]={**CASES['production-fixed'],
         **({'r_rendererModernQuality':'0'} if suffix=='master-off' else {}),
         **({'r_rendererShaderReload':'1'} if suffix=='shader-reload' else {})}
-for boundary, settings in (('shadow',{'r_shadows':'1','r_useShadowMap':'1'}), ('msaa',{'r_multiSamples':'4'})):
+for boundary, settings in (('shadow',{'r_shadows':'1','r_useShadowMap':'1','r_rendererModernClassicShapes':'63'}), ('msaa',{'r_multiSamples':'4'})):
     for mode in ('fallback','native'):
         CASES[f'production-fixed-{boundary}-{mode}']={**CASES['production-fixed'], **settings,
             **({'r_pbrMaterials':'0','r_rendererReflectionProbes':'0'} if mode=='native' else {})}
@@ -388,6 +417,15 @@ for suffix in ('', '-native'):
 CASES['production-fixed-overlay-linear-fallback'] = dict(CASES['production-fixed-overlay'])
 CASES['production-fixed-overlay-off-fallback'] = {**CASES['production-fixed-overlay'], 'r_pbrLinearScene': '0',
                                                   'r_rendererModernClassicShapes': '11'}
+# Unlit ambient and lit translucent shapes decline by name in the linear scene
+# and hand the frame back to ARB2 when their rollback bits (16 / 32) are cleared.
+CASES['production-fixed-unlit-linear-fallback'] = dict(CASES['production-fixed-unlit-decal'])
+CASES['production-fixed-unlit-off-fallback'] = {**CASES['production-fixed-unlit-decal'], 'r_pbrLinearScene': '0',
+                                                'r_rendererModernClassicShapes': '47'}
+CASES['production-fixed-translucent-off-fallback'] = {**CASES['production-fixed-translucent'], 'r_pbrLinearScene': '0',
+                                                      'r_rendererModernClassicShapes': '31'}
+for kind in (*UNLIT_AMBIENT_KINDS, *TRANSLUCENT_KINDS):
+    CASES[f'production-fixed{kind}-native']['r_rendererModernVisible'] = '0'
 # REN-02 step 4: every light shadows with stencil volumes (r_useShadowMap 0),
 # and a second sphere casts across the specimen. The rollback control clears
 # the stencil bit, which hands the frame back to ARB2.
@@ -400,6 +438,14 @@ for suffix in ('', '-native'):
 CASES['production-fixed-stencil-native']['r_rendererModernVisible'] = '0'
 CASES['production-fixed-stencil-off-fallback'] = {**CASES['production-fixed-stencil'], 'r_rendererModernClassicShapes': '1'}
 CASES['production-fixed-stencil-clear'] = {**CASES['production-fixed-stencil'], 'r_shadows': '0'}
+# REN-02 step 4 (shadow-mapped lights): point/projected shadow maps run inside
+# the corridor (bit 64), and clearing bit 64 hands the frame back to ARB2.
+for suffix in ('', '-native'):
+    CASES['production-fixed-shadowmap'+suffix] = {**CASES['production-fixed-bump'+suffix], 'r_shadows': '1', 'r_useShadowMap': '1',
+                                                  'r_shadowMapPointLights': '1', 'g_showPlayerShadow': '0'}
+CASES['production-fixed-shadowmap-native']['r_rendererModernVisible'] = '0'
+CASES['production-fixed-shadowmap-off-fallback'] = {**CASES['production-fixed-shadowmap'], 'r_rendererModernClassicShapes': '63'}
+CASES['production-fixed-shadowmap-clear'] = {**CASES['production-fixed-shadowmap'], 'r_shadows': '0'}
 # REN-02 step 5: the shared world domains requested together with the
 # aggregate executor. The aggregate executor composes the frame it can own
 # (compose), and a frame it declines goes to the shared interaction stream
@@ -414,7 +460,7 @@ CASES['production-fixed-stencil-compose-fallback'] = {**CASES['production-fixed-
 # cannot shadow the forward pass's PBR surfaces, and the shared interaction
 # stream rolls a view with PBR receivers back. They remove the laboratory's
 # PBR stations for the rest of the process, so they run in their own batch.
-ISOLATED_PREFIXES = ('production-fixed-stencil', 'production-fixed-compose')
+ISOLATED_PREFIXES = ('production-fixed-stencil', 'production-fixed-shadowmap', 'production-fixed-compose')
 for kind in DISPLAY_CORRIDOR_KINDS:
     CASES[f'production-fixed{kind}-display'] = {**CASES[f'production-fixed{kind}'], 'r_pbrLinearScene': '0'}
 
@@ -428,8 +474,11 @@ FALLBACK_CASES = {'multi-budget','shadow-capacity','local-global','production-re
 FALLBACK_CASES.update(('fog-fallback','blend-fallback','lightgrid-fallback'))
 FALLBACK_CASES.update(f'production-fixed-{boundary}-fallback' for boundary in ('shadow','msaa'))
 FALLBACK_CASES.update(('production-fixed-grid-multistage-fallback','production-fixed-stages-fallback'))
-FALLBACK_CASES.update(('production-fixed-stencil-off-fallback','production-fixed-stencil-compose-fallback'))
+FALLBACK_CASES.update(('production-fixed-stencil-off-fallback','production-fixed-stencil-compose-fallback',
+                       'production-fixed-shadowmap-off-fallback'))
 FALLBACK_CASES.update(('production-fixed-overlay-linear-fallback','production-fixed-overlay-off-fallback'))
+FALLBACK_CASES.update(('production-fixed-unlit-linear-fallback','production-fixed-unlit-off-fallback',
+                       'production-fixed-translucent-off-fallback'))
 # Controls whose PBR specimen is deliberately hidden (background captures for
 # composite oracles): no native owner is expected to admit anything there.
 HIDDEN_SPECIMEN_CASES: set[str] = set()
@@ -440,8 +489,8 @@ LEGACY_CASES = {'legacy','master-off','multi-legacy','shadow-capacity-legacy','l
 LEGACY_CASES.update(('production-fixed-colored-native','production-fixed-master-off'))
 LEGACY_CASES.add('production-fixed-grid-native')
 LEGACY_CASES.add('production-fixed-grid-multistage-native')
-LEGACY_CASES.update(('production-fixed-stencil-native','production-fixed-compose-native'))
-LEGACY_CASES.update(f'production-fixed{kind}-native' for kind in (*CUTOUT_STAGE_KINDS, *GRID_STAGE_KINDS, *GRID_STRONG_KINDS, *OVERLAY_KINDS))
+LEGACY_CASES.update(('production-fixed-stencil-native','production-fixed-shadowmap-native','production-fixed-compose-native'))
+LEGACY_CASES.update(f'production-fixed{kind}-native' for kind in (*CUTOUT_STAGE_KINDS, *GRID_STAGE_KINDS, *GRID_STRONG_KINDS, *OVERLAY_KINDS, *UNLIT_AMBIENT_KINDS, *TRANSLUCENT_KINDS))
 LEGACY_CASES.update(f'production-fixed-{boundary}-native' for boundary in ('shadow','msaa'))
 LEGACY_CASES.update(f'production-{light}-native' for light in ('points','projector'))
 LEGACY_CASES.update(('production-no-scissor-native','production-fixed-native','production-fixed-bump-native','production-fixed-diffuse-native','production-fixed-cutout-native','production-fixed-cutout-bump-native','production-fixed-vertex-native','production-fixed-texmatrix-native','production-fixed-condition-native','production-fixed-multistage-native','production-fixed-ambient-native','production-fixed-fog-native'))
@@ -1270,41 +1319,81 @@ def compare_ssao_captures(results: list[dict], prefix: str = 'ssao') -> None:
     below = sum(1 for i in owned if any(on[c] + 1 < direct_on[c] for c in channels(i)))
     darkened = sum(1 for i in owned if any(on[c] + 2 <= off[c] for c in channels(i)))
     with_pbr, without_pbr = images[f'{prefix}-on'], images[f'{prefix}-classic']
+    x0, y0, x1, y1 = SSAO_CUTOUT_BOUNDS
+
+    def in_cutout_bounds(byte_offset: int) -> bool:
+        px = (byte_offset // 3) % 1280
+        py = (byte_offset // 3) // 1280
+        return x0 <= px <= x1 and y0 <= py <= y1
+
     # The field is stored in half floats: allow the last bit of rounding.
-    classic_changed = sum(1 for i in classic if any(abs(with_pbr[c] - without_pbr[c]) > 1 for c in channels(i)))
+    classic_diff = [i for i in classic if any(abs(with_pbr[c] - without_pbr[c]) > 1 for c in channels(i))]
+    classic_changed = len(classic_diff)
+    cutout_classic_changed = sum(1 for i in classic_diff if in_cutout_bounds(i))
+    outside_classic_changed = classic_changed - cutout_classic_changed
     classic_darkened = sum(1 for i in classic if any(with_pbr[c] + 2 <= images[f'{prefix}-off'][c] for c in channels(i)))
     debug, debug_classic = images[f'{prefix}-debug'], images[f'{prefix}-debug-classic']
-    debug_changed = sum(1 for i in range(0, len(debug), 3)
-                        if any(abs(debug[c] - debug_classic[c]) > 1 for c in channels(i)))
-    def intel_vulkan(case_row) -> bool:
-        if case_row.get('backend') != 'vk' or not case_row.get('log'):
-            return False
-        try:
-            text = Path(case_row['log']).read_text(encoding='utf-8', errors='replace')
-        except OSError:
-            return False
-        return "Vulkan: driver 'Intel Corporation'" in text or 'vendorID 0x8086' in text
+    debug_diff = [i for i in range(0, len(debug), 3)
+                  if any(abs(debug[c] - debug_classic[c]) > 1 for c in channels(i))]
+    debug_changed = len(debug_diff)
+    cutout_debug_changed = sum(1 for i in debug_diff if in_cutout_bounds(i))
+    outside_debug_changed = debug_changed - cutout_debug_changed
 
-    bounded = intel_vulkan(row)
-    classic_limit = INTEL_VULKAN_SSAO_CLASSIC_PIXELS if bounded else 0
-    debug_limit = INTEL_VULKAN_SSAO_DEBUG_PIXELS if bounded else 0
+    def read_case_log(case_row) -> str:
+        if not case_row.get('log'):
+            return ''
+        try:
+            return Path(case_row['log']).read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            return ''
+
+    def intel_vulkan(case_row, log_text: str) -> bool:
+        return case_row.get('backend') == 'vk' and (
+            "Vulkan: driver 'Intel Corporation'" in log_text or 'vendorID 0x8086' in log_text
+        )
+
+    def mesa_llvmpipe(case_row, log_text: str) -> bool:
+        backend = case_row.get('backend')
+        if backend == 'vk':
+            return bool(re.search(r"^Vulkan: driver 'llvmpipe' .*\(driverID 13,", log_text, re.M))
+        if backend == 'gl':
+            return bool(re.search(r'^GL_RENDERER:\s*llvmpipe\b', log_text, re.M))
+        return False
+
+    log_text = read_case_log(row)
+    intel_bounded = intel_vulkan(row, log_text)
+    mesa_bounded = mesa_llvmpipe(row, log_text)
+    if intel_bounded:
+        classic_limit, debug_limit = INTEL_VULKAN_SSAO_CUTOUT_LIMITS.get(prefix, (0, 0))
+    elif mesa_bounded:
+        classic_limit, debug_limit = MESA_LLVMP_SSAO_CUTOUT_LIMITS.get(prefix, (0, 0))
+    else:
+        classic_limit, debug_limit = 0, 0
     row['ssaoComparisons'] = {'nativePixels': len(owned), 'classicPixels': len(classic),
         'directChanged': direct_changed, 'aboveUnoccluded': above, 'belowDirect': below,
         'indirectDarkened': darkened, 'classicChanged': classic_changed,
+        'cutoutClassicChanged': cutout_classic_changed, 'outsideClassicChanged': outside_classic_changed,
         'classicDarkened': classic_darkened, 'debugChanged': debug_changed,
-        'intelVulkanBound': bounded and ( classic_changed > 0 or debug_changed > 0 )}
+        'cutoutDebugChanged': cutout_debug_changed, 'outsideDebugChanged': outside_debug_changed,
+        'cutoutBounds': list(SSAO_CUTOUT_BOUNDS),
+        'intelVulkanBound': intel_bounded and (cutout_classic_changed > 0 or cutout_debug_changed > 0),
+        'mesaLlvmpipeBound': mesa_bounded and (cutout_classic_changed > 0 or cutout_debug_changed > 0)}
     if direct_changed:
         row['failures'].append(f'SSAO changed {direct_changed} native PBR pixels lit only directly')
     if above or below:
         row['failures'].append(f'SSAO left native PBR outside its direct/unoccluded bounds ({above} above, {below} below)')
     if darkened < 64:
         row['failures'].append(f'SSAO darkened only {darkened} native PBR pixels of indirect light')
-    if classic_changed > classic_limit:
-        row['failures'].append(f'native PBR changed {classic_changed} classic pixels under SSAO')
+    if outside_classic_changed:
+        row['failures'].append(f'native PBR changed {outside_classic_changed} classic pixels outside cutout under SSAO')
+    if cutout_classic_changed > classic_limit:
+        row['failures'].append(f'native PBR changed {cutout_classic_changed} classic pixels under SSAO (limit {classic_limit})')
     if classic_darkened < 1024:
         row['failures'].append(f'SSAO darkened only {classic_darkened} classic pixels')
-    if debug_changed > debug_limit:
-        row['failures'].append(f'the SSAO debug view differs on {debug_changed} pixels with native PBR')
+    if outside_debug_changed:
+        row['failures'].append(f'the SSAO debug view differs on {outside_debug_changed} pixels outside cutout with native PBR')
+    if cutout_debug_changed > debug_limit:
+        row['failures'].append(f'the SSAO debug view differs on {cutout_debug_changed} pixels with native PBR (limit {debug_limit})')
     compare_ssao_half_resolution(by_case, images[f'{prefix}-off'], prefix)
 
 
@@ -1426,7 +1515,8 @@ def compare_material_captures(results: list[dict]) -> None:
     # The isolated controls have no PBR station in view, so a declined frame
     # is the native frame byte for byte.
     exact_pairs += [('production-fixed-stencil-off-fallback','production-fixed-stencil-native'),
-                    ('production-fixed-stencil-compose-fallback','production-fixed-stencil-native')]
+                    ('production-fixed-stencil-compose-fallback','production-fixed-stencil-native'),
+                    ('production-fixed-shadowmap-off-fallback','production-fixed-shadowmap-native')]
     # Elsewhere a declined frame is drawn by the classic light loop, whose
     # native PBR owner still shades the laboratory's PBR stations, while the
     # PBR-off reference shows their classic stand-ins. Compare what both draw
@@ -1582,7 +1672,7 @@ def compare_material_captures(results: list[dict]) -> None:
                 by_case['production-curved']['failures'].append('curved classic surface differs from the native lighting reference')
     for case in ('production-fixed','production-fixed-bump','production-fixed-diffuse','production-fixed-colored','production-fixed-cutout','production-fixed-cutout-bump','production-fixed-vertex','production-fixed-texmatrix','production-fixed-condition','production-fixed-multistage','production-fixed-ambient','production-fixed-grid',
                  *(f'production-fixed{kind}' for kind in (*CUTOUT_STAGE_KINDS, *GRID_STAGE_KINDS, *GRID_STRONG_KINDS)), 'production-fixed-stencil',
-                 'production-fixed-compose'):
+                 'production-fixed-shadowmap', 'production-fixed-compose'):
         if case not in by_case or case+'-native' not in by_case: continue
         modern=by_case[case]
         pfm=Path(modern.get('linearScreenshot',''))
@@ -1664,7 +1754,8 @@ def compare_material_captures(results: list[dict]) -> None:
                              ('production-fixed-grid-texmatrix','production-fixed-grid','baked bump texture matrix'),
                              ('production-fixed-grid-vertex','production-fixed-grid','baked vertex colour'),
                              ('production-fixed-grid-stage','production-fixed-grid','baked stage colour and matrix'),
-                             ('production-fixed-stencil','production-fixed-stencil-clear','stencil shadow')):
+                             ('production-fixed-stencil','production-fixed-stencil-clear','stencil shadow'),
+                             ('production-fixed-shadowmap','production-fixed-shadowmap-clear','shadow-mapped light')):
         if left not in by_case or right not in by_case: continue
         paths=[Path(by_case[name].get('linearScreenshot','')) for name in (left,right)]
         if not all(p.is_file() for p in paths): continue
@@ -2093,18 +2184,37 @@ def inspect_capture(args: argparse.Namespace, case: str, text: str, shot: Path) 
         if state.get('linearScene')!=('1' if linear_expected else '0'):
             failures.append('extreme emission was not composed in the committed linear HDR scene' if linear_expected
                             else 'extreme emission entered a linear scene the case did not request')
-    if ( case.endswith('-display') and case.startswith('production-fixed') ) and not re.search(r'Modern classic lighting: ready=1 executed=1 primitives=[1-9]\d*',text):
+    if ( case.endswith('-display') and case.startswith('production-fixed') ) and not re.search(r'Modern classic lighting: ready=1 executed=1 (?:primitives=[1-9]\d*|.*shadowMapped=[1-9])',text):
         failures.append('the display-referred frame did not run the classic-lighting corridor')
     if case in ('production-fixed','production-fixed-bump','production-fixed-colored','production-fixed-cutout-bump','production-fixed-vertex','production-fixed-texmatrix','production-fixed-condition','production-fixed-multistage','production-fixed-ambient','production-fixed-fog','production-fixed-restored','production-fixed-image-reload','production-fixed-shader-reload','production-fixed-partial-restart','production-fixed-full-restart','production-fixed-resize','production-fixed-minimal','production-fixed-bright',
                 *(f'production-fixed{kind}' for kind in CUTOUT_STAGE_KINDS), 'production-fixed-stencil', 'production-fixed-compose') and not re.search(r'Modern classic lighting: ready=1 executed=1 primitives=[1-9]\d*',text):
         failures.append('classic compatibility lighting was not submitted')
+    if case in ('production-fixed-compose','production-fixed-compose-display'):
+        if not re.search(r'Modern classic lighting: ready=1 executed=1 .*stream=1\b', text):
+            failures.append('the classic corridor did not consume the sealed ClassicInteractionDomain stream')
     if case in ('production-fixed-compose','production-fixed-compose-display','production-fixed-stencil-compose-fallback'):
         if not re.search(r'Renderer shared interaction: requested=1 prepared=1 valid=1 views=[1-9]\d* ready=[1-9]\d* fallback=0\b', text):
             failures.append('the shared interaction domain did not seal the view beside the aggregate executor')
+    if case in ('production-fixed-shadowmap','production-fixed-shadowmap-display') and not re.search(r'Modern classic lighting: ready=1 executed=1 .*shadowMapped=[1-9]', text):
+        failures.append('no shadow-mapped light was drawn by the classic-lighting corridor')
+    if case == 'production-fixed-shadowmap-clear' and not re.search(r'Modern classic lighting: ready=1 executed=1 .*shadowMapped=0\b', text):
+        failures.append('the unshadowed shadowmap twin still drew a shadow-mapped light')
+    if case in ('production-fixed-shadow-fallback','production-fixed-shadowmap-off-fallback') and 'decline=rollback-shadow-mapped:' not in text:
+        failures.append('clearing the shadow-mapped rollback bit did not decline by name')
     if case in (*(f'production-fixed{kind}-display' for kind in OVERLAY_KINDS),) and not re.search(r'Modern classic lighting: ready=1 executed=1 .*overlays=[1-9]\d* overlayDraws=[1-9]',text):
         failures.append('the classic walker did not draw the corridor surface\'s overlay stages')
     if case == 'production-fixed-overlay-linear-fallback' and 'decline=overlay-linear-scene:' not in text:
         failures.append('the linear scene did not decline the overlay by name')
+    if case in (*(f'production-fixed{kind}-display' for kind in UNLIT_AMBIENT_KINDS),) and not re.search(r'Modern classic lighting: ready=1 executed=1 .*ambient=[1-9]\d* ambientDraws=[1-9]',text):
+        failures.append('the classic walker did not draw the delegated unlit ambient surface')
+    if case == 'production-fixed-translucent-display' and not re.search(r'Modern classic lighting: ready=1 executed=1 .*ambient=[1-9]\d* ambientDraws=[1-9]\d* translucent=[1-9]',text):
+        failures.append('the corridor did not execute both translucent lighting and ambient stages')
+    if case == 'production-fixed-unlit-linear-fallback' and 'decline=unlit-ambient-linear-scene:' not in text:
+        failures.append('the linear scene did not decline the unlit ambient surface by name')
+    if case == 'production-fixed-unlit-off-fallback' and 'decline=rollback-unlit-ambient:' not in text:
+        failures.append('clearing the unlit-ambient rollback bit did not decline by name')
+    if case == 'production-fixed-translucent-off-fallback' and 'decline=rollback-translucent:' not in text:
+        failures.append('clearing the translucent rollback bit did not decline by name')
     if case == 'production-fixed-stencil-clear' and not re.search(r'Modern classic lighting: ready=1 executed=1 .*stencilLights=0\b',text):
         failures.append('the unshadowed twin still drew a stencil-shadowed light')
     if case in ('production-fixed-stencil','production-fixed-stencil-display') and not re.search(r'Modern classic lighting: ready=1 executed=1 .*stencilLights=[1-9]',text):
@@ -2479,9 +2589,13 @@ def capture_cases(args: argparse.Namespace, cases: list[str], save: Path) -> lis
             if case.startswith('production-fixed-grid-overlay'): material='classic_overlay_flat'
             if case.startswith('production-fixed-overlay-condition'): material='classic_overlay_condition'
             if case.startswith('production-fixed-overlay-mask'): material='classic_overlay_mask'
+            if case.startswith('production-fixed-unlit-opaque'): material='classic_unlit_opaque'
+            if case.startswith(('production-fixed-unlit-decal','production-fixed-unlit-linear','production-fixed-unlit-off')): material='classic_unlit_decal'
+            if case.startswith('production-fixed-unlit-postfog'): material='classic_unlit_postfog'
+            if case.startswith('production-fixed-translucent'): material='classic_translucent_lit'
             for name in ('flat-stage','flat-vertex'):
                 if case.startswith('production-fixed-grid-'+name): material='classic_grid_'+name.replace('-','_')
-            if case.startswith(('production-fixed-stencil','production-fixed-compose')): material='classic_bump'
+            if case.startswith(('production-fixed-stencil','production-fixed-shadowmap','production-fixed-compose')): material='classic_bump'
             vertex_model=case.startswith(('production-fixed-vertex','production-fixed-cutout-vertex','production-fixed-grid-vertex',
                                                       'production-fixed-grid-flat-vertex'))
             commands += ['g_stopTime 0',f'script "${removed}.remove()"','wait 3',
@@ -2495,7 +2609,7 @@ def capture_cases(args: argparse.Namespace, cases: list[str], save: Path) -> lis
                 commands += [f'script "${station["name"]}.remove()"' for station in manifest['stations'] if station['name'] != 'metal_3']
                 commands += ['wait 30','g_stopTime 1']
                 scene_setups.add('isolated')
-            wanted = case.startswith('production-fixed-stencil')
+            wanted = case.startswith(('production-fixed-stencil','production-fixed-shadowmap'))
             if wanted and 'fixed-caster' not in scene_setups:
                 commands += ['g_stopTime 0',f'spawn func_static name fixed_caster model "{lab.MODEL}" shader "{lab.PREFIX}/classic_bump" origin "112 -80 612" solid 0',
                              'wait 30','g_stopTime 1']

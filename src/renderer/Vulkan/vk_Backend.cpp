@@ -663,7 +663,7 @@ static bool VK_PollWindowAndReconcileSwapchain( void ) {
 			vkCtx.swapchainExtent.width, vkCtx.swapchainExtent.height, VK_GuiExecutor_FrameIsOpen() ) ) {
 		common->Printf( "Vulkan: window is %dx%d, swapchain %ux%u; rebuilding the swapchain\n",
 			info.pixelWidth, info.pixelHeight, vkCtx.swapchainExtent.width, vkCtx.swapchainExtent.height );
-		if ( VK_Device_RecreateSwapchain() ) {
+		if ( VK_Device_RecreateSwapchainForReason( VK_RECREATE_POLL ) ) {
 			glConfig.vidWidth = (int)vkCtx.swapchainExtent.width;
 			glConfig.vidHeight = (int)vkCtx.swapchainExtent.height;
 		} else {
@@ -744,7 +744,9 @@ void GLimp_EnableLogging( bool enable ) {
 void GLimp_PreserveWindowOnShutdown( void ) {
 }
 
-// legacy SMP entry points referenced by dormant paths
+#ifndef OPENQ4_RENDERER_MODULE_STATIC
+// legacy SMP entry points referenced by dormant paths; statically linked,
+// src/sys/sdl3/sdl3_backend.cpp already provides these definitions.
 void GLimp_WakeBackEnd( void *data ) {
 	(void)data;
 }
@@ -760,6 +762,7 @@ bool GLimp_SpawnRenderThread( void ( *function )( void ) ) {
 	(void)function;
 	return false;
 }
+#endif
 
 /*
 ====================
@@ -1292,9 +1295,39 @@ void idRenderTexture::CaptureAttachmentHandles( void ) {
 }
 
 void idRenderTexture::ApplyDebugLabel( void ) const {
-	// VK_EXT_debug_utils object labels can be added once image ownership
-	// moves behind a dedicated render-target registry. The label is retained
-	// now so diagnostics and future labeling preserve the public contract.
+	if ( debugLabel.Length() <= 0 || !vkCtx.debugUtilsEnabled ) {
+		return;
+	}
+	for ( int i = 0; i < colorImages.Num(); i++ ) {
+		if ( colorImages[ i ] == NULL ) {
+			continue;
+		}
+		const vkImageEntry_t *entry = VK_Image_GetEntry( colorImages[ i ]->GetDeviceHandle() );
+		if ( entry == NULL || entry->image == VK_NULL_HANDLE ) {
+			continue;
+		}
+		VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE, (uint64_t)entry->image,
+				va( "rt:%s.color[%d]", debugLabel.c_str(), i ) );
+		if ( entry->view != VK_NULL_HANDLE ) {
+			VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE_VIEW, (uint64_t)entry->view,
+					va( "rt:%s.colorView[%d]", debugLabel.c_str(), i ) );
+		}
+	}
+	if ( depthImage != NULL ) {
+		const vkImageEntry_t *entry = VK_Image_GetEntry( depthImage->GetDeviceHandle() );
+		if ( entry != NULL && entry->image != VK_NULL_HANDLE ) {
+			VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE, (uint64_t)entry->image,
+					va( "rt:%s.depth", debugLabel.c_str() ) );
+			if ( entry->view != VK_NULL_HANDLE ) {
+				VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE_VIEW, (uint64_t)entry->view,
+						va( "rt:%s.depthView", debugLabel.c_str() ) );
+			}
+			if ( entry->attachmentView != VK_NULL_HANDLE && entry->attachmentView != entry->view ) {
+				VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE_VIEW, (uint64_t)entry->attachmentView,
+						va( "rt:%s.depthAttach", debugLabel.c_str() ) );
+			}
+		}
+	}
 }
 
 // --- tr_backend helpers ---
@@ -1979,6 +2012,7 @@ void R_RenderGraphResources_PrintGfxInfo( void ) {
 	VK_Device_PrintMemoryInfo();
 	common->Printf( "Vulkan images: resident=%d capacity=%d\n", VK_Image_GetResidentCount(), VK_MAX_IMAGES );
 	VK_Device_PrintPipelineInfo();
+	VK_Device_PrintSwapchainInfo();
 	VK_RayTracing_PrintInfo();
 }
 
@@ -1987,6 +2021,7 @@ void R_RendererVulkanMemoryInfo_f( const idCmdArgs &args ) {
 	VK_Device_PrintMemoryInfo();
 	common->Printf( "Vulkan images: resident=%d capacity=%d\n", VK_Image_GetResidentCount(), VK_MAX_IMAGES );
 	VK_Device_PrintPipelineInfo();
+	VK_Device_PrintSwapchainInfo();
 	VK_RayTracing_PrintInfo();
 	VK_Exec_PrintResourceInfo( args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "reset" ) == 0 );
 }

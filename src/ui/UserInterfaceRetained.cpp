@@ -51,14 +51,21 @@ bool NumberDraftState(const char* name) {
 	return name && (!idStr::Icmp(name,NumberDraftPending) || !idStr::Icmp(name,NumberDraftMessage));
 }
 
-// A bound key's escape (^ikHH or ^iKHH, HH its key number in hex), which
-// common->KeysFromBinding writes for the stock GUIs' key plates.
+// A bound key's escape (^ikHH / ^iKHH for keynum 0..255, ^ijHH / ^iJHH for
+// extended scancode keynum 256..511), which common->KeysFromBinding writes for
+// the stock GUIs' key plates.
 int KeyEscapeDigit(char c) {
 	return c >= '0' && c <= '9' ? c - '0' : (c | 0x20) >= 'a' && (c | 0x20) <= 'f' ? (c | 0x20) - 'a' + 10 : -1;
 }
 int KeyEscape(const char* p) {
-	return p[0] == '^' && p[1] == 'i' && (p[2] == 'k' || p[2] == 'K') && p[3] && KeyEscapeDigit(p[3]) >= 0 && p[4] &&
-		KeyEscapeDigit(p[4]) >= 0 ? KeyEscapeDigit(p[3]) * 16 + KeyEscapeDigit(p[4]) : -1;
+	if (p[0] != '^' || p[1] != 'i') return -1;
+	const bool base = p[2] == 'k' || p[2] == 'K';
+	const bool ext = p[2] == 'j' || p[2] == 'J';
+	if ((!base && !ext) || !p[3] || !p[4]) return -1;
+	const int hi = KeyEscapeDigit(p[3]), lo = KeyEscapeDigit(p[4]);
+	if (hi < 0 || lo < 0) return -1;
+	const int key = (ext ? 256 : 0) + hi * 16 + lo;
+	return key < K_LAST_KEY ? key : -1;
 }
 
 // In a retained document's string state a key escape reads as the key's name.
@@ -352,7 +359,7 @@ bool SessionMenuValueCommand(const std::string& command) {
 		"mpVoteBuying","mpVoteKick","mpVoteNextMap","mpVoteRandomMap","mpVoteRoundLimit","mpVoteOvertime","mpVoteRuleset",
 		"mpVoteInstagib","mpVoteReadyAll","mpVoteCoinToss",
 		"mpVoteMute","mpVoteQuadHog","mpVoteVampiric","mpVoteFrenzy","mpVoteArena","mpVotePreset","mpVoteSpectatorChat",
-		"mpModelSelf","mpModelEnemy","mpModelTeam","mpCrosshair","mpMatchRole","mpMatchScope","mpMatchRuleValue",
+		"mpModelSelf","mpModelEnemy","mpModelTeam","mpCrosshair","mpRail","mpMatchRole","mpMatchScope","mpMatchRuleValue",
 		"mpMatchSeriesProfile",
 		"mpAdminMap","mpAdminGameType","mpAdminTimeLimit","mpAdminFragLimit","mpAdminCaptureLimit","mpAdminTourneyLimit",
 		"mpAdminControlTime","mpAdminBalance","mpAdminShuffle","mpAdminRestart","mpAdminBuying",
@@ -477,7 +484,7 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"ui_subtitles",{1}},{"ui_subtitleScale",{0,1,2,false}},{"ui_subtitleBackground",{0,0,1,false}},
 		{"ui_subtitleSpeakers",{1}},{"ui_subtitleUntranscribed",{1}},
 		{"g_corpseSink",{0,0,2,true,{},{0,1,2}}},{"con_allowConsole",{0,0,1,true,{},{0,1}}},
-		{"r_screenshotFormat",{0,0,1,true,{},{0,1}}},{"g_autoSkipCinematics",{1}},{"ui_cinematicShake",{0,0,1,false}},{"g_screenShake",{0,0,1,false}},{"g_enhancedPhysics",{1}},
+		{"r_screenshotFormat",{0,0,2,true,{},{0,1,2}}},{"g_autoSkipCinematics",{1}},{"ui_cinematicShake",{0,0,1,false}},{"g_screenShake",{0,0,1,false}},{"g_enhancedPhysics",{1}},
 		{"cl_gunfov",{0,0,179,false}},{"cl_gunfov_adjust",{0,0,1,true,{},{0,1}}},
 		{"cl_gun_x",{0,-5,5,false}},{"cl_gun_y",{0,-5,5,false}},{"cl_gun_z",{0,-5,5,false}},{"g_weaponMuzzleKick",{1}},{"g_viewKick",{0,0,1,false}},
 		{"vr_enable",{0,0,2,true,{},{0,1,2}}},{"vr_aimMode",{0,0,1,true,{},{1,0}}},{"vr_leftHanded",{0,0,1,true,{},{0,1}}},
@@ -1357,38 +1364,106 @@ struct idUserInterfaceRetained::Impl {
 		const bool alt = metadata ? metadata->alt : held.contains(K_ALT) || held.contains(K_RIGHT_ALT) || idKeyInput::IsDown(K_ALT) || idKeyInput::IsDown(K_RIGHT_ALT);
 		std::optional<TextEditCommand> command;
 		std::optional<uiClipboardOperation_t> clipboard;
-		bool commit = false, undo = false, redo = false, mapped = true;
-		switch (key) {
-			case K_LEFTARROW: command = control ? TextEditCommand::WordLeft : TextEditCommand::Left; break;
-			case K_RIGHTARROW: command = control ? TextEditCommand::WordRight : TextEditCommand::Right; break;
-			case K_HOME: command = TextEditCommand::Home; break;
-			case K_END: command = TextEditCommand::End; break;
-			case K_BACKSPACE: if (!control) command = TextEditCommand::Backspace; break;
-			case K_DEL:
-				if (!control && shift) clipboard = uiClipboardOperation_t::Cut;
-				else if (!control && !shift) command = TextEditCommand::Delete;
-				break;
-			case K_INS:
-				if (control && !shift) clipboard = uiClipboardOperation_t::Copy;
-				else if (shift && !control) clipboard = uiClipboardOperation_t::Paste;
-				break;
-			case 'c': if (control && !shift) clipboard = uiClipboardOperation_t::Copy; mapped = control; break;
-			case 'x': if (control && !shift) clipboard = uiClipboardOperation_t::Cut; mapped = control; break;
-			case 'v': if (control && !shift) clipboard = uiClipboardOperation_t::Paste; mapped = control; break;
-			case K_ENTER: case K_KP_ENTER: commit = true; break;
-			// The confirm button commits, south or east (section 13.5).
-			case K_JOY3: case K_JOY4: commit = idKeyInput::MenuControllerKey(key) == K_JOY3; mapped = commit; break;
-			// Space belongs to native text delivery while a field is editing.
-			// It must not also activate the field as an ordinary menu button.
-			case K_SPACE: break;
-			case 'a': if (control) command = TextEditCommand::SelectAll; else mapped = false; break;
-			case 'z': undo = control && !shift; redo = control && shift; mapped = control; break;
-			case 'y': redo = control; mapped = control; break;
-			default: mapped = false; break;
+		bool commit = false, undo = false, redo = false, adminTab = false, mapped = true;
+		std::optional<NumberColorAction> colorAction;
+		int colorDelta = 0;
+		const bool colorField = editing && widget->number->colorEscapes;
+		if (alt && !control && colorField) {
+			switch (key) {
+				case K_LEFTARROW: colorAction = NumberColorAction::Swatch; colorDelta = -1; break;
+				case K_RIGHTARROW: colorAction = NumberColorAction::Swatch; colorDelta = 1; break;
+				case K_UPARROW: colorAction = NumberColorAction::Swatch; colorDelta = -13; break;
+				case K_DOWNARROW: colorAction = NumberColorAction::Swatch; colorDelta = 13; break;
+				case '0': colorAction = NumberColorAction::Default; break;
+				case 'g': colorAction = NumberColorAction::Gradient; break;
+				case K_BACKSPACE: colorAction = NumberColorAction::Clear; break;
+				default: mapped = false; break;
+			}
+		} else if (!alt && !control && colorField &&
+			(key == K_JOY1 || key == K_JOY2 || key == K_JOY16 || key == K_JOY15 || key == K_JOY5 || key == K_JOY6)) {
+			// Controller shortcuts while editing a colorEscapes field:
+			// LB/RB cycle swatches, LT = Default, RT = Gradient, Y = Select All, X = Clear.
+			switch (key) {
+				case K_JOY1: colorAction = NumberColorAction::Swatch; colorDelta = -1; break;
+				case K_JOY2: colorAction = NumberColorAction::Swatch; colorDelta = 1; break;
+				case K_JOY16: colorAction = NumberColorAction::Default; break;
+				case K_JOY15: colorAction = NumberColorAction::Gradient; break;
+				case K_JOY5: command = TextEditCommand::SelectAll; break;
+				case K_JOY6: colorAction = NumberColorAction::Clear; break;
+				default: mapped = false; break;
+			}
+		} else {
+			switch (key) {
+				case K_LEFTARROW: command = control ? TextEditCommand::WordLeft : TextEditCommand::Left; break;
+				case K_RIGHTARROW: command = control ? TextEditCommand::WordRight : TextEditCommand::Right; break;
+				case K_HOME: command = TextEditCommand::Home; break;
+				case K_END: command = TextEditCommand::End; break;
+				case K_BACKSPACE: if (!control) command = TextEditCommand::Backspace; break;
+				case K_DEL:
+					if (!control && shift) clipboard = uiClipboardOperation_t::Cut;
+					else if (!control && !shift) command = TextEditCommand::Delete;
+					break;
+				case K_INS:
+					if (control && !shift) clipboard = uiClipboardOperation_t::Copy;
+					else if (shift && !control) clipboard = uiClipboardOperation_t::Paste;
+					break;
+				case 'c': if (control && !shift) clipboard = uiClipboardOperation_t::Copy; mapped = control; break;
+				case 'x': if (control && !shift) clipboard = uiClipboardOperation_t::Cut; mapped = control; break;
+				case 'v': if (control && !shift) clipboard = uiClipboardOperation_t::Paste; mapped = control; break;
+				case K_ENTER: case K_KP_ENTER: commit = true; break;
+				// The confirm button commits, south or east (section 13.5).
+				case K_JOY3: case K_JOY4: commit = idKeyInput::MenuControllerKey(key) == K_JOY3; mapped = commit; break;
+				// Tab inside the MP Admin Console field triggers console tab completion.
+				case K_TAB:
+					if (!control && !shift && !alt && editing && id == "admin-command") { adminTab = true; }
+					else mapped = false;
+					break;
+				// Space belongs to native text delivery while a field is editing.
+				// It must not also activate the field as an ordinary menu button.
+				case K_SPACE: break;
+				case 'a': if (control) command = TextEditCommand::SelectAll; else mapped = false; break;
+				case 'z': undo = control && !shift; redo = control && shift; mapped = control; break;
+				case 'y': redo = control; mapped = control; break;
+				default: mapped = false; break;
+			}
 		}
 		const auto identity = editing ? widget->number->identity : NumberEditIdentity{};
 		const auto claim = input.ClaimTextKey(key,mapped ? identity.session : 0,down,repeated);
 		if (claim == Input::TextKey::Unclaimed) return false;
+		if (adminTab) {
+			if (claim == Input::TextKey::Press && editing) {
+				state.Set("card.admin.command", widget->number->state.text.c_str());
+				state.SetBool("card.admin.command_tab", true);
+				runtime->CancelNumberEdit(id, identity, RetainedUI_PresentationTime());
+				if (sessionRequests.size() < 256) {
+					sessionRequests.push_back("mpAdminConsole");
+				}
+			}
+			return true;
+		}
+		if (colorAction) {
+			if (claim == Input::TextKey::Consumed || !editing) return true;
+			std::string error; const double now = RetainedUI_PresentationTime();
+			if (*colorAction == NumberColorAction::Swatch) {
+				const auto& st = widget->number->state;
+				const auto parsed = ParseColoredString(st.text);
+				const auto visA = MapRawToVisibleOffset(parsed,st.anchor);
+				const auto visC = MapRawToVisibleOffset(parsed,st.caret);
+				ColorPaint cur = widget->number->brushExplicit ? widget->number->activeBrush : InheritedPaintAt(parsed,visC);
+				if (visA != visC) {
+					const auto lo = (std::min)(visA,visC);
+					for (const auto& ch : parsed.chars) {
+						if (ch.visEnd > lo && ch.utf8 != " " && ch.utf8 != "\t") { cur = ch.paint; break; }
+					}
+				}
+				int idx = cur.NearestRainbowIndex();
+				idx = idx < 0 ? (colorDelta > 0 ? 0 : kRainbowColorCount - 1) : (idx + colorDelta + kRainbowColorCount) % kRainbowColorCount;
+				runtime->ApplyNumberColor(id,identity,NumberColorAction::Swatch,idx,error,now);
+			} else if (claim != Input::TextKey::Repeat) {
+				runtime->ApplyNumberColor(id,identity,*colorAction,0,error,now);
+			}
+			return true;
+		}
 		if (claim == Input::TextKey::Consumed || !editing || alt) return true;
 		std::string error; const double now = RetainedUI_PresentationTime();
 		// The runtime refreshes readback and validates this exact identity again.
@@ -1449,27 +1524,40 @@ int idUserInterfaceRetained::NumTransitions() { return static_cast<int>(impl->do
 bool UI_RetainedTakePrefetched(const std::string& path, int size, std::string& source, ID_TIME_T& stamp, Document& document);
 
 // The touch variant's own document for a menu (docs/dev/ui/interface-variants.md):
-// guis/menu/touch/<name>.rui stands for guis/menu/[<folder>/]<name>[_awakening|_strogg].rui
-// while the interface variant is touch, where that file exists.
-static std::string UI_RetainedTouchPath(const std::string& logical) {
+// guis/menu/touch/<name>.rui stands for guis/menu/[<folder>/]<name>.rui while
+// the interface variant is touch. A family-styled document (e.g.
+// loadgame_strogg.rui or game_awakening.rui) checks its exact family touch
+// document first and falls back to the base touch document if only that exists.
+static std::string UI_RetainedTouchPath(const std::string& logical, bool stripFamily) {
 	static const std::string menus = "guis/menu/", touch = "guis/menu/touch/";
 	if (logical.compare(0,menus.size(),menus) != 0 || logical.compare(0,touch.size(),touch) == 0 || logical.size() < 5) return {};
 	const auto slash = logical.find_last_of('/');
 	std::string name = logical.substr(slash+1,logical.size()-slash-1-4);
-	for (const std::string suffix : {"_awakening","_strogg"}) {
-		if (name.size() > suffix.size() && name.compare(name.size()-suffix.size(),suffix.size(),suffix) == 0) { name.resize(name.size()-suffix.size()); break; }
+	if (stripFamily) {
+		for (const std::string suffix : {"_awakening","_strogg"}) {
+			if (name.size() > suffix.size() && name.compare(name.size()-suffix.size(),suffix.size(),suffix) == 0) { name.resize(name.size()-suffix.size()); break; }
+		}
 	}
 	return touch+name+".rui";
 }
 static std::string UI_RetainedVariantPath(const std::string& logical) {
 	if (RetainedUI_InterfaceVariant() != openq4::ui::InterfaceVariant::Touch) return logical;
-	const auto touch = UI_RetainedTouchPath(logical);
-	if (touch.empty()) return logical;
+	const auto exact = UI_RetainedTouchPath(logical,false);
+	if (exact.empty()) return logical;
 	// The packs do not change while the game runs; ask the file system once a path.
-	static std::map<std::string,bool> exists;
-	auto found = exists.find(touch);
-	if (found == exists.end()) found = exists.emplace(touch,fileSystem->ReadFile(touch.c_str(),nullptr) > 0).first;
-	return found->second ? touch : logical;
+	static std::map<std::string,std::string> resolved;
+	auto found = resolved.find(logical);
+	if (found == resolved.end()) {
+		std::string target = logical;
+		if (fileSystem->ReadFile(exact.c_str(),nullptr) > 0) {
+			target = exact;
+		} else {
+			const auto base = UI_RetainedTouchPath(logical,true);
+			if (!base.empty() && base != exact && fileSystem->ReadFile(base.c_str(),nullptr) > 0) target = base;
+		}
+		found = resolved.emplace(logical,std::move(target)).first;
+	}
+	return found->second;
 }
 
 bool idUserInterfaceRetained::InitFromFile(const char* qpath, bool rebuild, bool cache) {
@@ -1738,7 +1826,7 @@ void idUserInterfaceRetained::SetKeyBindingNames() {
 				const std::string slotName = name + families[family] + std::to_string(slot);
 				if (!states.contains(slotName)) break;
 				const int key = slot < keys[family].size() ? keys[family][slot] : -1;
-				SetStateString(slotName.c_str(),key >= 0 ? va("^ik%02x",key & 0xff) : "");
+				SetStateString(slotName.c_str(),key >= 0 ? va(key >= 256 ? "^ij%02x" : "^ik%02x",key & 0xff) : "");
 				if (states.contains(slotName + ".arrow")) SetStateInt((slotName + ".arrow").c_str(),
 					key == K_UPARROW ? 1 : key == K_DOWNARROW ? 2 : key == K_LEFTARROW ? 3 : key == K_RIGHTARROW ? 4 : 0);
 			}
@@ -2005,6 +2093,17 @@ bool idUserInterfaceRetained::DispatchApplicationActions(const char* command, bo
 		if (invocation.operation == "session.menu") {
 			// Validated again at resolution; the session maps the verb itself.
 			const auto& command = std::get<std::string>(invocation.arguments.at("command"));
+			// On touch, tapping Send/Tab beside a text_row flushes any uncommitted
+			// draft into its state key before dispatching the command to Session.
+			if (command == "mpSummaryChat" || command == "mpAdminConsole") {
+				const char* fieldId = (command == "mpSummaryChat") ? "summary-chat-field" : "admin-command";
+				const char* stateKey = (command == "mpSummaryChat") ? "card.summary.chat_entry" : "card.admin.command";
+				if (const auto widget = impl->RuntimeView()->GetWidgetState(fieldId);
+					widget && widget->role == ControlRole::Number && widget->number && widget->number->dirty && !widget->number->state.text.empty()) {
+					impl->state.Set(stateKey, widget->number->state.text.c_str());
+					impl->RuntimeView()->CancelNumberEdit(fieldId, widget->number->identity, RetainedUI_PresentationTime());
+				}
+			}
 			const auto request = SessionMenuPlayerCommand(command) ? SessionMenuPlayerRequest(invocation) :
 				SessionMenuSaveCommand(command) ? SessionMenuSaveRequest(invocation) :
 				SessionMenuBuyCommand(command) ? SessionMenuBuyRequest(invocation) : std::optional<std::string>(command);
@@ -2523,6 +2622,15 @@ bool UI_RetainedDiagnostic(idUserInterface* gui, const idCmdArgs& args) {
 		} else if (operation == "input" && args.Argc() == 5) {
 			TextInputEvent event;
 			if (MakeTextInputCommit(args.Argv(4),event,error)) okay = runtime->ApplyNumberInput(id,identity,event,error,now);
+		} else if (operation == "color" && args.Argc() == 5) {
+			const std::string mode(args.Argv(4));
+			std::int64_t swatch = -1;
+			if (mode == "default") okay = runtime->ApplyNumberColor(id,identity,NumberColorAction::Default,0,error,now);
+			else if (mode == "gradient") okay = runtime->ApplyNumberColor(id,identity,NumberColorAction::Gradient,0,error,now);
+			else if (mode == "clear") okay = runtime->ApplyNumberColor(id,identity,NumberColorAction::Clear,0,error,now);
+			else if (mode == "all") okay = runtime->NumberCommand(id,identity,TextEditCommand::SelectAll,false,error,now);
+			else if (integer(args.Argv(4),swatch) && swatch >= 0 && swatch < kRainbowColorCount)
+				okay = runtime->ApplyNumberColor(id,identity,NumberColorAction::Swatch,static_cast<int>(swatch),error,now);
 		} else if (operation == "undo" && args.Argc() == 4) okay = runtime->UndoNumberEdit(id,identity,false,error,now);
 		else if (operation == "redo" && args.Argc() == 4) okay = runtime->UndoNumberEdit(id,identity,true,error,now);
 		else if (operation == "commit" && args.Argc() == 4) {
@@ -2905,9 +3013,12 @@ void UI_RetainedPrefetchDocuments( const char *const *paths, int count ) {
 	// Parsed inline, they would only move the wait.
 	if ( paths == NULL || !jobSystem.IsInitialized() || jobSystem.IsSynchronous() ) return;
 	for ( int i = 0; i < count; ++i ) {
-		const char *path = paths[i];
-		if ( path == NULL || !UI_IsRetainedPath( path ) ||
-				std::any_of( prefetchedDocuments.begin(), prefetchedDocuments.end(), [&]( const auto &entry ) { return entry->path == path; } ) ) {
+		if ( paths[i] == NULL || !UI_IsRetainedPath( paths[i] ) ) {
+			continue;
+		}
+		const std::string resolved = UI_RetainedVariantPath( paths[i] );
+		const char *path = resolved.c_str();
+		if ( std::any_of( prefetchedDocuments.begin(), prefetchedDocuments.end(), [&]( const auto &entry ) { return entry->path == path; } ) ) {
 			continue;
 		}
 		// The open stays on this thread; the worker reads the opened file. A
@@ -2966,7 +3077,9 @@ void UI_RetainedPrefetchClear() {
 namespace {
 // A parse no load took, dropped.
 void DropPrefetched(const char* path) {
-	const auto found = std::find_if(prefetchedDocuments.begin(),prefetchedDocuments.end(),[&](const auto& entry) { return path != nullptr && entry->path == path; });
+	if (path == nullptr) return;
+	const std::string resolved = UI_RetainedVariantPath(path);
+	const auto found = std::find_if(prefetchedDocuments.begin(),prefetchedDocuments.end(),[&](const auto& entry) { return entry->path == resolved; });
 	if (found != prefetchedDocuments.end()) prefetchedDocuments.erase(found);
 }
 bool AwakeningGame() {
@@ -3003,12 +3116,15 @@ std::vector<const char*> GameplayDocuments(bool multiplayer) {
 
 bool UI_RetainedPrefetchReady( const char *path ) {
 	if (path == nullptr) return false;
-	const auto found = std::find_if(prefetchedDocuments.begin(),prefetchedDocuments.end(),[&](const auto& entry) { return entry->path == path; });
+	const std::string resolved = UI_RetainedVariantPath(path);
+	const auto found = std::find_if(prefetchedDocuments.begin(),prefetchedDocuments.end(),[&](const auto& entry) { return entry->path == resolved; });
 	return found != prefetchedDocuments.end() && (*found)->job->TryWait();
 }
 
 bool UI_RetainedPrefetched( const char *path ) {
-	return path != nullptr && std::any_of(prefetchedDocuments.begin(),prefetchedDocuments.end(),[&](const auto& entry) { return entry->path == path; });
+	if (path == nullptr) return false;
+	const std::string resolved = UI_RetainedVariantPath(path);
+	return std::any_of(prefetchedDocuments.begin(),prefetchedDocuments.end(),[&](const auto& entry) { return entry->path == resolved; });
 }
 
 void UI_RetainedPrefetchGameplayDocuments( bool multiplayer ) {

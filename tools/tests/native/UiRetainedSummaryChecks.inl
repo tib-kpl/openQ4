@@ -38,8 +38,12 @@ static void CheckSummary(ScreenHost& host, const char* path) {
 		{"mp.summary.p0.shown",true},{"mp.summary.p0.band",true},{"mp.summary.p0.title",std::string("MARINES")},{"mp.summary.p0.color",0.0},
 		{"mp.summary.p0.score",std::string("12")},{"mp.summary.p0.count",3.0},
 		{"mp.summary.p0r0.name",std::string("Anderson")},{"mp.summary.p0r0.score",std::string("6")},{"mp.summary.p0r0.w0",4.0},
+		{"mp.summary.p0r0.w0_img",std::string("gfx/guis/hud/icons/item_nailgun")},{"mp.summary.p0r0.w0_r",0.51},{"mp.summary.p0r0.w0_g",0.51},{"mp.summary.p0r0.w0_b",1.0},
 		{"mp.summary.p0r1.name",std::string("Kane")},{"mp.summary.p0r1.clan",std::string("RHINO")},{"mp.summary.p0r1.score",std::string("4")},
-		{"mp.summary.p0r1.you",true},{"mp.summary.p0r1.w0",6.0},{"mp.summary.p0r1.w1",0.0},
+		{"mp.summary.p0r1.you",true},{"mp.summary.p0r1.w0",6.0},{"mp.summary.p0r1.w0_img",std::string("gfx/guis/hud/icons/item_railgun")},
+		{"mp.summary.p0r1.w0_r",0.0},{"mp.summary.p0r1.w0_g",1.0},{"mp.summary.p0r1.w0_b",0.0},
+		{"mp.summary.p0r1.w1",0.0},{"mp.summary.p0r1.w1_img",std::string("gfx/guis/hud/icons/item_blaster")},
+		{"mp.summary.p0r1.w1_r",1.0},{"mp.summary.p0r1.w1_g",0.68},{"mp.summary.p0r1.w1_b",0.0},
 		{"mp.summary.p0r2.name",std::string("Voss")},{"mp.summary.p0r2.score",std::string("2")},
 		{"mp.summary.p1.shown",true},{"mp.summary.p1.band",true},{"mp.summary.p1.title",std::string("STROGG")},{"mp.summary.p1.color",1.0},
 		{"mp.summary.p1.score",std::string("7")},{"mp.summary.p1.count",2.0},
@@ -57,6 +61,10 @@ static void CheckSummary(ScreenHost& host, const char* path) {
 	Check(card.width >= 648-.5f && card.width <= 928+.5f && Near(card.height,477,1),"the summary card takes the Escape card's size");
 	Check(runtime.FocusedControl() == "summary-chat-field","the chat field has focus as the card opens");
 	Check(text("summary-result-band-0","display") == "block" && text("summary-result-band-3","display") == "none","the Marines' band holds their win");
+	Check(text("summary-result-mark-0","display") == "block" && text("summary-result-mark-1","display") == "none",
+		"the Marines' faction emblem shows in the result band");
+	Check(text("summary-p0-mark-0","display") == "block" && text("summary-p1-mark-1","display") == "block",
+		"team standings bands show Marine and Strogg faction emblems");
 	Check(text("summary-result-title","text") == "MARINE TEAM WINS" && text("summary-result-score","text") == "12 - 7","the result and the final score");
 	const auto result = bounds("summary-result"), standings = bounds("summary-standings"), chat = bounds("summary-chat");
 	Check(standings.y >= result.y+result.height && chat.y >= result.y+result.height && standings.x+standings.width <= chat.x,
@@ -136,6 +144,7 @@ static void CheckSummary(ScreenHost& host, const char* path) {
 	// SCOREBOARD: the scoreboard's columns, KILLS by the scoreboard's rule, a
 	// bot's tag in place of its clan.
 	Check(runtime.SetState({{"mp.players.a0.clan",std::string("RHINO")},{"mp.players.a1.bot",true},{"mp.players.a0.ping",std::string("90")},{"mp.players.a0.ping_ms",90.0},
+		{"mp.players.a0.bars",3.0},{"mp.players.a0.bars_r",0.71},{"mp.players.a0.bars_g",0.78},{"mp.players.a0.bars_b",0.52},
 		{"mp.players.kills_shown",false}},error,3.9),"publish the scoreboard columns");
 	Check(runtime.RunEvent("tab_scoreboard",4,effects,error),"to SCOREBOARD");
 	runtime.Frame(viewport,4.3);
@@ -144,11 +153,16 @@ static void CheckSummary(ScreenHost& host, const char* path) {
 	Check(text("board-a-1-bot","display") == "block" && text("board-a-1-clan","display") == "none" &&
 		text("board-a-0-clan","display") == "block","a bot's tag replaces its clan");
 	Check(text("board-a-0-kills","display") == "none" && text("board-head-kills","display") == "none","KILLS waits for the flag modes");
-	Check(text("board-a-0-bars3","display") == "block" && text("board-a-1-meter","display") == "none","ping bars for players, none for bots");
+	const auto bar2 = runtime.PresentedValue("board-a-0-bar2","background-color");
+	const auto bar3 = runtime.PresentedValue("board-a-0-bar3","background-color");
+	Check(bar2 && Near(static_cast<float>(bar2->data[3]),1.f,.01f) && bar3 && Near(static_cast<float>(bar3->data[3]),.2f,.01f) &&
+		text("board-a-1-meter","display") == "none","ping bars for players, none for bots");
 	Check(text("board-a-1-marker","display") == "block","your row's marker");
 	Check(runtime.SetState({{"mp.players.kills_shown",true}},error,4.4),"a flag mode");
 	runtime.Frame(viewport,4.5);
 	Check(text("board-a-0-kills","display") == "block" && text("board-head-kills","display") == "block","KILLS shows in the flag modes");
+	Check(bounds("board-head-kills").width >= 70.f,"KILLS heading column fits widest localized text");
+	Check(document.Model().FindNode("prompt-back-0-pad") != nullptr,"summary prompt bar provides controller glyphs");
 	// Back is Next Game: the session hands it to the game, which asks the
 	// server to end the review; READY stands in its place once asked.
 	Check(text("prompt-advance","display") == "flex" && text("prompt-asked","display") == "none","NEXT GAME on the back key");

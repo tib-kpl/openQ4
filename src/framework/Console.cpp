@@ -33,7 +33,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "ConsoleCompletion.h"
 #include "ConsoleInput.h"
 #include "ConsolePresentation.h"
+#include "DiagnosticSafeArea.h"
 #include "NativeInputPublications.h"
+#include "../sys/KeyEventMetadata.h"
 #include "../ui/PointerCursor.h"
 #ifndef ID_DEDICATED
 #include "../ui/UserInterfaceRetained.h"
@@ -425,6 +427,18 @@ idCVar idConsoleLocal::con_completionPopup( "con_completionPopup", "1", CVAR_BOO
 idCVar idConsoleLocal::con_scrollLines( "con_scrollLines", "6", CVAR_INTEGER | CVAR_SYSTEM | CVAR_ARCHIVE, "mouse wheel / page scroll step in console lines", 1.0f, 64.0f );
 idCVar idConsoleLocal::con_retained( "con_retained", "1", CVAR_BOOL | CVAR_SYSTEM | CVAR_ARCHIVE,
 	"draw the console with the retained interface (guis/console.rui) while ui_retained is on; 0 draws the classic character console" );
+static idCVar in_ignoreConsoleKey( "in_ignoreConsoleKey", "0", CVAR_BOOL | CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_NOCHEAT,
+	"ignore the layout console key (~ / ^) so it does not toggle the console and can be bound or typed; Shift+Esc still toggles the console" );
+
+static bool Console_EventHasShift( const sysEvent_t *event ) {
+	if ( event != NULL && event->evPtrLength > 0 ) {
+		openq4::KeyEventMetadata metadata;
+		if ( openq4::DecodeKeyEventMetadata( event->evPtr, static_cast<size_t>( event->evPtrLength ), metadata ) ) {
+			return metadata.shift;
+		}
+	}
+	return idKeyInput::IsDown( K_SHIFT );
+}
 
 static float Con_GetConsoleXScale( void ) {
 	const float baseAspect = 4.0f / 3.0f;
@@ -1152,6 +1166,30 @@ static void Con_DrawSmallStringExt( float x, float y, const char *string, const 
 
 static const float SCR_DIAGNOSTIC_TEXT_SCALE = 0.5f;
 
+#if defined( __APPLE__ )
+#include <TargetConditionals.h>
+#endif
+#if defined( __APPLE__ ) && defined( TARGET_OS_IPHONE ) && TARGET_OS_IPHONE
+#define CON_DIAGNOSTIC_DEFAULT_MOBILE "1"
+#else
+#define CON_DIAGNOSTIC_DEFAULT_MOBILE "0"
+#endif
+
+static idCVar con_fpsCompact( "con_fpsCompact", CON_DIAGNOSTIC_DEFAULT_MOBILE, CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL,
+	"draw the FPS counter as a bare number without the 'fps' suffix" );
+static idCVar con_diagnosticCorner( "con_diagnosticCorner", CON_DIAGNOSTIC_DEFAULT_MOBILE, CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL,
+	"place the FPS and diagnostic overlays in the top-left safe-area corner instead of top-right" );
+
+static openq4::DiagnosticSafeArea SCR_GetDiagnosticSafeArea( void ) {
+	return openq4::ComputeDiagnosticSafeArea(
+		engineWindowState.vidWidth, engineWindowState.vidHeight,
+		engineWindowState.uiViewportX, engineWindowState.uiViewportY,
+		engineWindowState.uiViewportWidth, engineWindowState.uiViewportHeight,
+		engineWindowState.safeAreaLeft, engineWindowState.safeAreaTop,
+		engineWindowState.safeAreaRight, engineWindowState.safeAreaBottom,
+		con_diagnosticCorner.GetBool(), con_fpsCompact.GetBool() );
+}
+
 static float SCR_DiagnosticTextTopPadding() {
 	return 2.0f * SCR_DIAGNOSTIC_TEXT_SCALE;
 }
@@ -1188,8 +1226,13 @@ void SCR_DrawTextRightAlign( float &y, const char *text, ... ) {
 	va_end( argptr );
 	const float charWidth = localConsole.GetSmallCharWidth() * SCR_DIAGNOSTIC_TEXT_SCALE;
 	const float charHeight = SMALLCHAR_HEIGHT * SCR_DIAGNOSTIC_TEXT_SCALE;
-	const float rightEdge = SCREEN_WIDTH - charWidth * 0.5f;
-	Con_DrawSizedStringExt( rightEdge - i * charWidth, y + SCR_DiagnosticTextTopPadding(), charWidth, charHeight, string, colorWhite, true );
+	const openq4::DiagnosticSafeArea safe = SCR_GetDiagnosticSafeArea();
+	if ( safe.leftAligned ) {
+		Con_DrawSizedStringExt( safe.left, y + safe.top + SCR_DiagnosticTextTopPadding(), charWidth, charHeight, string, colorWhite, true );
+	} else {
+		const float rightEdge = SCREEN_WIDTH - safe.right - charWidth * 0.5f;
+		Con_DrawSizedStringExt( rightEdge - i * charWidth, y + safe.top + SCR_DiagnosticTextTopPadding(), charWidth, charHeight, string, colorWhite, true );
+	}
 	y += SCR_DiagnosticLineAdvance( charHeight );
 }
 
@@ -1239,10 +1282,12 @@ float SCR_DrawFPS( float y ) {
 	}
 
 	if ( fps >= 0 ) {
-		const char *s = va( "%ifps", fps );
+		const openq4::DiagnosticSafeArea safe = SCR_GetDiagnosticSafeArea();
+		const char *s = safe.compactFps ? va( "%i", fps ) : va( "%ifps", fps );
 		const float w = strlen( s ) * charWidth;
+		const float x = safe.leftAligned ? safe.left : ( SCREEN_WIDTH - safe.right - charWidth * 0.5f - w );
 
-		Con_DrawSizedStringExt( SCREEN_WIDTH - charWidth * 0.5f - w, y + SCR_DiagnosticTextTopPadding(), charWidth, charHeight, s, idVec4( 1.0f, 1.0f, 1.0f, 0.55f ), true );
+		Con_DrawSizedStringExt( x, y + safe.top + SCR_DiagnosticTextTopPadding(), charWidth, charHeight, s, idVec4( 1.0f, 1.0f, 1.0f, 0.55f ), true );
 	}
 
 	return y + SCR_DiagnosticLineAdvance( charHeight );
@@ -4803,8 +4848,9 @@ ProcessEvent
 ==============
 */
 bool	idConsoleLocal::ProcessEvent( const sysEvent_t *event, bool forceAccept ) {
-	bool consoleKey;
-	consoleKey = event->evType == SE_KEY && ( event->evValue == Sys_GetConsoleKey( false ) || event->evValue == Sys_GetConsoleKey( true ) );
+	const bool layoutConsoleKey = event->evType == SE_KEY && !in_ignoreConsoleKey.GetBool() && openq4::Console_IsConsoleKey( event->evValue );
+	const bool shiftEscape = event->evType == SE_KEY && event->evValue == K_ESCAPE && Console_EventHasShift( event );
+	bool consoleKey = layoutConsoleKey || shiftEscape;
 
 	if ( session != NULL && session->IsMainMenuIntroPlaying() ) {
 		if ( keyCatching ) {
@@ -4816,8 +4862,8 @@ bool	idConsoleLocal::ProcessEvent( const sysEvent_t *event, bool forceAccept ) {
 	}
 
 	// When disabled, keep the legacy retail requirement to hold Ctrl+Alt while
-	// pressing the console key to open the console.
-	if ( !keyCatching && !con_allowConsole.GetBool() ) {
+	// pressing the layout console key; Shift+Esc stays available on every layout.
+	if ( !keyCatching && layoutConsoleKey && !shiftEscape && !con_allowConsole.GetBool() ) {
 		if ( !idKeyInput::IsDown( K_CTRL ) || !idKeyInput::IsDown( K_ALT ) ) {
 			consoleKey = false;
 		}
@@ -4836,8 +4882,9 @@ bool	idConsoleLocal::ProcessEvent( const sysEvent_t *event, bool forceAccept ) {
 		if ( keyCatching ) {
 			CloseFromInput();
 		} else {
-			// Holding Shift keeps the reduced-open behavior without exceeding the configured console height.
-			OpenForInput( idKeyInput::IsDown( K_SHIFT ) );
+			// Holding Shift with the layout console key keeps the reduced-open behavior;
+			// Shift+Esc opens at normal console height.
+			OpenForInput( !shiftEscape && idKeyInput::IsDown( K_SHIFT ) );
 		}
 		return true;
 	}
@@ -4849,8 +4896,9 @@ bool	idConsoleLocal::ProcessEvent( const sysEvent_t *event, bool forceAccept ) {
 
 	// handle key and character events
 	if ( event->evType == SE_CHAR ) {
-		// never send the console key as a character
-		if ( event->evValue != Sys_GetConsoleKey( false ) && event->evValue != Sys_GetConsoleKey( true ) ) {
+		// never send the console key as a character unless the layout console key is ignored
+		if ( in_ignoreConsoleKey.GetBool() ||
+			( event->evValue != Sys_GetConsoleKey( false ) && event->evValue != Sys_GetConsoleKey( true ) ) ) {
 			InsertInputChar( event->evValue );
 		}
 		return true;
@@ -5611,6 +5659,10 @@ int openq4::Console_KeyboardPreference() { return localConsole.KeyboardPreferenc
 void openq4::Console_SetKeyboard( bool shown, float panelTop ) { localConsole.SetKeyboard( shown, panelTop ); }
 void openq4::Console_KeyboardKey( int key, int character ) { localConsole.KeyboardKey( key, character ); }
 void openq4::Console_PointerPosition( float &x, float &y ) { localConsole.PointerPosition( x, y ); }
+bool openq4::Console_IgnoreConsoleKey( void ) { return in_ignoreConsoleKey.GetBool(); }
+bool openq4::Console_IsConsoleKey( int key ) {
+	return key == Sys_GetConsoleKey( false ) || key == Sys_GetConsoleKey( true ) || key == K_SC_GRAVE;
+}
 
 
 /*
@@ -5891,8 +5943,9 @@ void idConsoleLocal::DrawNotify() {
 			if ( ( text_p[x] & 0xff ) == ' ' ) {
 				continue;
 			}
-			if ( idStr::ColorIndex(text_p[x]>>8) != currentColor ) {
-				currentColor = idStr::ColorIndex(text_p[x]>>8);
+			const int cellColor = ( text_p[x] >> 8 ) & 0xff;
+			if ( cellColor != currentColor ) {
+				currentColor = cellColor;
 				if ( currentColor == idStr::ColorIndex( C_COLOR_CONSOLE ) ) {
 					renderSystem->SetColor( kConsoleBorderColor );
 				} else {
@@ -6006,8 +6059,9 @@ void idConsoleLocal::DrawSolidConsole( float frac ) {
 				continue;
 			}
 
-			if ( idStr::ColorIndex(text_p[x]>>8) != currentColor ) {
-				currentColor = idStr::ColorIndex(text_p[x]>>8);
+			const int cellColor = ( text_p[x] >> 8 ) & 0xff;
+			if ( cellColor != currentColor ) {
+				currentColor = cellColor;
 				if ( currentColor == idStr::ColorIndex( C_COLOR_CONSOLE ) ) {
 					renderSystem->SetColor( kConsoleBorderColor );
 				} else {

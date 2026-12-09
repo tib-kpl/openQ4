@@ -27,7 +27,15 @@ along with Doom 3 Source Code.  If not, see <http://www.gnu.org/licenses/>.
 #endif
 
 #include "../../framework/NativeInputDispatch.h"
+#include "SDL3WindowPolicy.h"
 #if defined(OPENQ4_SDL3_POSIX_HOST)
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include <dispatch/dispatch.h>
+#include <pthread.h>
+#endif
+#endif
 #include "../posix/posix_public.h"
 #else
 #include "../win32/win_local.h"
@@ -208,6 +216,8 @@ static std::uint64_t s_controllerAxisEvents = 0;
 static std::uint64_t s_controllerAxisSamples = 0;
 
 static idCVar in_joystick("in_joystick", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "enable joystick/gamepad input");
+static idCVar in_grabKeyboard("in_grabKeyboard", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "grab the keyboard while gameplay is active so system shortcuts like Alt+Tab or Super do not interrupt play");
+extern idCVar in_namePressed;
 // The active controller's face layout (section 13.5), from the label SDL
 // reports printed on its south button; menus confirm on the east button of
 // a Nintendo layout. The prompts' glyphs come from Sys_SDL_GamepadGlyphFamily.
@@ -618,7 +628,9 @@ typedef enum {
 	SDL3_VIDEO_DRIVER_WAYLAND,
 	SDL3_VIDEO_DRIVER_X11,
 	SDL3_VIDEO_DRIVER_WINDOWS,
-	SDL3_VIDEO_DRIVER_COCOA
+	SDL3_VIDEO_DRIVER_COCOA,
+	SDL3_VIDEO_DRIVER_UIKIT,
+	SDL3_VIDEO_DRIVER_ANDROID
 } sdl3VideoDriver_t;
 
 static sdl3VideoDriver_t s_sdlVideoDriver = SDL3_VIDEO_DRIVER_UNKNOWN;
@@ -947,11 +959,28 @@ static void SDL3_SetANGLEHintDefaults(void) {
 }
 #endif
 
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+// On iOS/visionOS the engine runs on a dedicated 16 MB worker thread while
+// UIKit window/surface/keyboard operations must run on the main thread.
+static void SDL3_RunOnAppleMainSync(void (*fn)(void *), void *ctx) {
+	if (pthread_main_np() != 0) {
+		fn(ctx);
+	} else {
+		dispatch_sync_f(dispatch_get_main_queue(), ctx, fn);
+	}
+}
+#endif
+
 static void SDL3_SetVideoHintDefaults(void) {
 	// openQ4 consumes committed UTF-8 text but does not render composition or
 	// candidate lists itself. Ask SDL to keep the platform-native IME UI so
 	// IBus/Fcitx (and the native services on other SDL hosts) remain usable.
 	(void)SDL_SetHintWithPriority(SDL_HINT_IME_IMPLEMENTED_UI, "none", SDL_HINT_DEFAULT);
+#if defined(__APPLE__) && TARGET_OS_IPHONE && !TARGET_OS_VISION
+	// Lock UIKit orientations to landscape so keyboard presentation under
+	// UIScene never flips the Vulkan swapchain to portrait dimensions.
+	(void)SDL_SetHintWithPriority(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight", SDL_HINT_OVERRIDE);
+#endif
 #if defined(OPENQ4_SDL3_LINUX_HOST)
 	const bool disableWaylandLibdecor = SDL3_EnvFlagEnabled("OPENQ4_WAYLAND_DISABLE_LIBDECOR");
 	if (SDL3_EnvFlagEnabled("OPENQ4_FORCE_X11") &&
@@ -1029,13 +1058,33 @@ static void SDL3_UpdateVideoDriverProfile(void) {
 		s_sdlVideoDriver = SDL3_VIDEO_DRIVER_WINDOWS;
 	} else if (SDL3_StringEquals(driverName, "cocoa")) {
 		s_sdlVideoDriver = SDL3_VIDEO_DRIVER_COCOA;
+	} else if (SDL3_StringEquals(driverName, "uikit")) {
+		s_sdlVideoDriver = SDL3_VIDEO_DRIVER_UIKIT;
+	} else if (SDL3_StringEquals(driverName, "android")) {
+		s_sdlVideoDriver = SDL3_VIDEO_DRIVER_ANDROID;
 	} else {
 		s_sdlVideoDriver = SDL3_VIDEO_DRIVER_UNKNOWN;
 	}
 }
 
+static openq4::sdl3::VideoDriverKind SDL3_CurrentVideoDriverKind(void) {
+	switch (s_sdlVideoDriver) {
+		case SDL3_VIDEO_DRIVER_WAYLAND: return openq4::sdl3::VideoDriverKind::Wayland;
+		case SDL3_VIDEO_DRIVER_X11: return openq4::sdl3::VideoDriverKind::X11;
+		case SDL3_VIDEO_DRIVER_WINDOWS: return openq4::sdl3::VideoDriverKind::Windows;
+		case SDL3_VIDEO_DRIVER_COCOA: return openq4::sdl3::VideoDriverKind::Cocoa;
+		case SDL3_VIDEO_DRIVER_UIKIT: return openq4::sdl3::VideoDriverKind::UIKit;
+		case SDL3_VIDEO_DRIVER_ANDROID: return openq4::sdl3::VideoDriverKind::Android;
+		default: return openq4::sdl3::VideoDriverKind::Unknown;
+	}
+}
+
 static bool SDL3_IsNativeWaylandVideoDriver(void) {
 	return s_sdlVideoDriver == SDL3_VIDEO_DRIVER_WAYLAND;
+}
+
+static bool SDL3_IsSystemManagedUIKitDriver(void) {
+	return openq4::sdl3::IsSystemManagedUIKitDriver(SDL3_CurrentVideoDriverKind());
 }
 
 bool Sys_SDL_IsGameWindowFocused(void) {
@@ -1044,8 +1093,13 @@ bool Sys_SDL_IsGameWindowFocused(void) {
 	}
 
 	const SDL_WindowFlags flags = SDL_GetWindowFlags(s_sdlWindow);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+	// UIKit foreground windows do not set desktop SDL_WINDOW_INPUT_FOCUS.
+	return (flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) == 0;
+#else
 	return (flags & SDL_WINDOW_INPUT_FOCUS) != 0 &&
 		(flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) == 0;
+#endif
 }
 
 // False while the game window shows nothing: hidden (r_hiddenWindow, batch
@@ -1088,7 +1142,7 @@ static bool SDL3_UseAbsoluteWindowPlacement(void) {
 	// recovery abort at startup.
 	return false;
 #else
-	return !SDL3_IsNativeWaylandVideoDriver();
+	return openq4::sdl3::UsesAbsoluteWindowPlacement(SDL3_CurrentVideoDriverKind());
 #endif
 }
 
@@ -1213,11 +1267,12 @@ void RetainedUI_QueueInput(const retainedUIInput_t& event, int time) {
 }
 #endif
 static bool s_retainedKeyOwners[K_LAST_KEY] = {};
-static bool SDL3_QueueRetainedKey(int key, bool down, bool repeated, int source, int time) {
+static bool SDL3_QueueRetainedKey(int key, bool down, bool repeated, int source, int time, bool allowConsoleKey = true, bool shiftDown = false) {
 	if (key <= 0 || key >= K_LAST_KEY) return false;
 	const bool previouslyOwned = s_retainedKeyOwners[key];
 	if (!down) s_retainedKeyOwners[key] = false;
-	const bool reserved = key == Sys_GetConsoleKey(false) || key == Sys_GetConsoleKey(true);
+	const bool reserved = (allowConsoleKey && (key == Sys_GetConsoleKey(false) || key == Sys_GetConsoleKey(true) || key == K_SC_GRAVE)) ||
+		(key == K_ESCAPE && (shiftDown || idKeyInput::IsDown(K_SHIFT)));
 	if (RetainedUI_IsOpen() && !(console && console->Active()) && !reserved) {
 		s_retainedKeyOwners[key] = down;
 		retainedUIInput_t event;
@@ -1289,6 +1344,14 @@ static void SDL3_SetMouseHintDefaults(void) {
 
 static void SDL3_SetControllerHintDefaults(void) {
 #if defined(OPENQ4_SDL3_POSIX_HOST)
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+	// Disable HIDAPI on UIKit: SDL's iOS HIDAPI driver probes CoreBluetooth
+	// (requiring Bluetooth privacy prompts), whereas all iOS/visionOS gamepads
+	// are handled cleanly via Apple's GameController / MFi backend.
+	(void)SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI, "0", SDL_HINT_OVERRIDE);
+	(void)SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI_STEAM, "0", SDL_HINT_OVERRIDE);
+	(void)SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_MFI, "1", SDL_HINT_DEFAULT);
+#else
 	(void)SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI, "1", SDL_HINT_DEFAULT);
 	(void)SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "auto", SDL_HINT_DEFAULT);
 	(void)SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0", SDL_HINT_DEFAULT);
@@ -1307,6 +1370,7 @@ static void SDL3_SetControllerHintDefaults(void) {
 #if defined(OPENQ4_SDL3_DARWIN_HOST)
 	(void)SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_IOKIT, "1", SDL_HINT_DEFAULT);
 	(void)SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_MFI, "1", SDL_HINT_DEFAULT);
+#endif
 #endif
 #endif
 }
@@ -1645,7 +1709,21 @@ static void SDL3_UpdateTextInputState(void) {
 	const bool guiAcceptsText = SDL3_GetActiveGuiTextInputState(guiTextArea, guiCursorOffset);
 	const bool shouldAcceptText = win32.activeApp && (consoleAcceptsText || guiAcceptsText);
 	if (shouldAcceptText && !s_sdlTextInputActive) {
-		if (SDL_StartTextInput(s_sdlWindow)) {
+		bool started = false;
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+		struct StartTextReq {
+			SDL_Window *window;
+			bool ok;
+		} req = { s_sdlWindow, false };
+		SDL3_RunOnAppleMainSync([](void *ctx) {
+			StartTextReq *r = static_cast<StartTextReq *>(ctx);
+			r->ok = SDL_StartTextInput(r->window);
+		}, &req);
+		started = req.ok;
+#else
+		started = SDL_StartTextInput(s_sdlWindow);
+#endif
+		if (started) {
 			s_sdlTextInputActive = true;
 			s_sdlTextInputFailureLogged = false;
 #if defined(__ANDROID__)
@@ -1658,8 +1736,16 @@ static void SDL3_UpdateTextInputState(void) {
 			s_sdlTextInputFailureLogged = true;
 		}
 	} else if (!shouldAcceptText && s_sdlTextInputActive) {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+		SDL3_RunOnAppleMainSync([](void *ctx) {
+			SDL_Window *win = static_cast<SDL_Window *>(ctx);
+			(void)SDL_ClearComposition(win);
+			(void)SDL_StopTextInput(win);
+		}, s_sdlWindow);
+#else
 		(void)SDL_ClearComposition(s_sdlWindow);
 		(void)SDL_StopTextInput(s_sdlWindow);
+#endif
 		s_sdlTextInputActive = false;
 		s_sdlTextInputFailureLogged = false;
 #if defined(__ANDROID__)
@@ -1781,9 +1867,47 @@ static void SDL3_QueueControllerActivity(int eventTime, int value) {
 	}
 }
 
+static void SDL3_LogPressedKeyName(int key, SDL_Scancode scancode, SDL_Keycode keycode) {
+#ifndef ID_DEDICATED
+	if (key <= 0 || key >= K_LAST_KEY || !in_namePressed.GetBool()) {
+		return;
+	}
+	const char *bindName = idKeyInput::KeyNumToString(key, false);
+	const char *displayName = idKeyInput::KeyNumToString(key, true);
+	if (scancode != SDL_SCANCODE_UNKNOWN) {
+		const char *sdlScancodeName = SDL_GetScancodeName(scancode);
+		const char *sdlKeyName = (keycode != SDLK_UNKNOWN) ? SDL_GetKeyName(keycode) : "";
+		if (bindName != NULL && displayName != NULL && idStr::Cmp(bindName, displayName) != 0) {
+			common->Printf("in_namePressed: bind=\"%s\" label=\"%s\" keynum=%d (sdl scancode=\"%s\" key=\"%s\")\n",
+				bindName, displayName, key,
+				sdlScancodeName ? sdlScancodeName : "",
+				sdlKeyName ? sdlKeyName : "");
+		} else {
+			common->Printf("in_namePressed: bind=\"%s\" keynum=%d (sdl scancode=\"%s\" key=\"%s\")\n",
+				bindName ? bindName : "", key,
+				sdlScancodeName ? sdlScancodeName : "",
+				sdlKeyName ? sdlKeyName : "");
+		}
+	} else {
+		if (bindName != NULL && displayName != NULL && idStr::Cmp(bindName, displayName) != 0) {
+			common->Printf("in_namePressed: bind=\"%s\" label=\"%s\" keynum=%d\n", bindName, displayName, key);
+		} else {
+			common->Printf("in_namePressed: bind=\"%s\" keynum=%d\n", bindName ? bindName : "", key);
+		}
+	}
+#else
+	(void)key;
+	(void)scancode;
+	(void)keycode;
+#endif
+}
+
 static void SDL3_QueueMouseButtonEvent(int key, bool down, int eventTime, bool pollState) {
 	if (key == 0) {
 		return;
+	}
+	if (down) {
+		SDL3_LogPressedKeyName(key, SDL_SCANCODE_UNKNOWN, SDLK_UNKNOWN);
 	}
 	const int buttonIndex = key - K_MOUSE1;
 	const Uint32 buttonBit = (buttonIndex >= 0 && buttonIndex < 32) ? (1u << buttonIndex) : 0u;
@@ -2483,6 +2607,9 @@ static void SDL3_ClearControllerTrackingState(void) {
 static void SDL3_PostControllerKeyEvent(int key, bool down, int eventTime) {
 	if (key == 0) {
 		return;
+	}
+	if (down) {
+		SDL3_LogPressedKeyName(key, SDL_SCANCODE_UNKNOWN, SDLK_UNKNOWN);
 	}
 
 	if (!SDL3_QueueRetainedKey(key,down,false,2048+key,eventTime))
@@ -3402,8 +3529,8 @@ static bool SDL3_IsNonTouchPlayEvent(const SDL_Event &event) {
 // system's own (Back, volume, media) arrives while no text field takes the
 // on-screen keyboard, and a mouse once it moves.
 static struct {
-	bool devicesCurrent = false, keyboardAttached = false, mouseAttached = false, touchscreen = false;
-	bool keyboardUsed = false, mouseUsed = false;
+	bool devicesCurrent = false, keyboardAttached = false, mouseAttached = false, gamepadAttached = false, touchscreen = false;
+	bool keyboardUsed = false, mouseUsed = false, gamepadUsed = false;
 	openq4::ui::InterfacePointer pointer = openq4::ui::InterfacePointer::None;
 	float mouseTravel = 0; // pixels the mouse moved since a finger last led
 } s_interface;
@@ -3412,6 +3539,8 @@ static void SDL3_RefreshInterfaceDevices(void) {
 	s_interface.devicesCurrent = true;
 	s_interface.keyboardAttached = SDL_HasKeyboard();
 	s_interface.mouseAttached = SDL_HasMouse();
+	s_interface.gamepadAttached = (SDL_WasInit(SDL_INIT_GAMEPAD) != 0 && SDL_HasGamepad()) ||
+		(SDL_WasInit(SDL_INIT_JOYSTICK) != 0 && SDL_HasJoystick());
 	s_interface.touchscreen = false;
 	int count = 0;
 	if (SDL_TouchID *devices = SDL_GetTouchDevices(&count)) {
@@ -3472,6 +3601,7 @@ void Sys_SDL_InterfaceSignals(openq4::ui::InterfaceSignals &signals) {
 	signals.touchscreen = s_interface.touchscreen || signals.mobileBuild;
 	signals.keyboard = s_interface.keyboardAttached || s_interface.keyboardUsed;
 	signals.mouse = s_interface.mouseAttached || s_interface.mouseUsed;
+	signals.gamepad = s_interface.gamepadAttached || s_interface.gamepadUsed || s_controllerCount > 0;
 	signals.pointer = s_interface.pointer;
 	signals.pointerHeld = s_touchscreenFingerActive || SDL_GetMouseState(NULL, NULL) != 0;
 	const float scale = engineWindowState.displayScale > 0.0f ? engineWindowState.displayScale : 1.0f;
@@ -3492,6 +3622,8 @@ static void SDL3_HandleInterfaceDeviceEvent(const SDL_Event &event) {
 		s_interface.mouseUsed = false;
 	} else if (event.type == SDL_EVENT_KEYBOARD_REMOVED && !s_interface.keyboardAttached) {
 		s_interface.keyboardUsed = false;
+	} else if ((event.type == SDL_EVENT_GAMEPAD_REMOVED || event.type == SDL_EVENT_JOYSTICK_REMOVED) && !s_interface.gamepadAttached) {
+		s_interface.gamepadUsed = false;
 	}
 }
 
@@ -3573,6 +3705,31 @@ static void SDL3_HandleFingerEvent(const SDL_TouchFingerEvent &event, int eventT
 	}
 }
 
+static bool s_sdlKeyboardGrabbed = false;
+
+static void SDL3_UpdateKeyboardGrab(void) {
+#ifndef ID_DEDICATED
+	if (!s_sdlWindow) {
+		s_sdlKeyboardGrabbed = false;
+		return;
+	}
+	const bool shouldGrabKeyboard = in_grabKeyboard.GetBool() &&
+		win32.activeApp &&
+		!s_sdlFocusInputReleased &&
+		SDL3_IsMouseCaptured();
+	if (shouldGrabKeyboard == s_sdlKeyboardGrabbed) {
+		return;
+	}
+	if (SDL_SetWindowKeyboardGrab(s_sdlWindow, shouldGrabKeyboard)) {
+		s_sdlKeyboardGrabbed = shouldGrabKeyboard;
+	} else {
+		common->DPrintf("SDL3: failed to %s keyboard grab: %s\n",
+			shouldGrabKeyboard ? "enable" : "disable", SDL_GetError());
+		s_sdlKeyboardGrabbed = SDL_GetWindowKeyboardGrab(s_sdlWindow);
+	}
+#endif
+}
+
 static void SDL3_ReleaseFocusInputState(int eventTime) {
 	if (s_sdlFocusInputReleased) {
 		return;
@@ -3594,6 +3751,7 @@ static void SDL3_ReleaseFocusInputState(int eventTime) {
 	SDL3_ClearInputQueues();
 	idKeyInput::ClearStates();
 	Sys_GrabMouseCursor(false);
+	SDL3_UpdateKeyboardGrab();
 	SDL3_StopControllerRumble();
 	SDL3_ReleaseGamepadState(eventTime);
 	SDL3_ReleaseJoystickState(eventTime);
@@ -4579,6 +4737,116 @@ static void SDL3_ShutdownControllerSubsystems(void) {
 	SDL3_ClearControllerTrackingState();
 }
 
+// Keep in sync with K_FIRST_SCANCODE..K_LAST_SCANCODE in src/framework/KeyInput.h.
+static const SDL_Scancode s_sdlExtendedScancodeMap[] = {
+	SDL_SCANCODE_A,
+	SDL_SCANCODE_B,
+	SDL_SCANCODE_C,
+	SDL_SCANCODE_D,
+	SDL_SCANCODE_E,
+	SDL_SCANCODE_F,
+	SDL_SCANCODE_G,
+	SDL_SCANCODE_H,
+	SDL_SCANCODE_I,
+	SDL_SCANCODE_J,
+	SDL_SCANCODE_K,
+	SDL_SCANCODE_L,
+	SDL_SCANCODE_M,
+	SDL_SCANCODE_N,
+	SDL_SCANCODE_O,
+	SDL_SCANCODE_P,
+	SDL_SCANCODE_Q,
+	SDL_SCANCODE_R,
+	SDL_SCANCODE_S,
+	SDL_SCANCODE_T,
+	SDL_SCANCODE_U,
+	SDL_SCANCODE_V,
+	SDL_SCANCODE_W,
+	SDL_SCANCODE_X,
+	SDL_SCANCODE_Y,
+	SDL_SCANCODE_Z,
+	SDL_SCANCODE_1,
+	SDL_SCANCODE_2,
+	SDL_SCANCODE_3,
+	SDL_SCANCODE_4,
+	SDL_SCANCODE_5,
+	SDL_SCANCODE_6,
+	SDL_SCANCODE_7,
+	SDL_SCANCODE_8,
+	SDL_SCANCODE_9,
+	SDL_SCANCODE_0,
+	SDL_SCANCODE_MINUS,
+	SDL_SCANCODE_EQUALS,
+	SDL_SCANCODE_LEFTBRACKET,
+	SDL_SCANCODE_RIGHTBRACKET,
+	SDL_SCANCODE_BACKSLASH,
+	SDL_SCANCODE_NONUSHASH,
+	SDL_SCANCODE_SEMICOLON,
+	SDL_SCANCODE_APOSTROPHE,
+	SDL_SCANCODE_GRAVE,
+	SDL_SCANCODE_COMMA,
+	SDL_SCANCODE_PERIOD,
+	SDL_SCANCODE_SLASH,
+	SDL_SCANCODE_NONUSBACKSLASH,
+	SDL_SCANCODE_F16,
+	SDL_SCANCODE_F17,
+	SDL_SCANCODE_F18,
+	SDL_SCANCODE_F19,
+	SDL_SCANCODE_F20,
+	SDL_SCANCODE_F21,
+	SDL_SCANCODE_F22,
+	SDL_SCANCODE_F23,
+	SDL_SCANCODE_F24,
+	SDL_SCANCODE_INTERNATIONAL1,
+	SDL_SCANCODE_INTERNATIONAL2,
+	SDL_SCANCODE_INTERNATIONAL3,
+	SDL_SCANCODE_INTERNATIONAL4,
+	SDL_SCANCODE_INTERNATIONAL5,
+	SDL_SCANCODE_INTERNATIONAL6,
+	SDL_SCANCODE_LANG1,
+	SDL_SCANCODE_LANG2,
+	SDL_SCANCODE_LANG3,
+	SDL_SCANCODE_LANG4,
+	SDL_SCANCODE_LANG5,
+	SDL_SCANCODE_KP_00,
+	SDL_SCANCODE_KP_000,
+	SDL_SCANCODE_KP_LEFTPAREN,
+	SDL_SCANCODE_KP_RIGHTPAREN,
+	SDL_SCANCODE_MUTE,
+	SDL_SCANCODE_VOLUMEUP,
+	SDL_SCANCODE_VOLUMEDOWN,
+	SDL_SCANCODE_MODE,
+	SDL_SCANCODE_MEDIA_PLAY,
+	SDL_SCANCODE_MEDIA_PAUSE,
+	SDL_SCANCODE_MEDIA_NEXT_TRACK,
+	SDL_SCANCODE_MEDIA_PREVIOUS_TRACK,
+	SDL_SCANCODE_MEDIA_STOP,
+	SDL_SCANCODE_MEDIA_PLAY_PAUSE,
+	SDL_SCANCODE_AC_SEARCH,
+	SDL_SCANCODE_AC_HOME,
+	SDL_SCANCODE_AC_BACK,
+	SDL_SCANCODE_AC_FORWARD,
+	SDL_SCANCODE_AC_STOP,
+	SDL_SCANCODE_AC_REFRESH,
+	SDL_SCANCODE_AC_BOOKMARKS
+};
+static_assert(sizeof(s_sdlExtendedScancodeMap) / sizeof(s_sdlExtendedScancodeMap[0]) == K_NUM_SCANCODES,
+	"s_sdlExtendedScancodeMap must match K_FIRST_SCANCODE..K_LAST_SCANCODE in KeyInput.h");
+
+static int SDL3_MapExtendedScancode(SDL_Scancode scancode) {
+#if defined(__ANDROID__)
+	if (scancode == SDL_SCANCODE_AC_BACK) {
+		return K_ESCAPE;
+	}
+#endif
+	for (int i = 0; i < K_NUM_SCANCODES; ++i) {
+		if (s_sdlExtendedScancodeMap[i] == scancode) {
+			return K_FIRST_SCANCODE + i;
+		}
+	}
+	return 0;
+}
+
 static int SDL3_MapPhysicalScancode(SDL_Scancode scancode) {
 	switch (scancode) {
 #if defined( __ANDROID__ )
@@ -4698,9 +4966,9 @@ static int SDL3_MapPhysicalScancode(SDL_Scancode scancode) {
 		case SDL_SCANCODE_EQUALS: return '=';
 		case SDL_SCANCODE_LEFTBRACKET: return '[';
 		case SDL_SCANCODE_RIGHTBRACKET: return ']';
-		case SDL_SCANCODE_BACKSLASH:
-		case SDL_SCANCODE_NONUSHASH:
-		case SDL_SCANCODE_NONUSBACKSLASH: return '\\';
+		case SDL_SCANCODE_BACKSLASH: return '\\';
+		case SDL_SCANCODE_NONUSHASH: return K_SC_NONUSHASH;
+		case SDL_SCANCODE_NONUSBACKSLASH: return K_SC_NONUSBACKSLASH;
 		case SDL_SCANCODE_SEMICOLON: return ';';
 		case SDL_SCANCODE_APOSTROPHE: return '\'';
 		case SDL_SCANCODE_GRAVE: return '`';
@@ -4826,7 +5094,23 @@ static int SDL3_MapScancode(SDL_Scancode scancode) {
 	const SDL_Keycode translatedKeycode = SDL_GetKeyFromScancode(scancode, SDL_KMOD_NONE, false);
 	const int translatedKey = SDL3_MapKeycode(translatedKeycode);
 	if (translatedKey != 0) {
+		// On ISO layouts (such as UK QWERTY) the extra key next to Left Shift or
+		// Enter can produce '\\', colliding with SDL_SCANCODE_BACKSLASH. Keep
+		// those physical ISO keys independently bindable via K_SC_*.
+		if (translatedKey == '\\') {
+			if (scancode == SDL_SCANCODE_NONUSBACKSLASH) {
+				return K_SC_NONUSBACKSLASH;
+			}
+			if (scancode == SDL_SCANCODE_NONUSHASH) {
+				return K_SC_NONUSHASH;
+			}
+		}
 		return translatedKey;
+	}
+
+	const int extendedKey = SDL3_MapExtendedScancode(scancode);
+	if (extendedKey != 0) {
+		return extendedKey;
 	}
 
 	return SDL3_MapPhysicalScancode(scancode);
@@ -6277,6 +6561,23 @@ static bool SDL3_ApplyScreenParms(glimpParms_t parms) {
 		return false;
 	}
 
+	if (SDL3_IsSystemManagedUIKitDriver()) {
+		// UIKit (iOS/visionOS) owns window geometry and fullscreen state.
+		// Only ensure the window is shown when initially hidden; skip
+		// desktop placement, border and multi-display calls.
+		const SDL_WindowFlags currentFlags = SDL_GetWindowFlags(s_sdlWindow);
+		if (!parms.hiddenWindow && (currentFlags & SDL_WINDOW_HIDDEN) != 0) {
+			if (openq4::sdl3::ShouldApplyFullscreenOnlyWhileHidden(SDL3_CurrentVideoDriverKind())) {
+				(void)SDL_SetWindowFullscreen(s_sdlWindow, true);
+			}
+			(void)SDL_ShowWindow(s_sdlWindow);
+		}
+		win32.cdsFullscreen = !parms.hiddenWindow;
+		SDL3_SetFullscreenState(!parms.hiddenWindow);
+		SDL3_RefreshWindowPlacement();
+		return true;
+	}
+
 	if (parms.hiddenWindow) {
 		parms.fullScreen = false;
 		parms.borderless = false;
@@ -6571,6 +6872,10 @@ static void *SDL3_NativeWindowForSplash(void) {
 // A splash stacked above the game window must be released before that window
 // is destroyed: Windows would destroy it along with its owner.
 static void SDL3_DestroyGameWindow(void) {
+	if (s_sdlWindow && s_sdlKeyboardGrabbed) {
+		(void)SDL_SetWindowKeyboardGrab(s_sdlWindow, false);
+	}
+	s_sdlKeyboardGrabbed = false;
 	Sys_KeepSplashAboveWindow(NULL);
 	SDL_DestroyWindow(s_sdlWindow);
 	s_sdlWindow = NULL;
@@ -7144,7 +7449,17 @@ bool Sys_SDL_PumpEvents(void) {
 				}
 
 				if (key != 0) {
-					const bool retained = SDL3_QueueRetainedKey(key,down,event.key.repeat,1024+static_cast<int>(event.key.scancode),eventTime);
+					if (down && !event.key.repeat) {
+						SDL3_LogPressedKeyName(key, event.key.scancode, event.key.key);
+					}
+					const bool retained = SDL3_QueueRetainedKey(
+						key,
+						down,
+						event.key.repeat,
+						1024 + static_cast<int>(event.key.scancode),
+						eventTime,
+						!openq4::Console_IgnoreConsoleKey(),
+						(event.key.mod & SDL_KMOD_SHIFT) != 0);
 					// Keep parity with the old Win32 path: these are queued from keyboard polling.
 					if (!retained && key != K_PRINT_SCR && key != K_CTRL && key != K_ALT && key != K_RIGHT_ALT) {
 						const auto metadata = openq4::EncodeKeyEventMetadata({
@@ -7353,10 +7668,12 @@ bool Sys_SDL_PumpEvents(void) {
 			case SDL_EVENT_GAMEPAD_ADDED:
 				// Every gamepad opens (PAD-01); the roster decides whether it takes charge.
 				(void)SDL3_OpenController(event.gdevice.which, eventTime);
+				SDL3_HandleInterfaceDeviceEvent(event);
 				break;
 
 			case SDL_EVENT_GAMEPAD_REMOVED:
 				SDL3_CloseController(event.gdevice.which, eventTime);
+				SDL3_HandleInterfaceDeviceEvent(event);
 				break;
 
 			case SDL_EVENT_GAMEPAD_REMAPPED:
@@ -7369,6 +7686,9 @@ bool Sys_SDL_PumpEvents(void) {
 
 			case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
 			case SDL_EVENT_GAMEPAD_BUTTON_UP:
+				if (event.gbutton.down) {
+					s_interface.gamepadUsed = true;
+				}
 				if (in_joystick.GetBool()) {
 					if (event.gbutton.down) {
 						// a press on a waiting controller hands charge to it, then counts
@@ -7419,10 +7739,12 @@ bool Sys_SDL_PumpEvents(void) {
 				if (!SDL_IsGamepad(event.jdevice.which)) {
 					(void)SDL3_OpenController(event.jdevice.which, eventTime);
 				}
+				SDL3_HandleInterfaceDeviceEvent(event);
 				break;
 
 			case SDL_EVENT_JOYSTICK_REMOVED:
 				SDL3_CloseController(event.jdevice.which, eventTime);
+				SDL3_HandleInterfaceDeviceEvent(event);
 				break;
 
 			case SDL_EVENT_JOYSTICK_BATTERY_UPDATED:
@@ -7635,8 +7957,36 @@ unsigned char Sys_MapCharForKey(int key) {
 	return static_cast<unsigned char>(key);
 }
 
+const char *Sys_GetLocalizedKeyName(int keynum) {
+#ifndef ID_DEDICATED
+	if (keynum < K_FIRST_SCANCODE || keynum > K_LAST_SCANCODE) {
+		return NULL;
+	}
+	if (SDL_WasInit(SDL_INIT_VIDEO) == 0) {
+		return NULL;
+	}
+	const SDL_Scancode scancode = s_sdlExtendedScancodeMap[keynum - K_FIRST_SCANCODE];
+	const SDL_Keycode keycode = SDL_GetKeyFromScancode(scancode, SDL_KMOD_NONE, false);
+	const char *name = (keycode != SDLK_UNKNOWN) ? SDL_GetKeyName(keycode) : SDL_GetScancodeName(scancode);
+	if (name == NULL || name[0] == '\0') {
+		name = SDL_GetScancodeName(scancode);
+	}
+	if (name == NULL || name[0] == '\0') {
+		return NULL;
+	}
+	static char buffers[8][64];
+	static int bufferIndex = 0;
+	char *dst = buffers[bufferIndex++ & 7];
+	idStr::Copynz(dst, name, sizeof(buffers[0]));
+	return dst;
+#else
+	(void)keynum;
+	return NULL;
+#endif
+}
+
 void IN_ActivateMouse(void) {
-	if (!s_sdlWindow || !win32.in_mouse.GetBool() || SDL3_IsMouseCaptured()) {
+	if (!s_sdlWindow || !win32.in_mouse.GetBool() || SDL3_IsMouseCaptured() || SDL3_IsSystemManagedUIKitDriver()) {
 		return;
 	}
 
@@ -7655,6 +8005,7 @@ void IN_ActivateMouse(void) {
 		win32.mouseGrabbed = SDL3_IsMouseCaptured();
 		SDL3_ResetMenuMouseTracking();
 		SDL3_UpdateCursorVisibility();
+		SDL3_UpdateKeyboardGrab();
 		return;
 	}
 
@@ -7675,6 +8026,7 @@ void IN_ActivateMouse(void) {
 	win32.mouseGrabbed = SDL3_IsMouseCaptured();
 	SDL3_ResetMenuMouseTracking();
 	SDL3_UpdateCursorVisibility();
+	SDL3_UpdateKeyboardGrab();
 }
 
 void IN_DeactivateMouse(void) {
@@ -7694,16 +8046,18 @@ void IN_DeactivateMouse(void) {
 	s_sdlRelativeMouseRemainderX = 0.0f;
 	s_sdlRelativeMouseRemainderY = 0.0f;
 	SDL3_UpdateCursorVisibility();
+	SDL3_UpdateKeyboardGrab();
 }
 
 static void SDL3_PrintMouseCaptureDiagnosticsLine(const char *label) {
 	const bool hasWindow = s_sdlWindow != NULL;
 	const bool relativeMode = hasWindow && SDL_GetWindowRelativeMouseMode(s_sdlWindow);
 	const bool mouseGrab = hasWindow && SDL_GetWindowMouseGrab(s_sdlWindow);
+	const bool keyboardGrab = hasWindow && SDL_GetWindowKeyboardGrab(s_sdlWindow);
 	const bool captured = SDL3_IsMouseCaptured();
 
 	common->Printf(
-		"SDL3 mouse capture diagnostics %s: window=%s videoDriver=%s nativeWayland=%s in_mouse=%s relative=%s grab=%s captured=%s\n",
+		"SDL3 mouse capture diagnostics %s: window=%s videoDriver=%s nativeWayland=%s in_mouse=%s relative=%s grab=%s captured=%s kbdGrab=%s\n",
 		label != NULL ? label : "state",
 		hasWindow ? "yes" : "no",
 		s_sdlVideoDriverName,
@@ -7711,7 +8065,8 @@ static void SDL3_PrintMouseCaptureDiagnosticsLine(const char *label) {
 		win32.in_mouse.GetBool() ? "on" : "off",
 		relativeMode ? "on" : "off",
 		mouseGrab ? "on" : "off",
-		captured ? "yes" : "no");
+		captured ? "yes" : "no",
+		keyboardGrab ? "on" : "off");
 }
 
 static void SDL3_MouseCaptureDiagnostics_f(const idCmdArgs &args) {
@@ -7816,6 +8171,7 @@ void IN_Frame(void) {
 	}
 	s_menuMouseRouteActive = routeMenuMouse;
 	SDL3_UpdateCursorVisibility();
+	SDL3_UpdateKeyboardGrab();
 	SDL3_UpdateTextInputState();
 }
 
@@ -9150,10 +9506,27 @@ static bool SDL3_WindowServices_CreateVulkanSurface(void *vkInstance, unsigned l
 		return false;
 	}
 	VkSurfaceKHR surface = 0;
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+	struct CreateVkSurfaceReq {
+		SDL_Window *window;
+		VkInstance instance;
+		VkSurfaceKHR *outSurface;
+		bool ok;
+	} req = { s_sdlWindow, (VkInstance)vkInstance, &surface, false };
+	SDL3_RunOnAppleMainSync([](void *ctx) {
+		CreateVkSurfaceReq *r = static_cast<CreateVkSurfaceReq *>(ctx);
+		r->ok = SDL_Vulkan_CreateSurface(r->window, r->instance, NULL, r->outSurface);
+	}, &req);
+	if (!req.ok) {
+		common->Warning("SDL3: SDL_Vulkan_CreateSurface failed: %s", SDL_GetError());
+		return false;
+	}
+#else
 	if (!SDL_Vulkan_CreateSurface(s_sdlWindow, (VkInstance)vkInstance, NULL, &surface)) {
 		common->Warning("SDL3: SDL_Vulkan_CreateSurface failed: %s", SDL_GetError());
 		return false;
 	}
+#endif
 	*outVkSurface = (unsigned long long)surface;
 	// what this window's display presents, before the first swapchain asks
 	SDL3_RefreshDisplayHDRState();

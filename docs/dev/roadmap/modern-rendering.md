@@ -21,18 +21,18 @@ diagnostics establish whole-frame ownership or production performance.
 | Task / state | Completed points and evidence | Remaining completion subpoints |
 | --- | --- | --- |
 | REN-01 — Closed | All nine shared classic domains own stock (and, for subview forms stock content never authors, validation-room) views on a fresh GL/Vulkan package under the default preset, with 4x MSAA and with the post chain off: byte-identical to classic, visible content controls, named zero-commit rollback. They now draw into the scene target the classic walker uses. Defaults stay off. | Human appearance review of the retained captures and physical Linux/macOS/Android runs belong to platform qualification; default promotion is a separate owner decision. |
-| REN-02 — Partial | In the laboratory the classic-lighting corridor owns classic stage shapes, cutouts, baked light and stencil-shadowed lights, each matched against native ARB2, and the aggregate executor composes with the shared domains behind `r_rendererOwnershipCompose`. Since 24 November it also owns the lit stock shapes the census named: glow and mask-weighted reflection overlays (drawn by ARB2 over the composed frame, byte-identical in display frames), CPU-skinned receivers and the conditioned corpse-burn stages; on `game/airdefense1` the corridor is ready on two of eight poses. No stock frame is owned yet; every refusal is named. | Unlit ambient surfaces in the corridor's view (decals, glass, effects) and lit translucent receivers, which the second census names; shadow-mapped lights and the point-cube pool; the corridor on the sealed interaction stream; then measured benefit on owned stock views before parity promotion. |
+| REN-02 — Partial | In the laboratory the classic-lighting corridor owns classic stage shapes, cutouts, baked light, stencil-shadowed and shadow-mapped lights (bit 64, default `127`), overlays, CPU-skinned receivers, unlit classic ambient surfaces (bit 16) and lit classic translucent receivers (bit 32), each matched against native ARB2, composes with the shared domains behind `r_rendererOwnershipCompose`, and consumes `ClassicInteractionDomain`'s sealed interaction stream (`stream=1`). Since 9 December 2026 all 8/8 `game/airdefense1` poses are genuinely modern-owned both unshadowed (`0.0017–0.0098` mean level parity) and with full shadow maps (`0.0013–0.1271` standalone, `0.0065–0.2077` on `stream=1`, `P * (MV * v)` depth invariance, cached point-cube pool fast path, 4.4× fewer legacy draws `991 -> 225`, clean bit-16/32/64 rollbacks, 38/38 Round 9 lab controls + 9/9 GL self-tests pass). | Reducing CPU submit overhead (`5–6 ms` vs `3–4 ms` shadowed; `3.69 ms` vs `0.77 ms` unshadowed), remaining stock-map blockers (`hub2` fog-blend overlays, `q4dm1` baked-order decals), Forward+ multi-point-cube PBR receiver pool, and sealed ambient/deform/GUI stream consumers before parity promotion. |
 | REN-03 — Partial | Point/projected/CSM and hybrid shadow paths, caches and Vulkan translucent moments exist. A continuous-motion stock tour passes at default, cascaded and constrained budgets on GL/Vulkan with bounded slots and retained light; receivers after motion match a fresh render, as do moving doors, cutout and translucent casters under camera motion; static/live composition and cutout-alpha audits done (GL now falls back to stencil like Vulkan). The opt-in modern OpenGL receivers filter projected shadows with the classic kernel and PCSS-lite blocker search since 17 November; a widened PCSS radius now softens the same pixels as the classic receivers (84% overlap), where before it changed none. The 9 November [stencil-parity audit](../shadowmapping-audit-2026-11-09.md) fixed prelight-only (`noDynamicShadows`) lights losing their shadows, `noSelfShadow` world geometry no longer shadowing `noSelfShadow` receivers under prelit lights, the one-sided five-tap kernel and the packed-depth wrap at the far envelope. Since 23 November a light whose source lies outside its own box (an off-centre point light, a parallel sun) casts the static world into its map from the front caps of its dmap prelight volume, the triangles its stencil shadow is built from (`r_shadowMapPrelightCasters`): against stencil, mcc_landing's `light_9083` goes from 48.9% of a view wrongly shadowed to 0.01%, `light_9081` from 10.4% wrongly lit to 0.22%, and q4cmp13's suns from 30.9% wrongly lit to 0.7%, on both backends, with the existing motion, mover and caster-cycle gates passing; the `noSelfShadow` world-geometry rule has its image on both backends. Since 24 November the 78 stock volumes whose caps dmap folded away give their caps too (a grate inside the light's box keeps its holes, `r_shadowMapPrelightCutouts`), and distant and parallel lights store every caster by the stencil rule, with the face verdict measured right for their projections and almost none of the receiver bias that let light through behind a far-shell caster (`r_shadowMapDistantFarShell`, `r_shadowMapDistantFarShellBias`): over twelve off-centre lights the summed worst-view share that stencil shadows and the map lights falls from 29.0 to 5.4 points on both backends (hub2's `light_6456` 13.1% to 0.4%, Air Defense 1's `light_7910_cursed` 1.9% to 0.03%, `light_9083` 1.0% to 0.2%) while the share the map alone shadows rises from 9.4 to 10.1, every light's two shares together falling; the motion, mover, caster-cycle and sunlight gates pass on both. mcc_landing's `outdoor_Main` has no prelight volume, so the caster never reached it; the 23 November reading did not repeat. | Physical platforms; the quiet-machine FPS-02/FPS-03 budgets; for lights whose source lies outside their box: network1's tube lights, where a grate's own prelight caps darken 7.8% of a view that stencil leaves lit (6.8% before the round; cause not established), why the synthesized projections raster unmirrored against their determinant, and the 31 lights with no prelight volume, which keep their surface casters. The cascade range end is closed (19 November, whole-light last cascade). |
 | REN-04 — Closed | Exact vectors, TAAU and dynamic resolution; cumulative resolve counters and a GL/Vulkan runtime gate (cuts, capture, pause, restart, failed presents, mirrors, stale timing, scale recovery, SMAA rollback). Mirror/remote-view, withheld-present and capture-depth gaps fixed; the picture is still at rest (#216). A temporally upscaled scene samples sharper texture mips (16-18% more detail at 50% scale, stability unchanged), and Vulkan corrects the NVIDIA driver's softer anisotropic filter, so its frames hold OpenGL's detail. | Human review of ghosting and disocclusion on the reference display and physical Linux/macOS/Android belong to platform qualification. |
-| REN-05 — Partial | Authored PBR, animated/MD5R models, box probes and indirect-only SSAO have scoped evidence. SSAO parity controls repaired after half-resolution SSAO, with a matched half-resolution control; the Intel residual is reproduced and explicitly bounded; skin substitutions and a mixed PBR/classic model on packed MD5R match CPU skinning. lavapipe's one-byte difference is traced to its texel decode and bounded to lavapipe. The showcase map qualifies skins, a mixed PBR/classic model, cutout coverage and shadows on both renderers (67/67 each, procedural stand-ins). | The Mesa SSAO controls that fail since 21 November (not investigated); real textures.com materials (the owner's downloads); physical Linux/Apple fallback (PLAT). |
+| REN-05 — Partial | Authored PBR, animated/MD5R models, box probes and indirect-only SSAO/HBAO/GTAO have scoped evidence. SSAO parity controls repaired after half-resolution SSAO, with a matched half-resolution control; both the Intel Iris Xe Vulkan and Mesa (`llvmpipe`/`lavapipe`) SSAO/HBAO/GTAO residuals are traced to `cutout`'s alpha-tested mip-4/6 rounding boundary and tightly bounded to `cutout`'s AO neighbourhood (0 outside `cutout`, 0 directly lit PBR pixels, 30/30 on all four driver stacks and GL/Vulkan parity); skin substitutions and a mixed PBR/classic model on packed MD5R match CPU skinning. lavapipe's one-byte difference is traced to its texel decode and bounded to lavapipe. The showcase map qualifies skins, a mixed PBR/classic model, cutout coverage and shadows on both renderers (67/67 each, procedural stand-ins), and collapsing `shadow_interaction.fs`'s 40× duplicated cascade bodies eliminated the NVIDIA OpenGL PBR projected-shadow cold-compile RAM spike (4.2 GB -> 3.1 GB, zero spike over warm launch; cold launch 64 s -> 36 s, byte-identical captures). | Real textures.com materials (the owner's downloads); physical Linux/Apple fallback (PLAT). |
 | REN-06 — Partial | Probe admission decided (RGBA8/sRGB/generated RGBA16F; compressed, oversized and authored HDR excluded); cold misses filter on a background job and publish within the 4 ms budget on both backends; SSR and SSGI pass individually and together with byte-exact master-off rollback on GL/Vulkan in seven stock scenes; a map's own baked probe, a probe captured in a stock scene and authored decals pass on both renderers; a scratch re-bake of one bundled grid is measured. | Re-bake of the cropped bundled grids (owner decision, evidence recorded); quiet-machine cost of the leaves beyond the first scene; other GPUs/platforms and appearance review (PLAT). |
-| REN-07 — Partial | Device-aware presets, measured culling/HUD improvements and the opt-in Vulkan render thread exist: stage 1 (tic overlap) and stage 2 (front-end overlap) with retained index and static vertex streams. 23 November, Windows x64 Vulkan: the per-frame join that had removed all overlap since 6 November is fixed; frozen Quality captures are bit-identical between modes 0, 1 and 2 on four single-player views and within the mode 0 floor in multiplayer; 100 resize/scale cycles and a restart per mode stay within the memory, handle, cache and Vulkan-allocation bounds with validation clean. Snapshot work per mode 2 frame then fell 46% in a same-binary A/B (17.0 M to 9.2 M thread cycles): front-end-only streams are no longer frozen, frame-temporary indexes no longer thrash the retained index cache (under 1,000 entries, not 32,768), one lease per version per frame, reused per-view tables; parity unchanged. | Matched benefit without tail regression: five quiet paired mode 0/1/2 runs and the every-frame Quality floor (shared-machine runs show mode 1 ahead of mode 0; mode 2 moved from above mode 0 to mostly below it); vertex streams validated twice per static surface (`verts` beside the ambient cache); physical display/input qualification; Wayland/macOS runtime coverage. |
+| REN-07 — Partial | Device-aware presets, measured culling/HUD improvements and the opt-in Vulkan render thread exist: stage 1 (tic overlap) and stage 2 (front-end overlap) with retained index and static vertex streams. 23 November, Windows x64 Vulkan: the per-frame join that had removed all overlap since 6 November is fixed; frozen Quality captures are bit-identical between modes 0, 1 and 2 on four single-player views and within the mode 0 floor in multiplayer; 100 resize/scale cycles and a restart per mode stay within the memory, handle, cache and Vulkan-allocation bounds with validation clean. Snapshot work per mode 2 frame then fell 46% in a same-binary A/B (17.0 M to 9.2 M thread cycles): front-end-only streams are no longer frozen, frame-temporary indexes no longer thrash the retained index cache (under 1,000 entries, not 32,768), one lease per version per frame, reused per-view tables; parity unchanged. 9 December 2026: fixed a critical regression (`2af852fcf`, 2 Dec) that dropped `rt_config = glConfig` from `vk_RenderThread.cpp` so the worker's `thread_local glConfig.isInitialized` stayed false (`0` frames submitted in modes 1 & 2; now pinned in `renderer_render_thread_runtime.py`), eliminated duplicate `tri->verts` validation/retention/copying beside `tri->ambientCache` in `FrameSnapshot.cpp`, and restored `VK_StaticGeo` resident static vertex/shadow-volume residency in mode 2 via opaque `vertCache_t::snapshotSource` (`r_vkStaticGeometry 2` verified `1,704` draws / `17.9 MB`, `0` mismatches). Quiet apples-to-apples 1280×720 Quality comparison (`airdefense1`): mode 2 flipped from `2.670 ms` (+17.3% over mode 0) to `2.257 ms` (-10.5% below mode 0 `2.521 ms`; mode 1 `2.144 ms`), cutting copied bytes `-45.0%` (`2.46 -> 1.35 MB/f`), retained static vertex bytes `-46.9%` (`2.89 -> 1.53 MB/f`), resident cache `-35.7%` (`5.31 -> 3.42 MB`, `vEnt 378 -> 201`), snapshot CPU work `-27.6%` (`2.88 M -> 2.08 M cycles/f`), and mode 2 ring vertex traffic `-61.1%`; 4-map `r_vkValidation 1` parity verified bit-identical captures/readbacks (`0` validation errors). | Matched five-run quiet mode 0/1/2 promotion evidence (mode 0 now clears the 2560×1440 Quality floor 4/4 at `5.85–6.55 ms` p99 and mode 1 clears at `6.65 ms`; mode 2 is `7.15 ms` p99); physical display/input qualification; Wayland/macOS runtime coverage. |
 | REN-08 — Closed | Motion blur coexists with TAA, owns exact skinned/weapon vectors, is frame-rate independent and reports requested/effective state; 41 GL/Vulkan combination cases pass. | Physical Linux/macOS/Android and appearance review belong to platform qualification. |
 | REN-09 — Partial | Per-light shadowed scattering replaces the REN-06 leaf on GL and Vulkan: falloff/projection images, point, projected and cascaded-sun maps, stencil-light policy (none by default), oriented/projected stock fog volumes with multi-scattering light extinction, composite before fog and translucents (plus post-fog additive lit-fog pass), priority-ranked budgets, status reporting, exact rollback; frozen outdoor/indoor captures, moving casters, TAA history, dynamic resolution, subviews, VR stereo, rotated fog and HDR tonemapping pass on GL and Vulkan. 5 December 2026: fixed OpenGL face-culling restore bug (0.00–0.01 level GL/VK scatter agreement), added true oriented fog frustums, analytical frustum ray clipping, fast composite depth reconstruction (-42 to -70% full-res cost on shared machine), skybox preservation, and balanced defaults (`r_volumetricTotalLimit 0.35`; Air Defense 2 flashlight +34.3 -> +4.2 levels, Tram 1 +19.6 -> +1.8 levels). Evidence: [volumetric lighting](../volumetric-lighting.md). | Per-tier cost against FPS-01 on a quiet reference machine (a shared-machine ladder is recorded), the owner's visual review of the updated defaults, and physical Linux/macOS/Android runs with the Apple GL 2.1 and GLES declines (PLAT). |
 | REN-10 — Closed | HBAO (`r_ssaoMethod 1`), GTAO (`2`) and a brute-force reference (`3`) beside SSAO on GL and Vulkan, sharing SSAO's occlusion target, separable filter, resolve and indirect-only PBR field; native PBR's multi-bounce and specular occlusion; classic multi-bounce; temporal pattern turn under TAA. GTAO closer to the reference than SSAO with fewer halos, HBAO as close as SSAO; backend parity, exact rollback, cost at or near SSAO ([evidence](../presentation-owners.md#ground-truth-ambient-occlusion-ren-10-21-november-2026)). | VR headset and GLES/mobile hardware runs; a preset decision. |
 | REN-11 — Closed | Ray-marched parallax occlusion for the PBR `heightMap` keyword on GL and Vulkan: one shared kernel, refinement, distance fade, gradient-correct sampling, optional self-shadow; every lighting pass traces the same ray (per-light, shadow-mapped, ambient, environment, probes, grids, diagnostics). The retail `Parallaxbump` stage upgrades on Vulkan. Default off with byte-identical rollback; backend parity within the flat-surface noise; cost priced at 2560x1440 ([evidence](../parallax-occlusion.md#qualification-21-november-2026)). Stock content has no parallax surface. | Linux (Mesa GL and Vulkan) and the Android emulator (GLES declines cleanly) pass. VR headset confirmation and physical Linux GPUs, macOS and Android devices belong to platform qualification; a preset decision waits for authored content. |
-| REN-12 — Partial | Depth of field on GL and Vulkan from one lens model (`DepthOfFieldCore.h`): thin-lens CoC from the view's field of view on a 36 mm sensor, autofocus with an eased pull, tile-dilated scatter-as-gather bokeh (round or bladed, highlight weighting) at half or full resolution, before motion blur and bloom. The `r_dof*` promotional camera is cheat-only with no menu entry. The game asks through `SetViewDepthOfField` (render API 38, a `renderViewDepthOfField_t`): the weapon wheel's view-weapon focus, a focused in-world GUI (a thin lens on the cursor's point, view weapon kept sharp by `VIEW_DOF_SHARP_VIEW_WEAPON`), and map scripts (`sys.setDepthOfField`, `setDepthOfFieldFocus`, `setDepthOfFieldLens`, `clearDepthOfField`, declared by the compiler on first use, state saved in the worldspawn's spawn args). The player's **Depth of Field** setting (`r_depthOfField`, SYSTEM catalog V8) gates both and is on from Enhanced up. Windows captures on both backends; `DepthOfFieldCore` native test. Priced and trimmed 25 November (performance report section 21): the game's focus spaces its gather samples, about a third off its Vulkan cost. | No declared FPS budget for this situational pass; the OpenGL saving unmeasured (no GL timer query around the pass, whole-frame time too noisy); Linux, macOS and Android (GLES declines) not run; capture-tool review of the bokeh on authored character shots; the campaign's cinematics (REN-13). |
-| REN-13 — Not started | REN-12's scripted lens is in place for cinematics to use. | Dynamic depth of field across the campaign's cinematics: engine-driven focus for cinematic cameras on stock assets first, then per-scene direction where it needs it; see the task below. |
+| REN-12 — Partial | Depth of field on GL and Vulkan from one lens model (`DepthOfFieldCore.h`): thin-lens CoC from the view's field of view on a 36 mm sensor, autofocus with an eased pull, tile-dilated scatter-as-gather bokeh (round or bladed, highlight weighting) at half or full resolution, before motion blur and bloom. The `r_dof*` promotional camera is cheat-only with no menu entry. The game asks through `SetViewDepthOfField` (render API 38, a `renderViewDepthOfField_t`): the weapon wheel's view-weapon focus, a focused in-world GUI (a thin lens on the cursor's point, view weapon kept sharp by `VIEW_DOF_SHARP_VIEW_WEAPON`), and map scripts (`sys.setDepthOfField`, `setDepthOfFieldFocus`, `setDepthOfFieldLens`, `clearDepthOfField`, declared by the compiler on first use, state saved in the worldspawn's spawn args). The player's **Depth of Field** setting (`r_depthOfField`, SYSTEM catalog V8) gates both and is on from Enhanced up. Windows captures on both backends; `DepthOfFieldCore` native test. Priced and trimmed 25 November (performance report section 21): spaced gather samples cut ~1/3 of Vulkan `dof` cost, and on 9 December non-blocking `GL_TIMESTAMP` GPU timing (`r_dofProfile`) resolved OpenGL at 2538×1312 (`0.854` vs `1.186 ms` `-28.0%` screen-focus, `1.018` vs `1.211 ms` `-15.9%` cinematic, `0.800 ms` Q2, `3.556 ms` Q3, `0.801 ms` post-`vid_restart`, `0` GL errors). | No declared FPS budget for this situational pass; Linux, macOS and Android (GLES declines) not run; capture-tool review of the bokeh on authored character shots; the campaign's cinematics (REN-13). |
+| REN-13 — Partial | Engine-driven cinematic focus (`CinematicDepthOfFieldCore.h`, `CinematicDepthOfField.h/.inl`) and per-scene campaign/Awakening direction table (`CinematicDepthOfFieldTable.h`, 25 rules) implemented on top of REN-12's thin lens with zero save-format or stock-script changes: tracks live animated head/eye joints, prioritizes lip-syncing/voice speakers, detects authored and geometric camera cuts, pulls focus smoothly in log space, supports held subjects, rack focus, and logo-card exclusions, and yields cleanly to explicit `sys.setDepthOfField*` scripts and `r_depthOfField 0`. Verified via `openq4-cinematic-depth-of-field-core` and `tools/tests/renderer_cinematic_dof.py` on `airdefense1` and `dispersal` across GL and Vulkan (0 validation errors, byte-identical off rollback, 0.06–0.16 level GL/VK parity, reviewed captures; 8 December 2026). | Remaining stock campaign cinematics' reviewed captures (beyond `airdefense1` and `dispersal`), direct `sys.setDepthOfField*` calls in Awakening `scripts/openq4/` scripts where desired, and owner visual review. |
 | REN-14 — Closed | Load-time crease-aware Phong subdivision of animated MD5 bind-pose meshes (`Md5MeshRefinementCore.h`, `Model_md5.cpp`) behind opt-in `r_md5Subdivision` (`0` off default, `1` Medium 4×, `2` High 16×), exposed as **Character Mesh Detail** under **Settings → Display → Experimental** across all 12 language tables, plus console tuning (`r_md5SubdivisionCreaseAngle`, `r_md5SubdivisionStrength`, `r_md5SubdivisionScope`, `rendererMd5RefinementStatus`). Cross-submesh 3D position welding, canonical seam weights, per-sector planar-cap cylinder overrides (`KEEP_SHARP` / `SMOOTH_FULLY`), lockstep floating decal patch inheritance (marine shoulder/chest insignia), top-4 normalized joint-weight capping (`0` GPU-skinning residual-weight fallbacks), untouched unrefined bounds and `InstantiateBaseTraceModel` trace fallback, and on-demand Vulkan index-ring growth (8–48 MiB). Windows x64 GL & Vulkan validated with byte-identical off/live-rollback captures, exact bounds/trace/projectile hit invariance, stencil/shadow-map/wound-overlay parity, 24-case skinning/shadow benchmarks, and reviewed close-up captures (3 December 2026). | Physical Linux/macOS/Android GLES runs and project-owner visual review belong to platform/release qualification; hardware tessellation remains deferred. |
 
 ## REN task evidence and acceptance
@@ -189,10 +189,79 @@ diagnostics establish whole-frame ownership or production performance.
     costs a declined frame 8.0 ms against ARB2's 4.1 (shared machine)
     ([census](../modern-lit-frame-inventory.md#stock-views-step-6)).
 
-  Next, in order: unlit ambient surfaces in the corridor's view, handed to
-  the classic walker as the overlays are; lit translucent receivers;
-  shadow-mapped lights and the point-cube pool; the corridor on the sealed
-  interaction stream; then measured benefit before any promotion.
+  Progress, 9 December: the two remaining census shapes are owned, delivering
+  the **first genuinely modern-owned stock gameplay views** (8/8 unshadowed
+  `game/airdefense1` poses, `exec=1 composed=1`, `Modern material proof:
+  proven=1`):
+  - **Unlit classic ambient surfaces** (`r_rendererModernClassicShapes` bit 16,
+    default `63`): opaque unlit screens/glass write modern depth and all unlit
+    non-PBR ambient surfaces (decals, glass, sky, smoke/effects) are handed to
+    `RB_STD_DrawView` in pre-fog and post-fog sort order over the composed
+    frame, declining in the linear scene (`unlit-ambient-linear-scene`), on
+    pre-fog fog/blend lights (`unlit-ambient-fog-blend`), or when a modulating
+    pre-fog decal would run after baked light-grid irradiance
+    (`unlit-ambient-baked-order`).
+  - **Lit classic translucent receivers** (bit 32): `MC_TRANSLUCENT` lit
+    materials (such as stock `textures/decals/stain01bwet`) execute their
+    translucent interactions in the corridor (`GL_LEQUAL`, `MF_POLYGONOFFSET`,
+    `r_stencilTranslucentShadows`) and their ambient stages in the walker.
+  - **Five stock-view parity bugs fixed:** sidecar/portal-sky premature
+    composition and depth pollution (`RF_PORTAL_SKY` excluded from modern
+    depth/forward/composition), `FinishVisibleComposition` buffer/sampler/
+    `idVertexCache::InvalidateBufferBindings()` hygiene, `shouldCreateBackSides`
+    backface culling in `ApplyCommandCullState`, `MaterialResourceTable`'s
+    `alphaTestRegister` pre-set bug (which left perforated materials sampling
+    `EXP_REG_TIME` instead of their stage's `alphaTest` register), and 1-ULP
+    `GL_EQUAL` depth relaxation for fixed-function overlays over modern depth.
+  - **Verification:** frozen same-frame ARB2 vs Modern GL parity across all 8
+    owned `game/airdefense1` poses is `0.0017–0.0098` mean abs levels out of
+    255 (`0.0003%–0.1140% > 2` levels, 0.000% ARB2 noise); bit-16 (`47`) and
+    bit-32 (`31`) rollbacks decline cleanly by name; 41/41 PBR laboratory
+    controls (including 11 new unlit-opaque/decal/postfog, translucent, and
+    rollback controls — byte-identical on unlit opaque/decal/postfog, max 1
+    level on lit translucent) and 9/9 OpenGL renderer self-tests pass.
+    Shared-machine owned frame CPU averages `4.75 ms` (`submit 3.69 ms`) vs
+    ARB2's `1.91 ms` (down from `8.0 ms` declined; GPU `1.03 ms` vs `3.44 ms`;
+    [third census](../modern-lit-frame-inventory.md#stock-views-step-6)).
+
+  Progress, 9 December (Round 9): shadow-mapped lights in the corridor,
+  sealed `ClassicInteractionDomain` stream consumption, multi-point-cube pool
+  fast path, and `P * (MV * v)` depth invariance:
+  - **Shadow-mapped lights** (`r_rendererModernClassicShapes` bit 64, default
+    `63` -> `127`): `RB_ARB2_DrawModernClassicShadowMappedLight` renders
+    corridor-owned shadow-mapped lights directly into the corridor accumulation
+    target with state-cache-synced FBO override restore, explicit
+    `CT_FRONT_SIDED` culling after `RB_SetDefaultGLState()`, and pure-classic
+    bypass of redundant modern PBR `PrepareReceiverMaps` / atlas slot checks;
+    clearing bit 64 declines cleanly (`rollback-shadow-mapped:<light>`).
+    `RB_ModernShadowMapRender` also copies cached `g_pointShadowMapCache[]`
+    faces directly into `modernPointReceiverAtlas`.
+  - **Sealed interaction stream (`stream=1`):** with
+    `r_rendererOwnershipCompose 1 && r_rendererSharedWorldInteraction 1`,
+    `PrepareClassicLighting` consumes `ClassicInteractionDomain`'s sealed
+    stream instead of walking `vLight` chains independently.
+  - **`P * (MV * v)` depth invariance:** unified clip-space evaluation across
+    `ModernGLShaderLibrary` (`uProjectionMatrix`), `ModernClassicLightingGLSL`,
+    `CompileLinearFogBlendProgram`, and `shadow_interaction.vs` /
+    `shadow_point_interaction.vs` (gated by `uUseViewProjection` so legacy ARB2
+    keeps `ftransform()`), eliminating ~200-ULP float32 world-origin depth
+    cancellation at `airdefense1`'s ~15,000-unit coordinates.
+  - **Verification:** all 8/8 shadowed `game/airdefense1` poses (`r_shadows 1,
+    r_useShadowMap 1, r_shadowMapPointLights 1, r_shadowMapCSM 1`) are
+    modern-owned (`exec=1 composed=1 shadowReady=1 shadowOwner=1`, 2–8
+    shadow-mapped lights/view) at `0.0013–0.1271` mean abs levels vs ARB2
+    (`0.0065–0.2077` with `stream=1`, `0.000%` ARB2 noise; 4.4× fewer legacy
+    draws `991 -> 225` at `pose_0`, `gpu=1–2 ms`, `submit=5–6 ms` vs ARB2
+    `3–4 ms`); bit-64 rollback (`63`), `game/hub2` (`overlay-fog-blend`), and
+    `mp/q4dm1` fail closed cleanly; 14/14 isolated (`production-fixed-shadowmap-display`
+    byte-identical `mean=0.0, max=0`; `production-fixed-compose` asserts
+    `stream=1`), 24/24 corridor batch controls (38/38 total), and 9/9 GL
+    renderer self-tests pass ([fourth census](../modern-lit-frame-inventory.md#stock-views-step-6)).
+
+  Next, in order: reducing CPU submit overhead on owned stock views, broader
+  stock-map coverage (`hub2` fog-blend overlays, `q4dm1` baked-order decals),
+  Forward+ multi-point-cube PBR receiver pool, and sealed ambient/deform/GUI
+  stream consumers before any parity promotion.
 - [ ] **REN-03 — P1, qualification and implementation: shadow production scope.**
   Qualify point/projected/CSM, stencil/map hybrids, moments, movers, near emitters,
   dynamic/cutout/custom receivers and constrained budgets through full scenes and
@@ -328,10 +397,34 @@ diagnostics establish whole-frame ownership or production performance.
   continuous-motion receiver case on both backends, storage2's projectors
   unchanged, the in-engine self-tests on both. See
   [the rest of the off-centre lights](../shadowmapping-audit-2026-11-09.md#the-rest-of-the-off-centre-lights).
-  Remaining: network1's tube lights (a grate's own caps darken 7.8% of a view
-  that stencil leaves lit, 6.8% before the round; cause not established), why
-  the synthesized projections raster unmirrored against their determinant,
-  and the 31 lights with no prelight volume.
+  Off-centre and projected handedness closure, 9 December: resolved all three
+  open stencil-parity items. (1) `network1` `light_6365`'s 8.1%–8.3% map-only
+  darkening is `func_static_53455` (`textures/glass/patternglass4`), a
+  translucent glass cylinder under `t_wirecap`: stencil tests glass against the
+  lit opaque wall behind it, while shadow maps evaluate true 3D depth at the
+  glass (`r_shadowMapTranslucentReceivers 0` drops map-only to 0.15% GL /
+  0.18% VK). (2) `R_ShadowMapClipPlanesMirrorWinding` had the inverted sign
+  (`determinant < 0.0`): `NormalVectors` is an unmirrored 180-degree rotation
+  (`det < 0`, like standard cameras and point cube faces), whereas
+  `R_SetLightProject` negates `up` (`det > 0`, mirrored on 407/413 stock SP
+  spotlights). Fixed to `determinant > 0.0`, removed the `!mirrored` special
+  case in `R_ShadowMapLightMirrorsCasterWinding`, and added perspective
+  hardware near-clip `matrix[14] = -(LIGHT_CLIP_EPSILON * wNormalLen)` in
+  `R_ShadowMapClipPlanesToGLMatrix` so casters bolted flush on a spotlight apex
+  (`hub2` `light_7984` `pillar_02b`, `storage2` `spinnyLight_1` `t8_square_3`)
+  clip cleanly on both GL and Vulkan (`hub2` `light_7984` 0.04%/0.02% GL,
+  0.03%/0.00% VK; `storage2` `spinnyLight_1` 0.00%/0.01% GL, 0.01%/0.01% VK;
+  `mcc_landing` `light_9083` prelight-off 0.07%/0.22% GL, 0.07%/0.21% VK;
+  `airdefense1` all 7 distant lights `<= 0.34%` map-only on both backends;
+  `rendererShadowProjectedDiagnosticSelfTest` + `r_vkValidation 1` clean).
+  (3) Scanned all 30 stock SP off-centre/parallel lights without prelight
+  volumes across 12 retail maps: 28/30 are `<= 0.72%` map-only, and the only
+  two above 1% (`convoy1` `light_8992` 5.47%, `light_101` 1.28%) are a Z-pass
+  stencil artifact (`r_useExternalShadows 1`) on `SG_STATIC` canyon world areas
+  (Z-fail stencil `r_useExternalShadows 0` matches shadow maps at 0.27%/0.44% GL,
+  0.25%/0.42% VK on `light_8992` and 0.55%/0.46% GL, 0.56%/0.45% VK on
+  `light_101`). See
+  [projected winding handedness, apex near-clip, and no-prelight scan](../shadowmapping-audit-2026-11-09.md#projected-winding-handedness-apex-near-clip-and-no-prelight-scan-9-december).
 - [x] **REN-04 — P1, qualification: temporal AA and dynamic resolution.** Exercise
   existing rigid/skinned/weapon exact vectors and reactive surfaces through
   interpolation, disocclusion, pause, cuts, failed presents, capture, multiple
@@ -377,8 +470,11 @@ diagnostics establish whole-frame ownership or production performance.
   physical Linux/macOS/Android runs belong to platform qualification (PLAT),
   as for REN-08. Native UI separation stays covered natively; capture frames
   cannot show it. Not rerun for this change: the multiplayer stability case.
-  Found and left open: a 10240 x 5760 tiled Vulkan `screenshot` fills only
-  part of the image.
+  Resolved 9 December 2026: the 10240 x 5760 tiled Vulkan `screenshot` partial-fill
+  defect was caused by `VK_GuiExecutor_ReadPixels`'s `resumeAfterReadback` path
+  failing to reset per-slot rings/pools between tiles (uniform ring overflow at
+  tile 31 of 64); all 64 tiles now complete cleanly in both `post` and `direct`
+  modes with zero validation errors (`docs/dev/vulkan-captures.md`).
 - [ ] **REN-05 — P1, qualification: remaining PBR quality and portability.**
   Reproduce strict residual Intel SSAO and lavapipe scalar/texture differences and
   recorded cutout/normal diagnostic mismatches; fix or explicitly bound exceptions.
@@ -434,11 +530,52 @@ diagnostics establish whole-frame ownership or production performance.
   projected light costs a two-minute, 9.3 GB cold shader compile on NVIDIA,
   which belongs to the shadow items. See
   [showcase proofs](../renderer-validation-matrix.md#authoring-cutout-decal-and-probe-proofs-23-november-2026-ren-05-ren-06).
-  Remaining: the Mesa SSAO controls (reproduce on current SSAO, then fix or
-  bound as the Intel residual was); qualification on the real textures.com
-  materials, which waits on the owner's downloads (the drop folder is empty);
-  and physical Linux and Apple fallback, which belongs to platform
-  qualification (PLAT).
+  Progress, 9 December: closed both remaining non-platform engineering items in
+  REN-05.
+  First, `content/baseoq4/pak0/glprogs/shadow_interaction.fs` previously
+  duplicated `SampleShadowCascade` and `SampleTranslucentShadowCascade` four
+  times inside their cascade-selector helpers and five times inside
+  `SampleShadow()`/`SampleTranslucentShadow()` (40 inlined cascade bodies and
+  ~820 texture fetch sites in the GLSL 1.10 PBR variant), and kept classic
+  shading compiled past `return;` under `OPENQ4_PBR`. Factoring
+  `AtlasRectByIndex`, unifying the selector helpers and folding each shadow
+  sampler into a single 1–2-pass loop plus `#else` exclusion eliminated the
+  NVIDIA OpenGL cold-compile memory spike on the full 67/67 synthetic PBR
+  showcase (`renderer_pbr_showcase.py --synthetic --resolution 512`, forced
+  cold shader compile on RTX 4060 Laptop GPU): cold capture dropped from 64 s
+  and 4.2 GB private memory to 36 s and 3.1 GB (matching the 3.1 GB warm
+  launch, below Vulkan's 3.5 GB), overview-only cold capture dropped from 23 s /
+  4.2 GB to 9 s / 2.9 GB, all 46 OpenGL showcase captures stayed byte-identical
+  (`max_delta = 0`), and the `--reference` Vulkan parity gate passed 67/67. See
+  [showcase proofs](../renderer-validation-matrix.md#authoring-cutout-decal-and-probe-proofs-23-november-2026-ren-05-ren-06).
+  Second, reproduced and closed the Mesa (`llvmpipe` OpenGL and `lavapipe`
+  Vulkan, WSL2 Ubuntu 24.04 Mesa 25.2.8) and Intel Iris Xe Vulkan AO regressions
+  across all 30 SSAO, HBAO and GTAO controls. On current HEAD, `ssaoMultiply`
+  already eliminates the 23 November directly lit PBR pixel (`directChanged = 0`
+  on every driver and AO method). Every remaining classic and debug difference
+  across Intel Vulkan (`ssao` 2c/9d, `hbao` 7c/43d, `gtao` 10c/68d), Mesa
+  `llvmpipe` (`ssao` 7c/21d, `hbao` 13c/49d, `gtao` 12c/77d), and Mesa
+  `lavapipe` (`ssao` 7c/21d, `hbao` 12c/49d, `gtao` 15c/76d) sits strictly inside
+  the `cutout` station's AO neighbourhood (`x=[670..753], y=[531..643]`, 0 pixels
+  outside `cutout` in the 1,024,000-pixel frame): with `r_pbrMaterials 0` its
+  alpha-tested depth fill binds the classic `FMT_RGBA8` diffuse (`R_MipMap`
+  truncates 50% mips 4–6 to alpha 127, hole), while with `r_pbrMaterials 1` it
+  binds `FMT_SRGBA8` PBR albedo (`openq4SRGB::Downsample` rounds mips 4–6 to
+  alpha 128, solid). `renderer_pbr_laboratory.py` now pins the Intel Vulkan and
+  Mesa `llvmpipe`/`lavapipe` per-method bounds strictly inside `cutout`'s
+  disjoint AO box (`[655..765]x[520..655]`), enforcing 0 pixels outside `cutout`
+  and 0 `directChanged` on every driver, and 0 everywhere on NVIDIA.
+  `renderer_pbr_native_gl_parity.py` now also includes `hbao-`/`gtao-` in
+  `STATION_JUDGED_PREFIXES` and records the classic PBR-off `*-classic-half`
+  baselines in `CLASSIC_REFERENCES` while still judging all `*-debug-classic-half`
+  AO fields (`0.000`–`0.040` levels max error); both NVIDIA GL/Vulkan and Mesa
+  `llvmpipe`/`lavapipe` pass 30/30 AO parity controls, and negative mutation
+  tests confirm outside-cutout, direct-lit, overflow, and non-exempt GPU diffs
+  all fail. See
+  [Mesa and Intel AO closure](../renderer-validation-matrix.md#mesa-and-intel-ao-closure-9-december-2026-ren-05).
+  Remaining: qualification on the real textures.com materials, which waits on
+  the owner's downloads (the drop folder is empty); and physical Linux and Apple
+  fallback, which belongs to platform qualification (PLAT).
 - [ ] **REN-06 — P2, qualification: probes, baked data and advanced effects.**
   Qualify probe capture orientation, generated-grid provenance and whether existing
   baked grids need regeneration after capture fixes. Broaden authored probe/decal
@@ -925,12 +1062,59 @@ diagnostics establish whole-frame ownership or production performance.
       [qualification evidence](../presentation-owners.md#overlap-repair-and-mode-qualification-23-november-2026)
       and [snapshot cost](../presentation-owners.md#snapshot-cost-beyond-copying-23-november-2026).
 
-      **Still open:** quiet paired mode 0/1/2 measurements (five matched runs)
-      and the every-frame Quality floor; static vertex bytes validated twice
-      per view (`verts` beside the ambient cache, pending an audit of readers
-      in the shared domain code); physical display/input qualification and
-      Wayland/macOS runtime coverage. Do not promote the default from
-      shared-machine measurements.
+      **9 December 2026 (`vk_RenderThread` `glConfig` handoff repair, `verts -> ambientCache`
+      deduplication & Mode 2 `VK_StaticGeo` residency).**
+      - Fixed a silent regression introduced on 2 December (`2af852fcf`) that had
+        removed `rt_config = glConfig;` / `glConfig = rt_config;` from
+        `src/renderer/Vulkan/vk_RenderThread.cpp`: because `glConfig` is
+        `thread_local` under `OPENQ4_RENDERER_VK_MODULE`, the worker thread saw
+        `glConfig.isInitialized == false` and returned from
+        `RB_ExecuteBackEndCommands` with `0` Vulkan frames submitted in modes 1
+        and 2. Restored the mutex-synchronized `rt_config` handoff and tightened
+        `tools/tests/renderer_render_thread_runtime.py` so `glconfig_t` starts
+        uninitialized (`width=0, isInitialized=false`) and asserts worker
+        propagation plus main-thread overlap isolation.
+      - Closed the double-validation item in `src/renderer/FrameSnapshot.cpp`:
+        `viewSnapshot_t::Geometry()` now freezes `copy->ambientCache` first and,
+        after an exhaustive audit of all Vulkan and shared-domain `tri->verts`
+        readers (`ClassicDeformDomain`, `ScenePackets`, `vk_GuiExecutor`,
+        `vk_RayTracing`, `vk_ShadowMap`, `vk_DebugTools`, `tr_rendertools`),
+        aliases `copy->verts` directly to `copy->ambientCache->virtMem` whenever
+        `!frontEndStreams && !gpuSkinningDeferred && !R_TriHasPrimBatchMesh` and
+        the frozen cache covers `numVerts * sizeof(idDrawVert)` (recording
+        `aliasedVertexBytes` in `rendererFrameSnapshotStats`, remembering
+        `source->verts` in `streamCopies`, and verifying `retainedStreams.Size() == 1`
+        in `rendererFrameOwnershipSelfTest`).
+      - Restored `r_vkStaticGeometry` resident vertex/shadow-volume lookup in
+        mode 2 (`VertexCache.h/.cpp`, `FrameSnapshotRetain.h`, `FrameSnapshot.cpp`,
+        `vk_GuiExecutor.cpp`): never-rewritten (`nextRefusals == 1`) static
+        `TAG_USED` snapshots carry their opaque original header pointer in
+        `vertCache_t::snapshotSource` (never dereferenced by the worker, always
+        `NULL` on dynamic or rewritten ranges). Verified natively in
+        `tools/tests/renderer_vulkan_static_geometry.py` and live under
+        `r_vkStaticGeometry 2` (`1,704` Mode 2 resident draws / `17.9 MB`,
+        `0` mismatches, `0` Vulkan validation errors).
+      - **Quiet apples-to-apples comparison** (1280×720 Quality `airdefense1`
+        sweep, `peer_activity=False`, real Vulkan rendering in all 3 modes;
+        [performance report section 42](../performance-report.md#42-render-thread-glconfig-repair-snapshot-vertex-deduplication-and-hf-07-1440p-floor-ren-07--hf-07-9-december-2026)):
+        mode 2 flipped from `2.670 ms` (+17.3% over mode 0) to `2.257 ms`
+        (-10.5% below mode 0 `2.521 ms`; mode 1 `2.144 ms`), cutting copied
+        bytes `-45.0%` (`2.456 -> 1.352 MB/f`), retained static vertex bytes
+        `-46.9%` (`2.886 -> 1.534 MB/f`), resident snapshot cache `-35.7%`
+        (`5.315 -> 3.418 MB`, `vertexEntries 378 -> 201`), snapshot CPU time
+        `-27.5%` (`1,004 -> 728 us/f`, `2.879 M -> 2.084 M cycles/f`), and
+        mode 2 ring vertex traffic `-61.1%` (`191.4 -> 74.5 MB` over 60 frames).
+      - **Parity (`r_vkValidation 1`, 4 maps):** bit-identical SHA-256 captures
+        and readbacks across modes 0, 1, and 2 on `sp_airdefense1` (arena &
+        skyline), `sp_hub2`, and `sp_medlabs` (`maxDiff = 0`), inside mode 0's
+        floor on `mp_q4dm1`, `4/4` ownership self-tests per map, `0` validation
+        errors.
+
+      **Still open:** quiet five-run promotion evidence for modes 1/2 (mode 0
+      already passes HF-07's 2560×1440 Quality floor 4/4 at `5.85–6.55 ms` p99,
+      mode 1 passes at `6.65 ms`, mode 2 reads `7.15 ms`); physical
+      display/input qualification and Wayland/macOS runtime coverage. Do not
+      promote `r_vkRenderThread` default from 0 without operator sign-off.
 - [x] **REN-08 — P1, qualification and targeted implementation: complete post-
   processing combinations.** Qualify motion blur independently of TAA: it has its
   own history, limited rigid-opaque object vectors and subview/time-gap resets;
@@ -1079,9 +1263,12 @@ diagnostics establish whole-frame ownership or production performance.
   machine against the FPS-01 budgets; the owner's visual review of the updated
   defaults; the physical Linux, macOS and Android runs, including the Apple GL
   2.1 and GLES declines, which no driver here can be made to report (PLAT).
-  Outside the leaf: Vulkan shows no reflection in the validation rooms' direct
-  mirror with the leaf off, so the leaf's picture inside it could not be
-  compared there.
+  Resolved 9 December 2026: Vulkan's direct-mirror reflection loss under the
+  default preset (`r_ssao 1`) was fixed by running phased world-depth snapshots
+  depth-only before a depth-only clear and sort-ordered depth fill whenever
+  `SS_SUBVIEW` is present (`vk_GuiExecutor.cpp`); `renderer_volumetric_motion.py
+  --cases subview` now matches OpenGL on both rooms (`baselineMirror = 17.58`
+  vs `17.52`, `subviewShare = 8.90%` on both).
 - [x] **REN-10 — P2, implementation: ground-truth ambient occlusion (GTAO).**
   Closed 21 November 2026. `r_ssaoMethod` selects the kernel of SSAO's
   occlusion pass: `0` SSAO (default), `1` HBAO (horizon rises above the
@@ -1221,6 +1408,16 @@ diagnostics establish whole-frame ownership or production performance.
   1.34 ms for the screen-focus lens, from 1.85 to 1.18 ms for a cinematic
   85 mm lens and from 0.89 to 0.67 ms for the camera. Same-launch pictures differ by at
   most 6-8 levels at the 99.9th percentile (PSNR 44 dB).
+  Fifth round (9 December 2026): added a non-blocking 4-slot `GL_TIMESTAMP` GPU
+  timer ring around `RB_STD_DepthOfField` gated by `r_dofProfile` (coexisting
+  with `RendererMetrics` without nesting `GL_TIME_ELAPSED` and recreated cleanly
+  across `vid_restart`). At 2538×1312 Ultra on `game/airdefense1` (`r_ignoreGLErrors 0`,
+  `0` GL errors, 40–41 steady-state frames per case): screen-focus lens (50 mm f/2,
+  1269×656 gather) fell from `1.186 ms` fixed (128 samples) to `0.854 ms` spaced (75
+  samples, `-0.332 ms` / `-28.0%`), cinematic lens (85 mm f/2) fell from `1.211 ms` to
+  `1.018 ms` (`-0.193 ms` / `-15.9%`), `r_dof` camera Quality 2 measured `0.800 ms`,
+  Quality 3 full-resolution measured `3.556 ms`, and post-`vid_restart` Quality 2
+  held `0.801 ms` with `0` GL errors.
 - [ ] **REN-13 — P2, implementation: dynamic depth of field in the
   campaign's cinematics.** Not started; the user's direction (23 November
   2026) once REN-12's scripted lens exists. Stock assets stay the baseline:
@@ -1236,6 +1433,30 @@ diagnostics establish whole-frame ownership or production performance.
   Acceptance: every stock cinematic plays with focus that follows its subject
   on GL and Vulkan, with the Depth of Field setting off restoring the original
   image, no save or script-program change, and a reviewed capture per scene.
+  Progress, 8 December 2026: engine-driven cinematic focus
+  (`src/game/gamesys/CinematicDepthOfFieldCore.h`, `CinematicDepthOfField.h/.inl`,
+  `g_cinematicDof`, `g_cinematicDofTable`, `cinematicDofStatus`) and the
+  engine-side per-scene direction table (`CinematicDepthOfFieldTable.h`, 25 rules
+  covering stock Quake 4 campaign cameras and Awakening M01) are implemented with
+  zero save-format or stock-script changes. Live presentation-aware head/eye
+  joint tracking, lip-sync/voice speaker priority, authored and geometric cut
+  detection, dummy camera-rig actor filtering, log-space focus pulls, held
+  subjects, rack-focus interpolation and title-card exclusions (`disableDof`) all
+  run behind `r_depthOfField`, while explicit `sys.setDepthOfField*` scripts win
+  automatically. Fixed a cold-start Vulkan DoF autofocus validation hazard
+  (`VUID-vkCmdDraw-None-09600` in `VK_Post_DepthOfField` when `focusValid` is
+  false). Evidence: `openq4-cinematic-depth-of-field-core` native test passes
+  all 10 groups, and `tools/tests/renderer_cinematic_dof.py` passes on OpenGL
+  and Vulkan (`r_vkValidation 1`, 0 validation errors) across `game/dispersal`
+  (`cin_camera_tactical_intro_1` including live `sys.setDepthOfField` override
+  and `clearDepthOfField` handoff) and `game/airdefense1` (`cin_camera_intro_cin_1`
+  logo exclusion exact 0-diff, Rhino Squad doorway and close-up dialogue shots):
+  byte-identical `r_depthOfField 0` / `g_cinematicDof 0` rollback (`max_delta=0`)
+  and 0.06–0.16 level GL/Vulkan parity across all captures. Remaining: reviewed
+  captures for the remaining mid/late-campaign cinematics (`mcc_1`, `mcc_2`,
+  `hangar1`, `medlabs`, `storage2`, `hub2`, `waste`, `recomp`, `core2`),
+  Awakening `scripts/openq4/` direct `sys.` script integration where desired,
+  and owner visual review.
 - [x] **REN-14 — P3, implementation: shape-preserving mesh refinement for
   animated characters.** Closed 3 December 2026. Opt-in, default-off load-time
   Phong subdivision for animated MD5 bind-pose meshes in

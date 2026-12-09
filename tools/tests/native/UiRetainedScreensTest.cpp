@@ -95,6 +95,18 @@ struct ScreenHost final : Host {
 		Check(destination != 0,"the signal fault is drawn into a pushed layer");
 		glitched.push_back({dither,strength,phase,region}); return softFocus;
 	}
+	struct DeathDrawn { std::array<float,8> values; Bounds region; };
+	std::vector<DeathDrawn> deathOptics;
+	bool DeathBackdrop(std::uint32_t destination, const std::array<float,8>& values, const Bounds& region) override {
+		Check(destination != 0,"death optics are drawn into a pushed layer");
+		deathOptics.push_back({values,region}); return softFocus;
+	}
+	struct WakeDrawn { std::array<float,4> values; Bounds region; };
+	std::vector<WakeDrawn> wakeOptics;
+	bool WakeBackdrop(std::uint32_t destination, const std::array<float,4>& values, const Bounds& region) override {
+		Check(destination != 0,"wake optics are drawn into a pushed layer");
+		wakeOptics.push_back({values,region}); return softFocus;
+	}
 	std::vector<float> streaks;
 	bool StreakBackdrop(std::uint32_t destination, float strength, const Bounds&) override {
 		Check(destination != 0,"the speed streak is drawn into a pushed layer");
@@ -301,7 +313,7 @@ static const std::set<std::string> SessionValueCommands = {"mpVoteMap","mpVoteGa
 	"mpVoteCaptureLimit","mpVoteTourneyLimit","mpVoteControlTime","mpVoteBalance","mpVoteShuffle","mpVoteRestart","mpVoteBuying","mpVoteKick","mpVoteNextMap","mpVoteRandomMap","mpVoteRoundLimit","mpVoteOvertime","mpVoteRuleset",
 		"mpVoteInstagib","mpVoteReadyAll","mpVoteCoinToss","mpVoteQuadHog","mpVoteVampiric","mpVoteFrenzy","mpVoteArena",
 		"mpVotePreset","mpVoteSpectatorChat","mpVoteMute",
-	"mpModelSelf","mpModelEnemy","mpModelTeam","mpCrosshair","mpMatchRole","mpMatchScope","mpMatchRuleValue",
+	"mpModelSelf","mpModelEnemy","mpModelTeam","mpCrosshair","mpRail","mpMatchRole","mpMatchScope","mpMatchRuleValue",
 	"mpMatchSeriesProfile","mpAdminMap","mpAdminGameType","mpAdminTimeLimit","mpAdminFragLimit","mpAdminCaptureLimit","mpAdminTourneyLimit",
 	"mpAdminControlTime","mpAdminBalance","mpAdminShuffle","mpAdminRestart","mpAdminBuying","mpAdminBanLength","mpAdminBanReason",
 	"createGameType","createRuleset","createGrapple","createInstagib","createLan","createDedicated","createAutoBalance","createFragLimit","createCaptureLimit","createControlTime",
@@ -1438,20 +1450,20 @@ static void CheckMatch(ScreenHost& host, const char* path) {
 	// Forfeit arms the game's confirmation and asks first; Yes confirms it.
 	Check(runtime.RunEvent("match_forfeit",2.6,effects,error) && asked(ARM_FORFEIT),"Forfeit arms the game's confirmation");
 	runtime.Frame(viewport,2.9);
-	Check(text("matchForfeitModal","display") == "block" && text("matchForfeitModal-body","text") == "#str_41798","and asks first");
-	Check(runtime.RunEvent("matchForfeitModalYes",3,effects,error) && asked(CONFIRM),"Yes confirms it");
+	Check(text("matchConfirmModal","display") == "block" && text("matchConfirmModal-body","text") == "#str_41798","and asks first");
+	Check(runtime.RunEvent("matchConfirmModalYes",3,effects,error) && asked(CONFIRM),"Yes confirms it");
 	runtime.Frame(viewport,3.4);
-	Check(text("matchForfeitModal","display") == "none","and closes the modal");
+	Check(text("matchConfirmModal","display") == "none","and closes the modal");
 	// Force ready asks too; No, as back does, cancels the game's confirmation.
 	Check(runtime.RunEvent("match_force_ready",3.5,effects,error) && asked(ARM_FORCE_READY),"Force ready arms its confirmation");
 	runtime.Frame(viewport,3.8);
-	Check(text("matchForceReadyModal","display") == "block" && text("matchForceReadyModal-body","text") == "#str_41900","and asks first");
-	Check(runtime.RunEvent("matchForceReadyModalNo",3.9,effects,error) && asked(CANCEL_CONFIRM),"No cancels it");
+	Check(text("matchConfirmModal","display") == "block" && text("matchConfirmModal-body","text") == "#str_41900","and asks first");
+	Check(runtime.RunEvent("matchConfirmModalNo",3.9,effects,error) && asked(CANCEL_CONFIRM),"No cancels it");
 	runtime.Frame(viewport,4.3);
-	Check(text("matchForceReadyModal","display") == "none","and closes the modal");
+	Check(text("matchConfirmModal","display") == "none","and closes the modal");
 	Check(runtime.RunEvent("match_abort",4.4,effects,error) && effects.actions.empty(),"an unavailable Abort neither arms nor asks");
 	runtime.Frame(viewport,4.7);
-	Check(text("matchAbortModal","display") == "none","and no modal opens");
+	Check(text("matchConfirmModal","display") == "none","and no modal opens");
 	// The side an action applies to.
 	Check(text("match-side","display") == "block" && text("match-side-0-mark","display") == "block" &&
 		text("match-side-1-mark","display") == "none" && text("match-side-1-label","text") == "Strogg","the action target, Marine chosen");
@@ -1552,11 +1564,13 @@ static void CheckMatch(ScreenHost& host, const char* path) {
 		runtime.RunEvent("match_spectate",6.32,effects,error) && asked(SPECTATE),"Join Strogg and Spectate ask the game");
 	Check(runtime.RunEvent("match_roster_remove",6.35,effects,error) && asked(ARM_ROSTER_REMOVE),"Remove arms its confirmation");
 	runtime.Frame(viewport,6.6);
-	Check(text("matchRosterRemoveModal","display") == "block" && text("matchRosterRemoveModal-body","text") == "#str_41902","and asks first");
-	Check(runtime.RunEvent("matchRosterRemoveModalNo",6.65,effects,error) && asked(CANCEL_CONFIRM),"No cancels it");
+	Check(text("matchConfirmModal","display") == "block" && text("matchConfirmModal-body","text") == "#str_41902","and asks first");
+	Check(runtime.RunEvent("matchConfirmModalNo",6.65,effects,error) && asked(CANCEL_CONFIRM),"No cancels it");
 	runtime.Frame(viewport,7);
-	Check(text("matchRosterRemoveModal","display") == "none" && text("matchRosterSubstituteModal","display") == "none" &&
-		text("matchParticipantRemoveModal","display") == "none","no confirmation stays open");
+	Check(text("matchConfirmModal","display") == "none","no confirmation stays open");
+	const auto teamScroll = bounds("match-team-actions-scroll");
+	Check(teamScroll.x >= actions.x+actions.width && teamScroll.x+teamScroll.width <= section_box.x+section_box.width+.5f,
+		"Teams action column carries an explicit scrollbar inside the section");
 	// The role: a choice whose new value reaches the session.
 	Check(text("match-role","display") == "block" && text("match-bind-side","display") == "none","the role, not the Duel sides");
 	Check(runtime.FocusControl("match-role",7.05) && runtime.OpenChoicePopup("match-role",7.05),"the role unfolds");
@@ -1657,8 +1671,8 @@ static void CheckMatch(ScreenHost& host, const char* path) {
 		runtime.RunEvent("match_rules_select_profile",8.28,effects,error) && asked(RULES_SELECT_PROFILE),"Stage value and Select profile ask the game");
 	Check(runtime.RunEvent("match_rules_commit",8.3,effects,error) && asked(ARM_RULES_COMMIT),"Commit rules arms its confirmation");
 	runtime.Frame(viewport,8.6);
-	Check(text("matchRulesCommitModal","display") == "block" && text("matchRulesCommitModal-body","text") == "#str_41901","and asks first");
-	Check(runtime.RunEvent("matchRulesCommitModalYes",8.65,effects,error) && asked(CONFIRM),"Yes confirms it");
+	Check(text("matchConfirmModal","display") == "block" && text("matchConfirmModal-body","text") == "#str_41901","and asks first");
+	Check(runtime.RunEvent("matchConfirmModalYes",8.65,effects,error) && asked(CONFIRM),"Yes confirms it");
 	runtime.Frame(viewport,9);
 	// The value: a whole number the player types and commits. One past the
 	// largest a rule takes is held in the field as out of range and asks
@@ -1721,18 +1735,19 @@ static void CheckMatch(ScreenHost& host, const char* path) {
 		text("match-series-history-1","display") == "block" && text("match-series-history-2","display") == "none" &&
 		text("match-series-history-0-c1","text") == "Ban","the map pool and the history");
 	Check(runtime.RunEvent("match_series_map_2",9.65,effects,error) && selected(5,2),"choosing a map names it to the game");
-	Check(runtime.RunEvent("match_series_history_0",9.66,effects,error) && effects.actions.empty(),"the history is only to read");
+	Check(!runtime.CanActivateControl("match-series-history-0",9.66),"the history is only to read");
 	Check(runtime.RunEvent("match_series_stage",9.67,effects,error) && asked(SERIES_STAGE),"Stage series asks the game");
 	Check(runtime.RunEvent("match_series_start",9.7,effects,error) && asked(ARM_SERIES_START),"Start series arms its confirmation");
 	runtime.Frame(viewport,10);
-	Check(text("matchSeriesStartModal","display") == "block" && text("matchSeriesStartModal-body","text") == "#str_41905","and asks first");
-	Check(runtime.RunEvent("matchSeriesStartModalNo",10.05,effects,error) && asked(CANCEL_CONFIRM),"No cancels it");
+	Check(text("matchConfirmModal","display") == "block" && text("matchConfirmModal-body","text") == "#str_41905","and asks first");
+	Check(runtime.RunEvent("matchConfirmModalNo",10.05,effects,error) && asked(CANCEL_CONFIRM),"No cancels it");
 	runtime.Frame(viewport,10.4);
 	Check(runtime.RunEvent("match_veto_ban",10.45,effects,error) && asked(ARM_VETO_BAN),"Ban map arms its confirmation");
 	runtime.Frame(viewport,10.75);
-	Check(text("matchVetoBanModal","display") == "block" && text("matchVetoBanModal-body","text") == "#str_41907","and asks first");
-	Check(runtime.RunEvent("matchVetoBanModalYes",10.8,effects,error) && asked(CONFIRM),"Yes confirms it");
+	Check(text("matchConfirmModal","display") == "block" && text("matchConfirmModal-body","text") == "#str_41907","and asks first");
+	Check(runtime.RunEvent("matchConfirmModalYes",10.8,effects,error) && asked(CONFIRM),"Yes confirms it");
 	runtime.Frame(viewport,11.15);
+	Check(bounds("match-series-actions-scroll").width > 0.f,"Series action column carries an explicit scrollbar");
 	Check(runtime.RunEvent("match_series_cancel",11.2,effects,error) && effects.actions.empty() &&
 		text("match-series-cancel-reason","text") == "Not your turn.","a refused action says why and asks nothing");
 	Check(runtime.FocusControl("match-series-format",11.25) && runtime.OpenChoicePopup("match-series-format",11.25),"the format unfolds");
@@ -1753,7 +1768,7 @@ static void CheckMatch(ScreenHost& host, const char* path) {
 	Check(text("match-evidence-live","display") == "block" && text("match-evidence-summary","text") == "Recording | Report ready | No demo | 42" &&
 		text("match-evidence-1","display") == "block" && text("match-evidence-1-c0","text") == "Kill" &&
 		text("match-evidence-2","display") == "none","the evidence and the recent evidence");
-	Check(runtime.RunEvent("match_evidence_1",11.65,effects,error) && effects.actions.empty(),"the evidence is only to read");
+	Check(!runtime.CanActivateControl("match-evidence-1",11.65),"the evidence is only to read");
 	Check(runtime.RunEvent("match_evidence_refresh",11.7,effects,error) && asked(REFRESH),"Refresh asks the game for its view again");
 	Check(runtime.RunEvent("match_section_status",12,effects,error) && section() == 0 &&
 		runtime.RunEvent("onSectionPrevious",12.1,effects,error) && section() == 5 && runtime.FocusedControl() == "match-tab-evidence",
@@ -1809,11 +1824,11 @@ static void CheckSettings(ScreenHost& host, const char* escapePath, const char* 
 		runtime.Frame(viewport,1.4);
 		Check(runtime.FocusedControl() == "settings-name","the page opens on the player's name");
 		// The player's rows stack, the hand-off plates below them inside the page.
-		float previous = bounds("settings-name").y;
+		float nextY = bounds("settings-name").y + bounds("settings-name").height;
 		for (const char* row : {"settings-clan","settings-model","settings-rail","settings-handicap"}) {
 			const auto box = bounds(row);
-			Check(Near(box.y,previous+26,.01f) && Near(box.height,26,.01f),"the player's rows stack");
-			previous = box.y;
+			Check(Near(box.y,nextY,.01f) && Near(box.height,26.f,.01f),"the player's rows stack");
+			nextY = box.y + box.height;
 		}
 		// Controls, Game Options, Display, Audio and Preferences stand beside them, inside the page.
 		const auto audio = bounds("settings-mpSettingsAudio"), prefs = bounds("settings-mpSettingsPreferences"),
@@ -1829,12 +1844,16 @@ static void CheckSettings(ScreenHost& host, const char* escapePath, const char* 
 			std::get<std::string>(effects.actions[0].arguments.at("command")) == "mpSettingsName","Enter sets the name");
 		Check(runtime.RunEvent("settings_clan_entered",1.52,effects,error) && effects.actions.size() == 1 &&
 			std::get<std::string>(effects.actions[0].arguments.at("command")) == "mpSettingsClan","Enter sets the clan");
-		// The swatch the player's tint matches stands taller; each asks the game for its color.
-		const auto chosen = runtime.PresentedValue("settings-rail-3-chip","transform"), other = runtime.PresentedValue("settings-rail-0-chip","transform");
-		Check(chosen && other && chosen->data[1] < -1 && Near(static_cast<float>(other->data[1]),0,.01f),"the player's rail color stands taller");
-		Check(runtime.RunEvent("rail_5",1.6,effects,error) && effects.actions.size() == 1 &&
-			std::get<std::string>(effects.actions[0].arguments.at("command")) == "mpRail" &&
-			std::get<double>(runtime.GetState().at("card.rail")) == 5,"a swatch asks for its color");
+		// The rail slider shows the player's current color beside the 26-stop rainbow spectrum track.
+		const auto railSwatch = bounds("settings-rail-swatch"), railTrack = bounds("settings-rail-track"), railThumb = bounds("settings-rail-thumb");
+		Check(railSwatch.width > 0 && railSwatch.height > 0 && railTrack.x >= railSwatch.x + railSwatch.width &&
+			railThumb.x >= railTrack.x - .5f && railThumb.x + railThumb.width <= railTrack.x + railTrack.width + .5f,
+			"the rail color slider pairs its preview block with the spectrum track and thumb");
+		Check(runtime.FocusControl("settings-rail",1.6),"focus the rail color slider");
+		press(runtime,MenuInput::Right,1.61);
+		auto railInvocation = taken(runtime,"mpRail");
+		Check(railInvocation.operation == "session.menuValue" && std::get<std::string>(railInvocation.arguments.at("command")) == "mpRail" &&
+			std::get<double>(railInvocation.arguments.at("value")) == 4,"Right steps the rail color slider");
 		// The handicap slider and the appearance lists set their player settings.
 		Check(runtime.FocusControl("settings-handicap",1.7),"focus the handicap");
 		press(runtime,MenuInput::Left,1.71);
@@ -2204,7 +2223,7 @@ static void CheckContinuity(ScreenHost& host, char** paths, const char* campaign
 		if (kind == 1) Check(runtime.RunEvent("onActivate",0,effects,error),"fourth-level arrival starts");
 		if (kind == 2) { host.softFocus = true; Check(runtime.SetState({{"death_amount",1.0}},error,0),"death input accepts full amount"); }
 		for (const auto size : {std::pair{1280,720},std::pair{2560,1080},std::pair{720,1280}}) {
-			viewport.width = size.first; viewport.height = size.second; host.softened.clear(); host.draws.clear(); runtime.Frame(viewport,1);
+			viewport.width = size.first; viewport.height = size.second; host.softened.clear(); host.deathOptics.clear(); host.draws.clear(); runtime.Frame(viewport,1);
 			Bounds bounds; Check(runtime.GetBounds("screen",bounds) && Near(bounds.width,float(size.first)) && Near(bounds.height,float(size.second)),"all continuity screens fill wide and tall views");
 			if (kind == 0) {
 				Check(runtime.GetBounds("canvas",bounds) && Near(bounds.width,960*viewport.DpRatio()) && Near(bounds.x+bounds.width/2,size.first/2.f),"initialization keeps its isotropic center");
@@ -2212,7 +2231,8 @@ static void CheckContinuity(ScreenHost& host, char** paths, const char* campaign
 				Check(runtime.GetBounds("back",bounds) && bounds.y >= 0 && bounds.y+bounds.height <= size.second,"the skill screen's last action remains in view");
 				Check(runtime.FocusedControl() == "skill1","the fourth level opens on the chosen difficulty");
 				Check(Near(float(runtime.PresentedValue("band-top","transform")->data[0]),775.5f,.01f),"fourth level uses the next 97 u band step");
-			} else Check(!host.softened.empty() && Near(host.softened.back().saturation,.06f,.001f),"death grades the scene below the HUD");
+			} else Check(host.deathOptics.size() == 1 && Near(host.deathOptics[0].values[0],1.f,.001f) && host.softened.empty(),
+				"death grades the scene below the HUD in one optical pass");
 		}
 		if (kind == 0) {
 			viewport.width = 3840; viewport.height = 2160; host.draws.clear(); runtime.Frame(viewport,1.5);
@@ -2242,16 +2262,30 @@ static void CheckContinuity(ScreenHost& host, char** paths, const char* campaign
 			Check(runtime.RunEvent("onDeactivate",3,effects,error) && runtime.RunEvent("onActivate",3.1,effects,error),"cached detail document can reopen"); runtime.Frame(viewport,3.3);
 			Check(Near(float(runtime.PresentedValue("band-top","transform")->data[0]),775.5f,.01f) && runtime.PresentedValue("title","opacity")->data[0] == 1,"reopening has no stale departure pose");
 		} else {
-			Check(runtime.SetState({{"death_amount",.2},{"death_focus",1.0},{"death_tunnel",.5}},error,1.1),"death focus swell accepts its own envelope");
-			host.softened.clear(); runtime.Frame(viewport,1.1);
-			Check(host.softened.size() == 1 && Near(host.softened[0].sigma,5.18f*viewport.DpRatio(),.01f),"death swell shares one scene filter with desaturation");
-			Check(runtime.SetState({{"death_amount",0.0},{"death_focus",0.0},{"death_tunnel",0.0},{"crash_focus",.6},{"crash_lids",.8}},error,1.2),"crash focus and eyelids follow independent fade envelopes");
-			host.softened.clear(); runtime.Frame(viewport,1.2);
-			Check(host.softened.size() == 1 && Near(host.softened[0].sigma,9.6f*viewport.DpRatio(),.01f) &&
-				Near(host.softened[0].saturation,.772f,.001f),"crash uses warmer, less desaturated scene focus than death");
-			Bounds eyelids; Check(runtime.GetBounds("crash-eyelids",eyelids) && Near(eyelids.width,float(viewport.width)) &&
-				Near(eyelids.height,float(viewport.height)),"soft eyelids fill the viewport without a letterbox crop");
-			Check(runtime.SetState({{"crash_focus",0.0},{"crash_lids",0.0}},error,1.3),"crash fades retire before recovery or gameplay");
+			Check(runtime.SetState({{"death_amount",.2},{"death_shock",.85},{"death_focus",1.0},{"death_tunnel",.5},{"death_pulse",.4},{"death_focus_x",.62},{"death_focus_y",.44},{"death_strogg",1.0},{"death_defocus",0.0},{"death_visor",.4}},error,1.1),"death optics accept trauma, pulse, killer focus, strogg, defocus and visor state");
+			host.softened.clear(); host.deathOptics.clear(); host.wakeOptics.clear(); runtime.Frame(viewport,1.1);
+			Check(host.deathOptics.size() == 1 && host.softened.empty() && host.wakeOptics.empty() && Near(host.deathOptics[0].values[0],.2f,.001f) &&
+				Near(host.deathOptics[0].values[1],1.f,.001f) && Near(host.deathOptics[0].values[2],.5f,.001f) &&
+				Near(host.deathOptics[0].values[3],.4f,.001f) && Near(host.deathOptics[0].values[4],.62f,.001f) &&
+				Near(host.deathOptics[0].values[5],.44f,.001f) && Near(host.deathOptics[0].values[6],1.f,.001f) &&
+				Near(host.deathOptics[0].values[7],0.f,.001f),
+				"death optics combine grade, trauma, tunnel, pulse, focal UV, Strogg palette and 2D defocus scale in one pass");
+			Check(Near(float(runtime.PresentedValue("death-visor-strogg","opacity")->data[0]),.4f,.001f) &&
+				runtime.PresentedValue("death-visor-marine","display")->text == "none","Strogg visor optics select on Strogg death and hide Marine visor");
+			Check(runtime.SetState({{"death_strogg",0.0},{"death_fallback",1.0}},error,1.15),"death fallback switches off backdrop shader cleanly");
+			host.deathOptics.clear(); runtime.Frame(viewport,1.15);
+			Check(host.deathOptics.empty() && Near(float(runtime.PresentedValue("death-visor-marine","opacity")->data[0]),.4f,.001f) &&
+				Near(float(runtime.PresentedValue("death-vignette","opacity")->data[0]),.2f,.001f),"fallback hides backdrop shader and shows vector veils");
+			Check(runtime.SetState({{"death_amount",0.0},{"death_shock",0.0},{"death_focus",0.0},{"death_tunnel",0.0},{"death_pulse",0.0},{"death_visor",0.0},{"death_fallback",0.0},{"crash_focus",.6},{"crash_lids",.8},{"crash_drift",.4},{"crash_warmth",.9},{"crash_fallback",0.0}},error,1.2),"crash wake optics follow independent fade envelopes");
+			host.softened.clear(); host.wakeOptics.clear(); runtime.Frame(viewport,1.2);
+			Check(host.wakeOptics.size() == 1 && host.softened.empty() && Near(host.wakeOptics[0].values[0],.6f,.001f) &&
+				Near(host.wakeOptics[0].values[1],.8f,.001f) && Near(host.wakeOptics[0].values[2],.4f,.001f) &&
+				Near(host.wakeOptics[0].values[3],.9f,.001f),"airdefense1 crash uses single-pass wake optics instead of two-pass Gaussian blur");
+			Check(runtime.SetState({{"crash_fallback",1.0}},error,1.25),"crash fallback switches to vector eyelids cleanly");
+			host.wakeOptics.clear(); runtime.Frame(viewport,1.25);
+			Bounds eyelids; Check(host.wakeOptics.empty() && runtime.GetBounds("crash-eyelids",eyelids) && Near(eyelids.width,float(viewport.width)) &&
+				Near(eyelids.height,float(viewport.height)),"fallback eyelids fill the viewport without a letterbox crop");
+			Check(runtime.SetState({{"crash_focus",0.0},{"crash_lids",0.0},{"crash_drift",0.0},{"crash_warmth",0.0},{"crash_fallback",0.0}},error,1.3),"crash fades retire before recovery or gameplay");
 			Check(runtime.SetState({{"death_amount",0.0},{"recovery_amount",1.0}},error,2),"recovery is independent of death"); host.softened.clear(); runtime.Frame(viewport,2);
 			Check(!host.softened.empty() && Near(host.softened.back().sigma,20*viewport.DpRatio(),.01f),"recovery starts with soft acuity");
 			Check(runtime.SetState({{"recovery_amount",0.0}},error,3),"recovery completes"); host.softened.clear(); runtime.Frame(viewport,3);
@@ -6957,10 +6991,333 @@ static void CheckMultiplayerTextScale(ScreenHost& host, char** argv) {
 		{"setup.notice",std::string("Saved")},{"setup.rail",2.0}};
 	CheckTextScaleCase(host,{argv[26],"guis/menu/multiplayer.rui",setup,{"onActivate","setupOpen"},
 		{{{"setup-name-head","setup-name-viewport"},1},{{"setup-model-head","setup-model-value"},1},
-		 {{"setup-rotation-head","setup-rotation-track"},1},{{"setup-rail-label","setup-rail-0"},1},
+		 {{"setup-rotation-head","setup-rotation-track"},1},{{"setup-rail-head","setup-rail-swatch-wrap"},1},
+		 {{"setup-rail-head","setup-rail-track"},1},
 		 {{"setup-heading","setup-fields","setup-notice","setup-current-model","prompts"},0,2}},
 		{{"setup-name-viewport","setup-name"},{"setup-model-value","setup-model"},{"setup-rotation-track","setup-rotation"},
-		 {"setup-rail-6","setup-rail"},{"setup-rail-label","setup-rail"}},{"setup-fields"},{1.f,1.f,1.f}});
+		 {"setup-rail-swatch-wrap","setup-rail"},{"setup-rail-track","setup-rail"},{"setup-rail-head","setup-rail"}},{"setup-fields"},{1.f,1.f,1.f}});
+}
+
+// Comprehensive mobile & touch menu verification (AND-04.3, AND-04.4):
+// every dedicated 1:1 physical-dp touch document under guis/menu/touch/ (pak0
+// and Awakening pak3), menu-level touch overlays, mobile-fitting settings and
+// controls, and the loading screen's TAP TO CONTINUE prompt across 360 dp
+// portrait phones, landscape phones, and tablets.
+static void CheckTouchMobile(ScreenHost& host, const char* pak0MenuDir, const char* pak3MenuDir, const char* loadingPath) {
+	host.recordDraws = false;
+	const auto join = [](const char* dir, const char* rel) { return std::string(dir) + "/" + rel; };
+	Viewport phonePortrait;
+	phonePortrait.width = 472; phonePortrait.height = 1024; phonePortrait.displayScale = 1.3125f;
+	phonePortrait.safeTop = 36; phonePortrait.safeBottom = 24;
+	phonePortrait.variant = InterfaceVariant::Touch; phonePortrait.device = InterfaceDeviceClass::Phone;
+	phonePortrait.keyboard = false; phonePortrait.mouse = false; phonePortrait.gamepad = false;
+
+	Viewport phoneLandscape;
+	phoneLandscape.width = 1170; phoneLandscape.height = 540; phoneLandscape.displayScale = 1.3125f;
+	phoneLandscape.safeLeft = 36; phoneLandscape.safeRight = 36; phoneLandscape.safeBottom = 16;
+	phoneLandscape.variant = InterfaceVariant::Touch; phoneLandscape.device = InterfaceDeviceClass::Phone;
+	phoneLandscape.keyboard = false; phoneLandscape.mouse = false; phoneLandscape.gamepad = false;
+
+	Viewport tablet;
+	tablet.width = 1280; tablet.height = 800; tablet.displayScale = 1.5f;
+	tablet.variant = InterfaceVariant::Touch; tablet.device = InterfaceDeviceClass::Tablet;
+	tablet.keyboard = false; tablet.mouse = false; tablet.gamepad = false;
+
+	auto probeTouchDoc = [&](const std::string& path, const char* logical, const StateValues& values, const char* arrive,
+		std::initializer_list<const char*> expectedIds, const std::vector<std::string>& extraEvents = {}, bool allowCanvas = false) {
+		Document doc; std::vector<Diagnostic> diags;
+		const bool loaded = doc.Load(Read(path.c_str()), diags);
+		for (const auto& d : diags)
+			std::fprintf(stderr, "%s:%u:%u %s: %s\n", logical, unsigned(d.line), unsigned(d.column), d.pointer.c_str(), d.message.c_str());
+		Check(loaded && diags.empty(),
+			(std::string(logical) + " touch document loads cleanly").c_str());
+		Check(allowCanvas || doc.Model().canvasHeight == 0,
+			(std::string(logical) + " touch document uses 1:1 physical dp (no desktop canvas)").c_str());
+		const auto savedCVars = host.cvars;
+		for (const auto& [id, decl] : doc.Model().state)
+			if (!decl.cvar.empty()) host.cvars.emplace(decl.cvar, decl.initial);
+		Runtime rt(host);
+		Check(rt.Initialize() && rt.LoadDocument(doc, logical, diags),
+			(std::string(logical) + " touch document initializes runtime").c_str());
+		std::string err; Runtime::EventEffects fx;
+		double now = 1.0;
+		if (!values.empty()) Check(rt.SetState(values, err, now), (std::string(logical) + " state set").c_str());
+		if (arrive && *arrive && rt.HasEvent(arrive)) {
+			Check(rt.RunEvent(arrive, now += .1, fx, err), (std::string(logical) + " arrive event").c_str());
+		}
+		rt.Frame(phonePortrait, now += 1.0);
+		for (const char* id : expectedIds) {
+			Bounds box;
+			const bool hasBounds = rt.GetBounds(id, box);
+			if (!hasBounds || box.width < 1.f || box.height < 1.f)
+				std::fprintf(stderr, "%s: expected control %s has empty bounds\n", logical, id);
+			Check(hasBounds && box.width >= 1.f && box.height >= 1.f,
+				(std::string(logical) + " control " + id + " lays out on 360dp portrait phone").c_str());
+			if (box.x < -1.5f || box.x + box.width > static_cast<float>(phonePortrait.width) + 1.5f)
+				std::fprintf(stderr, "%s: control %s overflows 360dp portrait width (x=%.1f w=%.1f viewW=%d)\n",
+					logical, id, box.x, box.width, phonePortrait.width);
+			Check(box.x >= -1.5f && box.x + box.width <= static_cast<float>(phonePortrait.width) + 1.5f,
+				(std::string(logical) + " control " + id + " fits 360dp portrait phone width").c_str());
+		}
+		for (const auto& ev : extraEvents) {
+			Check(rt.RunEvent(ev, now += .1, fx, err), (std::string(logical) + " event " + ev).c_str());
+			rt.Frame(phonePortrait, now += 1.0);
+		}
+		// Landscape phone, tablet, and 200% text scale render cleanly.
+		rt.Frame(phoneLandscape, now += .5);
+		rt.Frame(tablet, now += .5);
+		Viewport bigText = phonePortrait; bigText.textScale = 2.f;
+		rt.Frame(bigText, now += .5);
+		host.cvars = savedCVars;
+	};
+
+	// 1. All 29 dedicated 1:1 physical-dp touch documents (pak0 + Awakening pak3).
+	probeTouchDoc(join(pak0MenuDir, "touch/msgbox.rui"), "guis/menu/touch/msgbox.rui",
+		{{"title", std::string("Confirm")}, {"message", std::string("Leave?")}, {"visible_msgbox", true}, {"visible_left", true}, {"visible_right", true}},
+		"onActivate", {"msg_yes", "msg_no"});
+	probeTouchDoc(join(pak0MenuDir, "touch/presetcheck.rui"), "guis/menu/touch/presetcheck.rui",
+		{{"check_recommendedTier", 4.0}, {"check_currentTier", 2.0}},
+		"onActivate", {"check_yes", "check_no", "check_later"});
+	probeTouchDoc(join(pak0MenuDir, "touch/multiplayer.rui"), "guis/menu/touch/multiplayer.rui",
+		{{"setup.model_count", 2.0}, {"setup.model.0.name", std::string("Kane")}, {"setup.name", std::string("Player")}},
+		"onActivate", {"mp_back", "join", "create", "setup"}, {"setupOpen", "setupClose"});
+	for (const auto& [dir, rel, logical] : std::vector<std::tuple<const char*, const char*, const char*>>{
+		{pak0MenuDir, "touch/loadgame.rui", "guis/menu/touch/loadgame.rui"},
+		{pak0MenuDir, "touch/loadgame_strogg.rui", "guis/menu/touch/loadgame_strogg.rui"},
+		{pak3MenuDir, "touch/loadgame_awakening.rui", "guis/menu/touch/loadgame_awakening.rui"}}) {
+		probeTouchDoc(join(dir, rel), logical,
+			{{"load.count", 2.0}, {"load.first", 0.0}, {"load.selected", 0.0}, {"load.row0.name", std::string("QuickSave")}},
+			"onActivate", {"load_back", "row-0", "load_go", "load_delete"}, {"deleteModalShow", "deleteModalHide"});
+	}
+	for (const auto& [dir, rel, logical] : std::vector<std::tuple<const char*, const char*, const char*>>{
+		{pak0MenuDir, "touch/savegame.rui", "guis/menu/touch/savegame.rui"},
+		{pak0MenuDir, "touch/savegame_strogg.rui", "guis/menu/touch/savegame_strogg.rui"},
+		{pak3MenuDir, "touch/savegame_awakening.rui", "guis/menu/touch/savegame_awakening.rui"}}) {
+		probeTouchDoc(join(dir, rel), logical,
+			{{"save.count", 1.0}, {"save.first", 0.0}, {"save.selected", 0.0}, {"save.name", std::string("Medic")}},
+			"onActivate", {"save_back", "save-name", "save_go", "row-0"}, {"overwriteModalShow", "overwriteModalHide"});
+	}
+	probeTouchDoc(join(pak0MenuDir, "touch/chapters.rui"), "guis/menu/touch/chapters.rui",
+		{{"chapter.count", 2.0}, {"chapter.first", 0.0}, {"chapter.selected", 0.0}, {"chapter.row0.name", std::string("Air Defense Bunker")}},
+		"onActivate", {"chapter_back", "row-0", "chapter_start"});
+	probeTouchDoc(join(pak0MenuDir, "touch/arena.rui"), "guis/menu/touch/arena.rui",
+		{{"arena_loaded", true}, {"arena_canStart", true}, {"arena_difficulty", 2.0}, {"arenaCampaignProgress", 3.0}, {"arena_canReset", true}},
+		"onActivate", {"arena_back", "arena_start", "tier-0"});
+	probeTouchDoc(join(pak0MenuDir, "touch/demos.rui"), "guis/menu/touch/demos.rui",
+		{{"demos.count", 1.0}, {"demos.first", 0.0}, {"demos.selected", 0.0}, {"demos.canPlay", true}, {"demos.canDelete", true}},
+		"onActivate", {"demo_back", "row-0", "demo_play", "demo_delete"});
+	probeTouchDoc(join(pak0MenuDir, "touch/joingame.rui"), "guis/menu/touch/joingame.rui",
+		{{"join.count", 2.0}, {"join.first", 0.0}, {"join.selected", 0.0}, {"join.listed", 2.0}},
+		"onActivate", {"join_back", "server-0", "join_server"}, {"joinIpOpen", "joinIpModalHide", "findOpen", "findModalHide"});
+	probeTouchDoc(join(pak0MenuDir, "touch/createserver.rui"), "guis/menu/touch/createserver.rui",
+		{{"create.map_count", 4.0}, {"create.map_first", 0.0}, {"create.map_selected", 0.0}, {"create.any_modified", true}},
+		"onActivate", {"create_back", "create_start", "create_reset"}, {"tab_maps", "tab_match", "tab_rules", "tab_modifiers", "tab_server"});
+	probeTouchDoc(join(pak0MenuDir, "touch/mp_welcome.rui"), "guis/menu/touch/mp_welcome.rui",
+		{{"mp.welcome.team_mode", true}, {"mp.join0.shown", true}, {"mp.join0.available", true}},
+		"open", {"join-slot-0", "prompt-mainmenu", "prompt-leave"}, {"tab_server", "tab_players", "tab_settings", "tab_join"});
+	probeTouchDoc(join(pak0MenuDir, "touch/mp_escape.rui"), "guis/menu/touch/mp_escape.rui",
+		{{"mp.action0.shown", true}, {"mp.action0.available", true}, {"mp.players.a.shown", true}, {"mp.players.a.count", 1.0}},
+		"open", {"team-slot-0", "escape_resume"}, {"tab_players", "tab_vote", "tab_match", "tab_settings", "tab_voice", "tab_server", "tab_admin"});
+	// Touch Escape regression checks: Admin kick/ban confirm uses frozen identity & 360 dp phone fit.
+	{
+		Document escDoc; std::vector<Diagnostic> escDiags;
+		Check(escDoc.Load(Read(join(pak0MenuDir, "touch/mp_escape.rui").c_str()), escDiags) && escDiags.empty(),
+			"touch/mp_escape.rui loads for regression checks");
+		for (const char* actName : {"mpAdminKickConfirmed", "mpAdminBanConfirmed"}) {
+			const auto it = escDoc.Model().actions.find(actName);
+			Check(it != escDoc.Model().actions.end(), "touch admin confirmed action exists");
+			Check(it->second.arguments.at("client").state == "card.admin_confirm_client" &&
+				it->second.arguments.at("identity").state == "card.admin_confirm_identity",
+				"touch admin confirm sends frozen client & identity");
+		}
+		Runtime rt(host);
+		Check(rt.Initialize() && rt.LoadDocument(escDoc, "guis/menu/touch/mp_escape.rui", escDiags), "touch escape runtime");
+		std::string err; Runtime::EventEffects fx;
+		Check(rt.SetState({{"mp.admin.valid", false}, {"mp.vote.map.row_shown", true}}, err, 1.0), "touch escape state");
+		Check(rt.RunEvent("open", 1.01, fx, err), "touch escape open");
+		Check(rt.RunEvent("tab_admin", 1.05, fx, err), "touch escape admin tab");
+		rt.Frame(phonePortrait, 1.3);
+		Bounds pwBox, pwView;
+		Check(rt.GetBounds("admin-password", pwBox) && pwBox.x >= 0.f && pwBox.x + pwBox.width <= static_cast<float>(phonePortrait.width) + 1.5f,
+			"touch admin password row fits within 360 dp phone width");
+		Check(rt.GetBounds("admin-password-viewport", pwView) && pwView.x + pwView.width <= pwBox.x + pwBox.width + 1.f,
+			"touch admin password text field stays inside its row on 360 dp phone");
+		Check(rt.RunEvent("tab_vote", 1.4, fx, err), "touch escape vote tab");
+		rt.Frame(phonePortrait, 1.6);
+		Bounds voteBox, voteVal;
+		Check(rt.GetBounds("vote-row-map", voteBox) && voteBox.x >= 0.f && voteBox.x + voteBox.width <= static_cast<float>(phonePortrait.width) + 1.5f,
+			"touch vote row fits within 360 dp phone width");
+		Check(rt.GetBounds("vote-row-map-value", voteVal) && voteVal.x + voteVal.width <= voteBox.x + voteBox.width + 1.f,
+			"touch vote choice value stays inside its row on 360 dp phone");
+		// Admin console exposes explicit Send and Tab buttons on touch.
+		Check(rt.SetState({{"mp.admin.valid", true}}, err, 1.7), "touch admin live");
+		Check(rt.RunEvent("tab_admin", 1.72, fx, err) && rt.RunEvent("admin_section_console", 1.74, fx, err), "touch admin console");
+		rt.Frame(phonePortrait, 1.9);
+		Bounds cmdSend, cmdTab;
+		Check(rt.GetBounds("admin-command-send", cmdSend) && cmdSend.width > 0.f &&
+			rt.GetBounds("admin-command-tab", cmdTab) && cmdTab.width > 0.f,
+			"touch admin console shows explicit Send and Tab buttons");
+	}
+	probeTouchDoc(join(pak0MenuDir, "touch/mp_buy.rui"), "guis/menu/touch/mp_buy.rui",
+		{{"mp.buy.weapons_count", 2.0}, {"mp.buy0.shown", true}, {"mp.buy0.available", true}, {"mp.buy0.label", std::string("Machinegun")}},
+		"open", {"buy_close", "buy-0"});
+	{
+		Document buyDoc; std::vector<Diagnostic> buyDiags;
+		Check(buyDoc.Load(Read(join(pak0MenuDir, "touch/mp_buy.rui").c_str()), buyDiags) && buyDiags.empty(),
+			"touch/mp_buy.rui loads for focus order check");
+		Runtime rt(host);
+		Check(rt.Initialize() && rt.LoadDocument(buyDoc, "guis/menu/touch/mp_buy.rui", buyDiags), "touch buy runtime");
+		std::string err; Runtime::EventEffects fx;
+		Check(rt.SetState({{"mp.buy0.shown", true}, {"mp.buy1.shown", true}}, err, 1.0), "touch buy two items");
+		Check(rt.RunEvent("open", 1.01, fx, err), "touch buy open");
+		rt.Frame(phonePortrait, 1.3);
+		Check(rt.FocusedControl() == "buy-0", "touch buy focuses the first shown item, not the last");
+	}
+	probeTouchDoc(join(pak0MenuDir, "touch/mp_summary.rui"), "guis/menu/touch/mp_summary.rui",
+		{{"mp.players.a.shown", true}, {"mp.players.a.count", 2.0}, {"mp.score", std::string("MARINES 5 - 3 STROGG")},
+		 {"mp.summary.channels", true}},
+		"open", {"summary_next", "summary-chat-field", "summary-chat-send", "summary-chat-channel", "header-score"},
+		{"tab_statistics", "tab_scoreboard", "tab_summary"});
+	probeTouchDoc(join(pak0MenuDir, "touch/credits.rui"), "guis/menu/touch/credits.rui", {}, "onActivate", {"credits_back_touch"}, {}, true);
+	{
+		Document oskDoc; std::vector<Diagnostic> oskDiags;
+		const std::string oskPath = join(pak0MenuDir, "touch/keyboard.rui");
+		Check(oskDoc.Load(Read(oskPath.c_str()), oskDiags) && oskDiags.empty(), "touch/keyboard.rui loads cleanly");
+		Check(oskDoc.Model().FindNode("osk-panel") != nullptr, "touch/keyboard.rui preserves osk-panel node ID for C++ hit test");
+		probeTouchDoc(oskPath, "guis/menu/touch/keyboard.rui", {}, "onActivate", {"osk-panel", "osk-key-0", "osk-done"});
+	}
+	for (const auto& [dir, rel, back] : std::vector<std::tuple<const char*, const char*, const char*>>{
+		{pak0MenuDir, "touch/game.rui", "game_back"},
+		{pak0MenuDir, "touch/controls.rui", "controls_back"},
+		{pak0MenuDir, "touch/audio.rui", "audio_back"},
+		{pak0MenuDir, "touch/system.rui", "settings_back"},
+		{pak0MenuDir, "touch/mp_preferences.rui", "mpprefs_back"},
+		{pak3MenuDir, "touch/game_awakening.rui", "game_back"},
+		{pak3MenuDir, "touch/controls_awakening.rui", "controls_back"},
+		{pak3MenuDir, "touch/audio_awakening.rui", "audio_back"},
+		{pak3MenuDir, "touch/system_awakening.rui", "settings_back"}}) {
+		probeTouchDoc(join(dir, rel), (std::string("guis/menu/") + rel).c_str(), {}, "onActivate", {back});
+	}
+
+	// 2. Menu-level touch overlays: depart mirroring, pause objectives gate, title continue card.
+	Viewport phoneCanvas = phonePortrait;
+	phoneCanvas.canvasHeight = 720;
+	{
+		Document doc; std::vector<Diagnostic> diags;
+		Check(doc.Load(Read(join(pak0MenuDir, "title.rui").c_str()), diags) && diags.empty(), "title.rui loads for touch overlay check");
+		Runtime rt(host);
+		Check(rt.Initialize() && rt.LoadDocument(doc, "guis/menu/title.rui", diags), "title.rui runtime init");
+		std::string err; Runtime::EventEffects fx;
+		Check(rt.SetState({{"menu_continue", true}, {"menu_continue_title", std::string("Air Defense Bunker")}}, err, 1.0), "title continue state");
+		Check(rt.RunEvent("open", 1.1, fx, err), "title open");
+		rt.Frame(phoneCanvas, 2.0);
+		const auto pageDisp = rt.PresentedValue("touch", "display");
+		Check(pageDisp && pageDisp->text != "none", "title shows touch layer in touch variant");
+		const auto cardDisp = rt.PresentedValue("touch-continue-card", "display");
+		Check(cardDisp && cardDisp->text != "none", "title shows touch-continue-card when menu_continue is true");
+		Check(rt.PlayTimeline("depart", 2.1), "title depart timeline plays");
+		rt.Frame(phoneCanvas, 3.0);
+		const auto pageOp = rt.PresentedValue("touch", "opacity");
+		Check(pageOp && pageOp->data[0] < 0.05, "title depart fades touch layer out so parent does not bleed through");
+	}
+	{
+		Document doc; std::vector<Diagnostic> diags;
+		Check(doc.Load(Read(join(pak0MenuDir, "pause.rui").c_str()), diags) && diags.empty(), "pause.rui loads for touch overlay check");
+		Runtime rt(host);
+		Check(rt.Initialize() && rt.LoadDocument(doc, "guis/menu/pause.rui", diags), "pause.rui runtime init");
+		std::string err; Runtime::EventEffects fx;
+		Check(rt.RunEvent("onActivate", 1.0, fx, err), "pause activate");
+		rt.Frame(phoneCanvas, 2.0);
+		Check(rt.RunEvent("objectivesShow", 2.1, fx, err), "pause objectivesShow");
+		rt.Frame(phoneCanvas, 3.0);
+		const auto pageDisp = rt.PresentedValue("touch", "display");
+		const auto objDisp = rt.PresentedValue("touch-objectives", "display");
+		Check(pageDisp && pageDisp->text == "none", "pause hides touch layer while objectives overlay is open");
+		Check(objDisp && objDisp->text != "none", "pause shows touch-objectives overlay in touch variant");
+	}
+
+	// 3. Mobile-fitting DISPLAY (SCREEN tab) and CONTROLS (TOUCH tab + gamepad gating).
+	{
+		Document doc; std::vector<Diagnostic> diags;
+		Check(doc.Load(Read(join(pak0MenuDir, "touch/system.rui").c_str()), diags) && diags.empty(), "touch/system.rui loads");
+		const auto savedCVars = host.cvars;
+		for (const auto& [id, decl] : doc.Model().state)
+			if (!decl.cvar.empty()) host.cvars.emplace(decl.cvar, decl.initial);
+		Runtime rt(host);
+		Check(rt.Initialize() && rt.LoadDocument(doc, "guis/menu/touch/system.rui", diags), "touch/system.rui runtime");
+		std::string err; Runtime::EventEffects fx;
+		Check(rt.SetState({{"settings.open", true}, {"settings.phase", 1.0}}, err, 0.9), "touch system editable state");
+		Check(rt.RunEvent("onActivate", 1.0, fx, err), "touch system activate");
+		rt.Frame(phonePortrait, 1.5);
+		Check(rt.RunEvent("tab_screen", 1.6, fx, err), "touch system open SCREEN");
+		rt.Frame(phonePortrait, 2.0);
+		for (const char* hidden : {"settings_window_mode", "settings_window_width", "settings_window_height",
+			"settings_multiscreen-unit", "settings_display_mode-unit"}) {
+			const auto d = rt.PresentedValue(hidden, "display");
+			Check(d && d->text == "none", (std::string("mobile SCREEN hides ") + hidden).c_str());
+		}
+		Check(rt.FocusedControl() == "settings_vsync", "mobile SCREEN focuses VSync first instead of hidden Window Mode");
+		// On a landscape phone, V-Sync and Frame Rate Cap sit cleanly side-by-side with no blank left gap.
+		rt.Frame(phoneLandscape, 2.5);
+		Bounds vsyncBox, capBox;
+		Check(rt.GetBounds("settings_vsync", vsyncBox) && rt.GetBounds("settings_framecap", capBox), "landscape SCREEN row bounds");
+		Check(vsyncBox.x < capBox.x && std::abs(vsyncBox.y - capBox.y) < 2.f,
+			"landscape mobile SCREEN places V-Sync and Frame Rate Cap side-by-side with no empty left gap");
+		host.cvars = savedCVars;
+	}
+	{
+		Document doc; std::vector<Diagnostic> diags;
+		Check(doc.Load(Read(join(pak0MenuDir, "touch/controls.rui").c_str()), diags) && diags.empty(), "touch/controls.rui loads");
+		const auto savedCVars = host.cvars;
+		for (const auto& [id, decl] : doc.Model().state)
+			if (!decl.cvar.empty()) host.cvars.emplace(decl.cvar, decl.initial);
+		Runtime rt(host);
+		Check(rt.Initialize() && rt.LoadDocument(doc, "guis/menu/touch/controls.rui", diags), "touch/controls.rui runtime");
+		std::string err; Runtime::EventEffects fx;
+		Check(rt.SetState({{"controls.touchLayout", true}}, err, 1.0), "controls touchLayout true");
+		Check(rt.RunEvent("onActivate", 1.1, fx, err), "touch controls activate");
+		rt.Frame(phonePortrait, 1.5);
+		const auto tabLbl = rt.PresentedValue("touch-tab-mouse-label", "text");
+		Check(tabLbl && tabLbl->text == "#str_232733", "touch controls labels first category TOUCH without mouse");
+		const auto moveTab = rt.PresentedValue("touch-tab-move", "display");
+		Check(moveTab && moveTab->text == "none", "touch controls hides Movement bindings without keyboard or gamepad");
+		Check(rt.RunEvent("tab_mouse", 1.6, fx, err), "open TOUCH category");
+		rt.Frame(phonePortrait, 2.0);
+		const auto pageTitle = rt.PresentedValue("touch-page-title", "text");
+		Check(pageTitle && pageTitle->text == "#str_232733", "touch controls header reads TOUCH when TOUCH category is open");
+		const auto fl = rt.PresentedValue("controls_freelook", "display");
+		Check(fl && fl->text == "none", "touch controls hides Free Look without a mouse");
+		const auto tc = rt.PresentedValue("controls_touchcontrols", "display");
+		Check(tc && tc->text != "none", "touch controls shows On-Screen Controls row");
+		// Plugging in a gamepad brings back binding categories.
+		Viewport phoneWithPad = phonePortrait; phoneWithPad.gamepad = true;
+		rt.Frame(phoneWithPad, 2.5);
+		const auto moveTabWithPad = rt.PresentedValue("touch-tab-move", "display");
+		Check(moveTabWithPad && moveTabWithPad->text != "none", "touch controls reveals Movement bindings when a gamepad is connected");
+		host.cvars = savedCVars;
+	}
+
+	// 4. Loading screen TAP TO CONTINUE prompt in touch variant.
+	{
+		Document doc; std::vector<Diagnostic> diags;
+		Check(doc.Load(Read(loadingPath), diags) && diags.empty(), "loading.rui loads for touch prompt check");
+		Runtime rt(host);
+		Check(rt.Initialize() && rt.LoadDocument(doc, "guis/loading/loading.rui", diags), "loading.rui runtime");
+		std::string err;
+		Check(rt.SetState({{"loading_ready", true}, {"prompt.glyphs", 0.0}}, err, 1.0), "loading ready state");
+		rt.Frame(phoneCanvas, 1.5);
+		const auto touchPrompt = rt.PresentedValue("progress-prompt-text", "text");
+		Check(touchPrompt && touchPrompt->text == "#str_233410", "loading screen shows TAP TO CONTINUE in touch variant");
+		Viewport desktop; desktop.canvasHeight = 720; desktop.width = 1280; desktop.height = 720;
+		rt.Frame(desktop, 2.0);
+		const auto deskPrompt = rt.PresentedValue("progress-prompt-text", "text");
+		Check(deskPrompt && deskPrompt->text == "#str_200937", "loading screen keeps PRESS ANY KEY TO CONTINUE on desktop");
+		Check(rt.SetState({{"prompt.glyphs", 1.0}}, err, 2.1), "loading controller glyphs active");
+		rt.Frame(phoneCanvas, 2.5);
+		const auto padPrompt = rt.PresentedValue("progress-prompt-text", "text");
+		Check(padPrompt && padPrompt->text == "#str_200984", "loading screen shows glyph + CONTINUE when controller active");
+	}
+	host.recordDraws = true;
 }
 
 int main(int argc, char** argv) {
@@ -7024,6 +7381,11 @@ int main(int argc, char** argv) {
  if (argc >= 3 && std::string(argv[1]) == "--safe-area") {
      ScreenHost host; CheckSafeAreas(host,argv+2,argc-2);
      std::printf("retained safe area: %d checks passed\n",checks); return 0;
+ }
+ if (argc == 5 && std::string(argv[1]) == "--touch") {
+     ScreenHost host; CheckTouchMobile(host,argv[2],argv[3],argv[4]);
+     Check(host.errors == 0,"no retained touch diagnostics");
+     std::printf("retained touch mobile: %d checks passed\n",checks); return 0;
  }
  if (argc == 3 && std::string(argv[1]) == "--quick-chat") {
      ScreenHost host; CheckQuickChat(host,argv[2]);

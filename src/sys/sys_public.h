@@ -77,10 +77,11 @@ class idStr;
 
 #endif
 
-// Mac OSX
+// Mac OSX / iOS / visionOS
 #if defined(MACOS_X) || defined(__APPLE__)
 
 #define BUILD_OS_ID					1
+#include <TargetConditionals.h>
 #ifdef __ppc__
 	#define	BUILD_STRING				"macos-ppc"
 	#define	CPUSTRING					"ppc"
@@ -90,11 +91,31 @@ class idStr;
 	#define	CPUSTRING					"x86"
 	#define CPU_EASYARGS				1
 #elif defined(__x86_64__)
-	#define	BUILD_STRING				"macos-x64"
+	#if defined(TARGET_OS_VISION) && TARGET_OS_VISION
+		#define	BUILD_STRING			"visionos-sim-x64"
+	#elif defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+		#define	BUILD_STRING			"ios-sim-x64"
+	#else
+		#define	BUILD_STRING			"macos-x64"
+	#endif
 	#define	CPUSTRING					"x64"
 	#define CPU_EASYARGS				1
 #elif defined(__aarch64__) || defined(__arm64__)
-	#define	BUILD_STRING				"macos-arm64"
+	#if defined(TARGET_OS_VISION) && TARGET_OS_VISION
+		#if defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR
+			#define	BUILD_STRING		"visionos-sim-arm64"
+		#else
+			#define	BUILD_STRING		"visionos-arm64"
+		#endif
+	#elif defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+		#if defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR
+			#define	BUILD_STRING		"ios-sim-arm64"
+		#else
+			#define	BUILD_STRING		"ios-arm64"
+		#endif
+	#else
+		#define	BUILD_STRING			"macos-arm64"
+	#endif
 	#define	CPUSTRING					"arm64"
 	#define CPU_EASYARGS				1
 #else
@@ -456,6 +477,14 @@ typedef struct engineWindowState_s {
 
 extern engineWindowState_t engineWindowState;
 
+// Platform-neutral mobile/host audio ducking and touch chrome HUD clearance
+// (shared by iOS/visionOS shells and Android audio focus / touch controls).
+void			Sys_SetHostAudioDuckGain( float gain );
+float			Sys_GetHostAudioDuckGain( void );
+void			Sys_SetTouchHudInsets( float topWindowPoints, float bottomEdgeWindowPoints );
+float			Sys_GetTouchHudTopInset( void );
+float			Sys_GetTouchHudBottomEdge( void );
+
 // NULL-terminated list of the sys_lang values the engine knows, in the order
 // the cvar offers them. Framework code matches string-table and pak names
 // against it so a stray file cannot invent a language with no font or codepage
@@ -474,6 +503,9 @@ unsigned char	Sys_GetConsoleKey( bool shifted );
 // does nothing on win32, as SE_KEY == SE_CHAR there
 // on other OSes, consider the keyboard mapping
 unsigned char	Sys_MapCharForKey( int key );
+// Return a localized layout display label (UTF-8/ASCII) for a layout-independent
+// K_SC_* scancode keynum using the active keyboard layout, or NULL if unavailable.
+const char *	Sys_GetLocalizedKeyName( int keynum );
 
 // keyboard input polling
 int				Sys_PollKeyboardInputEvents( void );

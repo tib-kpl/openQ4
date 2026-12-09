@@ -12,7 +12,7 @@ from build_retained_screens import (CANVAS_W, FULL, OLIVE, ORANGE, TEXT, VALUE, 
                                     label, length, linear, number, path, rgb, solid, stroke, text_sum, text_times, text_width, transform,
                                     typeface, vector)
 from retained_create_server import text_row
-from retained_mp_menus import cvar_state, in_game_plate, setting_action, stack_row, value_row
+from retained_mp_menus import cvar_state, in_game_plate, rainbow_rail_row, setting_action, stack_row, value_row
 from retained_saves import table_text
 
 MODEL_ROWS = 128  # Bounded choice page, not a limit on the installed catalog.
@@ -89,35 +89,10 @@ def proposal(doc: Document, ident: str, field: str, *, value: dict, expected: st
 
 
 def rail_row(doc: Document) -> tuple[dict, list[str]]:
-    """Stock hues, vector chips, 44 dp targets and a selected chip's taller ink."""
-    swatches = ((1, 0, 0), (1, .501, 0), (1, 1, 0), (0, 1, 0), (0, 1, 1), (0, 0, 1), (1, 0, .501))
-    shape = [(6, 1), ({"fraction": 1}, 1), ({"fraction": 1}, {"fraction": 1, "dp": -1}),
-             (0, {"fraction": 1, "dp": -1}), (0, 7)]
-    children = [vector("setup-rail-plate", FULL, [path("plate", shape, fill=solid(rgb(OLIVE, .12)),
-                                                                  stroke=stroke(solid(rgb(OLIVE, .32)), 1))]),
-                # In the rows' own label style, on the row's middle line: it stood
-                # smaller, in olive, at the row's top.
-                label("setup-rail-label", "#str_200981", {**absolute(left=21, top=13, width=VALUE_X-29, height=26),
-                      **typeface("lowpixel", 15, 26, [1, 1, 1, 0.8])})]
-    controls = []
-    for row, tint in enumerate(swatches):
-        ident = f"setup-rail-{row}"
-        selected = {"op": "==", "args": [{"state": "setup.rail"}, row]}
-        ring = vector(f"{ident}-ring", {**absolute(left=13, top=11, width=18, height=22), "opacity": number(0)}, [
-            path("ring", [(.75, .75), (17.25, .75), (17.25, 21.25), (.75, 21.25)], stroke=stroke(solid(rgb(ORANGE)), 1.5))])
-        chip = vector(f"{ident}-chip", {**absolute(left=16, top=17, width=12, height=10), "transform": transform()}, [
-            path("chip", [(0, 0), (12, 0), (12, 10), (0, 10)], fill=solid([*tint, 1]))])
-        doc.bind(f"{ident}.selected", f"{ident}-chip", "transform",
-                 [0, {"op": "select", "args": [selected, -3, 0]}, 1, {"op": "select", "args": [selected, 1.6, 1]}, 0])
-        states = doc.states(ident, {state: [(f"{ident}-ring", "opacity", number(alpha))]
-                                  for state, alpha in (("default", 0), ("hover", .6), ("focus", 1), ("pressed", 1), ("disabled", 0))})
-        action = proposal(doc, f"rail{row}", "rail", value=row, expected="setup.observed_rail")
-        children.append(group(ident, absolute(left=VALUE_X + 44*row, top=4, width=44, height=44), [ring, chip],
-                              control={"role": "button", "label": "#str_200981", "action": action, "states": states,
-                                       "context": {"op": "numberText", "args": [{"state": "setup.catalog"}]}}))
-        controls.append(ident)
-    return group("setup-rail", {"position": keyword("relative"), "width": length(WIDTH), "height": length(52),
-                                 "flex-shrink": number(0)}, children), controls
+    """Bespoke Quake Live 26-color rainbow rail slider with live color block."""
+    action = proposal(doc, "rail", "rail", value={"input": "value"}, expected="setup.observed_rail", kind="number")
+    return rainbow_rail_row(doc, "setup-rail", WIDTH, VALUE_X, value={"state": "setup.rail"}, action=action,
+                            row_h=ROW_H, wrap=True), ["setup-rail"]
 
 
 def hud_rows(doc: Document, width: float, value_x: float, row_h: float, prefix: str, placement: str = "setup-fields",
@@ -222,49 +197,26 @@ def weapon_order_modal(doc: Document) -> dict:
     doc.events["weaponOrderResetPressed"] = [{"op": "action", "action": "weaponOrderReset"}]
     modal = confirmation(doc, "weaponOrderModal", WEAPON_ORDER_TITLE, PLACEHOLDER, None, yes_event="weaponOrderResetPressed", wide_title=True,
                          height_u=height_u, top_u=(480 - height_u) / 2, actions_u=list_end + 8, contents=[switch, hint, column],
-                         yes_key=WEAPON_ORDER_RESET, no_key="#str_200923", width_dp=width_dp, initial="order-use")
+                         yes_key=WEAPON_ORDER_RESET, no_key="#str_200923", width_dp=width_dp, action_w=240.0, initial="order-use")
     return modal
 
 
 def check_weapon_order_fits() -> None:
     """The dialog's texts fit in every language: its title in the wide title
-    slot, the switch's label in its column, the hint in its two lines and the
-    weapons' names in their rows."""
+    slot, the switch's label in its column, the hint in its two lines, the
+    weapons' names in their rows, and both action buttons."""
     import build_retained_screens as b
     over = {}
     width_dp, list_w = U * WEAPON_ORDER_WIDTH, U * (WEAPON_ORDER_WIDTH - 44)
+    action_room = 240.0 - 26.0 - 14.0
     for key, face, size, room in ((WEAPON_ORDER_TITLE, "marine", 20, width_dp * (1 - 7 / 512) - 6 - (width_dp * 14 / 512 + 17)),
-                                  (WEAPON_ORDER_USE, "lowpixel", 15, list_w * 0.6 - 29), (WEAPON_ORDER_HINT, "lowpixel", 14, 2 * list_w)):
+                                  (WEAPON_ORDER_USE, "lowpixel", 15, list_w * 0.6 - 29), (WEAPON_ORDER_HINT, "lowpixel", 14, 2 * list_w),
+                                  (WEAPON_ORDER_RESET, "marine", 20, action_room), ("#str_200923", "marine", 20, action_room)):
         for language, text in table_text(key).items():
             if text_width(face, text, size) > room:
                 over[(key, language)] = round(text_width(face, text, size))
     if over:
         raise SystemExit(f"WEAPON ORDER's texts past their room: {over}")
-
-
-def stack_rail(doc: Document, row: dict) -> None:
-    """The rail colour row above 100 % text: its label across the row on a
-    line that grows with the text, the swatches, furniture, under it from the
-    label's edge (retained_mp_menus.stack_row's layout)."""
-    larger = {"op": ">", "args": [TEXT, 1]}
-    line = text_times(26)
-    height = row["properties"]["height"]["value"]
-    doc.bind("text.setup-rail.height", "setup-rail", "height", {"op": "select", "args": [larger, text_sum(height, line), height]})
-    caption = next(child for child in row["children"] if child["id"] == "setup-rail-label")["properties"]
-    for language, text in table_text("#str_200981").items():
-        if text_width(caption["font-family"]["value"], text, caption["font-size"]["value"] * 2) > WIDTH - 33:
-            raise SystemExit(f"the rail colour's label in {language} does not hold one line of its row at 200 % text")
-    doc.bind("text.setup-rail-label.width", "setup-rail-label", "width", {"op": "select", "args": [larger, WIDTH - 33, caption["width"]["value"]]})
-    doc.bind("text.setup-rail-label.height", "setup-rail-label", "height", {"op": "select", "args": [larger, line, caption["height"]["value"]]})
-    # The label stands on the row's middle line at 100 %, and on its own line at the row's top above it.
-    doc.bind("text.setup-rail-label.top", "setup-rail-label", "top", {"op": "select", "args": [larger, 0, caption["top"]["value"]]})
-    for child in row["children"]:
-        if child.get("control"):
-            index = int(child["id"].rsplit("-", 1)[1])
-            props = child["properties"]
-            doc.bind(f"text.{child['id']}.left", child["id"], "left", {"op": "select", "args": [larger, 21 + 44 * index, props["left"]["value"]]})
-            doc.bind(f"text.{child['id']}.top", child["id"], "top",
-                     {"op": "select", "args": [larger, text_sum(props["top"]["value"], line), props["top"]["value"]]})
 
 
 def player_setup(doc: Document) -> dict:
@@ -295,7 +247,7 @@ def player_setup(doc: Document) -> dict:
     for ident, key, field, size, empty in (("name", "#str_200078", "name", 23, False),
                                           ("clan", "#str_200079", "clan", 12, True)):
         node = f"setup-{ident}"
-        row = text_row(doc, node, key, WIDTH, VALUE_X, f"setup.{field}", "unused", size, ROW_H, allow_empty=empty)
+        row = text_row(doc, node, key, WIDTH, VALUE_X, f"setup.{field}", "unused", size, ROW_H, allow_empty=empty, color_escapes=True)
         # Text Enter carries its exact proposal to the session; it is never
         # reconstructed by reading a later GUI-state string from a bare verb.
         generated_action = row["control"]["action"]
@@ -350,12 +302,10 @@ def player_setup(doc: Document) -> dict:
         row["properties"].update({"position": keyword("relative"), "left": length(0), "top": length(0),
                                    "flex-shrink": number(0)})
     stackable = ("setup-name", "setup-clan", "setup-model", "setup-model-marine", "setup-model-strogg",
-                 "setup-rotation", "setup-handicap")
+                 "setup-rotation", "setup-rail", "setup-handicap")
     for row in rows:
         if row["id"] in stackable:
             stack_row(doc, row, WIDTH, VALUE_X, ROW_H)
-        elif row["id"] == "setup-rail":
-            stack_rail(doc, row)
         else:
             fixed_text(doc, row)
     fields = group("setup-fields", {**absolute(left=FIELDS_LEFT, top=U*(SETUP_TOP+28), width=WIDTH+16, height=U*FIELDS_H),

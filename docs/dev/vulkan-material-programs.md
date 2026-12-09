@@ -30,16 +30,23 @@ before emitting SPIR-V 1.3 for Vulkan 1.1. Failed compilation clears both output
 modules and returns a diagnostic, with the shader filename for source failures.
 
 The initial language subset covers GLSL 1.10/1.20 scalar/vector float uniforms,
-2D/cube samplers, named varyings, the engine's explicitly bound vertex attribute
-names, common legacy vertex/color/texture-coordinate inputs, model-view,
-projection, normal and texture matrices, fragment color and coordinates, and
-the supported 2D/cube explicit-LOD/gradient functions. Material names are not a
-shader-family whitelist. Uniform and interface arrays, authored matrix/int/bool
+bound `vec4[<=16]` sample-array uniforms for the five stock Gaussian blur
+`shaderParm` bindings (`gaussianSampleOffsets`, `gaussianSampleOffsetsHorizontal`,
+`gaussianSampleOffsetsVertical`, `gaussianSampleWeights`,
+`gaussianSampleWeights2`), 2D/cube/3D/2D-array samplers, named varyings, the
+engine's explicitly bound vertex attribute names, common legacy
+vertex/color/texture-coordinate inputs, model-view, projection, normal and
+texture matrices, fragment color and coordinates, and the supported 2D/cube
+explicit-LOD/gradient functions. Material names are not a shader-family
+whitelist. Unbound uniform arrays, interface arrays, authored matrix/int/bool
 uniforms, other sampler types, newer GLSL versions and other extensions remain
 unsupported and receive diagnostics. Unrecognized legacy built-ins must pass the
 Vulkan compiler; they are not silently replaced with dummy values.
 
-The parameter capacity is the engine's 32 slots; the texture capacity is eight.
+The parameter capacity is the engine's 32 scalar/vector slots plus up to eight
+`vec4[<=16]` bound array slots (using an opt-in 3,376-byte
+`UniformBlockWithArrays` only for programs that declare them, while ordinary
+programs keep the 1,328-byte `UniformBlock`); the texture capacity is 16 slots.
 Active scalar/vector parameters must match the material's upload width. The
 runtime draw interface is:
 
@@ -616,6 +623,55 @@ validation messages:
 - The 29-map stock single-player sweep (OpenGL, NVIDIA and Intel Vulkan, Balanced preset with 2x MSAA, validation on) passes 84 of 87 runs and all 58 warning comparisons. The two failures are `mcc_2` captures on Vulkan taken 120 frames in, which land on the map's scripted fade to black. At 240 and 600 frames both renderers pass, and an older build failed the same capture on OpenGL instead.
 
 Reports and engine images: `.tmp/vk-roadmap/nov6/depthclip/`.
+
+## Authored lighting strict parity and regression fixes (9 December 2026, VK-04)
+
+Re-running all four VK-04 laboratories (`renderer_vulkan_material_lighting.py`,
+`renderer_vulkan_material_programs.py`, `renderer_vulkan_arb_programs.py`,
+`renderer_vulkan_material_reload.py`) exposed and resolved three cross-cutting
+regressions and closed the strict NVIDIA full-frame lighting gate:
+
+- **ASE normal transform preservation (`src/renderer/Model_ase.cpp`)**: the
+  `*MESH` block reset in `ASE_KeyGEOMOBJECT` zeroed the entire `aseMesh_t`,
+  wiping `mesh.transform[0..3]` just populated by the preceding `*NODE_TM` block
+  and leaving every ASE model with zeroed vertex and face normals on both
+  backends. Preserving `mesh.transform` across the reset restores full diffuse
+  and specular shading on all ASE models.
+- **OpenGL shadow depth-sampling cache invalidation (`src/renderer/draw_arb2.cpp`,
+  `src/renderer/ModernGLExecutor.cpp`, `src/renderer/tr_local.h`,
+  `src/renderer/GLES/gles_Backend.cpp`)**: `ModernGLExecutor` cleared
+  `GL_TEXTURE_COMPARE_MODE` to `GL_NONE` on shared shadow depth textures without
+  invalidating ARB2's `g_shadowMapDepthTexParamCache`, causing subsequent
+  `sampler2DShadow` draws to skip restoring `GL_COMPARE_R_TO_TEXTURE` (81x
+  NVIDIA `GL debug id=131222` undefined-behavior warnings and 739,077 corrupted
+  pixels on `authored-lighting-projected_mapped`). Adding
+  `RB_ShadowMapInvalidateDepthSamplingState` eliminates the stale state.
+- **Vulkan level-load material precache diagnostics
+  (`src/renderer/Vulkan/vk_MaterialPrograms.cpp`)**: `VK_MaterialPrograms_Precache`
+  now runs `Find(..., precacheOnly = true)` / `FindARB(..., precacheOnly = true)`
+  before `R_ValidateGLSLProgram` so unrendered materials with incomplete or
+  invalid shader sources do not emit level-load warnings or poison the failure
+  cache ahead of first draw, matching OpenGL's draw-time diagnostic contract.
+
+Results on Windows x64 (`r_vkValidation 1`, `--gl-debug`, zero validation or GL
+debug errors):
+
+- **Authored lighting (26 controls)**: NVIDIA RTX 4060 Laptop passes all 26/26
+  strict full-frame GL/Vulkan comparisons (`status: pass`, `maximumError <= 2`,
+  `overTolerancePixels = 0`; `mapped` max 2 / 5 differing pixels,
+  `projected_mapped` max 1 / 5 differing pixels), closing the two remaining
+  6 November NVIDIA shadow-filter pixels. Intel Iris Xe (`--device 2`, with the
+  harness pinning `com_performancePreset='enhanced'` so cross-adapter comparisons
+  share identical shadow-filter settings) passes all 26 independent controls and
+  closes `projected_mapped` (`maximumError = 1`, `overTolerancePixels = 0`),
+  leaving 1 background stencil-edge pixel (`max = 30`) and 9 background
+  point-cube filter pixels (`max = 4`) against the NVIDIA OpenGL reference.
+- **Authored GLSL programs (20 controls), translated ARB programs (15 controls),
+  and live reload/repair (16 controls)**: all pass strict GL/Vulkan comparison
+  (`maximumError <= 1`, `overTolerancePixels = 0`).
+- **Native compiler/translator tests**: `openq4-material-compiler` and
+  `openq4-arb-translator` pass, and `renderer_vulkan_shadow_compatibility.py`
+  pins all three regression fixes.
 
 ## Dependency provenance
 

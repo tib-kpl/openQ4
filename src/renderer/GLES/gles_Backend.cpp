@@ -674,6 +674,7 @@ bool RB_ShadowMapPointCubeForLight( const viewLight_t *vLight,
 }
 
 void RB_ShadowMapPointCubeMarkUsed( int lightDefIndex ) { ( void )lightDefIndex; }
+void RB_ShadowMapInvalidateDepthSamplingState( unsigned int texnum ) { ( void )texnum; }
 
 // The ARB2 shadow cache does not exist on this module, so there is never a
 // stale one to drop. Returning false leaves the caller's bindings marked
@@ -789,6 +790,14 @@ bool RB_ARB2_LightShadowsByStencilPolicy( const viewLight_t *vLight ) {
 
 void RB_ARB2_StencilShadowPassForLight( const viewDef_t *viewDef, viewLight_t *vLight, const drawSurf_t *shadows ) {
 	( void )viewDef; ( void )vLight; ( void )shadows;
+}
+
+bool RB_ARB2_DrawModernClassicShadowMappedLight( const viewDef_t *viewDef, viewLight_t *vLight,
+		unsigned int targetFramebuffer, int targetWidth, int targetHeight,
+		bool drawOpaque, bool drawTranslucent, bool skipPBRReceivers, bool isFirstLightInView ) {
+	( void )viewDef; ( void )vLight; ( void )targetFramebuffer; ( void )targetWidth; ( void )targetHeight;
+	( void )drawOpaque; ( void )drawTranslucent; ( void )skipPBRReceivers; ( void )isFirstLightInView;
+	return false;
 }
 
 void RB_DetermineLightScale( void ) {
