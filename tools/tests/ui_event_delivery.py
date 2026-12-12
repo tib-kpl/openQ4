@@ -25,7 +25,6 @@ enum { SE_NONE=0, INHIBIT_SESSION=1 };
 static bool previewOpen=false;
 static int previewFrames=0;
 static bool RetainedUI_IsOpen() { return previewOpen; }
-static void Session_UpdateVR() {}
 static void RetainedUI_Close() { previewOpen=false; }
 static void RetainedUI_FrameInput() { ++previewFrames; }
 static void ClearMenuControllerRepeatState() {}

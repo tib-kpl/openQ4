@@ -326,8 +326,6 @@ struct Speeds {bool value=false;bool GetBool()const{return value;}} com_speeds;
 static int com_editors=0;
 static bool Sys_IsWindowVisible(){return true;}
 static void Sys_GrabMouseCursor(bool){Check(false,"input path forbidden in test");}
-static void VideoCapture_BeforePresent(){}
-static void VideoCapture_AfterPresent(){}
 static void RetainedUI_FrameSubmitted(){++completedFrames;}
 static double LoadingPresentation_Now(){return 0.0;}
 static void LoadingPresentation_Presented(double,double){}
