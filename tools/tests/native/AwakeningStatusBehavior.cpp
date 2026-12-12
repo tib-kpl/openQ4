@@ -135,7 +135,6 @@ struct idEntity {
     const char* GetClassname()const{return "idEntity";}
     idEntity* GetBindMaster()const{return bindMaster;}
     void UpdateVisuals(){}
-    idEntity* GetBindMaster()const{return nullptr;}
     template<class... T> void DamageFeedback(T...){}
     template<class... T> void StartSound(T...){}
     template<class... T> void PostEventMS(T...){}

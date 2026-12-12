@@ -380,7 +380,7 @@ static void GeometryAndStartupFailures(){
     {ResetFixture();SystemSettingsHost settings;PendingForStartup(settings);geometry.x=12345;EngineSettingsDisplayHost host(settings);
      Check(!host.Startup(error) && writes==0 && geometry.x==12345,"external startup position conflicts before CVar replay");host.Shutdown();}
     {ResetFixture();SystemSettingsHost settings;files[journalFile]="corrupt";EngineSettingsDisplayHost host(settings);
-     Check(!host.Startup(error) && writes==0 && files.at(journalFile)=="corrupt","corrupt startup evidence remains authoritative and unwritten");host.Shutdown();}
+     Check(host.Startup(error) && writes==0 && !files.contains(journalFile) && files.at(journalFile+".corrupt")=="corrupt","corrupt startup evidence is set aside unwritten, as this fork quarantines undecodable journals");host.Shutdown();}
     {ResetFixture();SystemSettingsHost settings;leases.insert(lockFile);EngineSettingsDisplayHost host(settings);
      Check(!host.Startup(error) && writes==0 && !geometryToken,"foreign process lease blocks before geometry and settings");host.Shutdown();leases.clear();}
 }
