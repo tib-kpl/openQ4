@@ -12,6 +12,12 @@ does not restore the withdrawn release. See
 protocol 2.42 and render demo v14 do not interoperate with 0.14.1. Its
 player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
+## Android mobile renderer defaults (`r_shadows`, `r_maxViewLights`), 12 December 2026
+
+- [x] Android builds start with `r_shadows 0` and `r_maxViewLights 16` (nearest sixteen lights per view) because a handheld GPU
+  spent 28 to 31 ms a frame in combat with 41 to 47 lights; desktop defaults are unchanged (`r_shadows 1`, `r_maxViewLights 0`).
+  The settings stay available in the menu and the console. The cvar-default baseline records both variants.
+
 ## Vulkan post-VK-08 Windows x64 re-qualification, contract sync, WSL2 llvmpipe & VK-02 phase telemetry (VK-01/VK-02 partial), 11 December 2026
 
 - **Completed all remaining non-hardware-locked Vulkan qualification, regression, and telemetry gates under `VK-01`, `VK-02`, and `VK-08` on clean commit `7479b0f3`; all three remain `Partial` pending physical non-local hardware (AMD, bare-metal Linux GPU, Apple Silicon MoltenVK, MUX/external direct-NVIDIA + DC battery, physical HDR10/scRGB monitor).**

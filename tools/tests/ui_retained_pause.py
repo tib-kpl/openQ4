@@ -37,7 +37,6 @@ auto* cvarSystem=&cvarObject;
 double realTime=1000;
 struct Clock { double GetClockTicks()const{return realTime;} double ClockTicksPerSecond()const{return 1000;} } clockSource;
 struct idLib {static Clock* sys;}; Clock* idLib::sys=&clockSource;
-struct {bool GetCVarBool(const char*)const{return false;}} cvarSystemValue,*cvarSystem=&cvarSystemValue;
 enum {DEMO_PLAYING=1};
 struct idGameLocal {
     bool isMultiplayer=false,presentationMenuPaused=false,demo=false,timedemo=false;

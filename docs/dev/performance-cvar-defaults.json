@@ -47,6 +47,16 @@
    "new": "1"
   },
   {
+   "name": "r_shadows",
+   "old": "1",
+   "new": {
+    "variants": [
+     "0",
+     "1"
+    ]
+   }
+  },
+  {
    "name": "r_vkPortalSkyMask",
    "old": "1",
    "new": "-1"
@@ -401,6 +411,12 @@
   "r_logFile": "0",
   "r_materialOverride": "",
   "r_maxDisplayRefresh": "0",
+  "r_maxViewLights": {
+   "variants": [
+    "0",
+    "16"
+   ]
+  },
   "r_md5Subdivision": "0",
   "r_md5SubdivisionCreaseAngle": "45",
   "r_md5SubdivisionScope": "0",
@@ -653,7 +669,12 @@
   "r_shadowOnlyDynamicModel": "1",
   "r_shadowPolygonFactor": "0",
   "r_shadowPolygonOffset": "-1",
-  "r_shadows": "1",
+  "r_shadows": {
+   "variants": [
+    "0",
+    "1"
+   ]
+  },
   "r_showAlloc": "0",
   "r_showCull": "0",
   "r_showDefs": "0",
