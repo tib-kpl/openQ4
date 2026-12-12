@@ -95,17 +95,19 @@ def check_build() -> None:
 
 def check_abi() -> None:
     api = read("src/renderer/RenderModuleAPI.h")
-    require(api, "#define RENDER_API_VERSION			40", "renderer module ABI v40")
+    require(api, "#define RENDER_API_VERSION			42", "renderer module ABI v41")
     require(api, "void			( *RendererDeviceEvent )( int event );	// renderDeviceEvent_t",
             "the device lifetime service retains its signature")
     services = api[api.index("typedef struct renderModuleServices_s {"):api.index("} renderModuleServices_t;")]
     slots = re.findall(r"\(\s*\*(\w+)\s*\)", services)
     # the device lifetime service precedes the frame timing services, and the
-    # Vulkan VR services close the table in the order they were appended
+    # Vulkan VR services keep their appended order (followed by v42 screenshot services)
     if slots.index("RendererDeviceEvent") > slots.index("TakeFrameInputClocks"):
         raise AssertionError("frame timing services must append after the device lifetime service")
-    if slots[-3:] != ["CreateVulkanInstanceForVR", "GetVulkanPhysicalDeviceForVR", "CreateVulkanDeviceForVR"]:
-        raise AssertionError(f"the Vulkan VR services must close renderModuleServices_t in order, found {slots[-3:]}")
+    vr_idx = slots.index("CreateVulkanInstanceForVR")
+    if slots[vr_idx:vr_idx + 3] != ["CreateVulkanInstanceForVR", "GetVulkanPhysicalDeviceForVR", "CreateVulkanDeviceForVR"] \
+            or slots[vr_idx + 3:] != ["ResolveInteractiveScreenshotTarget", "NotifyScreenshotSaved"]:
+        raise AssertionError(f"renderModuleServices_t tail order changed: {slots[vr_idx:]}")
 
     render_system = read("src/renderer/RenderSystem.h")
     anchor = "virtual void ResetRetainedFontCache() = 0;"
@@ -140,7 +142,7 @@ def check_abi() -> None:
         require(render_world, field, "renderView_t keeps existing views symmetric")
 
     game = read("src/game/Game.h")
-    require(game, "const int GAME_API_VERSION\t\t= 66;", "game module ABI v66")
+    require(game, "const int GAME_API_VERSION\t\t= 67;", "game module ABI v67")
     import_block = game[game.index("struct gameImport_t {"):game.index("struct gameExport_t {")]
     # Append-only ABI: vrSystem (v50) keeps its slot; later members follow it.
     if not import_block.rstrip().rstrip("};").rstrip().endswith(
@@ -484,9 +486,9 @@ def check_engine() -> None:
             "the hand-held view model is drawn at vr_weaponScale")
     require(read("src/game/Player.cpp"), "barrel, grip * GetVRWeaponScale(), origin, axis );",
             "the scaled gun still meets the hand at its grip")
-    for call in ("VRBody_AimViewArm( arm, ( elbow - origin ) * toModel, vrArmJoints );\n\t\t\tShortenVRViewForearm( arm, scale, vrArmJoints );",
-                 "VRBody_AimViewArm( arm, ( elbow - origin ) * toModel, vrArmJoints );\n\t\t\tShortenVRViewForearm( arm, scale, vrArmJoints );\n\t\t}\n\t\t// The free hand's index fingertip as drawn"):
-        require(read("src/game/Weapon.cpp"), call, "each scaled forearm is pressed back to the length its elbow was solved for")
+    for call in ("VRBody_FoldViewArm( arm, ( elbow - origin ) * toModel, vrArmJoints );",
+                 "if ( owner->SolveVRViewArm( offHand, wristWorld, forwardWorld, upWorld, elbow ) ) {\n\t\t\tVRBody_FoldViewArm( arm, ( elbow - origin ) * toModel, vrArmJoints );\n\t\t}"):
+        require(read("src/game/Weapon.cpp"), call, "each view arm's forearm and shoulder joints fold cleanly behind the wrist for the body's full arm")
     # the menu pointer is a controller: its motion and clicks keep controller prompts
     key_input = read("src/framework/KeyInput.cpp")
     require(key_input, "key_lastInputFamily = VR_HasInputFocus() ? KEY_INPUT_FAMILY_CONTROLLER : KEY_INPUT_FAMILY_DESKTOP;",
@@ -660,8 +662,9 @@ def check_body() -> None:
     require(openxr, "frame.twoHanded = twoHanded;", "the frame says when both hands hold the gun")
     require(read("src/framework/VRSystem.h"), '#include "VRBody.h"', "both game modules see the body solver")
     body = read("src/framework/VRBody.h")
-    for function in ("float VRBody_PoseTrunk", "idVec3 VRBody_Elbow", "void VRBody_PoseUpperArm", "void VRBody_PoseHand",
-                     "void VRBody_FoldArm", "void VRBody_AimViewArm"):
+    for function in ("float VRBody_PoseTrunk", "idVec3 VRBody_Elbow", "idVec3 VRBody_ArmElbow",
+                     "void VRBody_PoseUpperArm", "void VRBody_PoseHand", "void VRBody_FoldHand",
+                     "void VRBody_FoldArm", "void VRBody_AimViewArm", "void VRBody_FoldViewArm"):
         require(body, f"ID_INLINE {function}(", "the shared body solver")
     math = read("src/framework/VRMathCore.h")
     native = read("tools/tests/native/VRMathCoreTest.cpp")
@@ -843,8 +846,11 @@ def check_wrists(view_module: str) -> None:
     heading = re.search(r'STEREO_HEADING = "([^"]+)"', read("tools/ui/retained_game.py")).group(1)
     # The Awakening's pages ship in its own pack, pak3 (629450316)
     for pack, page in (("pak0", "game"), ("pak3", "game_awakening")):
-        require(read(f"content/baseoq4/{pack}/guis/menu/settings/{page}.rui"), f'"id": "{heading}"',
-                f"the {page} page holds the stereo heading the VR variant hides")
+        text = read(f"content/baseoq4/{pack}/guis/menu/settings/{page}.rui")
+        if re.search(r'"id"\s*:\s*"' + re.escape(heading) + r'"', text) is None:
+            raise AssertionError(
+                f"the {page} page holds the stereo heading the VR variant hides: missing '\"id\": \"{heading}\"'"
+            )
 
 
 def check_haptics() -> None:

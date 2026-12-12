@@ -160,6 +160,42 @@ unless flipVertical is set. The encoder keeps the smallest lossless colour
 type, so opaque RGBA data is written without an alpha channel.
 ================
 */
+static bool R_WriteExplicitBuffer( const char *filename, const void *buffer, int size ) {
+	idFile *out = fileSystem->OpenExplicitFileWrite( filename );
+	if ( out == NULL ) {
+		return false;
+	}
+	const int written = out->Write( buffer, size );
+	fileSystem->CloseFile( out );
+	return written == size;
+}
+
+bool R_EncodePNGBytes( const byte *data, int width, int height, int channels, bool flipVertical, byte **outData, size_t *outSize ) {
+	if ( outData == NULL || outSize == NULL ) {
+		return false;
+	}
+	*outData = NULL;
+	*outSize = 0;
+	pngEncodeOptions_t options;
+	options.compressionLevel = image_pngCompressionLevel.GetInteger();
+	options.format = PNG_WRITE_AUTO;
+	options.flipVertical = flipVertical;
+
+	uint8_t *file = NULL;
+	size_t fileSize = 0;
+	const pngResult_t result = PNG_Encode( data, width, height, channels, 0, &options, &file, &fileSize );
+	if ( result != PNG_OK ) {
+		return false;
+	}
+	*outData = file;
+	*outSize = fileSize;
+	return true;
+}
+
+void R_FreePNGBytes( byte *data ) {
+	PNG_FreeEncoded( data );
+}
+
 bool R_WritePNG( const char *filename, const byte *data, int width, int height, int channels, bool flipVertical, const char *basePath ) {
 	pngEncodeOptions_t options;
 	options.compressionLevel = image_pngCompressionLevel.GetInteger();
@@ -173,7 +209,14 @@ bool R_WritePNG( const char *filename, const byte *data, int width, int height, 
 		common->Warning( "R_WritePNG( %s ): %s", filename, PNG_ResultString( result ) );
 		return false;
 	}
-	const bool written = fileSize <= 0x7FFFFFFF && fileSystem->WriteFile( filename, file, (int)fileSize, basePath ) == (int)fileSize;
+	bool written = false;
+	if ( fileSize <= 0x7FFFFFFF ) {
+		if ( basePath != NULL && idStr::Icmp( basePath, "fs_explicit" ) == 0 ) {
+			written = R_WriteExplicitBuffer( filename, file, (int)fileSize );
+		} else {
+			written = fileSystem->WriteFile( filename, file, (int)fileSize, basePath ) == (int)fileSize;
+		}
+	}
 	PNG_FreeEncoded( file );
 	return written;
 }
@@ -347,7 +390,11 @@ bool R_WriteJPG( const char *filename, const byte *data, int width, int height, 
 	if ( !encoded ) {
 		common->Warning( "R_WriteJPG( %s ): %s", filename, errorBuf );
 	} else if ( outBuf.data != NULL && outBuf.size > 0u && outBuf.size <= 0x7FFFFFFFu ) {
-		written = fileSystem->WriteFile( filename, outBuf.data, static_cast<int>( outBuf.size ), basePath ) == static_cast<int>( outBuf.size );
+		if ( basePath != NULL && idStr::Icmp( basePath, "fs_explicit" ) == 0 ) {
+			written = R_WriteExplicitBuffer( filename, outBuf.data, static_cast<int>( outBuf.size ) );
+		} else {
+			written = fileSystem->WriteFile( filename, outBuf.data, static_cast<int>( outBuf.size ), basePath ) == static_cast<int>( outBuf.size );
+		}
 	}
 
 	std::free( outBuf.data );
@@ -2408,9 +2455,90 @@ static bool R_BC7LevelsAreRXGBNormalMap( const byte *fileBuffer, int fileSize, c
 }
 
 static imageDDSPrefetchTake_t ddsPrefetchTake = NULL;
+static imageDDSPrefetchTakeBinary_t ddsPrefetchTakeBinary = NULL;
 
 void R_SetDDSPrefetchSource( imageDDSPrefetchTake_t take ) {
 	ddsPrefetchTake = take;
+}
+
+void R_SetDDSPrefetchBinarySource( imageDDSPrefetchTakeBinary_t take ) {
+	ddsPrefetchTakeBinary = take;
+}
+
+bool R_HashPrecompressedDDSIdentity( const char *qpath, const byte *buffer, int fileSize,
+		textureUsage_t usage, const imageDownsizePolicy_t &downsizePolicy, bool useMipmaps,
+		imageFileContent_t &fileOut, imageBinaryContent_t &binaryOut, bool &binaryObservedOut ) {
+	binaryObservedOut = false;
+	binaryOut = {};
+	if ( qpath == NULL || buffer == NULL || fileSize <= 0 ) {
+		return false;
+	}
+
+	ddsFileInfo_t info;
+	idList<int> levelOffsets;
+	idList<int> levelSizes;
+	imageReductionResult_t selected{};
+	if ( R_ParseDDSFileInfo( buffer, fileSize, fileSize, info ) &&
+		 R_DDSStoredFormatIsDirect( info.format ) &&
+		 R_DDSComputeLevelLayout( fileSize, info.dataOffset, info.width, info.height, info.format, info.numLevels, &levelOffsets, &levelSizes ) &&
+		 R_ResolveImageReduction( downsizePolicy, info.width, info.height, info.numLevels, selected ) ) {
+		const bool bc6h = ( info.format == DDS_STORED_FORMAT_BC6H_UF16 || info.format == DDS_STORED_FORMAT_BC6H_SF16 );
+		const bool decodeBC6H = bc6h && !ImageTools_GetCompressionCaps().bptcTextureCompressionAvailable;
+		const bool bc7Ok = ( info.format != DDS_STORED_FORMAT_BC7 ) || ImageTools_GetCompressionCaps().bptcTextureCompressionAvailable;
+		const bool s3tcOk = ( info.format != DDS_STORED_FORMAT_DXT1 && info.format != DDS_STORED_FORMAT_DXT5 && info.format != DDS_STORED_FORMAT_RXGB ) ||
+			ImageTools_GetCompressionCaps().textureCompressionAvailable;
+		const int firstLevel = selected.firstLevel;
+		const int selectedLevels = useMipmaps ? info.numLevels - firstLevel : 1;
+		textureFormat_t textureFormat = FMT_NONE;
+		switch ( info.format ) {
+			case DDS_STORED_FORMAT_DXT1: textureFormat = FMT_DXT1; break;
+			case DDS_STORED_FORMAT_DXT5:
+			case DDS_STORED_FORMAT_RXGB: textureFormat = FMT_DXT5; break;
+			case DDS_STORED_FORMAT_BC7: textureFormat = FMT_BC7; break;
+			case DDS_STORED_FORMAT_BC6H_UF16: textureFormat = FMT_BC6H_UF16; break;
+			case DDS_STORED_FORMAT_BC6H_SF16: textureFormat = FMT_BC6H_SF16; break;
+			default: break;
+		}
+		if ( !decodeBC6H && bc7Ok && s3tcOk && textureFormat != FMT_NONE && selectedLevels > 0 && selectedLevels <= 32 ) {
+			bool rxgbNormal = ( info.format == DDS_STORED_FORMAT_RXGB ) ||
+				( usage == TD_BUMP && textureFormat == FMT_DXT5 );
+			if ( !rxgbNormal && usage == TD_BUMP && textureFormat == FMT_BC7 &&
+				 R_BC7LevelsAreRXGBNormalMap( buffer, fileSize, levelOffsets, levelSizes, info.width, info.height ) ) {
+				rxgbNormal = true;
+			}
+			const textureColor_t colorFormat = rxgbNormal ? CFM_NORMAL_DXT5 : CFM_DEFAULT;
+			imageBinaryContent_t header{};
+			header.textureType = TT_2D;
+			header.format = textureFormat;
+			header.colorFormat = colorFormat;
+			header.width = selected.selectedWidth;
+			header.height = selected.selectedHeight;
+			header.levels = selectedLevels;
+			header.layers = 1;
+			imageContentMipView_t views[32]{};
+			bool validMips = true;
+			int mw = selected.selectedWidth;
+			int mh = selected.selectedHeight;
+			for ( int lvl = 0; lvl < selectedLevels; ++lvl ) {
+				const int off = levelOffsets[ firstLevel + lvl ];
+				const int sz = levelSizes[ firstLevel + lvl ];
+				if ( off < 0 || sz <= 0 || off + sz > fileSize ) {
+					validMips = false;
+					break;
+				}
+				views[lvl] = { lvl, 0, mw, mh, sz, buffer + off };
+				mw = Max( 1, mw >> 1 );
+				mh = Max( 1, mh >> 1 );
+			}
+			if ( validMips && R_MakeImageFileAndBinaryContent( IFC_DIRECT_DDS, qpath, buffer,
+					static_cast<std::size_t>( fileSize ), header, views,
+					static_cast<std::size_t>( selectedLevels ), fileOut, binaryOut ) ) {
+				binaryObservedOut = true;
+				return true;
+			}
+		}
+	}
+	return R_MakeImageFileContent( IFC_DIRECT_DDS, qpath, buffer, static_cast<std::size_t>( fileSize ), fileOut );
 }
 
 /*
@@ -2444,10 +2572,16 @@ bool R_LoadPrecompressedDDS( const char *cname, idBinaryImage &image, ID_TIME_T 
 	int fileSize = 0;
     imageFileContent_t actualContent;
     bool contentObserved = false;
+    imageBinaryContent_t actualBinaryContent{};
+    bool binaryContentObserved = false;
 	// A level load may already have read and fingerprinted this exact file on a
 	// worker thread; that buffer also comes from this binary's heap.
-	const bool prefetched = expected == NULL && ddsPrefetchTake != NULL
-		&& ddsPrefetchTake( name.c_str(), &buffer, &fileSize, timestamp, &actualContent, &contentObserved );
+	const bool prefetched = ( expected == NULL && ddsPrefetchTakeBinary != NULL
+		&& ddsPrefetchTakeBinary( name.c_str(), &buffer, &fileSize, timestamp,
+			&actualContent, &contentObserved, &actualBinaryContent, &binaryContentObserved ) )
+		|| ( expected == NULL && ddsPrefetchTake != NULL
+		&& ddsPrefetchTake( name.c_str(), &buffer, &fileSize, timestamp,
+			&actualContent, &contentObserved ) );
 	if ( !prefetched ) {
 		idFile *ddsFile = fileSystem->OpenFileRead( name.c_str() );
 	    struct CloseFile { idFile*& file; ~CloseFile() { if (file) fileSystem->CloseFile(file); } } closeFile{ddsFile};
@@ -2467,7 +2601,8 @@ bool R_LoadPrecompressedDDS( const char *cname, idBinaryImage &image, ID_TIME_T 
 		fileSystem->CloseFile( ddsFile );
 	    ddsFile = NULL;
 		if ( !readOk ) return false;
-	    contentObserved = R_MakeImageFileContent(IFC_DIRECT_DDS,name.c_str(),buffer,fileSize,actualContent);
+		contentObserved = R_HashPrecompressedDDSIdentity( name.c_str(), buffer, fileSize,
+			usage, downsizePolicy, useMipmaps, actualContent, actualBinaryContent, binaryContentObserved );
 	}
     if (expected && (!contentObserved || !R_ImageFileContentEqual(requested,actualContent))) return false;
 
@@ -2580,6 +2715,15 @@ bool R_LoadPrecompressedDDS( const char *cname, idBinaryImage &image, ID_TIME_T 
 			buffer, levelOffsets.Ptr() + firstLevel, levelSizes.Ptr() + firstLevel );
 		buffer = NULL;	// the binary image now owns the file buffer
         if (contentObserved) image.ObserveFileContent(actualContent);
+        if (binaryContentObserved &&
+            actualBinaryContent.textureType == TT_2D &&
+            actualBinaryContent.format == textureFormat &&
+            actualBinaryContent.colorFormat == colorFormat &&
+            actualBinaryContent.width == selectedWidth &&
+            actualBinaryContent.height == selectedHeight &&
+            actualBinaryContent.levels == selectedLevels) {
+            image.ObserveBinaryContent(actualBinaryContent);
+        }
         if (reduction) *reduction = selected;
 		loaded = true;
 	} while ( false );

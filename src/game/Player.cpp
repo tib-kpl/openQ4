@@ -1522,6 +1522,8 @@ idPlayer::idPlayer() {
 		vrBodyViewArm[ vrHand ] = false;
 		vrBodyElbow[ vrHand ].Zero();
 		vrBodyWrist[ vrHand ].Zero();
+		vrBodyWristForward[ vrHand ].Zero();
+		vrBodyWristUp[ vrHand ].Zero();
 	}
 
 	alreadyDidTeamAnnouncerSound = false;
@@ -3974,7 +3976,8 @@ void idPlayer::SpawnToPoint( const idVec3 &spawn_origin, const idAngles &spawn_a
 
 	// Warmup is for warming up: Quake Live hands out the full arsenal so the
 	// pre-match period is practice rather than a race for the rocket launcher.
-	if ( gameLocal.isMultiplayer && !spectating && !fixedLoadout && gameLocal.serverInfo.GetBool( "si_warmupWeapons" ) ) {
+	if ( gameLocal.isMultiplayer && !spectating && !fixedLoadout && gameLocal.serverInfo.GetBool( "si_warmupWeapons" ) &&
+		( gameLocal.serverInfo.GetBool( "si_warmup" ) || gameLocal.gameType == GAME_TOURNEY ) ) {
 		mpGameState_t mpState = gameLocal.mpGame.GetGameState()->GetMPGameState();
 
 		if ( mpState == WARMUP || mpState == COUNTDOWN ) {
@@ -4598,17 +4601,40 @@ bool idPlayer::UserInfoChanged( void ) {
 		wantSpectate = false;
 	}
 
+	// openQ4: leaving active play to spectate withdraws any ready state so a
+	// player who returns to play later does not arrive pre-readied.
+	if ( wantSpectate && ( ready || forcedReady || readyUserInfo ) ) {
+		ready = false;
+		forcedReady = false;
+		readyUserInfo = false;
+		if ( IsLocalClient() ) {
+			gameLocal.mpGame.ClearLocalReadyUI();
+		}
+	}
+
 	if ( gameLocal.serverInfo.GetBool( "si_useReady" ) ) {
 		newready = ( idStr::Icmp( userInfo->GetString( "ui_ready" ), "Ready" ) == 0 );
 		// openQ4: only act on a real change in the userinfo string.  A resend
 		// carrying a stale ui_ready must not undo a ready set by the reliable
 		// ready message, which is not subject to the userinfo throttle.
+		// Bots are not ready-up voters (MP_RULE_BOTS_CAN_READY = false) and
+		// ready-up is closed during the initial settling delay or unqualified
+		// warmup (MMREX ReadyConditions).
 		if ( newready != readyUserInfo ) {
 			readyUserInfo = newready;
-			if ( ready != newready && gameLocal.mpGame.GetGameState()->GetMPGameState() == WARMUP && !wantSpectate ) {
-				gameLocal.mpGame.AddChatLine( common->GetLocalizedString( "#str_107180" ), userInfo->GetString( "ui_name" ), newready ? common->GetLocalizedString( "#str_104300" ) : common->GetLocalizedString( "#str_104301" ) );
+			rvGameState *mpState = gameLocal.mpGame.GetGameState();
+			const bool warmupActive = mpState != NULL && mpState->GetMPGameState() == WARMUP &&
+				!mpState->IsWarmupDelayed() &&
+				( gameLocal.serverInfo.GetBool( "si_warmup" ) || gameLocal.gameType == GAME_TOURNEY );
+			const bool isHuman = gameLocal.mpGame.IsHumanParticipant( this );
+			const bool readyAllowed = isHuman && ( !newready || gameLocal.mpGame.IsManagedMatch() ||
+				( warmupActive && gameLocal.mpGame.WarmupRosterQualified() ) );
+			if ( readyAllowed ) {
+				if ( ready != newready && warmupActive && !wantSpectate ) {
+					gameLocal.mpGame.AddChatLine( common->GetLocalizedString( "#str_107180" ), userInfo->GetString( "ui_name" ), newready ? common->GetLocalizedString( "#str_104300" ) : common->GetLocalizedString( "#str_104301" ) );
+				}
+				ready = newready;
 			}
-			ready = newready;
 		}
 	}
 
@@ -17330,18 +17356,21 @@ void idPlayer::BeginVRBody( void ) {
 ===============
 idPlayer::SolveVRViewArm
 
-openQ4 VR: the view weapon draws this arm's forearm and hand, with its wrist
-at the given place in the world and a forearm of the given length. Returns
-where the body's elbow meets it. hand is the body's arm (vrHand_t).
+openQ4 VR: the view weapon draws this arm's animated hand at wrist (with
+finger-forward and thumb-side axes for forearm twist), while the body's own
+full upper arm and forearm reach that wrist cleanly. Returns where the body's
+elbow sits in the world. hand is the body's arm (vrHand_t).
 ===============
 */
-bool idPlayer::SolveVRViewArm( int hand, const idVec3 &wrist, float forearmLength, idVec3 &elbow ) {
+bool idPlayer::SolveVRViewArm( int hand, const idVec3 &wrist, const idVec3 &forward, const idVec3 &up, idVec3 &elbow ) {
 	if ( !VRBodyHasArms() || hand < 0 || hand >= VR_NUM_HANDS ) {
 		return false;
 	}
 	const idMat3 toBody = vrBodyAxis.Transpose();
 	vrBodyWrist[ hand ] = ( wrist - vrBodyOrigin ) * toBody;
-	vrBodyElbow[ hand ] = VRBody_Elbow( vrBodyRig, vrBodyRest, vrBodyJoints, vrBodyScale, hand, vrBodyWrist[ hand ], forearmLength );
+	vrBodyWristForward[ hand ] = forward * toBody;
+	vrBodyWristUp[ hand ] = up * toBody;
+	vrBodyElbow[ hand ] = VRBody_ArmElbow( vrBodyRig, vrBodyRest, vrBodyJoints, vrBodyScale, hand, vrBodyWrist[ hand ] );
 	vrBodyViewArm[ hand ] = true;
 	elbow = vrBodyOrigin + vrBodyElbow[ hand ] * vrBodyAxis;
 	return true;
@@ -17352,9 +17381,10 @@ bool idPlayer::SolveVRViewArm( int hand, const idVec3 &wrist, float forearmLengt
 idPlayer::FinishVRBody
 
 openQ4 VR: the body's arms, and the body itself into the scene. An arm whose
-forearm the view weapon draws ends at its elbow; any other reaches for its
-controller with the model's own forearm and hand, or hangs at the side while
-the controller is not tracked.
+hand the view weapon draws runs the body's full upper arm and forearm all the
+way to that wrist and folds only the body's own hand inside the glove; any
+other reaches for its controller with the model's own forearm and hand, or
+hangs at the side while the controller is not tracked.
 ===============
 */
 void idPlayer::FinishVRBody( void ) {
@@ -17375,7 +17405,9 @@ void idPlayer::FinishVRBody( void ) {
 			continue;
 		}
 		if ( vrBodyViewArm[ hand ] ) {
-			VRBody_PoseUpperArm( vrBodyRig, parents, vrBodyRest, vrBodyScale, hand, vrBodyElbow[ hand ], vrBodyWrist[ hand ], true, vrBodyJoints );
+			VRBody_PoseUpperArm( vrBodyRig, parents, vrBodyRest, vrBodyScale, hand, vrBodyElbow[ hand ], vrBodyWrist[ hand ], false, vrBodyJoints );
+			VRBody_FoldHand( vrBodyRig, parents, vrBodyRest, vrBodyScale, hand, vrBodyElbow[ hand ], vrBodyWrist[ hand ],
+				vrBodyWristForward[ hand ], vrBodyWristUp[ hand ], vrBodyJoints );
 			continue;
 		}
 		const float forearmLength = VRBody_ForearmLength( vrBodyRig, vrBodyRest, vrBodyScale, hand );

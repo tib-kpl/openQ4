@@ -17,7 +17,7 @@ Part of the [openQ4 development roadmap](../roadmap.md). It defines what openQ4 
 
 ## The 1.0 gate
 
-**0 / 34 gate tasks closed.** A gate task closes 1.0 only to the scope in its row; where the row narrows the task, the rest of the task continues after 1.0.
+**2 / 34 gate tasks closed.** A gate task closes 1.0 only to the scope in its row; where the row narrows the task, the rest of the task continues after 1.0.
 
 | Task | Area | Scope for 1.0 |
 | --- | --- | --- |
@@ -80,7 +80,7 @@ REL-04 accepts either a signed Windows package or a stated decision against sign
 
 Every other open task, with its current priority. The roadmap keeps scheduling them; they do not block 1.0. Tasks marked with a decision move into the gate if that decision takes option B.
 
-- **Presentation:** HF-08, HF-09, VK-06, VK-07, VK-08, FPS-08, REN-02, REN-05, REN-06, REN-07, REN-09, REN-12, REN-13.
+- **Presentation:** HF-08, HF-09, VK-08, FPS-08, REN-02, REN-05, REN-06, REN-07, REN-09, REN-12, REN-13, REN-15, REN-16, REN-19, REN-20, REN-21, REN-22, REN-23, REN-24, REN-25, REN-26, REN-27, REN-28, REN-29, REN-30.
 - **Ray tracing:** RT-07.
 - **Virtual reality:** VR-02, VR-04, VR-07, VR-08, VR-09.
 - **Android and Apple:** AND-02, AND-03, AND-04, AND-05, IOS-01, IOS-02, IOS-03, IOS-04, IOS-05, IOS-06.
@@ -92,6 +92,8 @@ Every other open task, with its current priority. The roadmap keeps scheduling t
 - **Controller:** PAD-03, PAD-04, PAD-07, PAD-08, PAD-10.
 - **Platforms and packaging:** PLAT-02, PLAT-03, PLAT-04, PLAT-05, PKG-05.
 - **Steam:** STEAM-01, STEAM-02, STEAM-03, STEAM-04, STEAM-05, STEAM-06.
+- **Engine:** CORE-10, CORE-14, CORE-15, CORE-16, CORE-17.
+- **Tools:** TOOL-05, TOOL-06.
 
 ## Version numbers
 

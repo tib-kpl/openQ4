@@ -443,10 +443,23 @@ def check_runtime(runtime: Path, frozen: dict[str, dict[str, Any]], deep: bool) 
 
 
 def crash_reports(runtime: Path) -> list[str]:
-    folder = runtime / "crashes"
-    if not folder.is_dir():
+    found: list[str] = []
+    for folder in (runtime / "crashes", runtime / "baseoq4" / "crashes", runtime / "user" / "baseoq4" / "crashes"):
+        if folder.is_dir():
+            found.extend(p.relative_to(runtime).as_posix() for p in folder.iterdir() if p.is_file())
+    return sorted(found)
+
+
+def output_crash_reports(output_dir: Path) -> list[str]:
+    if not output_dir.is_dir():
         return []
-    return sorted(p.name for p in folder.iterdir() if p.is_file())
+    found: list[str] = []
+    for folder in output_dir.rglob("crashes"):
+        if folder.is_dir():
+            for p in folder.iterdir():
+                if p.is_file() and p.name.startswith("openq4_crash_"):
+                    found.append(p.relative_to(output_dir).as_posix())
+    return sorted(found)
 
 
 def crc32_file(path: Path, chunk: int = 1 << 20) -> int:
@@ -754,7 +767,9 @@ def run_case(case: Case, candidate: dict[str, Any], output: Path, args: argparse
     record["seconds"] = round(time.monotonic() - started, 1)
     record["exitCode"] = exit_code
     record["timedOut"] = timed_out
-    new_crashes = sorted((set(crash_reports(runtime)) | set(crash_reports(run_runtime))) - crashes_before)
+    new_crashes = sorted(
+        (set(crash_reports(runtime)) | set(crash_reports(run_runtime))) - crashes_before
+    ) + output_crash_reports(case_dir / "output")
     if view is not None:
         remove_link_view(view)
     record["crashReports"] = new_crashes
@@ -1139,7 +1154,7 @@ def self_test() -> int:
         (runtime / "baseoq4" / "pak0.pk4").unlink()
         problems = check_runtime(runtime, manifest, deep=False)
         assert "added extra.dll" in problems and "removed baseoq4/pak0.pk4" in problems, problems
-        assert crash_reports(runtime) == ["old.log"]
+        assert crash_reports(runtime) == ["crashes/old.log"]
 
         # Each image's PDB must be in the symbols archive and carry its GUID.
         guid = bytes(range(16))

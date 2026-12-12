@@ -324,6 +324,12 @@ typedef struct viewLight_s {
 	// of the view fits. 0 for a point cube light or one that was not assigned;
 	// back ends read it through R_ShadowMapProjectedTileSize.
 	int						shadowMapTileSize;
+	// Adaptive per-light point-cube face size assigned by REN-18 (0 = uniform
+	// r_shadowMapPointSize). Back ends read through R_ShadowMapPointFaceSize.
+	int						shadowMapPointSize;
+	// Optional smooth shadow fade-out [0 = full shadow, 1 = faded out] below
+	// the minimum shadowable footprint (r_shadowMapDistanceFade, 0 when off).
+	float					shadowMapFade;
 } viewLight_t;
 
 
@@ -902,6 +908,7 @@ typedef struct {
 	int			faceCulling;
 	int			glStateBits;
 	bool		forceGlState;		// the next GL_State will ignore glStateBits and set everything
+	unsigned int currentWindowDrawBuffer;	// last RB_SetBuffer draw buffer (0 = GL_BACK)
 } glstate_t;
 
 
@@ -1180,6 +1187,7 @@ public:
 	int						tiledWindow[2];		// the window's size while a capture sets tiledViewport (BeginFrame)
 	int						tiledUIViewport[4];	// the window's UI viewport while a larger capture scales it (BeginFrame)
 	bool					tiledUIViewportSaved;
+	bool					tiledCaptureScissorSuppressed;	// R_ReadTiledPixels temporarily cleared r_useScissor for legacy direct tiles
 	bool					suppressDesktopStereo;	// single-view captures (ref != NULL) render flat into the window
 
 	// determines which back end to use, and if vertex programs are in use
@@ -1344,6 +1352,10 @@ void	R_VR_PublishWindowSize( int width, int height );
 void	R_VR_PublishUIViewport( int x, int y, int width, int height );
 // The eye the front end is rendering a stereo VR frame for, -1 otherwise.
 int	R_VR_FrontEndEye( void );
+// True when Vulkan ray tracing is actively enabled in front-end work.
+bool	R_RayTracing_IsActiveInFrontEnd( void );
+// Monotonic generation bumped when any material decl frees/reloads its stages.
+uint32_t R_MaterialDeclGeneration( void );
 // A frame key for a subview that depends on the eye it is seen from (mirror,
 // reflection, refraction and x-ray render maps): unique per frame and eye.
 int	R_VR_EyeSubviewFrameKey( void );
@@ -1729,16 +1741,24 @@ extern idCVar r_shadowMapReceiverPlaneBias;	// 1 = add derivative receiver-plane
 extern idCVar r_shadowMapFilterTaps;		// projected-light PCF tap budget
 extern idCVar r_shadowMapPointFilterTaps;	// point-light PCF tap budget
 
-// Vulkan ray tracing (RT-01..RT-07, docs/dev/vulkan-ray-tracing.md)
+// Vulkan ray tracing (RT-01..RT-11, docs/dev/vulkan-ray-tracing.md)
 extern idCVar r_rayTracing;					// 0 = off, 1 = hybrid, 2 = path traced
 extern idCVar r_rtShadows;					// Hybrid: ray-traced shadows (0 = raster fallback)
 extern idCVar r_rtAO;						// Hybrid: ray-traced ambient occlusion (0 = SSAO fallback)
 extern idCVar r_rtReflections;				// Hybrid: ray-traced reflections (0 = classic env/probe fallback)
+extern idCVar r_rtGI;						// Hybrid: opt-in 1-bounce cached indirect GI leaf (RT-10)
 extern idCVar r_rtBounces;					// Path traced: maximum indirect bounces (1..6)
 extern idCVar r_rtSamplesPerPixel;			// Path traced: samples per pixel per frame (1..16)
 extern idCVar r_rtReSTIR;					// Path traced: ReSTIR-DI light importance sampling
+extern idCVar r_rtLightGrid;				// GPU camera-centered cascaded spatial light grid (RT-09)
+extern idCVar r_rtIrradianceCache;			// Camera-adaptive hashed world-space irradiance cache (RT-10)
+extern idCVar r_rtSH1Detail;				// SH1 directional SVGF & full-res bump-ratio detail recovery (RT-10)
 extern idCVar r_rtDenoise;					// SVGF spatiotemporal variance-guided denoiser
 extern idCVar r_rtUpscale;					// GPLv3 edge-directed spatial reconstruction + sharpening
+extern idCVar r_rtTAAU;						// 0 = spatial Lanczos-2, 1 = auto Halton-jittered TAAU (r_rtScale < 1), 2 = always TAAU (Native AA)
+extern idCVar r_rtLitParticles;				// 1 = light alpha-blended translucent BSE smoke/dust via RT light grid, shadows, and irradiance cache
+extern idCVar r_rtScale;					// Internal RT resolution scale 0.5..1.0 (RT-11)
+extern idCVar r_rtHalfResEffects;			// Hybrid: half-res RTAO/RTR/GI tracing + bilateral upscale (RT-11)
 extern idCVar r_rtPrimaryRays;				// 0 = raster G-buffer primary visibility, 1 = traced primary rays
 extern idCVar r_rtReferenceAccumulate;		// Progressive converged multi-frame accumulation reference mode
 extern idCVar r_rtLightRadius;				// Soft-shadow emitter radius scale (0 = crisp point shadows)
@@ -1809,6 +1829,12 @@ extern idCVar r_shadowMapPointCompose;	// 1 = compose live casters over a cached
 extern idCVar r_shadowMapPointLayered;	// 1 = draw a point shadow cube as one layered target
 extern idCVar r_shadowMapStaticCutouts;	// 1 = cutout casters with unchanging coverage are cached as static
 extern idCVar r_shadowMapCacheCSM;		// 1 = allow CSM/static cache reuse
+extern idCVar r_shadowMapAdaptiveResolution;	// 1 = adaptive per-light shadow resolution tiers (REN-18)
+extern idCVar r_shadowMapAdaptiveMinSize;		// minimum adaptive shadow tier size (128..1024)
+extern idCVar r_shadowMapAdaptiveHysteresisFrames;	// consecutive frames before adaptive tier switch
+extern idCVar r_shadowMapAutoBudget;			// 1 = VRAM-aware auto-budgeting with dual-watermark hysteresis (REN-18)
+extern idCVar r_shadowMapAutoBudgetMegs;		// optional explicit MiB ceiling for auto-budget (0 = live GPU budget)
+extern idCVar r_shadowMapDistanceFade;			// optional smooth distance shadow fade-out scale (0 = off)
 extern idCVar r_shadowMapTranslucentFilterRadius;	// translucent moment filter radius, -1 = inherit opaque radius
 extern idCVar r_shadowMapTranslucentMinVariance;	// minimum variance for translucent moment resolve
 extern idCVar r_shadowMapTranslucentBleedReduction;	// moment light-bleed reduction
@@ -2580,6 +2606,9 @@ void RB_StencilShadowPass( const drawSurf_t *drawSurfs );
 // for the modern classic-lighting corridor.
 bool RB_ARB2_LightShadowsByStencilPolicy( const viewLight_t *vLight );
 void RB_ARB2_StencilShadowPassForLight( const viewDef_t *viewDef, viewLight_t *vLight, const drawSurf_t *shadows );
+void RB_ARB2_BeginModernClassicShadowMappedBatch( const viewDef_t *viewDef,
+	unsigned int targetFramebuffer, int targetWidth, int targetHeight, bool skipPBRReceivers );
+void RB_ARB2_EndModernClassicShadowMappedBatch( void );
 bool RB_ARB2_DrawModernClassicShadowMappedLight( const viewDef_t *viewDef, viewLight_t *vLight,
 	unsigned int targetFramebuffer, int targetWidth, int targetHeight,
 	bool drawOpaque, bool drawTranslucent, bool skipPBRReceivers, bool isFirstLightInView );

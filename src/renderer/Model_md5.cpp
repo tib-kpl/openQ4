@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "tr_local.h"
 #include "Model_local.h"
+#include <atomic>
 #include "Md5MeshRefinementCore.h"
 
 static const char *MD5_SnapshotName = "_MD5_Snapshot_";
@@ -204,9 +205,9 @@ static void R_CopyAndReverseTriangles( const srfTriangles_t *src, srfTriangles_t
 
 ***********************************************************************/
 
-static int c_numVerts = 0;
-static int c_numWeights = 0;
-static int c_numWeightJoints = 0;
+static std::atomic<int> c_numVerts{ 0 };
+static std::atomic<int> c_numWeights{ 0 };
+static std::atomic<int> c_numWeightJoints{ 0 };
 
 typedef struct vertexWeight_s {
 	int							vert;
@@ -1545,7 +1546,8 @@ void idMD5Mesh::UpdateSurface( const struct renderEntity_s *ent, const idJointMa
 			GPU_SKINNING_JOINT_FLOATS, false, gpuSkinningFallback, gpuSkinningJointBound );
 	}
 
-	const uint64 cpuSkinStart = R_GpuSkinning_ReadMicroseconds();
+	const bool trackCpuSkinStats = r_gpuSkinning.GetBool() || r_rendererMetrics.GetInteger() > 0;
+	const uint64 cpuSkinStart = trackCpuSkinStats ? R_GpuSkinning_ReadMicroseconds() : 0;
 
 	if ( useLegacySkinScale ) {
 		TransformScaledVerts( tri->verts, entJoints, ent->shaderParms[ SHADERPARM_MD5_SKINSCALE ] );
@@ -1608,11 +1610,13 @@ void idMD5Mesh::UpdateSurface( const struct renderEntity_s *ent, const idJointMa
 		R_DeriveTangents( tri );
 	}
 
-	const uint64 cpuSkinEnd = R_GpuSkinning_ReadMicroseconds();
-	const uint64 elapsedMicroseconds = cpuSkinEnd >= cpuSkinStart
-		? cpuSkinEnd - cpuSkinStart : 0;
-	R_GpuSkinning_RecordCpuSkinning( elapsedMicroseconds, tri->numVerts,
-		gpuSkinningContractAttached );
+	if ( trackCpuSkinStats ) {
+		const uint64 cpuSkinEnd = R_GpuSkinning_ReadMicroseconds();
+		const uint64 elapsedMicroseconds = cpuSkinEnd >= cpuSkinStart
+			? cpuSkinEnd - cpuSkinStart : 0;
+		R_GpuSkinning_RecordCpuSkinning( elapsedMicroseconds, tri->numVerts,
+			gpuSkinningContractAttached );
+	}
 	R_TemporalPresentation_MarkPositionsDrawn( tri );
 }
 

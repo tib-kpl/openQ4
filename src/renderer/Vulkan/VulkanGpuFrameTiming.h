@@ -34,6 +34,21 @@ enum vkGpuPhase_t {
 	VK_GPU_PHASE_FEEDBACK_DEPTH_RESOLVE, VK_GPU_PHASE_FEEDBACK_DEPTH_COPY,
 	VK_GPU_PHASE_FEEDBACK_COLOR,		// the frame's first colour copy out of the active target
 	VK_GPU_PHASE_DOF,					// depth of field: its captures, passes and composite
+	// Vulkan Hardware Ray Tracing phases (RT-02 .. RT-14)
+	VK_GPU_PHASE_RT_PREPARE,
+	VK_GPU_PHASE_RT_GBUFFER,
+	VK_GPU_PHASE_RT_RESTIR0,
+	VK_GPU_PHASE_RT_RESTIR1,
+	VK_GPU_PHASE_RT_PATHTRACE,
+	VK_GPU_PHASE_RT_AO_GI,
+	VK_GPU_PHASE_RT_REFL,
+	VK_GPU_PHASE_RT_IRRAD_RESOLVE,
+	VK_GPU_PHASE_RT_SVGF_TEMPORAL,
+	VK_GPU_PHASE_RT_SVGF_ATROUS,
+	VK_GPU_PHASE_RT_COMPOSITE_UPSCALE,
+	// HDR display output phases (VK-08)
+	VK_GPU_PHASE_HDR_OUTPUT_REF,		// scene tone-map reference copy for highlight expansion
+	VK_GPU_PHASE_HDR_OUTPUT,			// final HDR10 / scRGB output encode pass
 	VK_GPU_PHASE_COUNT
 };
 bool VK_GpuPhaseTiming_Begin( VkCommandBuffer commandBuffer, vkGpuPhase_t phase );
@@ -63,7 +78,7 @@ public:
 	vkGpuPhaseScope( VkCommandBuffer buffer, vkGpuPhase_t phase, bool enabled = true )
 		: buffer( buffer ), phase( phase ),
 		  timingActive( enabled && VK_GpuPhaseTiming_Begin( buffer, phase ) ),
-		  labelActive( enabled && VK_GpuPhaseLabel_Begin( buffer, phase ) ) {}
+		  labelActive( enabled && vkCtx.debugUtilsEnabled && VK_GpuPhaseLabel_Begin( buffer, phase ) ) {}
 	~vkGpuPhaseScope() { End(); }
 	void End() {
 		if ( labelActive ) {

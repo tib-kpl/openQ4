@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "tr_local.h"
 #include "RendererResourceSettings.h"
 
+#include <atomic>
 #include <cstdlib>
 #include <mutex>
 #include <unordered_map>
@@ -299,6 +300,9 @@ void idMaterial::CommonInit() {
 	constantRegisters = NULL;
 	numStages = 0;
 	numAmbientStages = 0;
+	cachedTexgen = TG_EXPLICIT;
+	dynamicRegisterMask[0] = 0;
+	dynamicRegisterMask[1] = 0;
 	hasCustomGLSLLightingStage = false;
 	readsHighQualityHint = false;
 	parsedIgnoringHighQuality = false;
@@ -438,6 +442,12 @@ const rvDeclMatType* idMaterial::GetMaterialType( idVec2& tc ) const {
 	return resolvedMaterialType != NULL ? resolvedMaterialType : materialType;
 }
 
+static std::atomic<uint32_t> g_materialDeclGeneration{ 1u };
+
+uint32_t R_MaterialDeclGeneration( void ) {
+	return g_materialDeclGeneration.load( std::memory_order_acquire );
+}
+
 /*
 ===============
 idMaterial::FreeData
@@ -446,6 +456,7 @@ idMaterial::FreeData
 void idMaterial::FreeData() {
 	if ( !R_ImagePolicyContentMutation() ) return;
 	R_RenderThread_Sync( "material teardown" );
+	g_materialDeclGeneration.fetch_add( 1u, std::memory_order_release );
 	if (R_ConsumedPolicyThread()) { consumedPolicy = {}; consumedParseRevision = R_ImagePolicyNewResourceIdentity(); }
 	int i;
 
@@ -488,6 +499,9 @@ void idMaterial::FreeData() {
 	MTAHeight = 0;
 	numStages = 0;
 	numAmbientStages = 0;
+	cachedTexgen = TG_EXPLICIT;
+	dynamicRegisterMask[0] = 0;
+	dynamicRegisterMask[1] = 0;
 	numOps = 0;
 	numRegisters = 0;
 	gui = NULL;
@@ -4625,17 +4639,28 @@ bool idMaterial::Parse( const char *text, const int textLength ) {
 	}
 
 	hasCustomGLSLLightingStage = false;
+	cachedTexgen = TG_EXPLICIT;
 	for ( i = 0 ; i < numStages ; i++ ) {
+		if ( cachedTexgen == TG_EXPLICIT && stages[i].texture.texgen != TG_EXPLICIT ) {
+			cachedTexgen = stages[i].texture.texgen;
+		}
 		const newShaderStage_t *newStage = stages[i].newStage;
 		if ( newStage != NULL && newStage->customLighting && newStage->glslProgram ) {
 			hasCustomGLSLLightingStage = true;
-			break;
 		}
 	}
 
+	dynamicRegisterMask[0] = 0;
+	dynamicRegisterMask[1] = 0;
 	if ( numOps ) {
 		ops = (expOp_t *)R_StaticAlloc( numOps * sizeof( ops[0] ) );
 		memcpy( ops, pd->shaderOps, numOps * sizeof( ops[0] ) );
+		for ( i = 0 ; i < numOps ; i++ ) {
+			const int dest = ops[i].c;
+			if ( dest >= 0 && dest < 128 ) {
+				dynamicRegisterMask[dest >> 6] |= ( 1ull << ( dest & 63 ) );
+			}
+		}
 	}
 
 	if ( numRegisters ) {
@@ -5120,23 +5145,6 @@ void idMaterial::EvaluateStageRegisters( int stageIndex, float *registers,
 
 /*
 =============
-idMaterial::Texgen
-=============
-*/
-texgen_t idMaterial::Texgen() const {
-	if ( stages ) {
-		for ( int i = 0; i < numStages; i++ ) {
-			if ( stages[ i ].texture.texgen != TG_EXPLICIT ) {
-				return stages[ i ].texture.texgen;
-			}
-		}
-	}
-	
-	return TG_EXPLICIT;
-}
-
-/*
-=============
 idMaterial::GetImageWidth
 =============
 */
@@ -5256,8 +5264,14 @@ bool idMaterial::GetConstantRegisterValue( int registerIndex, float &value ) con
 	// Expression folding already turns constant arithmetic into literals.
 	// A destination of a remaining operation must be evaluated for the view;
 	// reading its parse-time value would incorrectly admit dynamic colors.
-	for ( int i = 0; i < numOps; ++i ) {
-		if ( ops[i].c == registerIndex ) { return false; }
+	if ( registerIndex < 128 ) {
+		if ( ( dynamicRegisterMask[registerIndex >> 6] & ( 1ull << ( registerIndex & 63 ) ) ) != 0 ) {
+			return false;
+		}
+	} else {
+		for ( int i = 0; i < numOps; ++i ) {
+			if ( ops[i].c == registerIndex ) { return false; }
+		}
 	}
 	value = expressionRegisters[registerIndex];
 	return true;

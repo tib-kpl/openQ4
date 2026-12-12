@@ -153,7 +153,23 @@ static bool R_CheckRequiredExtension( const char *name ) {
 	return available;
 }
 
+static bool R_IsMicrosoftGDIGenericOpenGL( const char *vendor, const char *renderer ) {
+	if ( renderer == NULL || renderer[0] == '\0' ) {
+		return false;
+	}
+	if ( idStr::FindText( renderer, "GDI Generic", false ) == -1 ) {
+		return false;
+	}
+	return vendor == NULL || vendor[0] == '\0' || idStr::FindText( vendor, "Microsoft", false ) != -1;
+}
+
 static void R_ErrorForMissingRequiredOpenGLFeatures( void ) {
+	common->Printf(
+		"Active OpenGL context: GL_VENDOR='%s' GL_RENDERER='%s' GL_VERSION='%s'\n",
+		glConfig.vendor_string != NULL ? glConfig.vendor_string : "unknown",
+		glConfig.renderer_string != NULL ? glConfig.renderer_string : "unknown",
+		glConfig.version_string != NULL ? glConfig.version_string : "unknown" );
+
 	if ( g_missingRequiredOpenGLFeatures.Length() > 0 ) {
 		common->Printf(
 			"Missing required OpenGL features: %s\n",
@@ -166,6 +182,19 @@ static void R_ErrorForMissingRequiredOpenGLFeatures( void ) {
 			"openQ4 currently requires OpenGL compatibility / ARB2-era features "
 			"that are unavailable in the injected context.\n" );
 		R_ErrorForUnsupportedCompatibilityOpenGL();
+	}
+
+	if ( R_IsMicrosoftGDIGenericOpenGL( glConfig.vendor_string, glConfig.renderer_string ) ) {
+		common->Printf(
+			"Microsoft GDI Generic software OpenGL (%s / %s / %s) was selected instead of a hardware GPU OpenGL driver.\n"
+			"On Windows this usually means the active GPU's OpenGL driver failed to initialize (for example after a display driver reset/TDR), "
+			"hybrid-GPU routing selected an unavailable GPU, or vendor OpenGL drivers are not installed.\n"
+			"Check your Intel/NVIDIA/AMD graphics drivers and Windows Graphics Settings GPU preference for this executable, "
+			"or launch with Vulkan (+set r_renderApi vulkan).\n",
+			glConfig.vendor_string != NULL ? glConfig.vendor_string : "unknown",
+			glConfig.renderer_string != NULL ? glConfig.renderer_string : "unknown",
+			glConfig.version_string != NULL ? glConfig.version_string : "unknown" );
+		common->Error( "%s", common->GetLanguageDict()->GetString( "#str_234153" ) );
 	}
 
 	common->Error( "%s", common->GetLanguageDict()->GetString( "#str_06780" ) );
@@ -506,7 +535,7 @@ idCVar r_hdrOutputFormat( "r_hdrOutputFormat", "0", CVAR_RENDERER | CVAR_ARCHIVE
 idCVar r_hdrOutputPeak( "r_hdrOutputPeak", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "peak brightness of the HDR display in nits; 0 = what the display reports, or 1000 when it reports nothing", 0.0f, 10000.0f );
 idCVar r_hdrOutputPaperWhite( "r_hdrOutputPaperWhite", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "brightness of SDR white (the interface and everything below the tone curve's shoulder) on an HDR display, in nits; 0 = the operating system's SDR content brightness, or 200 when it reports nothing", 0.0f, 1000.0f );
 idCVar r_hdrOutputSDRCurve( "r_hdrOutputSDRCurve", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "how HDR output decodes the SDR composition: 0 = gamma 2.2, as an SDR monitor shows it, 1 = piecewise sRGB, as the Windows desktop shows SDR applications in HDR mode", 0, 1, idCmdSystem::ArgCompletion_Integer<0,1> );
-idCVar r_hdrOutputCalibration( "r_hdrOutputCalibration", "0", CVAR_RENDERER | CVAR_BOOL, "draw the HDR calibration pattern over the frame: a peak-brightness patch against the display's maximum and a paper-white reference" );
+idCVar r_hdrOutputCalibration( "r_hdrOutputCalibration", "0", CVAR_RENDERER | CVAR_INTEGER, "HDR calibration pattern: 0 = off, 1 = top reference strip over the frame (peak clip and paper white), 2 = dedicated full-screen calibration screen (peak clip, paper white, mid-grey/shadow detail, highlight & colour ramps above the bottom UI dock)", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 idCVar r_crt( "r_crt", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable CRT monitor post-process" );
 idCVar r_crtAmount( "r_crtAmount", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "overall blend amount for the CRT monitor post-process", 0.0f, 1.0f );
 idCVar r_crtScanlineStrength( "r_crtScanlineStrength", "0.55", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "scanline intensity for the CRT monitor post-process", 0.0f, 1.0f );
@@ -590,8 +619,8 @@ idCVar r_shadowMapCasterCulling( "r_shadowMapCasterCulling", "2", CVAR_RENDERER 
 idCVar r_shadowMapReceiverPlaneBias( "r_shadowMapReceiverPlaneBias", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable the experimental derivative receiver-plane depth-bias approximation for projected shadow filters" );
 idCVar r_shadowMapFilterTaps( "r_shadowMapFilterTaps", "9", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "projected-light PCF tap budget: 1, 5, 9, or 13", 1, 13, idCmdSystem::ArgCompletion_Integer<1,13> );
 idCVar r_shadowMapPointFilterTaps( "r_shadowMapPointFilterTaps", "9", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "point-light PCF tap budget: 1, 5, 9, or 13", 1, 13, idCmdSystem::ArgCompletion_Integer<1,13> );
-idCVar r_shadowMapFilterMode( "r_shadowMapFilterMode", "2", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "projected-light shadow filter mode: 0 = fixed PCF, 1 = stable rotated Poisson, 2 = PCSS-lite when raw depth is available", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
-idCVar r_shadowMapPointFilterMode( "r_shadowMapPointFilterMode", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "point-light shadow filter mode: 0 = fixed PCF, 1 = stable rotated Poisson", 0, 1, idCmdSystem::ArgCompletion_Integer<0,1> );
+idCVar r_shadowMapFilterMode( "r_shadowMapFilterMode", "2", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "projected-light shadow filter mode: 0 = fixed PCF, 1 = stable rotated Poisson, 2 = PCSS-lite when raw depth is available, 3 = blue-noise Vogel-disk PCF", 0, 3, idCmdSystem::ArgCompletion_Integer<0,3> );
+idCVar r_shadowMapPointFilterMode( "r_shadowMapPointFilterMode", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "point-light shadow filter mode: 0 = fixed PCF, 1 = stable rotated Poisson, 2 = blue-noise Vogel-disk PCF", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 idCVar r_shadowMapDistantFilterScale( "r_shadowMapDistantFilterScale", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "scale projected PCF and PCSS radii for parallel/global sky lights whose shadow texels cover more world space", 0.0f, 1.0f );
 idCVar r_shadowMapPCSSLightRadius( "r_shadowMapPCSSLightRadius", "4.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "projected PCSS-lite blocker search radius in shadow texels", 0.0f, 16.0f );
 idCVar r_shadowMapPCSSMaxRadius( "r_shadowMapPCSSMaxRadius", "8.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "projected PCSS-lite maximum filter radius in shadow texels", 0.0f, 16.0f );
@@ -623,17 +652,31 @@ idCVar r_shadowMapStaticCutouts( "r_shadowMapStaticCutouts", "1", CVAR_RENDERER 
 idCVar r_shadowMapPointCompose( "r_shadowMapPointCompose", "1", CVAR_RENDERER | CVAR_BOOL, "draw a point light's moving and cutout casters over a copy of its cached static cube instead of re-rendering all six faces every view; 0 restores the full re-render for comparison" );
 idCVar r_shadowMapPointLayered( "r_shadowMapPointLayered", "1", CVAR_RENDERER | CVAR_BOOL, "draw the six faces of a point-light shadow cube into one layered target, the vertex shader choosing each face (OpenGL: ARB_shader_viewport_layer_array or AMD_vertex_shader_layer; Vulkan: VK_EXT_shader_viewport_index_layer), so a cube costs one render-target switch or rendering scope instead of six; 0 attaches each face in turn for comparison" );
 idCVar r_shadowMapCacheCSM( "r_shadowMapCacheCSM", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "allow static-cache reuse for view-fitted CSM/global shadow-map passes" );
+idCVar r_shadowMapAdaptiveResolution( "r_shadowMapAdaptiveResolution", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "adapt per-light shadow-map resolution tiers by world light radius and view coverage/distance with hysteresis; 0 restores uniform r_shadowMapSize / r_shadowMapPointSize" );
+idCVar r_shadowMapAdaptiveMinSize( "r_shadowMapAdaptiveMinSize", "128", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "minimum power-of-two face/tile size for adaptive shadow-map resolution tiers (128..1024)", 128, 1024, idCmdSystem::ArgCompletion_Integer<128,1024> );
+idCVar r_shadowMapAdaptiveHysteresisFrames( "r_shadowMapAdaptiveHysteresisFrames", "12", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "consecutive frames a light must stay across a tier threshold before its adaptive shadow resolution changes", 0, 240, idCmdSystem::ArgCompletion_Integer<0,240> );
+idCVar r_shadowMapAutoBudget( "r_shadowMapAutoBudget", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable VRAM-aware shadow-cache auto-budgeting with 80%-90% dual-watermark occupancy hysteresis that smoothly downscales farthest cached cubes instead of evicting active lights" );
+idCVar r_shadowMapAutoBudgetMegs( "r_shadowMapAutoBudgetMegs", "0", CVAR_RENDERER | CVAR_INTEGER, "optional explicit GPU memory ceiling in MiB for r_shadowMapAutoBudget (0 = live GPU budget minus 10% safety margin, honoring r_vkTextureMemoryLimit)", 0, 1048576 );
+idCVar r_shadowMapDistanceFade( "r_shadowMapDistanceFade", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "optional smooth shadow distance fade-out scale strictly below the minimum shadowable screen footprint (0 = off, 0..1)", 0.0f, 1.0f );
 
-// Vulkan ray tracing (RT-01..RT-07, docs/dev/vulkan-ray-tracing.md)
+// Vulkan ray tracing (RT-01..RT-11, docs/dev/vulkan-ray-tracing.md)
 idCVar r_rayTracing( "r_rayTracing", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "Vulkan ray tracing mode: 0 = off (classic Vulkan), 1 = hybrid (RT shadows, AO, reflections), 2 = path traced", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 idCVar r_rtShadows( "r_rtShadows", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable ray-traced shadows in Hybrid RT mode (0 falls back to shadow maps/stencil)" );
 idCVar r_rtAO( "r_rtAO", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable ray-traced ambient occlusion in Hybrid RT mode (0 falls back to SSAO)" );
 idCVar r_rtReflections( "r_rtReflections", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable ray-traced reflections in Hybrid RT mode (0 falls back to classic env/probes)" );
+idCVar r_rtGI( "r_rtGI", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable opt-in 1-bounce ray-traced diffuse GI in Hybrid RT mode using the world-space irradiance cache" );
 idCVar r_rtBounces( "r_rtBounces", "2", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "maximum indirect light bounces in Path Traced mode (1..6)", 1, 6, idCmdSystem::ArgCompletion_Integer<1,6> );
 idCVar r_rtSamplesPerPixel( "r_rtSamplesPerPixel", "1", CVAR_RENDERER | CVAR_INTEGER, "path-traced samples per pixel per frame (1..16)", 1, 16, idCmdSystem::ArgCompletion_Integer<1,16> );
 idCVar r_rtReSTIR( "r_rtReSTIR", "1", CVAR_RENDERER | CVAR_BOOL, "enable ReSTIR-DI spatiotemporal light importance sampling in Path Traced mode" );
+idCVar r_rtLightGrid( "r_rtLightGrid", "1", CVAR_RENDERER | CVAR_BOOL, "enable GPU camera-centered cascaded spatial light grid for ReSTIR-DI, bounce NEE, and reflections" );
+idCVar r_rtIrradianceCache( "r_rtIrradianceCache", "1", CVAR_RENDERER | CVAR_BOOL, "enable camera-adaptive hashed world-space irradiance cache for multi-bounce RT GI" );
+idCVar r_rtSH1Detail( "r_rtSH1Detail", "1", CVAR_RENDERER | CVAR_BOOL, "enable SH1 directional SVGF denoising and full-resolution bump-ratio detail recovery" );
 idCVar r_rtDenoise( "r_rtDenoise", "1", CVAR_RENDERER | CVAR_BOOL, "enable SVGF spatiotemporal variance-guided denoising for RT lighting and reflections" );
 idCVar r_rtUpscale( "r_rtUpscale", "1", CVAR_RENDERER | CVAR_BOOL, "enable edge-directed spatial reconstruction and contrast-adaptive sharpening when scaling RT views" );
+idCVar r_rtTAAU( "r_rtTAAU", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "Path Traced temporal anti-aliasing upscaling: 0 = spatial Lanczos-2 only, 1 = auto Halton-jittered TAAU when r_rtScale < 1.0, 2 = always TAAU (including Native AA at 1.0)", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
+idCVar r_rtLitParticles( "r_rtLitParticles", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "light alpha-blended translucent BSE smoke and dust particles using the RT spatial light grid, TLAS shadows, and world-space irradiance cache" );
+idCVar r_rtScale( "r_rtScale", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "internal ray-tracing resolution scale (0.5..1.0); reconstructed to viewport size via joint-bilateral upscaler", 0.5f, 1.0f );
+idCVar r_rtHalfResEffects( "r_rtHalfResEffects", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "trace Hybrid RTAO, reflections, and GI at half resolution with joint-bilateral upscaling" );
 idCVar r_rtPrimaryRays( "r_rtPrimaryRays", "0", CVAR_RENDERER | CVAR_BOOL, "Path Traced primary visibility: 0 = rasterized G-buffer (exact decals/deforms/weapon hack), 1 = traced primary rays" );
 idCVar r_rtReferenceAccumulate( "r_rtReferenceAccumulate", "0", CVAR_RENDERER | CVAR_BOOL, "converged multi-frame path-traced accumulation reference mode (disables spatial blur while camera is still)" );
 idCVar r_rtLightRadius( "r_rtLightRadius", "1.0", CVAR_RENDERER | CVAR_FLOAT, "virtual emitter radius multiplier for soft RT shadows (0 = crisp point shadows)", 0.0f, 4.0f );
@@ -2439,6 +2482,9 @@ static bool R_CreateOpenGLContext( bool legacyPolicy, bool forceWindow, char *er
 	if ( glConfig.extensions_string == NULL ) {
 		glConfig.extensions_string = "";
 	}
+	common->Printf( "GL_VENDOR: %s\n", glConfig.vendor_string );
+	common->Printf( "GL_RENDERER: %s\n", glConfig.renderer_string );
+	common->Printf( "GL_VERSION: %s\n", glConfig.version_string );
 	return true;
 }
 
@@ -2601,7 +2647,7 @@ static bool R_InitOpenGLInternal( bool legacyPolicy, bool forceWindow, char *err
 	static bool glCheck = false;
 	if ( legacyPolicy && !glCheck ) {
 		glCheck = true;
-		if ( !idStr::Icmp( glConfig.vendor_string, "Microsoft" ) && idStr::FindText( glConfig.renderer_string, "OpenGL-D3D" ) != -1 ) {
+		if ( idStr::FindText( glConfig.vendor_string, "Microsoft", false ) != -1 && idStr::FindText( glConfig.renderer_string, "OpenGL-D3D", false ) != -1 ) {
 			if ( cvarSystem->GetCVarBool( "r_fullscreen" ) ) {
 				cmdSystem->BufferCommandText( CMD_EXEC_NOW, "vid_restart partial windowed\n" );
 				Sys_GrabMouseCursor( false );
@@ -3114,20 +3160,22 @@ bool VK_Device_DrawableSize( int &width, int &height );
 ====================
 r_screenshotFormat
 
-The file format of automatically named screenshots. Explicit names choose by
-extension: "screenshot shots/view.png" always writes PNG and
-"screenshot shots/view.jpg" (or .jpeg) writes JPEG. TGA stays the default
-because capture harnesses read screenshots/shot<n>.tga.
+The file format of automatically named screenshots. Defaults to PNG (1) so
+interactive shots open cleanly in every OS viewer and messenger; explicit names
+choose by extension: "screenshot shots/view.tga" writes TGA, ".png" writes PNG
+and ".jpg"/".jpeg" writes JPEG.
 ====================
 */
 // openQ4: the screenshot command puts the console away, as the stock one does;
 // this keeps it in the shot, for captures of the console itself.
 idCVar r_screenshotConsole( "r_screenshotConsole", "0", CVAR_RENDERER | CVAR_BOOL,
 	"1 keeps the console in a screenshot command's capture instead of putting it away first" );
-idCVar r_screenshotFormat( "r_screenshotFormat", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
+idCVar r_screenshotFormat( "r_screenshotFormat", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
 		"file format of automatically named screenshots: 0 = TGA, 1 = PNG (compressed by image_pngCompressionLevel), 2 = JPG (quality set by r_screenshotJpgQuality)", 0, 2 );
 idCVar r_screenshotJpgQuality( "r_screenshotJpgQuality", "90", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
 		"JPEG quality for JPEG screenshots (1 = smallest, 100 = highest quality; default 90)", 1, 100 );
+idCVar r_screenshotInProgress( "r_screenshotInProgress", "0", CVAR_RENDERER | CVAR_ROM | CVAR_BOOL,
+		"1 while TakeScreenshot is capturing the frame, so transient capture notices stay out of the shot" );
 
 static const char *R_ScreenshotExtension() {
 	switch ( r_screenshotFormat.GetInteger() ) {
@@ -3140,8 +3188,13 @@ static const char *R_ScreenshotExtension() {
 	}
 }
 
-// TakeScreenshot's verdict for the commands that report "Wrote".
+// TakeScreenshot's verdict and interactive capture context for R_ScreenShot_f.
 static bool r_screenshotCaptureFailed = false;
+static bool r_screenshotExplicitOSPath = false;
+static bool r_screenshotNotifyOnSuccess = false;
+static idStr r_screenshotNotifyOSPath;
+static idStr r_screenshotNotifyDisplayName;
+static idStr r_screenshotActualWrittenPath;
 
 /*
 False when any tile could not be read or the window changed size during the
@@ -3172,6 +3225,7 @@ bool R_ReadTiledPixels( int width, int height, byte *buffer, renderView_t *ref =
 		bool restoreWindowSize;
 
 		~ScopedTiledCapture() {
+			tr.tiledCaptureScissorSuppressed = false;
 			if ( overrideScissor ) {
 				r_useScissor.SetBool( oldUseScissor );
 			}
@@ -3238,6 +3292,7 @@ bool R_ReadTiledPixels( int width, int height, byte *buffer, renderView_t *ref =
 	// disabling scissors can extend clamped projectors beyond their viewport
 	// bounds and make the capture disagree with the displayed/linear frame.
 	if ( overrideScissor ) {
+		tr.tiledCaptureScissorSuppressed = oldUseScissor;
 		r_useScissor.SetBool( false );
 	}
 
@@ -3393,6 +3448,7 @@ void idRenderSystemLocal::TakeScreenshot( int width, int height, const char *fil
 				r_jitter.SetBool( prevJitter );
 			}
 			takingFlag = prevTaking;
+			r_screenshotInProgress.SetBool( prevTaking );
 		}
 	};
 
@@ -3400,6 +3456,7 @@ void idRenderSystemLocal::TakeScreenshot( int width, int height, const char *fil
 		takingScreenshot, takingScreenshot, r_jitter.GetBool(), false, NULL, NULL
 	};
 	takingScreenshot = true;
+	r_screenshotInProgress.SetBool( true );
 	r_screenshotCaptureFailed = false;
 
 	const size_t pix = static_cast<size_t>( width ) * static_cast<size_t>( height );
@@ -3448,24 +3505,86 @@ void idRenderSystemLocal::TakeScreenshot( int width, int height, const char *fil
 		return;
 	}
 
+	const char *targetBasePath = r_screenshotExplicitOSPath ? "fs_explicit" : ( strstr( fileName, "viewnote" ) ? "fs_cdpath" : "fs_savepath" );
+	const bool wantClipboard = r_screenshotNotifyOnSuccess && cvarSystem->GetCVarBool( "r_screenshotCopyClipboard" );
+	byte *clipboardPng = NULL;
+	size_t clipboardPngSize = 0;
+	idList<byte> clipboardRgbBackup;
+
+	auto notifyInteractive = [&]( const byte *rgbPixels ) {
+		if ( !r_screenshotNotifyOnSuccess ) {
+			return;
+		}
+		if ( wantClipboard && clipboardPng == NULL && rgbPixels != NULL ) {
+			R_EncodePNGBytes( rgbPixels, width, height, 3, true, &clipboardPng, &clipboardPngSize );
+		}
+		R_RendererModule_NotifyScreenshotSaved(
+			r_screenshotNotifyOSPath.c_str(),
+			r_screenshotNotifyDisplayName.c_str(),
+			wantClipboard ? rgbPixels : NULL,
+			width,
+			height,
+			clipboardPng,
+			clipboardPngSize <= 0x7FFFFFFFu ? static_cast<int>( clipboardPngSize ) : 0 );
+		if ( clipboardPng != NULL ) {
+			R_FreePNGBytes( clipboardPng );
+			clipboardPng = NULL;
+			clipboardPngSize = 0;
+		}
+	};
+
+	auto tryFallbackSavePath = [&]( const char *extMode ) -> bool {
+		if ( !r_screenshotExplicitOSPath || r_screenshotNotifyDisplayName.IsEmpty() ) {
+			return false;
+		}
+		const idStr fallback = va( "screenshots/%s", r_screenshotNotifyDisplayName.c_str() );
+		bool ok = false;
+		if ( idStr::Icmp( extMode, "png" ) == 0 ) {
+			ok = R_WritePNG( fallback.c_str(), buffer + 18, width, height, 3, true, "fs_savepath" );
+		} else if ( idStr::Icmp( extMode, "jpg" ) == 0 ) {
+			ok = R_WriteJPG( fallback.c_str(), buffer + 18, width, height, 3, r_screenshotJpgQuality.GetInteger(), true, "fs_savepath" );
+		} else {
+			const size_t tgaBytesFallback = 18u + rgbBytes;
+			ok = fileSystem->WriteFile( fallback.c_str(), buffer, static_cast<int>( tgaBytesFallback ), "fs_savepath" ) == static_cast<int>( tgaBytesFallback );
+		}
+		if ( ok ) {
+			common->Warning( "TakeScreenshot: could not write %s; saved to savepath (%s) instead", fileName, fallback.c_str() );
+			r_screenshotActualWrittenPath = fallback;
+			r_screenshotNotifyOSPath = fileSystem->RelativePathToOSPath( fallback.c_str(), "fs_savepath" );
+		}
+		return ok;
+	};
+
 	idStr outName( fileName );
 	if ( outName.CheckExtension( ".png" ) ) {
 		// RGB rows come bottom-up from glReadPixels
-		if ( !R_WritePNG( fileName, buffer + 18, width, height, 3, true,
-				strstr( fileName, "viewnote" ) ? "fs_cdpath" : "fs_savepath" ) ) {
-			r_screenshotCaptureFailed = true;
-			common->Warning( "TakeScreenshot: could not write %s", fileName );
+		if ( !R_WritePNG( fileName, buffer + 18, width, height, 3, true, targetBasePath ) ) {
+			if ( !tryFallbackSavePath( "png" ) ) {
+				r_screenshotCaptureFailed = true;
+				common->Warning( "TakeScreenshot: could not write %s", fileName );
+				return;
+			}
 		}
+		notifyInteractive( buffer + 18 );
 		return;
 	}
 	if ( outName.CheckExtension( ".jpg" ) || outName.CheckExtension( ".jpeg" ) ) {
 		// RGB rows come bottom-up from glReadPixels
-		if ( !R_WriteJPG( fileName, buffer + 18, width, height, 3, r_screenshotJpgQuality.GetInteger(), true,
-				strstr( fileName, "viewnote" ) ? "fs_cdpath" : "fs_savepath" ) ) {
-			r_screenshotCaptureFailed = true;
-			common->Warning( "TakeScreenshot: could not write %s", fileName );
+		if ( !R_WriteJPG( fileName, buffer + 18, width, height, 3, r_screenshotJpgQuality.GetInteger(), true, targetBasePath ) ) {
+			if ( !tryFallbackSavePath( "jpg" ) ) {
+				r_screenshotCaptureFailed = true;
+				common->Warning( "TakeScreenshot: could not write %s", fileName );
+				return;
+			}
 		}
+		notifyInteractive( buffer + 18 );
 		return;
+	}
+
+	// Preserve RGB order for clipboard before TGA swaps RGB -> BGR in-place.
+	if ( wantClipboard && rgbBytes > 0 ) {
+		clipboardRgbBackup.SetNum( static_cast<int>( rgbBytes ) );
+		memcpy( clipboardRgbBackup.Ptr(), buffer + 18, rgbBytes );
 	}
 
 	// fill in the header (this is vertically flipped, which glReadPixels emits)
@@ -3485,12 +3604,25 @@ void idRenderSystemLocal::TakeScreenshot( int width, int height, const char *fil
 	}
 
 	// _D3XP adds viewnote screenie save to cdpath
-	const int written = fileSystem->WriteFile( fileName, buffer, static_cast<int>( tgaBytes ),
-		strstr( fileName, "viewnote" ) ? "fs_cdpath" : "fs_savepath" );
-	if ( written != static_cast<int>( tgaBytes ) ) {
+	bool tgaWritten = false;
+	if ( r_screenshotExplicitOSPath ) {
+		idFile *explicitFile = fileSystem->OpenExplicitFileWrite( fileName );
+		if ( explicitFile != NULL ) {
+			const int written = explicitFile->Write( buffer, static_cast<int>( tgaBytes ) );
+			fileSystem->CloseFile( explicitFile );
+			tgaWritten = ( written == static_cast<int>( tgaBytes ) );
+		}
+	} else {
+		const int written = fileSystem->WriteFile( fileName, buffer, static_cast<int>( tgaBytes ),
+			strstr( fileName, "viewnote" ) ? "fs_cdpath" : "fs_savepath" );
+		tgaWritten = ( written == static_cast<int>( tgaBytes ) );
+	}
+	if ( !tgaWritten && !tryFallbackSavePath( "tga" ) ) {
 		r_screenshotCaptureFailed = true;
 		common->Warning( "TakeScreenshot: could not write %s", fileName );
+		return;
 	}
+	notifyInteractive( clipboardRgbBackup.Num() > 0 ? clipboardRgbBackup.Ptr() : NULL );
 }
 
 
@@ -4434,13 +4566,14 @@ void R_ScreenShot_f( const idCmdArgs &args ) {
 	int width = glConfig.vidWidth;
 	int height = glConfig.vidHeight;
 	int	blends = 0;
+	bool interactiveTarget = false;
 
 	switch ( args.Argc() ) {
 	case 1:
 		width = glConfig.vidWidth;
 		height = glConfig.vidHeight;
 		blends = 1;
-		R_ScreenshotFilename( lastNumber, "screenshots/shot", checkname, R_ScreenshotExtension() );
+		interactiveTarget = true;
 		break;
 	case 2:
 		width = glConfig.vidWidth;
@@ -4452,7 +4585,7 @@ void R_ScreenShot_f( const idCmdArgs &args ) {
 		width = atoi( args.Argv( 1 ) );
 		height = atoi( args.Argv( 2 ) );
 		blends = 1;
-		R_ScreenshotFilename( lastNumber, "screenshots/shot", checkname, R_ScreenshotExtension() );
+		interactiveTarget = true;
 		break;
 	case 4:
 		if ( !idStr::IsNumeric( args.Argv( 1 ) ) ) {
@@ -4472,7 +4605,7 @@ void R_ScreenShot_f( const idCmdArgs &args ) {
 		if ( blends > MAX_BLENDS ) {
 			blends = MAX_BLENDS;
 		}
-		R_ScreenshotFilename( lastNumber, "screenshots/shot", checkname, R_ScreenshotExtension() );
+		interactiveTarget = true;
 		break;
 	default:
 		common->Printf( "usage: screenshot\n       screenshot <filename>\n       screenshot <width> <height>\n       screenshot <width> <height> <blends>\n       screenshot <filename> <width> <height>\n" );
@@ -4484,6 +4617,38 @@ void R_ScreenShot_f( const idCmdArgs &args ) {
 		return;
 	}
 
+	struct ScopedInteractiveContext {
+		~ScopedInteractiveContext() {
+			r_screenshotExplicitOSPath = false;
+			r_screenshotNotifyOnSuccess = false;
+			r_screenshotNotifyOSPath.Clear();
+			r_screenshotNotifyDisplayName.Clear();
+			r_screenshotActualWrittenPath.Clear();
+		}
+	} interactiveScope;
+
+	if ( interactiveTarget ) {
+		char targetPath[4096] = "";
+		char osPath[4096] = "";
+		char displayName[256] = "";
+		bool isOSPath = false;
+		if ( R_RendererModule_ResolveInteractiveScreenshotTarget(
+				R_ScreenshotExtension(),
+				targetPath, static_cast<int>( sizeof( targetPath ) ),
+				osPath, static_cast<int>( sizeof( osPath ) ),
+				displayName, static_cast<int>( sizeof( displayName ) ),
+				&isOSPath ) && targetPath[0] != '\0' ) {
+			checkname = targetPath;
+			r_screenshotExplicitOSPath = isOSPath;
+			r_screenshotNotifyOnSuccess = true;
+			r_screenshotNotifyOSPath = osPath;
+			r_screenshotNotifyDisplayName = displayName;
+		} else {
+			R_ScreenshotFilename( lastNumber, "screenshots/shot", checkname, R_ScreenshotExtension() );
+		}
+	}
+	r_screenshotActualWrittenPath = checkname;
+
 	// put the console away
 	if ( !r_screenshotConsole.GetBool() ) {
 		console->Close();
@@ -4494,7 +4659,7 @@ void R_ScreenShot_f( const idCmdArgs &args ) {
 		return;
 	}
 
-	common->Printf( "Wrote %s\n", checkname.c_str() );
+	common->Printf( "Wrote %s\n", r_screenshotActualWrittenPath.c_str() );
 }
 
 /*
@@ -6939,6 +7104,7 @@ void idRenderSystemLocal::Clear( void ) {
 	tiledWindow[1] = 0;
 	tiledUIViewport[0] = tiledUIViewport[1] = tiledUIViewport[2] = tiledUIViewport[3] = 0;
 	tiledUIViewportSaved = false;
+	tiledCaptureScissorSuppressed = false;
 	suppressDesktopStereo = false;
 	backEndRenderer = BE_BAD;
 	backEndRendererHasVertexPrograms = false;

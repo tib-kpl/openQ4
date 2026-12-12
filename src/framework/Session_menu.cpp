@@ -34,6 +34,8 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "NativeInputDispatch.h"
 #include "Session_local.h"
+#include "UserStorage.h"
+#include "VRConfigProfile.h"
 #include "SessionPresetCheck.h"
 #include "SessionVR.h"
 #include "NativeInputPublications.h"
@@ -94,7 +96,7 @@ idCVar gui_set_sys_scroll( "gui_set_sys_scroll", "0", CVAR_GUI | CVAR_INTEGER, "
 // r_ssao and r_ssaoMethod, which the presets and the console also change.
 idCVar gui_set_sys_ao( "gui_set_sys_ao", "0", CVAR_GUI | CVAR_INTEGER, "display menu ambient occlusion choice: 0 off, 1 SSAO, 2 HBAO, 3 GTAO", 0, 3 );
 idCVar gui_set_audio_scroll( "gui_set_audio_scroll", "0", CVAR_GUI | CVAR_INTEGER, "audio menu scroll step", 0, 8 );
-idCVar gui_set_game_scroll( "gui_set_game_scroll", "0", CVAR_GUI | CVAR_INTEGER, "game menu scroll step", 0, 99 );
+idCVar gui_set_game_scroll( "gui_set_game_scroll", "0", CVAR_GUI | CVAR_INTEGER, "game menu scroll step", 0, 104 );
 // The opt-ins are unarchived, so each lasts until the player quits, and
 // CVAR_NOCHEAT, because the engine counts any other unarchived CVar as a
 // cheat: joining or hosting a server without cheats resets it to its default,
@@ -2625,6 +2627,7 @@ bool idSessionLocal::OpenSystemSettings() {
 	guiSystemParent = guiActive;
 	guiSystemParentHandle = guiHandle;
 	guiSystem = child;
+	child->SetStateBool( "vrProfile.active", VRConfigProfile_IsActive() );
 	systemGuiTransition = true;
 	SetGUI( child, NULL );
 	systemGuiTransition = false;
@@ -2829,6 +2832,7 @@ void idSessionLocal::PublishRetainedAudio( idUserInterface *gui ) {
 	gui->SetStateInt( "audio.speakers", speakers );
 	gui->SetStateInt( "audio.hrtf", idMath::ClampInt( 0, 2, cvarSystem->GetCVarInteger( "s_openALHRTF" ) ) );
 	gui->SetStateBool( "audio.retailUpsampling", cvarSystem->GetCVarBool( "s_retailUpsampling" ) );
+	gui->SetStateBool( "vrProfile.active", VRConfigProfile_IsActive() );
 	gui->StateChanged( common->GetPresentationTime() );
 #endif
 }
@@ -3013,6 +3017,121 @@ void idSessionLocal::ReturnRetainedGame() {
 	SetGUI( parent, handler );
 }
 
+#ifndef ID_DEDICATED
+static void Session_PublishRetainedStorage( idUserInterface *gui ) {
+	if ( gui == NULL ) {
+		return;
+	}
+	userStorageInfo_t info;
+	UserStorage_GetInfo( info );
+	const char *modeKey = info.storageMode == 1 ? "#str_234208" : ( info.storageMode == 2 ? "#str_234209" : "#str_234207" );
+	const char *modeText = common->GetLanguageDict()->GetString( modeKey );
+	const idStr shortSave = UserStorage_FormatShortPath( info.saveRoot.c_str(), 42 );
+	const idStr summary = shortSave.IsEmpty()
+		? idStr( modeText != NULL ? modeText : "" )
+		: idStr( va( "%s  -  %s", modeText != NULL ? modeText : "", shortSave.c_str() ) );
+
+	gui->SetStateString( "storage.modeLabel", modeKey );
+	gui->SetStateString( "storage.summary", summary.c_str() );
+	gui->SetStateInt( "storage.screenshotMode", info.screenshotMode );
+	gui->SetStateString( "storage.screenshotPathShort", UserStorage_FormatShortPath( info.screenshotsDir.c_str(), 26 ).c_str() );
+	gui->SetStateInt( "storage.videoMode", info.videoMode );
+	gui->SetStateString( "storage.videoPathShort", UserStorage_FormatShortPath( info.videosDir.c_str(), 26 ).c_str() );
+	gui->SetStateString( "storage.cacheSize", UserStorage_FormatBytes( info.cacheBytes ).c_str() );
+	gui->SetStateBool( "storage.canOpenFolder", info.canOpenFileManager );
+	gui->SetStateBool( "storage.canBrowse", info.canBrowseDirectory );
+
+	const bool vrProfileActive = VRConfigProfile_IsActive();
+	const bool vrProfileEnabled = vr_separateConfig.GetBool();
+	const char *vrStatusKey = vrProfileActive ? "#str_234248" : ( vrProfileEnabled ? "#str_234249" : "#str_234250" );
+	const char *vrStatusText = common->GetLanguageDict()->GetString( vrStatusKey );
+	idStr vrSummary = ( vrStatusText != NULL && vrStatusText[0] != '\0' ) ? vrStatusText : "";
+	if ( vrProfileEnabled ) {
+		const bool hasFile = VRConfigProfile_HasSavedOverlayFile();
+		vrSummary += va( " - %s%s", VR_CONFIG_FILE, hasFile ? "" : " (default)" );
+	} else {
+		vrSummary += va( " - %s", CONFIG_FILE );
+	}
+	gui->SetStateBool( "vrProfile.active", vrProfileActive );
+	gui->SetStateString( "vrProfile.statusLabel", vrStatusKey );
+	gui->SetStateString( "vrProfile.summary", vrSummary.c_str() );
+}
+
+static bool Session_HandleRetainedStorageRequest( idSessionLocal &sess, idUserInterface *gui, const char *request ) {
+	if ( request == NULL ) {
+		return false;
+	}
+	if ( !idStr::Icmp( request, "storageBrowseScreenshots" ) ) {
+		idStr currentDir;
+		bool vfsRel = false;
+		UserStorage_ResolveScreenshotDir( currentDir, vfsRel );
+		Sys_BrowseDirectory( currentDir.c_str(), USER_STORAGE_BROWSE_SCREENSHOTS );
+		return true;
+	}
+	if ( !idStr::Icmp( request, "storageBrowseVideos" ) ) {
+		idStr currentDir;
+		UserStorage_ResolveVideoDir( currentDir );
+		Sys_BrowseDirectory( currentDir.c_str(), USER_STORAGE_BROWSE_VIDEOS );
+		return true;
+	}
+	if ( !idStr::Icmp( request, "storageClearCache" ) ) {
+		userStorageCacheClearResult_t result;
+		UserStorage_ClearCache( result );
+		Session_PublishRetainedStorage( gui );
+		if ( gui != NULL ) {
+			gui->StateChanged( common->GetPresentationTime() );
+		}
+		if ( result.filesRemoved > 0 ) {
+			const char *fmt = common->GetLanguageDict()->GetString( "#str_234224" );
+			const idStr freedStr = UserStorage_FormatBytes( result.bytesFreed );
+			idStr msg;
+			if ( fmt != NULL && strstr( fmt, "%d" ) != NULL && strstr( fmt, "%s" ) != NULL ) {
+				msg = va( fmt, result.filesRemoved, freedStr.c_str() );
+			} else {
+				msg = va( "Cache cleared: %d files (%s freed).", result.filesRemoved, freedStr.c_str() );
+			}
+			sess.PushRetainedNotice( msg.c_str(), RETAINED_NOTICE_CAPTURE, "", "", RETAINED_NOTICE_UNDO_NONE, false );
+		} else {
+			const char *emptyMsg = common->GetLanguageDict()->GetString( "#str_234225" );
+			sess.PushRetainedNotice( emptyMsg != NULL ? emptyMsg : "Cache is already empty.", RETAINED_NOTICE_CAPTURE, "", "", RETAINED_NOTICE_UNDO_NONE, false );
+		}
+		return true;
+	}
+	if ( !idStr::Icmp( request, "storageOpenScreenshots" ) ) { UserStorage_OpenFolderByKind( "screenshots" ); return true; }
+	if ( !idStr::Icmp( request, "storageOpenVideos" ) ) { UserStorage_OpenFolderByKind( "videos" ); return true; }
+	if ( !idStr::Icmp( request, "storageOpenSaves" ) ) { UserStorage_OpenFolderByKind( "saves" ); return true; }
+	if ( !idStr::Icmp( request, "storageOpenDemos" ) ) { UserStorage_OpenFolderByKind( "demos" ); return true; }
+	if ( !idStr::Icmp( request, "storageOpenConfig" ) ) { UserStorage_OpenFolderByKind( "config" ); return true; }
+	if ( !idStr::Icmp( request, "storageOpenLogs" ) ) { UserStorage_OpenFolderByKind( "logs" ); return true; }
+	if ( !idStr::Icmp( request, "storageOpenCrashes" ) ) { UserStorage_OpenFolderByKind( "crashes" ); return true; }
+
+	static const char *const storageValueVerbs[] = { "storageScreenshotMode", "storageVideoMode" };
+	int field = -1, value = 0;
+	if ( Session_RetainedValueRequest( request, storageValueVerbs, 2, field, value ) ) {
+		if ( field == 0 ) {
+			if ( !UserStorage_SetScreenshotPathMode( value ) && value == 2 && UserStorage_CanBrowseDirectory() ) {
+				idStr currentDir;
+				bool vfsRel = false;
+				UserStorage_ResolveScreenshotDir( currentDir, vfsRel );
+				Sys_BrowseDirectory( currentDir.c_str(), USER_STORAGE_BROWSE_SCREENSHOTS );
+			}
+		} else if ( field == 1 ) {
+			if ( !UserStorage_SetVideoPathMode( value ) && value == 2 && UserStorage_CanBrowseDirectory() ) {
+				idStr currentDir;
+				UserStorage_ResolveVideoDir( currentDir );
+				Sys_BrowseDirectory( currentDir.c_str(), USER_STORAGE_BROWSE_VIDEOS );
+			}
+		}
+		Session_PublishRetainedStorage( gui );
+		if ( gui != NULL ) {
+			gui->StateChanged( common->GetPresentationTime() );
+		}
+		return true;
+	}
+	return false;
+}
+#endif
+
 /*
 ===============
 idSessionLocal::PublishRetainedGame
@@ -3068,6 +3187,7 @@ void idSessionLocal::PublishRetainedGame( idUserInterface *gui ) {
 		}
 	}
 	gui->SetStateInt( "game.language", language );
+	Session_PublishRetainedStorage( gui );
 	gui->StateChanged( common->GetPresentationTime() );
 #endif
 }
@@ -3089,6 +3209,15 @@ void idSessionLocal::HandleRetainedGameRequest( idUserInterface *gui, const char
 #ifndef ID_DEDICATED
 	if ( !idStr::Icmp( request, "gameBack" ) ) {
 		ReturnRetainedGame();
+		return;
+	}
+	const int noticeSlot = request == NULL ? -1 : !idStr::Icmp( request, "noticeAction0" ) ? 0 :
+		!idStr::Icmp( request, "noticeAction1" ) ? 1 : !idStr::Icmp( request, "noticeAction2" ) ? 2 : -1;
+	if ( noticeSlot >= 0 ) {
+		HandleRetainedNoticeAction( gui, noticeSlot );
+		return;
+	}
+	if ( Session_HandleRetainedStorageRequest( *this, gui, request ) ) {
 		return;
 	}
 	int field = -1, value = 0;
@@ -3282,6 +3411,7 @@ void idSessionLocal::PublishRetainedControls( idUserInterface *gui ) {
 	gui->SetStateInt( "controls.capture", retainedControlsCapture );
 	// TOUCH LAYOUT: the built-in touch controls' editor lives in the Android setup.
 	gui->SetStateBool( "controls.touchLayout", Session_AndroidSetupAvailable() );
+	gui->SetStateBool( "vrProfile.active", VRConfigProfile_IsActive() );
 	gui->StateChanged( common->GetPresentationTime() );
 #endif
 }
@@ -5910,10 +6040,10 @@ static const mainMenuSettingsScrollPage_t MAINMENU_SETTINGS_SCROLL_PAGES[] = {
 		"game_section_choice",
 		21,
 		0,
-		99,
+		104,
 		-24,
 		-41,
-		2690,
+		2810,
 		24.0f
 	}
 };
@@ -8085,6 +8215,61 @@ bool idSessionLocal::RetainedHomeInputBlocked() const {
 
 void idSessionLocal::UpdateRetainedHome() {
 #ifndef ID_DEDICATED
+	{
+		if ( guiActive != NULL && ( guiActive == guiSystem || guiActive == guiRetainedAudio || guiActive == guiRetainedControls || guiActive == guiRetainedGame ) ) {
+			static unsigned int lastVRProfileRevision = 0;
+			const bool vrProfileActive = VRConfigProfile_IsActive();
+			const unsigned int vrProfileRevision = VRConfigProfile_GetRevision();
+			if ( guiActive->State().GetBool( "vrProfile.active" ) != vrProfileActive ) {
+				guiActive->SetStateBool( "vrProfile.active", vrProfileActive );
+				if ( guiActive == guiRetainedGame ) {
+					lastVRProfileRevision = vrProfileRevision;
+					Session_PublishRetainedStorage( guiRetainedGame );
+				}
+				guiActive->StateChanged( common->GetPresentationTime() );
+			} else if ( guiActive == guiRetainedGame ) {
+				const char *expectedKey = vrProfileActive ? "#str_234248" : ( vr_separateConfig.GetBool() ? "#str_234249" : "#str_234250" );
+				if ( vrProfileRevision != lastVRProfileRevision ||
+					 idStr::Icmp( guiActive->State().GetString( "vrProfile.statusLabel" ), expectedKey ) != 0 ) {
+					lastVRProfileRevision = vrProfileRevision;
+					Session_PublishRetainedStorage( guiRetainedGame );
+					guiActive->StateChanged( common->GetPresentationTime() );
+				}
+			}
+		}
+		int browseTag = 0;
+		idStr browsePath;
+		bool browseCancelled = false;
+		if ( Sys_PollBrowseDirectoryResult( browseTag, browsePath, browseCancelled ) ) {
+			bool updated = false;
+			if ( !browseCancelled && !browsePath.IsEmpty() ) {
+				if ( browseTag == USER_STORAGE_BROWSE_SCREENSHOTS ) {
+					updated = UserStorage_SetCustomScreenshotPath( browsePath.c_str() );
+				} else if ( browseTag == USER_STORAGE_BROWSE_VIDEOS ) {
+					updated = UserStorage_SetCustomVideoPath( browsePath.c_str() );
+				}
+			}
+			if ( guiRetainedGame != NULL ) {
+				Session_PublishRetainedStorage( guiRetainedGame );
+				guiRetainedGame->StateChanged( common->GetPresentationTime() );
+			}
+			if ( updated ) {
+				const char *fmt = common->GetLanguageDict()->GetString( "#str_234226" );
+				const idStr shortPath = UserStorage_FormatShortPath( browsePath.c_str(), 36 );
+				const idStr msg = ( fmt != NULL && strstr( fmt, "%s" ) != NULL )
+					? idStr( va( fmt, shortPath.c_str() ) )
+					: idStr( va( "Folder updated: %s", shortPath.c_str() ) );
+				const bool canOpen = UserStorage_CanOpenFileManager();
+				PushRetainedNotice(
+					msg.c_str(),
+					RETAINED_NOTICE_CAPTURE,
+					canOpen ? "#str_234156" : "",
+					canOpen ? browsePath.c_str() : "",
+					canOpen ? RETAINED_NOTICE_UNDO_OPEN_CAPTURE : RETAINED_NOTICE_UNDO_NONE,
+					false );
+			}
+		}
+	}
 	idUserInterface *want = NULL;
 	bool returning = false;
 	bool fromPopup = false;
@@ -8557,6 +8742,9 @@ void idSessionLocal::HandleRetainedSessionRequest( idUserInterface *gui, const c
 	// VR SETUP's and the Virtual Reality tab's verbs (Session_vr.cpp), from
 	// whichever page carries them.
 	if ( request != NULL && gui != NULL && gui == guiActive && Session_VRRequest( gui, request ) ) {
+		if ( gui == guiRetainedGame ) {
+			PublishRetainedGame( gui );
+		}
 		return;
 	}
 	// The retained AUDIO and GAME OPTIONS pages' verbs, while they present.
@@ -9177,6 +9365,7 @@ static bool Session_RetainedSaveOperand( const char *request, const char *verb, 
 
 void idSessionLocal::PublishRetainedLoadPage( idUserInterface *gui, int select, const char *error ) {
 #ifndef ID_DEDICATED
+	gui->SetStateBool( "load.canOpenFolder", UserStorage_CanOpenFileManager() );
 	BuildRetainedSaveList( gui, select );
 	PublishRetainedLoadRows( gui );
 	PublishRetainedLoadSave( gui, error );
@@ -9253,6 +9442,10 @@ void idSessionLocal::HandleRetainedLoadRequest( idUserInterface *gui, const char
 		ReturnRetainedPage();
 		return;
 	}
+	if ( !idStr::Icmp( request, "loadOpenFolder" ) ) {
+		UserStorage_OpenFolderByKind( "saves" );
+		return;
+	}
 	if ( !idStr::Icmpn( request, "loadSelect", 10 ) ) {
 		int index = -1;
 		if ( Session_RetainedSaveOperand( request, "loadSelect", retainedSaveGeneration, count, index ) ) {
@@ -9325,6 +9518,7 @@ with `select` selected (-1: none).
 */
 void idSessionLocal::PublishRetainedSavePage( idUserInterface *gui, int select ) {
 #ifndef ID_DEDICATED
+	gui->SetStateBool( "save.canOpenFolder", UserStorage_CanOpenFileManager() );
 	BuildRetainedSaveList( gui, select );
 	PublishRetainedLoadRows( gui );
 	PublishRetainedSaveSelection( gui, false );
@@ -9411,6 +9605,10 @@ void idSessionLocal::HandleRetainedSaveRequest( idUserInterface *gui, const char
 	const int count = retainedLoadSlots.Num();
 	if ( !idStr::Icmp( request, "saveBack" ) ) {
 		ReturnRetainedPage();
+		return;
+	}
+	if ( !idStr::Icmp( request, "saveOpenFolder" ) ) {
+		UserStorage_OpenFolderByKind( "saves" );
 		return;
 	}
 	if ( !idStr::Icmpn( request, "saveSelect", 10 ) ) {
@@ -10681,6 +10879,23 @@ static const char *Session_RetainedCreateDefaultText( const char *cvar ) {
 	return "";
 }
 
+// Keep Horde's starting wave within a finite run's wave limit: lowering a
+// finite si_hordeWaves lowers si_hordeStartWave to match, and raising
+// si_hordeStartWave above a finite si_hordeWaves raises si_hordeWaves to match.
+// Endless runs (si_hordeWaves == 0) allow any starting wave.
+static void Session_SyncRetainedHordeWaveBounds( const char *changedCVar, int value ) {
+	if ( !idStr::Icmp( changedCVar, "si_hordeWaves" ) ) {
+		if ( value > 0 && cvarSystem->GetCVarInteger( "si_hordeStartWave" ) > value ) {
+			cvarSystem->SetCVarInteger( "si_hordeStartWave", value, CVAR_ARCHIVE );
+		}
+	} else if ( !idStr::Icmp( changedCVar, "si_hordeStartWave" ) ) {
+		const int waves = cvarSystem->GetCVarInteger( "si_hordeWaves" );
+		if ( waves > 0 && waves < value ) {
+			cvarSystem->SetCVarInteger( "si_hordeWaves", value, CVAR_ARCHIVE );
+		}
+	}
+}
+
 static bool Session_ResetRetainedCreateSetting( const char *state, bool &gameTypeChanged ) {
 	gameTypeChanged = false;
 	if ( state == NULL || state[ 0 ] == '\0' ) {
@@ -10713,6 +10928,7 @@ static bool Session_ResetRetainedCreateSetting( const char *state, bool &gameTyp
 		} else if ( !idStr::Icmp( setting.cvar, "si_minPlayers" ) && cvarSystem->GetCVarInteger( "si_maxPlayers" ) < defaultValue ) {
 			cvarSystem->SetCVarInteger( "si_maxPlayers", defaultValue, CVAR_ARCHIVE );
 		}
+		Session_SyncRetainedHordeWaveBounds( setting.cvar, defaultValue );
 		return true;
 	}
 	for ( int i = 0; i < RETAINED_CREATE_TEXT_COUNT; ++i ) {
@@ -11115,6 +11331,7 @@ void idSessionLocal::HandleRetainedCreateServerRequest( idUserInterface *gui, co
 		} else if ( !idStr::Icmp( setting.cvar, "si_minPlayers" ) && cvarSystem->GetCVarInteger( "si_maxPlayers" ) < value ) {
 			cvarSystem->SetCVarInteger( "si_maxPlayers", value, CVAR_ARCHIVE );
 		}
+		Session_SyncRetainedHordeWaveBounds( setting.cvar, value );
 		PublishRetainedCreateServer( gui );
 		return;
 	}
@@ -12158,6 +12375,9 @@ void idSessionLocal::HandleRetainedNoticeAction( idUserInterface *gui, int slot 
 	if ( notice.undo == RETAINED_NOTICE_UNDO_VR_START ) {
 		Session_VRTakeOffer();
 	}
+	if ( notice.undo == RETAINED_NOTICE_UNDO_OPEN_CAPTURE ) {
+		Sys_RevealFile( notice.subject.c_str() );
+	}
 	if ( notice.undo == RETAINED_NOTICE_UNDO_FAVORITE ) {
 		idServerScan &servers = idAsyncNetwork::client.serverList;
 		for ( int i = 0; i < servers.Num(); ++i ) {
@@ -12175,6 +12395,101 @@ void idSessionLocal::HandleRetainedNoticeAction( idUserInterface *gui, int slot 
 	notice.leavingAt = common->GetPresentationTime();
 	gui->HandleNamedEvent( va( "noticeLeave%d", slot ) );
 #endif
+}
+
+/*
+===============
+idSessionLocal::NotifyCaptureSaved / DrawCaptureNotice
+
+Presents capture feedback both in retained menus (with an Open Folder action
+when a desktop file manager is usable) and during active gameplay via the
+non-interactive guis/hud/capture_notice.rui overlay.
+===============
+*/
+void idSessionLocal::NotifyCaptureSaved( bool isVideo, const char *osPath, const char *displayName ) {
+#if defined( ID_DEDICATED )
+	(void)isVideo;
+	(void)osPath;
+	(void)displayName;
+#else
+	if ( IsDedicatedServer() ) {
+		return;
+	}
+	const char *fmtKey = isVideo ? "#str_234155" : "#str_234154";
+	const char *fmt = common->GetLanguageDict()->GetString( fmtKey );
+	const char *label = ( displayName != NULL && displayName[0] != '\0' ) ? displayName : ( osPath != NULL ? osPath : "" );
+	idStr message;
+	if ( fmt != NULL && strstr( fmt, "%s" ) != NULL ) {
+		message = va( fmt, label );
+	} else {
+		message = va( "%s %s", fmt != NULL ? fmt : ( isVideo ? "Video saved:" : "Screenshot saved:" ), label );
+	}
+
+	const bool canOpen = UserStorage_CanOpenFileManager() && osPath != NULL && osPath[0] != '\0';
+	if ( guiActive != NULL ) {
+		PushRetainedNotice(
+			message.c_str(),
+			RETAINED_NOTICE_CAPTURE,
+			canOpen ? "#str_234156" : "",
+			canOpen ? osPath : "",
+			canOpen ? RETAINED_NOTICE_UNDO_OPEN_CAPTURE : RETAINED_NOTICE_UNDO_NONE,
+			false );
+	} else if ( Session_RetainedScreensEnabled() ) {
+		captureNoticeText = message;
+		captureNoticeShownAt = common->GetPresentationTime();
+		captureNoticeLeavingAt = -1;
+		if ( guiCaptureNotice != NULL ) {
+			guiCaptureNotice->SetStateString( "capture.text", captureNoticeText.c_str() );
+			guiCaptureNotice->SetStateBool( "capture.shown", true );
+			guiCaptureNotice->StateChanged( captureNoticeShownAt );
+			guiCaptureNotice->HandleNamedEvent( "captureRest" );
+			guiCaptureNotice->HandleNamedEvent( "captureEnter" );
+		}
+	}
+#endif
+}
+
+void idSessionLocal::DrawCaptureNotice( int presentationTime ) {
+#if defined( ID_DEDICATED )
+	(void)presentationTime;
+#else
+	if ( captureNoticeShownAt < 0 || !Session_RetainedScreensEnabled() ) {
+		return;
+	}
+	static const int holdMs = 3500;
+	static const int leaveMs = 200;
+	if ( guiCaptureNotice != NULL && UI_RetainedViewFailed( guiCaptureNotice ) ) {
+		guiCaptureNotice = NULL;
+	}
+	if ( guiCaptureNotice == NULL ) {
+		guiCaptureNotice = FindRetainedGui( "guis/hud/capture_notice.rui", false, false );
+		if ( guiCaptureNotice == NULL ) {
+			captureNoticeShownAt = -1;
+			captureNoticeLeavingAt = -1;
+			return;
+		}
+		guiCaptureNotice->SetStateString( "capture.text", captureNoticeText.c_str() );
+		guiCaptureNotice->SetStateBool( "capture.shown", true );
+		guiCaptureNotice->StateChanged( presentationTime );
+		guiCaptureNotice->HandleNamedEvent( "captureEnter" );
+	}
+	if ( captureNoticeLeavingAt < 0 && presentationTime - captureNoticeShownAt >= holdMs ) {
+		captureNoticeLeavingAt = presentationTime;
+		guiCaptureNotice->HandleNamedEvent( "captureLeave" );
+	} else if ( captureNoticeLeavingAt >= 0 && presentationTime - captureNoticeLeavingAt >= leaveMs ) {
+		captureNoticeShownAt = -1;
+		captureNoticeLeavingAt = -1;
+		guiCaptureNotice->SetStateBool( "capture.shown", false );
+		guiCaptureNotice->StateChanged( presentationTime );
+		guiCaptureNotice->HandleNamedEvent( "captureRest" );
+		return;
+	}
+	guiCaptureNotice->Redraw( presentationTime );
+#endif
+}
+
+void Session_NotifyCaptureSaved( bool isVideo, const char *osPath, const char *displayName ) {
+	sessLocal.NotifyCaptureSaved( isVideo, osPath, displayName );
 }
 
 /*
@@ -12553,6 +12868,7 @@ void idSessionLocal::PublishRetainedDemosPage( idUserInterface *gui, const char 
 	retainedDemoSelected = select;
 	retainedDemoFirst = select > 0 ? select / RETAINED_DEMO_ROWS * RETAINED_DEMO_ROWS : 0;
 	gui->SetStateInt( "demos.filter", retainedDemoFilter );
+	gui->SetStateBool( "demos.canOpenFolder", UserStorage_CanOpenFileManager() );
 	PublishRetainedDemoRows( gui );
 	PublishRetainedDemoSelection( gui, error );
 #endif
@@ -12634,6 +12950,10 @@ void idSessionLocal::HandleRetainedDemosRequest( idUserInterface *gui, const cha
 	const idStr selectedPath = chosen ? demoLibrary[ retainedDemoRows[ retainedDemoSelected ] ].path : idStr();
 	if ( !idStr::Icmp( request, "demosBack" ) ) {
 		BeginRetainedSubpage( gui, false, RETAINED_SUBPAGE_DEMOS );
+		return;
+	}
+	if ( !idStr::Icmp( request, "demosOpenFolder" ) ) {
+		UserStorage_OpenFolderByKind( "demos" );
 		return;
 	}
 	if ( !idStr::Icmp( request, "demosSelect" ) ) {

@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Model_local.h"
 #include "tr_local.h"	// just for R_FreeWorldInteractions and R_CreateWorldInteractions
+#include "AssetResidency.h"
 #include <algorithm>
 
 
@@ -60,6 +61,8 @@ public:
 
 	void					ReloadMD5ModelsForRefinement();
 	void					PrintMd5RefinementStatus( bool verbose ) const;
+	void					GetResidencyStats( assetSubsystemResidency_t &out ) const;
+	int						EvictRetainedLruModels( const char *reason );
 
 private:
 	idList<idRenderModel*>	models;
@@ -71,6 +74,10 @@ private:
 	idRenderModel *			spriteModel;
 	idRenderModel *			trailModel;
 	bool					insideLevelLoad;		// don't actually load now
+	uint64_t				lruTransitionSeq = 0;
+	int64					modelLruHits = 0;
+	int64					modelLruEvictions = 0;
+	mutable int64			modelPeakResidentBytes = 0;
 
 	idRenderModel *			GetModel( const char *modelName, bool createIfNotFound );
 
@@ -746,10 +753,11 @@ void idRenderModelManagerLocal::BeginLevelLoad() {
 	const bool purgeGeneratedCacheContent =
 		!fileSystem->GeneratedCacheReadsEnabled( GENERATED_CACHE_RENDER_MODEL );
 	int generatedCachePurges = 0;
+	lruTransitionSeq++;
 
 	for ( int i = 0 ; i < models.Num() ; i++ ) {
 		idRenderModel *model = models[i];
-		const idRenderModelStatic *staticModel = dynamic_cast<const idRenderModelStatic *>( model );
+		idRenderModelStatic *staticModel = dynamic_cast<idRenderModelStatic *>( model );
 		const bool cacheContent = purgeGeneratedCacheContent && staticModel != NULL
 			&& staticModel->HoldsGeneratedCacheContent();
 
@@ -761,6 +769,9 @@ void idRenderModelManagerLocal::BeginLevelLoad() {
 			if ( cacheContent ) {
 				generatedCachePurges++;
 			}
+		} else if ( staticModel != NULL && model->IsLoaded() && model->IsReloadable()
+				&& model->IsDynamicModel() == DM_STATIC && model->IsLevelLoadReferenced() ) {
+			staticModel->SetLruTransitionSeq( lruTransitionSeq );
 		}
 
 		model->SetLevelLoadReferenced( false );
@@ -788,40 +799,119 @@ void idRenderModelManagerLocal::EndLevelLoad() {
 	int	purgeCount = 0;
 	int	keepCount = 0;
 	int	loadCount = 0;
+	int levelLruHits = 0;
+	int lruRetainedCount = 0;
+	int64 lruRetainedBytes = 0;
+	int lruEvictedThisLoad = 0;
 
-	// purge any models not touched
+	const int retentionMB = cvarSystem->GetCVarInteger( "com_levelLoadAssetRetentionMB" );
+	const bool pureLocked = fileSystem->GetOSMask() != -1 || cvarSystem->GetCVarBool( "fs_restrict" );
+	const bool retainStaticModels = retentionMB > 0 && !com_purgeAll.GetBool() && !pureLocked;
+	// Allocate 25% of the unified retention budget (at least 4 MiB when enabled) to static models.
+	const int64 modelLruBudgetBytes = retainStaticModels
+		? Max( static_cast<int64>( 4 ) << 20, ( static_cast<int64>( retentionMB ) << 20 ) / 4 )
+		: 0;
+
+	struct lruModelCandidate_t {
+		idRenderModelStatic *	model;
+		uint64_t				seq;
+		int64					bytes;
+	};
+	idList<lruModelCandidate_t> retainCandidates;
+
+	// purge any models not touched (retaining recent static models within LRU budget)
 	for ( int i = 0 ; i < models.Num() ; i++ ) {
 		idRenderModel *model = models[i];
+		idRenderModelStatic *staticModel = dynamic_cast<idRenderModelStatic *>( model );
+
+		if ( model->IsLevelLoadReferenced() && model->IsLoaded() ) {
+			if ( staticModel != NULL && staticModel->IsRetainedInLru() ) {
+				staticModel->SetRetainedInLru( false );
+				levelLruHits++;
+				modelLruHits++;
+			}
+			keepCount++;
+			continue;
+		}
 
 		if ( !model->IsLevelLoadReferenced() && model->IsLoaded() && model->IsReloadable() ) {
-
-//			common->Printf( "purging %s\n", model->Name() );
-
+			if ( retainStaticModels && staticModel != NULL && model->IsDynamicModel() == DM_STATIC ) {
+				lruModelCandidate_t cand;
+				cand.model = staticModel;
+				cand.seq = staticModel->GetLruTransitionSeq();
+				cand.bytes = Max( static_cast<int64>( 0 ), static_cast<int64>( model->Memory() ) );
+				retainCandidates.Append( cand );
+				continue;
+			}
 			purgeCount++;
-
 			R_CheckForEntityDefsUsingModel( model );
-
 			model->PurgeModel();
-
 		} else {
-
-//			common->Printf( "keeping %s\n", model->Name() );
-
 			keepCount++;
+		}
+	}
+
+	if ( retainCandidates.Num() > 1 ) {
+		std::sort( retainCandidates.Ptr(), retainCandidates.Ptr() + retainCandidates.Num(),
+			[]( const lruModelCandidate_t &a, const lruModelCandidate_t &b ) {
+				if ( a.seq != b.seq ) {
+					return a.seq > b.seq;
+				}
+				return a.bytes < b.bytes;
+			} );
+	}
+	for ( int i = 0; i < retainCandidates.Num(); ++i ) {
+		lruModelCandidate_t &cand = retainCandidates[ i ];
+		if ( lruRetainedBytes + cand.bytes <= modelLruBudgetBytes ) {
+			cand.model->SetRetainedInLru( true );
+			lruRetainedBytes += cand.bytes;
+			lruRetainedCount++;
+			keepCount++;
+		} else {
+			purgeCount++;
+			lruEvictedThisLoad++;
+			modelLruEvictions++;
+			R_CheckForEntityDefsUsingModel( cand.model );
+			cand.model->PurgeModel();
 		}
 	}
 
 	// purge unused triangle surface memory
 	R_PurgeTriSurfData( frameData );
 
-	// load any new ones
+	// load any new ones (batching static-model surface finalization across idJobSystem workers)
+	struct deferredStaticFinish_t {
+		idRenderModelStatic *	model;
+		idStr					cacheSettings;
+	};
+	struct modelSurfaceCleanupTask_t {
+		srfTriangles_t *		geometry;
+		bool					generateNormals;
+		bool					useUnsmoothedTangents;
+		triSurfCleanupResult_t	result;
+	};
+	const bool batchStaticFinish = ( common->GetParallelWorkerCount() > 0 );
+	idList<deferredStaticFinish_t> deferredStaticModels;
 	for ( int i = 0 ; i < models.Num() ; i++ ) {
 		idRenderModel *model = models[i];
 
 		if ( model->IsLevelLoadReferenced() && !model->IsLoaded() && model->IsReloadable() ) {
-
 			loadCount++;
-			model->LoadModel();
+			idRenderModelStatic *staticModel = batchStaticFinish ? dynamic_cast<idRenderModelStatic *>( model ) : NULL;
+			if ( staticModel != NULL && staticModel->IsDynamicModel() == DM_STATIC ) {
+				staticModel->PurgeModel();
+				bool needsFinish = false;
+				idStr cacheSettings;
+				staticModel->LoadModelDeferredFinish( needsFinish, cacheSettings );
+				if ( needsFinish ) {
+					deferredStaticFinish_t entry;
+					entry.model = staticModel;
+					entry.cacheSettings = cacheSettings;
+					deferredStaticModels.Append( entry );
+				}
+			} else {
+				model->LoadModel();
+			}
 			session->AdvanceLoadingAssetQueue( 1 );
 
 			if ( ( loadCount & 15 ) == 0 ) {
@@ -830,13 +920,62 @@ void idRenderModelManagerLocal::EndLevelLoad() {
 		}
 	}
 
+	if ( deferredStaticModels.Num() > 0 ) {
+		idList<int> preparedIndices;
+		idList<modelSurfaceCleanupTask_t> cleanupTasks;
+		cleanupTasks.SetGranularity( 128 );
+		for ( int i = 0; i < deferredStaticModels.Num(); ++i ) {
+			idRenderModelStatic *staticModel = deferredStaticModels[i].model;
+			if ( staticModel->PrepareSurfacesForFinish( true ) ) {
+				preparedIndices.Append( i );
+				for ( int s = 0; s < staticModel->surfaces.Num(); ++s ) {
+					const modelSurface_t &surf = staticModel->surfaces[s];
+					modelSurfaceCleanupTask_t task = {};
+					task.geometry = surf.geometry;
+					task.generateNormals = surf.geometry->generateNormals;
+					task.useUnsmoothedTangents = surf.shader->UseUnsmoothedTangents();
+					cleanupTasks.Append( task );
+				}
+			} else {
+				staticModel->FinishDeferredLoadCacheWrite( deferredStaticModels[i].cacheSettings );
+			}
+		}
+		if ( cleanupTasks.Num() > 0 ) {
+			common->RunParallelFor( cleanupTasks.Num(), []( int index, void *userData ) {
+				modelSurfaceCleanupTask_t *tasks = static_cast<modelSurfaceCleanupTask_t *>( userData );
+				modelSurfaceCleanupTask_t &task = tasks[index];
+				R_CleanupTrianglesWorker(
+					task.geometry,
+					task.generateNormals,
+					true,
+					task.useUnsmoothedTangents,
+					task.result );
+			}, cleanupTasks.Ptr(), 2, true );
+			for ( int t = 0; t < cleanupTasks.Num(); ++t ) {
+				R_ReportCleanupTrianglesResult( cleanupTasks[t].result );
+			}
+		}
+		for ( int i = 0; i < preparedIndices.Num(); ++i ) {
+			deferredStaticFinish_t &entry = deferredStaticModels[ preparedIndices[i] ];
+			entry.model->CompleteFinishedSurfaces();
+			entry.model->FinishDeferredLoadCacheWrite( entry.cacheSettings );
+		}
+	}
+
 	// _D3XP added this
 	int	end = Sys_Milliseconds();
 	common->Printf( "%5i models purged from previous level, ", purgeCount );
 	common->Printf( "%5i models kept.\n", keepCount );
+	if ( retainStaticModels || levelLruHits > 0 || lruEvictedThisLoad > 0 ) {
+		common->Printf( "Model LRU retention: %d hits, %d kept (%.1f MiB), %d evicted\n",
+			levelLruHits, lruRetainedCount, static_cast<double>( lruRetainedBytes ) / ( 1024.0 * 1024.0 ), lruEvictedThisLoad );
+	}
 	if ( loadCount ) {
 		common->Printf( "%5i new models loaded in %5.1f seconds\n", loadCount, (end-start) * 0.001 );
 	}
+	// refresh peak resident bytes after load settles
+	assetSubsystemResidency_t modelStats{};
+	GetResidencyStats( modelStats );
 	common->Printf( "---------------------------------------------------\n" );
 }
 
@@ -946,6 +1085,64 @@ void idRenderModelManagerLocal::ReloadMD5ModelsForRefinement() {
 	if ( reloadedCount > 0 ) {
 		R_ReCreateWorldReferences();
 	}
+}
+
+void idRenderModelManagerLocal::GetResidencyStats( assetSubsystemResidency_t &out ) const {
+	out = assetSubsystemResidency_t();
+	for ( int i = 0; i < models.Num(); ++i ) {
+		idRenderModel *model = models[ i ];
+		if ( model == NULL || !model->IsLoaded() ) {
+			continue;
+		}
+		const int64 bytes = Max( static_cast<int64>( 0 ), static_cast<int64>( model->Memory() ) );
+		const idRenderModelStatic *staticModel = dynamic_cast<const idRenderModelStatic *>( model );
+		out.residentBytes += bytes;
+		out.residentCount++;
+		if ( staticModel != NULL && staticModel->IsRetainedInLru() ) {
+			out.retainedLruBytes += bytes;
+			out.retainedLruCount++;
+		} else if ( !model->IsReloadable() ) {
+			out.staticBytes += bytes;
+			out.staticCount++;
+		} else {
+			out.dynamicBytes += bytes;
+			out.dynamicCount++;
+		}
+	}
+	if ( out.residentBytes > modelPeakResidentBytes ) {
+		modelPeakResidentBytes = out.residentBytes;
+	}
+	out.peakResidentBytes = modelPeakResidentBytes;
+	out.lruHits = modelLruHits;
+	out.lruEvictions = modelLruEvictions;
+}
+
+int idRenderModelManagerLocal::EvictRetainedLruModels( const char *reason ) {
+	R_RenderThread_Sync( "model lru eviction" );
+	int evicted = 0;
+	for ( int i = 0; i < models.Num(); ++i ) {
+		idRenderModel *model = models[ i ];
+		idRenderModelStatic *staticModel = dynamic_cast<idRenderModelStatic *>( model );
+		if ( staticModel == NULL || !staticModel->IsRetainedInLru() || !model->IsLoaded() || !model->IsReloadable() ) {
+			continue;
+		}
+		R_CheckForEntityDefsUsingModel( model );
+		model->PurgeModel();
+		evicted++;
+		modelLruEvictions++;
+	}
+	if ( evicted > 0 && reason != NULL && reason[ 0 ] != '\0' ) {
+		common->DPrintf( "Model LRU retention: evicted %d retained static models (%s)\n", evicted, reason );
+	}
+	return evicted;
+}
+
+void R_GetModelResidencyStats( assetSubsystemResidency_t &out ) {
+	localModelManager.GetResidencyStats( out );
+}
+
+int R_EvictRetainedLruModels( const char *reason ) {
+	return localModelManager.EvictRetainedLruModels( reason );
 }
 
 /*

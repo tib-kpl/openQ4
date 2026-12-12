@@ -2606,7 +2606,13 @@ static int R_ShadowMapGatherAtlasRequests( const viewDef_t *viewDef, const bool 
 
 		shadowMapAtlasRequest_t &request = requests[count];
 		request.minTileSize = R_ShadowMapAtlasMinTileSize( tileSize );
-		request.tileSize = interactionsKnown ? tileSize : request.minTileSize;
+		const int targetTileSize = interactionsKnown
+			? R_ShadowMapAdaptiveProjectedTargetSize( viewDef, vLight, tileSize )
+			: request.minTileSize;
+		request.tileSize = targetTileSize;
+		if ( request.minTileSize > request.tileSize ) {
+			request.minTileSize = request.tileSize;
+		}
 		request.atlasDiv = atlasDiv;
 		request.passes = passes;
 		request.extent = extent;
@@ -2681,6 +2687,9 @@ void R_ShadowMapAssignAtlasTiles( viewDef_t *viewDef ) {
 	if ( viewDef == NULL || !r_shadows.GetBool() || !r_useShadowMap.GetBool() ) {
 		return;
 	}
+	// Assign adaptive point-light face sizes and optional distance fade-out
+	// alongside projected atlas tiles (no-op when REN-18 cvars are off).
+	R_ShadowMapAdaptiveAssignPointLights( viewDef );
 	const int atlasSize = R_ShadowMapAtlasSizeValue();
 	shadowMapAtlasRequest_t requests[SHADOWMAP_ATLAS_MAX_REQUESTS];
 	viewLight_t *lights[SHADOWMAP_ATLAS_MAX_REQUESTS];
@@ -2712,6 +2721,24 @@ whether surfaces built without their dynamic volumes may stay that way
 =================
 */
 bool R_ShadowMapLightWillUseShadowMaps( const idRenderLightLocal *lightDef, const bool applySubviewPolicy ) {
+#ifdef OPENQ4_RENDERER_VK_MODULE
+	// P3 CPU optimization: when Vulkan Hardware Ray Tracing owns shadows (Mode 2 Path Traced,
+	// or Mode 1 Hybrid with r_rtShadows 1), skip CPU stencil shadow-volume generation cleanly.
+	// Interaction::AddActiveInteraction calls FreeSurfaces() automatically if RT is later
+	// disabled or forced into fallback, preserving 100% toggle safety.
+	const int rtMode = r_rayTracing.GetInteger();
+	if ( r_shadows.GetBool() && r_shadowMapSkipStencilShadows.GetBool()
+			&& ( rtMode == 2 || ( rtMode == 1 && r_rtShadows.GetBool() ) )
+			&& r_rayTracingAvailable.GetBool() && !r_rtForceFallback.GetBool()
+			&& lightDef != NULL && !lightDef->parms.noShadows && !lightDef->parms.noDynamicShadows
+			&& lightDef->lightShader != NULL && !lightDef->lightShader->IsAmbientLight()
+			&& lightDef->lightShader->LightCastsShadows()
+			&& ( !applySubviewPolicy || tr.viewDef == NULL
+				|| ( !tr.viewDef->isSubview && ( tr.viewDef->renderFlags & RF_PORTAL_SKY ) == 0 ) )
+			&& R_ShadowMapReceiversAllowMaps( lightDef ) ) {
+		return true;
+	}
+#endif
 	if ( !r_shadowMapSkipStencilShadows.GetBool() || !r_useShadowMap.GetBool() || !r_shadows.GetBool() ) {
 		return false;
 	}

@@ -62,6 +62,7 @@ std::unordered_map<std::string, int> currentPrograms;
 std::unordered_map<std::string, uint64_t> rejectedKeys;
 std::mutex nativeFamilyMutex;
 std::map<std::string, vkGLSLProgramFamily_t> nativeFamilies;
+std::map<std::string, vkMaterialProgramFamily_t> nativeARBFamilies;
 // Advances whenever nativeFamilies is cleared, so verdicts cached from
 // VK_MaterialPrograms_NeedsStencil are recomputed against the new sources.
 int nativeFamilyGeneration = 0;
@@ -493,14 +494,20 @@ bool CreateLayouts() {
     return true;
 }
 
-bool CreateModule( const std::vector<uint32_t> &code, VkShaderModule &module, const char *debugName = NULL ) {
+bool CreateModule( const std::vector<uint32_t> &code, VkShaderModule &module,
+        const char *debugPrefix = NULL, const char *debugName = NULL ) {
     if ( module != VK_NULL_HANDLE ) { return true; }
     VkShaderModuleCreateInfo info = {};
     info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     info.codeSize = code.size() * sizeof( uint32_t ); info.pCode = code.data();
     if ( vkCreateShaderModule( vkCtx.device, &info, NULL, &module ) != VK_SUCCESS ) { return false; }
-    if ( debugName != NULL ) {
-        VK_Debug_SetObjectName( VK_OBJECT_TYPE_SHADER_MODULE, (uint64_t)module, debugName );
+    if ( vkCtx.debugUtilsEnabled && debugName != NULL ) {
+        if ( debugPrefix != NULL ) {
+            const std::string fullName = std::string( debugPrefix ) + debugName;
+            VK_Debug_SetObjectName( VK_OBJECT_TYPE_SHADER_MODULE, (uint64_t)module, fullName.c_str() );
+        } else {
+            VK_Debug_SetObjectName( VK_OBJECT_TYPE_SHADER_MODULE, (uint64_t)module, debugName );
+        }
     }
     return true;
 }
@@ -597,6 +604,74 @@ vkGLSLProgramFamily_t VK_MaterialPrograms_NativeFamily( const char *program ) {
     return selected;
 }
 
+vkMaterialProgramFamily_t VK_MaterialPrograms_NativeARBFamily( const char *fileName ) {
+    if ( fileName == NULL || fileName[0] == '\0' ) { return VK_MATERIAL_PROGRAM_FAMILY_UNKNOWN; }
+    idStr canonical = fileName;
+    canonical.BackSlashesToSlashes();
+    canonical.ToLower();
+    if ( canonical.Cmpn( "glprogs/", 8 ) == 0 ) { canonical = canonical.Mid( 8, canonical.Length() - 8 ); }
+    {
+        std::lock_guard<std::mutex> lock( nativeFamilyMutex );
+        const auto cached = nativeARBFamilies.find( canonical.c_str() );
+        if ( cached != nativeARBFamilies.end() ) { return cached->second; }
+    }
+    vkMaterialProgramFamily_t candidate = VK_MATERIAL_PROGRAM_FAMILY_UNKNOWN;
+    bool allowNoSourceDefault = false;
+    for ( const auto &signature : vkNativeARBMaterialSources ) {
+        if ( canonical == signature.program ) {
+            candidate = signature.family;
+            if ( signature.sourceSHA256[0] == '\0' ) { allowNoSourceDefault = true; }
+        }
+    }
+    if ( candidate == VK_MATERIAL_PROGRAM_FAMILY_UNKNOWN ) {
+        std::lock_guard<std::mutex> lock( nativeFamilyMutex );
+        if ( nativeARBFamilies.size() < MaxPrograms ) {
+            nativeARBFamilies.emplace( canonical.c_str(), VK_MATERIAL_PROGRAM_FAMILY_UNKNOWN );
+        }
+        return VK_MATERIAL_PROGRAM_FAMILY_UNKNOWN;
+    }
+    idStr path = "glprogs/";
+    path += fileName;
+    path.BackSlashesToSlashes();
+    void *buffer = NULL;
+    const int length = fileSystem->ReadFile( path.c_str(), &buffer, NULL );
+    const bool fileExists = length >= 0;
+    vkMaterialProgramFamily_t selected = VK_MATERIAL_PROGRAM_FAMILY_UNKNOWN;
+    if ( fileExists ) {
+        const std::string digest = ( buffer != NULL && length > 0 )
+            ? SourceDigest( static_cast<const char *>( buffer ), length ) : std::string();
+        if ( buffer != NULL ) { fileSystem->FreeFile( buffer ); }
+        if ( !digest.empty() ) {
+            for ( const auto &signature : vkNativeARBMaterialSources ) {
+                if ( canonical == signature.program && signature.sourceSHA256[0] != '\0'
+                    && digest == signature.sourceSHA256 ) {
+                    selected = signature.family;
+                    break;
+                }
+            }
+        }
+    } else if ( allowNoSourceDefault ) {
+        // Retail compatibility names with no shipped .vfp keep their built-in
+        // native shader only while no VFS override file exists.
+        selected = candidate;
+    }
+    bool inserted = false;
+    {
+        std::lock_guard<std::mutex> lock( nativeFamilyMutex );
+        const auto existing = nativeARBFamilies.find( canonical.c_str() );
+        if ( existing != nativeARBFamilies.end() ) { return existing->second; }
+        if ( nativeARBFamilies.size() < MaxPrograms ) {
+            nativeARBFamilies.emplace( canonical.c_str(), selected );
+            inserted = true;
+        }
+    }
+    if ( inserted ) {
+        common->Printf( "Vulkan: ARB source selection '%s': %s\n", fileName,
+            selected == VK_MATERIAL_PROGRAM_FAMILY_UNKNOWN ? "authored source" : fileExists ? "verified native source" : "built-in default (no source)" );
+    }
+    return selected;
+}
+
 bool VK_MaterialPrograms_Validate( const newShaderStage_t *stage ) {
     Program *program = Find( stage );
     return program != NULL && program->valid;
@@ -631,6 +706,7 @@ void VK_MaterialPrograms_Reload() {
     {
         std::lock_guard<std::mutex> lock( nativeFamilyMutex );
         nativeFamilies.clear();
+        nativeARBFamilies.clear();
         ++nativeFamilyGeneration;
     }
     {
@@ -706,13 +782,14 @@ namespace {
 bool BindProgram( Program *program, idImage *const images[oq4material::MaxTextures],
         const oq4material::UniformBlock &uniforms, int stateBits, bool separateColor,
         const drawInteraction_t *interaction,
-        const std::array<float, 4> *arrayParameters = NULL ) {
+        const std::array<float, 4> *arrayParameters = NULL,
+        int texCoordSource = 0 ) {
     if ( program == NULL || !program->valid ) { return false; }
     program->lastUseFrame = frameSerial;
     if ( !VK_Exec_MainRenderingScopeOpen() ) { return Fail( *program, "no open rendering scope" ); }
     if ( !CreateLayouts()
-        || !CreateModule( program->compiled.vertex, program->vertex, ( std::string( "authored.vs:" ) + program->name ).c_str() )
-        || !CreateModule( program->compiled.fragment, program->fragment, ( std::string( "authored.fs:" ) + program->name ).c_str() ) ) {
+        || !CreateModule( program->compiled.vertex, program->vertex, "authored.vs:", program->name.c_str() )
+        || !CreateModule( program->compiled.fragment, program->fragment, "authored.fs:", program->name.c_str() ) ) {
         return Fail( *program, "shader resource allocation failed" );
     }
     const int slot = VK_Exec_ActiveFrameSlot();
@@ -789,10 +866,10 @@ bool BindProgram( Program *program, idImage *const images[oq4material::MaxTextur
     block.textureOrientation[0] = static_cast<float>( flipMask );
     block.textureOrientation[1] = vkCtx.depthClipNegativeOneToOne ? 1.0f : 0.0f;
     VkPipeline pipeline = VK_Exec_AuthoredMaterialPipeline( program->identity,
-        program->vertex, program->fragment, pipelineLayout, stateBits, separateColor, program->compiled.vertexInputMask );
+        program->vertex, program->fragment, pipelineLayout, stateBits, separateColor, program->compiled.vertexInputMask, texCoordSource );
     if ( pipeline == VK_NULL_HANDLE && ReclaimPipelineCapacity() ) {
         pipeline = VK_Exec_AuthoredMaterialPipeline( program->identity,
-            program->vertex, program->fragment, pipelineLayout, stateBits, separateColor, program->compiled.vertexInputMask );
+            program->vertex, program->fragment, pipelineLayout, stateBits, separateColor, program->compiled.vertexInputMask, texCoordSource );
     }
     if ( pipeline == VK_NULL_HANDLE ) { return Fail( *program, "material pipeline allocation failed" ); }
     VkDescriptorBufferInfo buffer = {};
@@ -852,7 +929,8 @@ bool BindProgram( Program *program, idImage *const images[oq4material::MaxTextur
 bool VK_MaterialPrograms_Bind( const newShaderStage_t *stage,
         const oq4material::UniformBlock &uniforms, int stateBits, bool separateColor,
         const drawInteraction_t *interaction,
-        const std::array<float, 4> *arrayParameters ) {
+        const std::array<float, 4> *arrayParameters,
+        int texCoordSource ) {
     Program *program = Find( stage );
     if ( program == NULL || !program->valid ) { return false; }
     idImage *images[oq4material::MaxTextures] = {};
@@ -861,7 +939,7 @@ bool VK_MaterialPrograms_Bind( const newShaderStage_t *stage,
         images[i] = RB_ResolveGLSLShaderTextureImage( stage, i, interaction );
         if ( images[i] != NULL ) { images[i]->SetSamplerState( stage->shaderTextureFilters[i], stage->shaderTextureRepeats[i] ); }
     }
-    return BindProgram( program, images, uniforms, stateBits, separateColor, interaction, arrayParameters );
+    return BindProgram( program, images, uniforms, stateBits, separateColor, interaction, arrayParameters, texCoordSource );
 }
 
 const std::vector<oq4material::ARBParameter> *VK_MaterialPrograms_ARBParameters(
@@ -871,7 +949,8 @@ const std::vector<oq4material::ARBParameter> *VK_MaterialPrograms_ARBParameters(
 }
 
 bool VK_MaterialPrograms_BindARB( const char *vertexFile, const char *fragmentFile,
-        const newShaderStage_t *stage, const oq4material::UniformBlock &uniforms, int stateBits, bool separateColor ) {
+        const newShaderStage_t *stage, const oq4material::UniformBlock &uniforms, int stateBits, bool separateColor,
+        int texCoordSource ) {
     Program *program = FindARB( vertexFile, fragmentFile );
     if ( program == NULL || !program->valid || stage == NULL ) { return false; }
     idImage *images[oq4material::MaxTextures] = {};
@@ -890,7 +969,7 @@ bool VK_MaterialPrograms_BindARB( const char *vertexFile, const char *fragmentFi
             return Fail( *program, "fragment program samples a texture unit the material has no fragmentMap for" );
         }
     }
-    return BindProgram( program, images, uniforms, stateBits, separateColor, NULL );
+    return BindProgram( program, images, uniforms, stateBits, separateColor, NULL, NULL, texCoordSource );
 }
 
 bool VK_MaterialPrograms_ARBTranslatable( unsigned int target, const char *file ) {
@@ -985,6 +1064,7 @@ void VK_MaterialPrograms_Shutdown() {
     {
         std::lock_guard<std::mutex> lock( nativeFamilyMutex );
         nativeFamilies.clear();
+        nativeARBFamilies.clear();
         ++nativeFamilyGeneration;
     }
     {

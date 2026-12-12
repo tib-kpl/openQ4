@@ -87,6 +87,8 @@ def main() -> int:
     pairs = {"RETAINED_ROWS": panel.ROWS, "RETAINED_SEGMENTS": panel.SEGMENTS, "RETAINED_NOTIFY_ROWS": panel.NOTIFY_ROWS,
              "RETAINED_COMPLETION_ROWS": panel.COMPLETION_ROWS, "RETAINED_ROW_HEIGHT": panel.ROW_H,
              "RETAINED_COMPLETION_ROW_HEIGHT": panel.COMP_ROW_H, "RETAINED_COMPLETION_PAD": panel.COMP_PAD,
+             "RETAINED_COMPLETION_FOOTER_HEIGHT": panel.COMP_FOOTER_H,
+             "RETAINED_COMPLETION_DEFAULT_X": panel.COMP_DEFAULT_X,
              "RETAINED_RULER": panel.RULER}
     for name, value in pairs.items():
         require(constant(name) == float(value), f"{name} is {constant(name)} in C++ and {value} in retained_console.py")
@@ -124,6 +126,9 @@ def main() -> int:
     require({"con-ruler", "con-panel", "con-log", "con-row-0", "con-in-view", "con-keys", "con-measure", "con-in-measure"} <= read_back,
             f"the console reads the panel's boxes back: {sorted(read_back)}")
     require(read_back <= ids, f"Console.cpp reads nodes the document lacks: {sorted(read_back - ids)}")
+    require({"con-in-ghost", "con-comp-footer", "con-comp-meta", "con-comp-count",
+             "con-comp-row-0-hover", "con-comp-row-0-hit", "con-comp-row-0-tail"} <= ids,
+            "guis/console.rui declares the modern autocomplete nodes")
     require(not rui.get("actions"), "the panel asks nothing of the session")
 
     # 3. The gate and the fallback.
@@ -141,6 +146,22 @@ def main() -> int:
                  "bool idConsoleLocal::GetCompletionScrollbarGeometry(", "bool idConsoleLocal::GetCompletionSelectionFromMouse("):
         body = function_body(console, head)
         require("retainedDrawn" in body or "GetRetainedRect" in body, f"{head} follows the retained panel's layout")
+
+    # Console pointer queries use the full 640x480 viewport without ui_aspectCorrection,
+    # and log hit-testing shares row/slot rules with PublishRetained while clamping drags.
+    for head in ("bool UI_RetainedNodeRect(", "bool UI_RetainedTextCarets("):
+        body = function_body(adapter, head)
+        require("CursorTransform transform(viewport, false);" in body,
+                f"{head} maps viewport pixels into the console's un-aspect-corrected 640x480 pointer space")
+    log_hit = function_body(console, "bool idConsoleLocal::GetLogPositionFromMouse(")
+    for needle in ("oq4console::LogRowLine(", "oq4console::VisibleLogSlots(", "oq4console::LogSlotFromY("):
+        require(needle in log_hit, f"GetLogPositionFromMouse lacks {needle!r}")
+    publish = function_body(console, "void idConsoleLocal::PublishRetained(")
+    for needle in ("oq4console::LogRowLine(", "oq4console::VisibleLogSlots("):
+        require(needle in publish, f"PublishRetained lacks {needle!r}")
+    mouse_move = function_body(console, "void idConsoleLocal::MouseMoveEvent(")
+    require("GetLogPositionFromMouse( line, column, true )" in mouse_move,
+            "MouseMoveEvent clamps active log drag selection to the log area")
 
     # 4. The keyboard's console row.
     kb = document("content/baseoq4/pak0/guis/menu/keyboard.rui")

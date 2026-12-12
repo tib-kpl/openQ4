@@ -6658,8 +6658,8 @@ static void RB_PresentSceneRenderTargetToBackBuffer( const rbSceneScaleState_t &
 	backEnd.currentScissor = targetScissor;
 
 	RB_BeginFullscreenPostProcessPass(
-		targetViewport.x1 + targetScissor.x1,
-		targetViewport.y1 + targetScissor.y1,
+		tr.viewportOffset[0] + targetViewport.x1 + targetScissor.x1,
+		tr.viewportOffset[1] + targetViewport.y1 + targetScissor.y1,
 		targetScissor.x2 - targetScissor.x1 + 1,
 		targetScissor.y2 - targetScissor.y1 + 1 );
 	GL_SelectTexture( 0 );
@@ -9855,6 +9855,9 @@ static void RB_T_CaptureRVSpecialDepth( const drawSurf_t *surf ) {
 			if ( pStage->texture.dynamic == DI_REFLECTION_RENDER || pStage->texture.dynamic == DI_REFRACTION_RENDER ) {
 				continue;
 			}
+			if ( pStage->texture.image == NULL ) {
+				continue;
+			}
 
 			didDraw = true;
 			color[3] = regs[ pStage->color.registers[3] ];
@@ -10443,6 +10446,11 @@ void RB_T_FillDepthBuffer( const drawSurf_t *surf ) {
 				continue;
 			}
 
+			idImage *coverageImage = RB_GLPBR_DepthCoverageImage( surf, pStage );
+			if ( coverageImage == NULL && pStage->texture.image == NULL ) {
+				continue;
+			}
+
 			// if we at least tried to draw an alpha tested stage,
 			// we won't draw the opaque surface
 			didDraw = true;
@@ -10460,7 +10468,6 @@ void RB_T_FillDepthBuffer( const drawSurf_t *surf ) {
 
 			// bind the texture; a native PBR surface masks with its PBR albedo,
 			// so its coverage is exactly what its draws shade
-			idImage *coverageImage = RB_GLPBR_DepthCoverageImage( surf, pStage );
 			( coverageImage != NULL ? coverageImage : pStage->texture.image )->Bind();
 
 			// set texture matrix and texGens
@@ -13051,7 +13058,14 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 					glEnableVertexAttribArrayARB( 9 );
 					glEnableVertexAttribArrayARB( 10 );
 					glEnableVertexAttribArrayARB( 11 );
+					if ( pStage->hasAlphaTest ) {
+						glEnable( GL_ALPHA_TEST );
+						glAlphaFunc( pStage->alphaTestMode, regs[ pStage->alphaTestRegister ] );
+					}
 					RB_DrawElementsWithCounters( tri );
+					if ( pStage->hasAlphaTest ) {
+						glDisable( GL_ALPHA_TEST );
+					}
 					glDisableVertexAttribArrayARB( 9 );
 					glDisableVertexAttribArrayARB( 10 );
 					glDisableVertexAttribArrayARB( 11 );
@@ -13210,7 +13224,14 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 			}
 
 			// draw it
+			if ( pStage->hasAlphaTest ) {
+				glEnable( GL_ALPHA_TEST );
+				glAlphaFunc( pStage->alphaTestMode, regs[ pStage->alphaTestRegister ] );
+			}
 			RB_DrawElementsWithCounters( tri );
+			if ( pStage->hasAlphaTest ) {
+				glDisable( GL_ALPHA_TEST );
+			}
 
 			if ( hazeDepthReject ) {
 				GL_SelectTexture( oq4arbhaze::TEXTURE_UNIT );
@@ -18273,17 +18294,27 @@ static void RB_WindowView_Begin( const viewDef_t *viewDef, rbWindowViewState_t &
 	state.y = y0;
 	state.width = x1 - x0;
 	state.height = y1 - y0;
-	GL_CheckErrors();
+	static int rbWindowViewSeedVerifiedGen = -1;
+	static const idRenderTexture *rbWindowViewSeedVerifiedTarget = NULL;
+	const bool verifySeed = ( rbWindowViewSeedVerifiedGen != tr.glContextGeneration )
+		|| ( rbWindowViewSeedVerifiedTarget != rbWindowViewRenderTexture )
+		|| ( r_glWindowViewMultisample.GetInteger() >= 2 );
+	if ( verifySeed ) {
+		GL_CheckErrors();
+	}
 	glBindFramebuffer( GL_FRAMEBUFFER, 0 );
-	state.windowBuffer = GL_BACK;
-	glGetIntegerv( GL_DRAW_BUFFER, &state.windowBuffer );
+	state.windowBuffer = backEnd.glState.currentWindowDrawBuffer != 0
+		? static_cast<GLint>( backEnd.glState.currentWindowDrawBuffer )
+		: GL_BACK;
 	glReadBuffer( state.windowBuffer );
 	glBindFramebuffer( GL_DRAW_FRAMEBUFFER, rbWindowViewRenderTexture->GetDeviceHandle() );
 	glDrawBuffer( GL_COLOR_ATTACHMENT0 );
 	RB_WindowView_MirrorSamplePositions( rbWindowViewRenderTexture->GetDeviceHandle(), samples );
 	RB_WindowView_Blit( state );
-	const bool seeded = glGetError() == GL_NO_ERROR;
+	const bool seeded = !verifySeed || ( glGetError() == GL_NO_ERROR );
 	if ( seeded ) {
+		rbWindowViewSeedVerifiedGen = tr.glContextGeneration;
+		rbWindowViewSeedVerifiedTarget = rbWindowViewRenderTexture;
 		R_SetDefaultRenderTarget( rbWindowViewRenderTexture );
 	}
 	const bool standing = seeded && R_GetDefaultRenderTarget() == rbWindowViewRenderTexture;

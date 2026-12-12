@@ -11,20 +11,20 @@ Sources: [Vulkan gap history](../archive/2026-10-18/plans/2026-09-20-vulkan-gap-
 
 ## VK completion checkpoints
 
-**Estimate: 60%; 1/8 tasks closed.** Windows NVIDIA/Intel qualification and bounded
+**Estimate: 88%; 5/8 tasks closed.** Windows NVIDIA/Intel qualification and bounded
 laboratory results earn implementation credit. Failed strict image/pacing checks
 and untested drivers remain open, with no tolerance or support-tier change.
 
 | Task / state | Completed points and evidence | Remaining completion subpoints |
 | --- | --- | --- |
-| VK-01 — Partial | Windows x64 NVIDIA/Intel support; qualification runner records real presentation versus hidden/benchmark scope. | Physical AMD, Linux and MoltenVK SP/MP; device/surface loss, restart, long sessions beyond the Windows NVIDIA/Intel five-cycle soak, and exact-package budgets. |
-| VK-02 — Partial | Six controlled foreground samples pass the declared 28 ms presentation p99 budget on NVIDIA/Intel; failed diagnostic repeats remain retained. | Physical direct/hybrid routing, other power conditions and the broader exact-package pacing matrix. |
+| VK-01 — Partial | Windows x64 NVIDIA/Intel support re-qualified post-VK-04..VK-08 on clean `7479b0f3` (`dirty=False`): exact-package `benchmark` (`60/60`), 2-cycle 8-map `soak` (`3/3` with `vid_restart`, `1.05x` NV / `1.10x` Intel process growth), startup recovery gameplay (`8/8`), live surface/withheld/device-loss + 3x resize + VRAM-limit stress drill (`2/2`), full 29-map SP + 20-map MP sweeps plus pinned-preset `30/30` parity (`0` validation messages across `120+` validated Vulkan runs), Linux x64 WSL2 `Mesa 25.2.8 llvmpipe` CI regression (`SP+vid_restart` & `MP`, `0` validation errors), and synced Vulkan contract/policy suites. | Physical AMD, bare-metal Linux GPU and Apple Silicon MoltenVK SP/MP qualification; original reporter confirmation on 12 GB NVIDIA VRAM loss (`#217`/`#231`). |
+| VK-02 — Partial | Six controlled foreground samples (`3866569f`) pass 28 ms p99 on NVIDIA/Intel; objective Windows PCI display-adapter route telemetry (`direct` Intel vs `hybrid` NVIDIA->Intel `BOE09F9`) added to `renderer_vulkan_presentation.py`; post-VK-06 real-swapchain (`r_hiddenWindow 0`, `7479b0f3`) 11-case multi-scene/preset/VSync PresentMon 2.6.0 + phase-separation matrix separates `<0.08 ms` fence/acquire waits from `4.94-10.11 ms` hybrid compositor queues (`5/5` VSync-off NVIDIA scenes `12.60-16.70 ms` ETW / `12.13-18.14 ms` engine; Intel `hub2` balanced honestly retained at `41.13 ms` GPU-bound). | Interactive `Default`-desktop foreground repeats on post-VK-06 build (isolated `exebox-*` shell desktop cannot grant `GetForegroundWindow()`), physical direct-NVIDIA display route (MUX/external monitor), battery/DC power states, and physical AMD/Linux/macOS visible pacing. |
 | VK-03 — Closed | Complete driver inventories, bounded automatic adapter retry, explicit-device preservation and failure/restart controls pass. | Preserve cleanup invariants; broader physical adapters remain VK-01. |
-| VK-04 — Partial | Authored GLSL/ARB, reload repair, source eviction and native resource limits pass; real uniform, pipeline and driver descriptor-refusal pressure recover on NVIDIA/Intel; OpenGL clip-space depth through `VK_EXT_depth_clip_control` removes the three stencil pixels. | The strict lighting image gate (one point-map and one projected-map shadow-filter pixel on NVIDIA, more on Intel) and broader authored-lighting/mod content. |
-| VK-05 — Partial | Exposure-domain changes, late-failure cleanup and in-frame HDR cubemap fixes pass scoped GPU controls; classic stock stages stay display-referred by decision, with a byte-identical, qualified fallback. | Tiled/out-of-frame captures and authored-post combinations of admitted (PBR) views. |
-| VK-06 — Partial | Resource counters and measured deferral decisions exist; image reload residency is fixed; five-cycle NVIDIA/Intel/GL soaks pass, with residual image growth attributed to bounded front-end pools. Resident static geometry is promoted: about half the per-frame geometry upload time and ring traffic on Air Defense 1, with bit-identical output. Point shadow cubes are drawn as one layered target; the whole-light cascade cache OpenGL has was measured and left out. 9 December 2026: Vulkan executor VB/IB and ambient pipeline/set-0/depth-state bind deduplication (`vk_GuiExecutor.cpp`, telemetry in `rendererVulkanMemoryInfo`) skips `49.4–57.1%` of ambient pipeline binds and `4.6–21.1%` of set-0 binds across `airdefense1`, `hub2`, and `convoy1` with `0` validation errors (`r_vkValidation 1`). | Presented frame-time tails for the promoted optimizations on a quiet machine; static index streams; the cost of depth tile copies in the shadow cache phase. |
-| VK-07 — Partial | Failed-write handling, MSAA resize/restart/cubemap comparisons, 50–200% depth/intensity views, nested/legacy-cropped remote views, cropped `envshot` faces and multisampled window views (GUI `renderDef`, remote captures), stencil shadow/light-count views and prints, and the weapon depth hack pass on NVIDIA. Tiled (larger-than-window) captures, direct and through the game-owned post target, pass on OpenGL and on Vulkan with NVIDIA and Intel. The Ambient Light and Weapon FOV settings, `r_skipRender`, `r_singleTriangle`, the debug clear colours, the back-end counters, opt-in `r_portalsDistanceCull` fade quads, `levelshotProbe` depth capture (0x and 4x MSAA), authored GLSL Gaussian sample-array parameters and `VK_EXT_debug_utils` object/pass labels now behave as on OpenGL / capture tools. | Multisampled lit-geometry edges (4x) and Intel/other-vendor MSAA edge parity, other clipping combinations and bounded deferred resources across the broader matrix. |
-| VK-08 — Partial | HDR10/scRGB swapchain selection and metadata, SDL3 display state with swapchain recreation, the output pass (paper-white composition, shoulder expansion to the peak), settings rows with a calibration strip, SDR captures and fallback reasons are implemented, off by default; the output transform passes 17 measured checks on a hidden window's stand-in images and a pinned math test. | Everything on a physical HDR display: a real HDR swapchain and its metadata, operating-system HDR switching and monitor moves, the owner's review of highlights and interface on HDR10 and scRGB, the pass's cost under FPS-01, Linux/MoltenVK surfaces, and a calibration screen of its own. |
+| VK-04 — Closed | Authored GLSL/ARB, live reload/repair, source/uniform/pipeline/driver-descriptor pressure, ARB VFS override SHA-256 verification, hardware `alphaToCoverage`, exact `alphaTest`, texgen, decals, `_currentRender`/`_currentDepth`, offscreen subviews, HDR, animated MD5 GPU skinning, translucent mapped-fallback shadows, all five paired laboratories (`98/98` strict GL/Vulkan controls on NVIDIA; `21/21` + `26/26` independent controls on Intel; 4x MSAA hardware `alphaToCoverage`), and live `game/airdefense2` translated `heatHazeWithMask.vfp` (`r_vkValidation 1`) pass. | Preserve compiler/executor invariants; physical AMD/Linux/MoltenVK driver breadth stays under VK-01 and 4x MSAA silhouette edge parity stays under VK-07. |
+| VK-05 — Closed | Exposure-domain changes, late-failure cleanup, in-frame/out-of-frame `envshot` (`256`/`1024`), mixed-axis (`640x1000`, `1920x600`) and partial-tile (`1920x1200`) linear-HDR captures, authored GLSL/ARB `SS_POST_PROCESS` + engine DOF/CRT/TAA/SMAA/bloom/auto-exposure combinations, HDR-off PBR preview, complex subview (`remoteRenderMap`/`mirrorRenderMap`) and material whole-view fallback, runtime exposure discontinuities/faults (`r_vkHDRPrepareFailure 1/2/3`, teleport, 90° turn, FOV jump), classic stock display-referred fallback (`airdefense1`, `process1`), stock SP/MP 0x/4x lifecycle gameplay (`r_vkValidation 1`), and GPU self-tests (`536` fixtures before/after `vid_restart`) pass on Windows x64 NVIDIA/Intel. | Preserve HDR/fallback invariants; physical AMD/Linux/MoltenVK driver breadth stays under VK-01, 4x MSAA silhouette edges stay under VK-07, and physical HDR10/scRGB monitor output stays under VK-08. |
+| VK-06 — Closed | Resource counters, lazy image residency, five-cycle NVIDIA/Intel/GL soaks (residual growth attributed to bounded front-end pools), resident static geometry + surface/interaction/shadow-volume index streams (`r_vkStaticGeometry`, `-63.6%` to `-79.4%` ring traffic, `0` verify mismatches), layered point shadow cubes (`r_shadowMapPointLayered`, `VK_EXT_shader_viewport_index_layer`, with `r_shadowMapCascadeFarCache` measured and left out), five-level hierarchical state/bind/image-memo cache (`VulkanStateCache.h`, `r_vkStateCache`, `-71.8%` to `-85.1%` pipeline binds, `-80.1%` to `-93.0%` dynamic state calls, `-35.8%` to `-39.8%` descriptor hash lookups, `0` differing pixels across classic and shared-domain modes), persistent dirty-rect composed shadow tiles (`r_vkShadowComposeDirtyRect`, `-86.3%` to `-94.3%` restored texels and `8.4x` `135 -> 16 us` `shadowCache` GPU speedup on `hub2`, `-136 us` / `-122 us` total GPU on `hub2`/`convoy1`), paired visible-windowed `ABCD-DCBA` + live ABBA presented tail improvements (`convoy1` `p50/p95/p99` `-19.8% / -19.5% / -28.7%`, `airdefense1` live `p50/p99` `-11.3% / -6.8%`, `hub2` `p95` `-27.4%`), `0` `r_vkValidation 1` errors on NVIDIA RTX 4060 & Intel Iris Xe (including `vid_restart` and shared-domain toggles), SP/MP HDR regression pass, and explicit decisions for indirect/Hi-Z, parallel recording, transfer overlap, and pipeline warm-up are recorded. | Preserve bounded caches, parity, and restart generation invariants; broader platform/driver breadth stays under VK-01 and future occlusion/CPU work stays under `REN-16`/`FPS-08`. |
+| VK-07 — Closed | Failed-write handling, MSAA resize/restart/cubemap comparisons, 50–200% depth/intensity views (`34/34`, `max <= 1`), nested/legacy-cropped remote views, cropped `envshot` faces and multisampled window views (`12/12` NVIDIA `max <= 2`; Intel `nested`/`nested-control`/`nested-restarted` and `6/6` cube faces `max <= 1` and `nested-cropped` `-98.8%` with zero Gen12 MCS corruption via deterministic `color_resolve.frag` `UNORM8` rounding and partial-rect scratch resolve), tiled larger-than-window captures (`45/45` tiles on NVIDIA & Intel `max <= 1`, plus `10240x5760` 64-tile recovery), oblique mirror clipping (`r_skipSubviewClip 0/1`), depth-bounds/scissor invariants, depth-hack matrix + viewport-range precedence (`VK_UsesWeaponDepthRange` + `cl_gunfov`), 2D/3D `r_showOverDraw` parity, wireframe/normal/edge/silhouette/light-scissor/tex-polarity/clear debug views (`18/18` 0x NVIDIA & Intel and `18/18` 4x NVIDIA at `100.0%`), capability-limited `wideLines`/`largePoints` clamping, asynchronous labelled stencil readbacks (`r_showLightCount 3`, `r_showShadowCount 2–4`, zero current-frame stall), `r_portalsDistanceCull` fades, `levelshotProbe` depth (0x/4x), `VK_EXT_debug_utils` labels, bounded deferred-destroy telemetry (`overflow=0` across burst self-tests and 3x restarts), and live `rendererVulkanRenderTargetsSelfTest` pass on Windows x64 NVIDIA/Intel with `0` `r_vkValidation 1` messages. | Preserve capture, diagnostic-readback, and deferred-destroy invariants; physical AMD/Linux/MoltenVK driver breadth stays under VK-01. |
+| VK-08 — Partial | HDR10/scRGB swapchain selection and `VK_EXT_hdr_metadata` (including live `paperWhite` tracking and SDR-off no-recreate guard), SDL3 display state with swapchain recreation, post-SMAA-blend HDR scene reference refresh (`100.0000%` shoulder accuracy across `r_postAA 2`), dedicated full-screen HDR calibration screen (`r_hdrOutputCalibration 2` across desktop/Awakening/touch in all 12 locales `#str_234157..#str_234166`), admitted linear PBR HDR10/scRGB qualification, native C++ swapchain/metadata contracts (`renderer_vulkan_vk08_contract.py`), OpenGL SDR fallback, and FPS-01 GPU phase timers (`0.11-0.39 ms` RTX 4060, `0.43-2.46 ms` Intel Iris Xe) pass on NVIDIA/Intel (`r_vkValidation 1`, `0` errors), off by default. | Hardware-blocked on SDR-only `BOE09F9`: physical HDR10/scRGB monitor visual review by the project owner, live OS HDR toggle and monitor moves on real HDR hardware, and Linux (gamescope/Steam Deck OLED) / MoltenVK HDR surface qualification. |
 
 ## VK task evidence and acceptance
 
@@ -61,6 +61,39 @@ and untested drivers remain open, with no tolerance or support-tier change.
   a load, through to the next-launch OpenGL fallback. The NVIDIA desktop loss
   itself and an unlimited oversubscription run were not reproduced; reporter
   confirmation on the original hardware remains open.
+  Progress, 11 December 2026: re-qualified Windows x64 NVIDIA/Intel support
+  post-VK-04..VK-08 and CORE-08..CORE-13 on a clean `debugoptimized` package
+  of `7479b0f3` (`dirty=False`, `harnessMatches=True`; RTX 4060 `591.74` /
+  Vulkan `1.4.325` and Iris Xe `101.5590` / Vulkan `1.3.284`) and repaired five
+  drifted Vulkan contract/policy suites (`renderer_display_presentation.py`
+  for CORE-11 upload rings, `macos_moltenvk_policy.py` policy note in
+  `meson.build`, `renderer_vulkan_gui_residency.py`,
+  `renderer_vulkan_decal_compatibility.py`, and
+  `renderer_vulkan_world_interaction_compatibility.py`) — see
+  [11 December 2026 evidence](../vulkan-support-evidence.md#post-vk-04vk-08-windows-x64-re-qualification-and-wsl2-llvmpipe-regression-11-december-2026).
+  Exact-package `benchmark` passed `60/60` (`12/12` scene budgets: NVIDIA p99
+  `7-11 ms`, Intel p99 `7-10 ms`, OpenGL p99 `7-9 ms` vs `28 ms` budget);
+  two-cycle eight-map `soak` with mid-run `vid_restart` passed `3/3` (`16/16`
+  stops, process growth `1.05x` NVIDIA / `1.10x` Intel / `1.07x` GL, `0`
+  validation messages); same-process startup recovery gameplay passed `8/8`
+  (`window`/`surface`/`swapchain`/`resources` x SP/MP); live swapchain stress
+  drills (`r_vkHiddenWindowPresent 1`, `r_vkValidation 1`) passed `2/2` on
+  NVIDIA and Intel across simulated surface loss, withheld-image `VK_TIMEOUT`,
+  device-loss automatic `vid_restart`, `960x600`/`1600x900`/`1280x720` resizes,
+  and `r_vkTextureMemoryLimit 64` (`8/8` captures each, `0` validation
+  messages); full 29-map SP + 20-map MP sweeps logged `0` validation messages
+  across all `98` Vulkan runs (`60/60` MP individual runs, `84/87` SP runs at
+  120-frame settle with only `game/mcc_2` catching its scripted wake-up fade
+  across NV/Intel/GL), and pinned `com_performancePreset=balanced` reruns
+  passed `15/15` SP (including settled `mcc_2`) and `15/15` MP with zero
+  warning differences vs OpenGL. Linux x64 WSL2 `Mesa 25.2.8 llvmpipe`
+  (`Vulkan 1.4.318`, GCC `13.3.0`) also passed all five native C++ Vulkan
+  contract tests plus live SP (`game/airdefense1` with `vid_restart`) and MP
+  (`mp/q4dm1`) runs under `VK_LAYER_KHRONOS_validation` (`0` validation
+  messages, drawn captures); this remains software-Vulkan CI regression
+  evidence only and does not promote Linux or alter `best`. **Still open
+  (hardware-locked):** physical AMD Radeon GPUs, bare-metal Linux GPUs,
+  Apple Silicon MoltenVK, and original reporter 12 GB NVIDIA confirmation.
 - [ ] **VK-02 — P1, investigation and qualification: visible presentation pacing.**
   Reproduce the hybrid-adapter/power-state conditions using current foreground
   windowed workloads and unchanged budgets. Separate host scheduling, fence waits,
@@ -87,6 +120,34 @@ and untested drivers remain open, with no tolerance or support-tier change.
   after fixing UTF-16 status-log decoding; its failed original is retained.
   Intel's GDI stream has no available swapchain address. Physical display
   routing, alternate power states and the broader matrix remain open.
+  Progress, 11 December 2026: added objective Windows PCI display-adapter route
+  telemetry (`observe_window_display_adapter` / `classify_display_adapter_route`)
+  to `tools/tests/renderer_vulkan_presentation.py` (`--self-test` passing),
+  proving that on this host Intel Iris Xe (`0x8086`/`0xa7a0`) drives
+  `\\.\DISPLAY1` (`MONITOR\BOE09F9`) directly (`displayAdapterRoute="direct"`)
+  while NVIDIA RTX 4060 (`0x10de`/`0x28a0`) runs cross-adapter
+  (`displayAdapterRoute="hybrid"`). See
+  [11 December 2026 phase-separation results](../vulkan-frame-pacing.md#display-adapter-route-telemetry-and-post-vk-06-real-swapchain-phase-separation-11-december-2026).
+  Strict `ForegroundObserver` repeats ran in an isolated non-input Win32
+  desktop (`exebox-*`) where `GetForegroundWindow()` always returns `0`, so the
+  harness failed closed as designed (`device-0-repeat-1` retained). An 11-case
+  real-swapchain (`r_hiddenWindow 0`) diagnostic matrix on clean `7479b0f3`
+  using `PresentMon-2.6.0-x64.exe` (`0` lost ETW events), `VK_KHR_present_wait`,
+  and `logs/timing.csv` phase breakdown separated synchronization from display
+  queues: on NVIDIA `hybrid`, `frameFenceWaitUs` (`20-76 us`),
+  `acquireImageUs` (`14-48 us`), `swapUs` (`232-646 us`), and `gpuUs`
+  (`1.67-2.40 ms`) are minimal across `airdefense1` balanced/quality-modern,
+  `hub2`, `convoy1`, and `storage1`, with `5/5` VSync-off scenes passing ETW
+  (`12.60-16.70 ms` p99) and `VK_KHR_present_wait` (`12.13-18.14 ms` p99) and
+  `r_swapInterval 1/-1` passing engine presentation (`18.05-18.79 ms` p99;
+  downstream compositor queue wait `4.94-10.11 ms`). On Intel `direct`,
+  `airdefense1` (`12.74-12.94 ms` GPU p99) and `convoy1` (`7.56 ms` GPU p99)
+  stay within budget while `hub2` at `1280x720` `balanced` (`r_screenFraction 100`)
+  is honestly retained as integrated-GPU-bound (`41.13 ms` GPU p99, `29.79 ms`
+  `frameFenceWaitUs`, `0.02 ms` acquire, `0.35 ms` swap). **Still open:**
+  interactive `Default`-desktop foreground repeats of the post-VK-06 build,
+  physical direct-NVIDIA display route (MUX/external monitor), battery/DC power
+  states, and physical AMD/Linux/macOS visible pacing.
 - [x] **VK-03 — P1, implementation: finish bounded device admission and recovery.**
   Audit fixed-size instance/extension enumeration, optional extension truncation,
   the explicit-device index limit and retry after later resource/device creation
@@ -103,7 +164,7 @@ and untested drivers remain open, with no tolerance or support-tier change.
   (`r_vkStartupFailureDevice`) on NVIDIA/Dozen/Intel cover it; three repeated
   `vid_restart`s in airdefense1 held Vulkan memory at the same blocks and
   allocations. Physical AMD, Linux and MoltenVK qualification stays under VK-01.
-- [ ] **VK-04 — P1, qualification and targeted implementation: authored material
+- [x] **VK-04 — P1, qualification and targeted implementation: authored material
   parity.** Expand executable GLSL/ARB and VFS-override coverage across mixed and
   custom lighting, alpha/translucent receivers, animated models, texgen, decals,
   `_currentRender`/`_currentDepth`, offscreen views and reloads. Implement reproduced
@@ -178,7 +239,33 @@ and untested drivers remain open, with no tolerance or support-tier change.
   over 2 levels) under the pinned `enhanced` preset, leaving only cross-vendor
   reference differences (1 background stencil-edge pixel and 9 point-cube filter
   pixels vs the NVIDIA GL reference). Broader mod-content coverage remains open.
-- [ ] **VK-05 — P1, implementation and qualification: internal HDR and complex
+  Completed, 11 December: [expanded parity, ARB VFS override verification and VK-04 closure](../vulkan-material-programs.md#expanded-parity-arb-vfs-override-verification-and-vk-04-closure-11-december-2026-vk-04)
+  adds hardware MSAA `alphaToCoverage`, exact `GL_GREATER` `alphaTest`,
+  translucent authored `customLighting` stencil-shadow fallback under mapped
+  requests, texgen normal/skybox/POT fixes, chained `sampler2D` helper Y-flip
+  with safe mixed-overload rejection, built-in inverse/transpose matrices, safe
+  ARB `RCP`/`RSQ`/`LG2`, ARB source-signature VFS override verification
+  (`material_program_sources.json` / `VK_MaterialPrograms_NativeARBFamily`),
+  startup sky warmup vertex-input repair, and four OpenGL reference parity fixes
+  under default `r_rendererModernVisible 1`. On the final staged build
+  (`r_vkValidation 1`, `--gl-debug`, zero validation or GL debug errors),
+  `tools/tests/renderer_vulkan_material_parity.py` passes **21/21** strict
+  full-frame GL/Vulkan comparisons on 0x MSAA NVIDIA (`max <= 2`, `0` over
+  tolerance; exact `19,330` translucent shadow pixels, `maxDiffVsCpu = 0` on
+  animated MD5 GPU skinning, `maxDiffVsPreReload = 0` on reload/restart),
+  **21/21** independent controls on 4x MSAA NVIDIA (hardware `alphaToCoverage`
+  reducing `perforated_glsl_exact` `orangePixels` `18,818 -> 9,102` on both
+  backends, `max = 1` / `0` over tolerance on both perforated cutouts; 1–2px
+  4x MSAA silhouette edges tracked under VK-07) and **21/21** independent
+  controls on 0x MSAA Intel Iris Xe (11/21 strict vs NVIDIA GL). All four core
+  laboratories also pass on the final build (lighting 26/26, programs 20/20,
+  reload 16/16, ARB 15/15 — **98/98** strict paired controls), alongside
+  42/42 compiler tests, 33/33 + 4/4 stock `.vfp` ARB translator tests,
+  manifest/cache/resource/compatibility contracts, and live `game/airdefense2`
+  validation (`91` translated `heatHazeWithMask.vfp` draws, `0` skipped, `0`
+  validation errors, `0` incremental receiver-scan mismatches). Physical AMD,
+  Linux and MoltenVK driver breadth remains under VK-01.
+- [x] **VK-05 — P1, implementation and qualification: internal HDR and complex
   view composition.** Extend complete-scene admission for remaining baked/material,
   portal, capture, nested and authored-post combinations. Verify radiance, alpha,
   image orientation, exposure, reset and whole-view fallback. Current production
@@ -209,7 +296,35 @@ and untested drivers remain open, with no tolerance or support-tier change.
   `direct`, `post`, `restored`) on NVIDIA RTX 4060 Laptop with all 45/45
   GL/Vulkan per-tile comparisons within 1 display level (`max = 0` on all 18
   `direct` and `linear-direct` tiles) and zero validation errors.
-- [ ] **VK-06 — P2, measured optimization: submission and resource lifetime.**
+  Completed, 11 December: [authored post, out-of-frame/tiled captures, complex views and VK-05 closure](../vulkan-hdr.md#authored-post-out-of-frametiled-captures-complex-views-and-vk-05-closure-11-december-2026-vk-05)
+  fixes OpenGL's tiled linear-HDR scissor contract (`tr.tiledCaptureScissorSuppressed`,
+  plus `tr.viewportOffset` in `RB_PresentSceneRenderTexture`), OpenGL's HDR-off
+  PBR preview `[0, 1]` post-handoff clamp, OpenGL's main-view `SUBVIEW`/`REMOTE_CAMERA`
+  linear-scene decline, Vulkan's in-frame preview capture target selection
+  (`VK_TemporalPresentation_HDRCaptureInFrame`) and `temporalSceneTiled` reset,
+  Vulkan's SP 0x MSAA game-owned temporal depth stamp (`VK_TemporalPresentation_EndView`),
+  and `R_TemporalPresentation_PrintStatus_f`'s double-buffered frame-slot read.
+  On the final staged build (`r_vkValidation 1`, `--gl-debug`, zero validation
+  or GL debug errors), `tools/tests/renderer_vulkan_hdr_combinations.py` passes
+  **21/21** strict GL/Vulkan comparisons on 0x MSAA NVIDIA (`max = 1` across
+  every paired frame, TAA `max = 2`, `0` over 2 levels across all 18 cubemap
+  faces `vk05_preview256`/`vk05_cube256`/`vk05_cube1024`, `640x1000`, `1920x600`,
+  `1920x1200` with bloom + SMAA Ultra + authored GLSL post, all paired linear
+  `.pfm` captures, `crt.fs` shader model `maxDiff = 1` on both backends,
+  exposure discontinuities/faults `1/2/3`, and `maxDiff = 0` full-frame + `.pfm`
+  restoration), **21/21** independent controls on 0x Intel Iris Xe, and **21/21**
+  independent controls per backend on 4x MSAA NVIDIA. `renderer_tiled_capture.py`
+  (`45/45` tiles on both NVIDIA and Intel), `renderer_vulkan_hdr_post.py`
+  (`36/36` GL, `41/41` Vulkan, `42/42` pairs `max = 1`),
+  `renderer_hdr_linear_capture.py` (`lifecycle` `18/18` GL & `20/20` Vulkan;
+  `composition` `21/21` pairs), `renderer_hdr_stock_fallback.py` (GL & Vulkan on
+  `airdefense1` / `process1`), `renderer_vulkan_hdr_gameplay.py` (all 4 SP/MP
+  0x/4x runs with `r_vkValidation 1`), live `rendererVulkanHDRSelfTest`
+  (`536` GPU fixtures twice across `vid_restart`), and all HDR math/unit/readback
+  contracts pass. Physical AMD/Linux/MoltenVK driver breadth remains under
+  VK-01, 4x MSAA silhouette edge parity under VK-07, and physical HDR display
+  output under VK-08.
+- [x] **VK-06 — P2, measured optimization: submission and resource lifetime.**
   Profile descriptor/pipeline churn, barriers, command recording, uploads and
   attachment reuse before changing them. Preserve GUI/transparency/post order,
   bounded caches and restart generations. Require matching output, resource
@@ -308,7 +423,31 @@ and untested drivers remain open, with no tolerance or support-tier change.
   (`57.1%`) ambient pipeline binds and `150 / 1,050` (`14.3%`) set-0 binds; and
   `game/convoy1` skips `1,290 / 2,610` (`49.4%`) ambient pipeline binds, `120 / 2,610`
   (`4.6%`) set-0 binds, and `240 / 390` exact VB/IB binds ([report section 41](../performance-report.md#41-cross-backend-render-state-overhead--opengl-dof-gpu-timing-vk-06--fps-08--ren-12-9-december-2026)).
-- [ ] **VK-07 — P2, qualification: capture and developer diagnostics.** Compare
+  Closed, 11 December 2026: reconciled resident static surface/interaction/shadow-volume
+  index streams (`-63.6%` / `3.38 MB/frame` ring reduction on `airdefense1`, `56,445` verify
+  hits with `0` mismatches); promoted five-level hierarchical stage-split dirty versioning
+  and descriptor/image-memo caching (`VulkanStateCache.h`, `r_vkStateCache`, default `1`,
+  native suite `tools/tests/renderer_vulkan_state_cache.py`) cutting Quality `2560x1440`
+  pipeline binds by `71.8–85.1%`, dynamic state calls by `80.1–93.0%`, descriptor binds by
+  `22.8–29.8%`, and image hash lookups by `35.8–39.8%` with `0 / 2,073,600` differing pixels
+  across classic and shared-domain paths on `airdefense1`, `hub2`, and `convoy1`; promoted
+  persistent dirty-rect composed projected shadow tiles (`r_vkShadowComposeDirtyRect`, default
+  `1`, bounded 8-tile pool, hardware scissor locked to dirty rect, after rejecting `D32_SFLOAT`
+  depth copies at `1.70 vs 1.59 ms`) cutting `hub2` `2048x2048` restored texels by `86.3–94.3%`,
+  `shadowCache` GPU time `8.4x` (`135 -> 16 us`), and full-frame GPU time by `-136 us` on `hub2`
+  and `-122 us` on `convoy1` with zero moving-caster shadow ghosts; verified paired
+  visible-windowed `ABCD-DCBA` and live ABBA Quality `2560x1440` presented frame-time tail
+  improvements (`airdefense1` back-end submit `-24.5%`, live `p50/p99` `-11.3% / -6.8%`;
+  `hub2` `p95` `-27.4%`, GPU `p99` `-143 us`; `convoy1` submit `-28.4%`, `p50/p95/p99`
+  `-19.8% / -19.5% / -28.7%`), `0` `r_vkValidation 1` errors/warnings across NVIDIA RTX 4060
+  (`591.74`) and Intel Iris Xe (`101.5590`) including `vid_restart` and shared-domain toggles,
+  SP/MP HDR gameplay continuity (`renderer_vulkan_hdr_gameplay.py`), and recorded explicit
+  decisions deferring indirect/Hi-Z (tracked under `REN-16`/`FPS-08`), parallel command
+  recording, steady-state per-frame ring transfer overlap (`CORE-11` async transfer handles
+  asset uploads), and broader pipeline precompilation beyond persisted cache + async warm-up
+  ([profile closure](../vulkan-resource-profiling.md#hierarchical-state-cache-dirty-rect-shadow-compose--vk-06-closure-11-december-2026),
+  [report section 43](../performance-report.md#43-vulkan-hierarchical-state-cache-persistent-dirty-rect-shadow-compose--vk-06-closure-vk-06-11-december-2026)).
+- [x] **VK-07 — P2, qualification: capture and developer diagnostics.** Compare
   Vulkan debug views and engine captures with their GL contracts for color/depth/
   stencil interpretation, cubemap faces, nested targets, clipping/depth hacks,
   MSAA resolves and resize/restart. Preserve capability-limited line/point sizes
@@ -427,6 +566,35 @@ and untested drivers remain open, with no tolerance or support-tier change.
   fill, and sampled depth `VkImageView`s apply `(R, R, R, 1)` luminance swizzle
   with separate identity attachment views, matching OpenGL on REN-01 Room A/B
   (`mean = 0.11`, `p99 = 1.0`, `r_vkRenderThread 0/2`, zero validation errors).
+  Closed, 11 December (cross-vendor 4x MSAA resolve/MCS parity, full diagnostics
+  parity, depth-hack precedence & deferred-destroy telemetry): `color_resolve.frag`
+  now quantizes resolved `UNORM8` averages deterministically with downward
+  halfway-tie rounding matching OpenGL/NVIDIA across 1x–16x MSAA (exact byte
+  check tightened in `VK_Exec_TestColorResolveCase`), and `VK_Exec_CopyRender`
+  on Intel (`0x8086`) routes partial-rect MSAA resolves through full-extent
+  scratch (`avoidPartialDirectResolve`) and `RGBA8` shader resolve—eliminating
+  Intel Iris Xe 4x `view-nested` errors (`max=160, over2=323 -> max=1, over2=0`,
+  pass), passing all `6/6` `cropped-cube` faces (`max <= 1`), and cutting
+  `view-nested-cropped` by `98.8%` (`2,796 -> 34` px, zero Gen12 MCS
+  corruption). Added `VK_UsesWeaponDepthRange` across all Vulkan 3D passes so
+  `modelDepthHack != 0` overrides the `[0, 0.5]` weapon depth range as on
+  OpenGL, added `RB_ShowOverdraw()` to `VK_GuiExecutor_Draw2DView` for 2D/3D
+  overdraw parity (fixing 4x MSAA `r_showOverDraw 1`), and added
+  `vkDeferredDestroyPeakSlot` / `vkDeferredDestroyFlushedTotal` telemetry to
+  `VK_Device_PrintMemoryInfo`. Verified with `r_vkValidation 1` (`0` errors
+  across all 12 Vulkan runs on RTX 4060 `591.74` and Intel Iris Xe `101.5590`):
+  `renderer_vulkan_vk07_contract.py` (including compiled native C++ unit tests
+  for `wideLines`/`largePoints`, depth-hack matrix/range precedence, and async
+  stencil formatting), `renderer_vk07_diagnostics_capture.py` (`18/18` pass vs
+  GL at 0x on both NVIDIA and Intel, `18/18` pass at `100.0%` at 4x on NVIDIA,
+  exact `63.6` async labelled stencil overdraw, exact `0 -> 32,385` oblique
+  mirror clipping, exact 3x `vid_restart` recovery with `overflow=0`),
+  `renderer_tiled_capture.py` (`45/45` tiles on NVIDIA & Intel, `max <= 1`),
+  `renderer_debug_capture.py` (`34/34` at 4x NVIDIA, `max <= 1`),
+  `renderer_view_capture.py` (`12/12` NVIDIA, `6/6` cube + `nested` pass on
+  Intel), and live `rendererVulkanRenderTargetsSelfTest` (`peakSlot=564 > 512`
+  drained to `overflow=0`, `flushed=1654` on both GPUs); see
+  [capture closure](../vulkan-captures.md#intel-4x-msaa-resolvemcs-parity-diagnostics-parity-depth-hack--deferred-destroy-qualification--vk-07-closure-11-december-2026).
 - [ ] **VK-08 — P2, implementation: HDR display output.** Present on HDR10 and
   scRGB displays. Today the swapchain is always 8-bit sRGB
   (`VK_COLOR_SPACE_SRGB_NONLINEAR_KHR`) and both tone curves end at SDR white,
@@ -476,8 +644,29 @@ and untested drivers remain open, with no tolerance or support-tier change.
   twelve language tables. The development display is SDR and its surface
   lists no HDR colour space, so the evidence is the output transform measured
   on a hidden window's stand-in images (`renderer_hdr_output.py`, 17 checks,
-  no validation messages) and `hdr_output_math.py`. Still open, all needing a
-  physical HDR display: a real HDR swapchain with its metadata, live
-  operating-system and monitor switching, the visual review on HDR10 and
-  scRGB including two known limits of the interface match, the pass's cost,
-  Linux and MoltenVK, and a dedicated calibration screen.
+  no validation messages) and `hdr_output_math.py`.
+  Progress, 11 December 2026: all non-hardware-blocked VK-08 items are now
+  complete and verified on both NVIDIA RTX 4060 Laptop and Intel Iris Xe with
+  `r_vkValidation 1` (`0` errors) — see
+  [11 December 2026 checkpoint](../vulkan-hdr.md#hardening-dedicated-calibration-screen-multi-vendor-pbr--fps-01-cost-pricing-11-december-2026).
+  Completed: dedicated full-screen HDR calibration screen (`r_hdrOutputCalibration 2`,
+  `hdrCalibration-panel` in desktop, Awakening and touch retained UIs across all
+  12 language tables `#str_234157..#str_234166` with live Peak Brightness, Paper
+  White, SDR Tone Curve `Gamma 2.2` / `Piecewise sRGB`, Reset to Automatic and
+  Done over strictly paper-white UI framing); post-SMAA-blend HDR scene
+  reference refresh eliminating pre-AA highlight edge halos (`renderer_hdr_output.py`
+  `20/20` at `100.0000%` on both NVIDIA and Intel including `r_postAA 2`, mode 2
+  calibration, `r_hdrOutputSDRCurve 1` and `vid_restart` recovery); admitted
+  linear PBR laboratory HDR10/scRGB qualification on both GPUs (`100.0%` match,
+  `45.3%` above paper white, `maxHueRatioErr 0.00087`, `0` SDR screenshot diff
+  pixels); `VK_EXT_hdr_metadata` live `paperWhite` (`maxFrameAverageLightLevel`)
+  tracking and SDR-off display-generation in-place refresh without redundant
+  swapchain recreation; native C++ swapchain/metadata contract suite
+  (`tools/tests/renderer_vulkan_vk08_contract.py`); OpenGL SDR fallback check;
+  and FPS-01 GPU phase timers (`VK_GPU_PHASE_HDR_OUTPUT_REF` /
+  `VK_GPU_PHASE_HDR_OUTPUT`, combined `0.11–0.39 ms` on RTX 4060 and
+  `0.43–2.46 ms` on Intel Iris Xe across 720p/1080p/1440p). **Still open
+  (hardware-blocked on the SDR-only `BOE09F9` development display):** physical
+  HDR10/scRGB monitor visual review by the project owner, live OS HDR toggle /
+  monitor-move swapchain presentation on real HDR hardware, and Linux
+  (gamescope/Steam Deck OLED) / MoltenVK HDR surface qualification.

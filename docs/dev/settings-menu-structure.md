@@ -31,7 +31,7 @@ With `ui_retained 1` (the default) the Settings screen opens the retained SETTIN
 | Game Options | Accessibility | Motion: View Kick, Screen Shake, Cinematic Shake | Visibility: Reduced Flashing, Opaque Menu Backing, Menu Tooltips. Subtitles: Dialogue Subtitles, Subtitle Size, Subtitle Background, Speaker Names, Untranscribed Speech |
 | Game Options | Virtual Reality | VR Mode to Two-Handed Grip | Comfort Vignette to VR HUD Size. Stereoscopic 3D: Stereoscopic 3D, Stereo Depth, Stereo Convergence, Swap Eyes |
 | Display | Graphics | Performance Preset, Auto-Detect, Rendering Backend and Device, Renderer Fallback, Restart Renderer | Interface: UI Scale, Text Size, UI Aspect, Reset UI Sizes |
-| Display | Screen | Display: Display Device, Expand Across Displays, Window Mode, V-Sync, Frame Rate Cap, HDR Output, HDR Peak Brightness, HDR Paper White, HDR Calibration Pattern | Display Sizing: window size, Display Resolution, custom fullscreen size, Refresh Rate |
+| Display | Screen | Display: Display Device, Expand Across Displays, Window Mode, V-Sync, Frame Rate Cap, HDR Output, HDR Peak Brightness, HDR Paper White, HDR Calibration | Display Sizing: window size, Display Resolution, custom fullscreen size, Refresh Rate |
 | Display | Image Quality | Brightness, Resolution Scale, MSAA, Post AA Mode, Anisotropic Filtering | Rendering: Specular, Bump Mapping, Sky, Ambient Light, Ambient Brightness |
 | Display | Effects | Lighting: Shadows, Character Self-Shadows, Irradiance Volumes, Preload Light Grids | Post-Processing: Bloom, Ambient Occlusion, Tone Mapping, Motion Blur, CRT Filter |
 | Display | Experimental | Advanced Lighting: Volumetric Lighting, Volumetric Detail, Screen-Space Reflections, Screen-Space Bounce Light, Ray Tracing | Performance: Dynamic Resolution, Lowest Resolution, GPU Skinning, Character Mesh Detail |
@@ -47,7 +47,7 @@ The retained pages also offer rows the classic page lacks: Frame Rate Cap (`com_
 
 ### HDR Output rows apply at once
 
-The retained Display page's four HDR rows (VK-08) are not part of the drafted SYSTEM catalog. They are set through the adapter's player settings (`settings.player.set`, allow-listed in `FindPlayerSetting`) and read back from their CVars, because Vulkan follows them live: `r_hdrOutput` by recreating its swapchain, the levels in the output pass. HDR Output is a check box over `r_hdrOutput` 0 and 1 (2 is console-only); HDR Peak Brightness and HDR Paper White are lists of nit levels whose first entry, 0, is Automatic, and a level the list lacks shows no choice; HDR Calibration Pattern is `r_hdrOutputCalibration`, which is not archived and which the adapter clears whenever a retained page deactivates. Apply Changes, Defaults and the keep-or-revert dialog do not touch these rows. The classic page has no HDR rows.
+The retained Display page's four HDR rows (VK-08) are not part of the drafted SYSTEM catalog. They are set through the adapter's player settings (`settings.player.set`, allow-listed in `FindPlayerSetting`) and read back from their CVars, because Vulkan follows them live: `r_hdrOutput` by recreating its swapchain, the levels and tone curve in the output pass. HDR Output is a check box over `r_hdrOutput` 0 and 1 (2 is console-only); HDR Peak Brightness and HDR Paper White are lists of nit levels whose first entry, 0, is Automatic, and a level the list lacks shows no choice; HDR Calibration opens the dedicated full-screen `hdrCalibration-panel` modal (`r_hdrOutputCalibration 2`), displaying live Peak Brightness Clip, Paper White / 18% Mid-Grey / Near-Black Shadow Steps, and Highlight Headroom & Constant-Hue Colour Ramp reference viewports above a bottom control dock (HDR Peak Brightness, HDR Paper White, SDR Tone Curve `r_hdrOutputSDRCurve` Gamma 2.2 / Piecewise sRGB, Reset to Automatic, and Done). `r_hdrOutputCalibration` (0 off, 1 top strip, 2 calibration screen) is not archived and the adapter resets it to 0 whenever a retained page deactivates. Apply Changes, Defaults and the keep-or-revert dialog do not touch these rows. The classic page has no HDR rows.
 
 ### Experimental rows apply at once
 
@@ -72,7 +72,7 @@ On the retained pages a row that another setting has turned off is dimmed and di
 The retained Display page's **Window Mode** (#264) replaces the classic page's Fullscreen, Borderless Window and Fullscreen Policy rows. Windowed is `r_fullscreen 0`, `r_borderless 0`; Borderless is `r_fullscreen 0`, `r_borderless 1`; Fullscreen is `r_fullscreen 1`, `r_fullscreenDesktop 1`; Exclusive Fullscreen is `r_fullscreen 1`, `r_fullscreenDesktop 0`. One choice edits the three settings in one draft patch; a windowed mode keeps `r_fullscreenDesktop` and a fullscreen mode keeps `r_borderless`, which neither reads. The classic page keeps its three rows.
 | Display | Character Self-Shadows | Shadows is at a shadow-map level (`r_shadows 1`, `r_useShadowMap 1`) | It acts only under shadow-mapped lights. |
 | Display | HDR Output | The drafted Rendering Backend is not OpenGL or OpenGL ES | HDR display output is Vulkan's (VK-08); the other renderers present SDR. |
-| Display | HDR Peak Brightness, HDR Paper White, HDR Calibration Pattern | HDR Output is on (`r_hdrOutput` not 0) | The levels and the pattern mean nothing to an SDR swapchain. |
+| Display | HDR Peak Brightness, HDR Paper White, HDR Calibration | HDR Output is on (`r_hdrOutput` not 0) | The levels and calibration screen mean nothing to an SDR swapchain. |
 | Display | Volumetric Lighting, Screen-Space Reflections, Screen-Space Bounce Light | The drafted Rendering Backend is not OpenGL ES | OpenGL ES draws none of the three. |
 | Display | Volumetric Detail | Volumetric Lighting is on | It sets only the haze's resolution. |
 | Display | Lowest Resolution | Dynamic Resolution is on | It bounds only the automatic scale. |
@@ -384,6 +384,11 @@ The Game Options pane is `p_settings_game` and is included from `content/baseoq4
 | Stereo Depth | `sliderDef` + `editDef` | `set_game_stereodepth_slider_bar`, `set_game_stereodepth_value` | `r_stereoSeparation` | `0..8`, step `0.5` | Distance between the eyes in game units (2.5 a person's); the console reaches 32. |
 | Stereo Convergence | `sliderDef` + `editDef` | `set_game_stereoconvergence_slider_bar`, `set_game_stereoconvergence_value` | `r_stereoConvergence` | `32..512`, step `16` | Where the world meets the screen's surface, in game units; the console reaches 8 to 4096. |
 | Swap Eyes | `choiceDef` | `set_game_stereoswap_value` | `r_stereoSwapEyes` | `No;Yes` | Shows each eye's image to the other eye. |
+| Screenshot Naming | `choiceDef` | `set_game_screenshotnaming_value` | `r_screenshotNaming` | `0 Map & Date`, `1 Sequential` | Chooses the filename pattern for saved screenshots. |
+| Copy to Clipboard | `choiceDef` | `set_game_screenshotclipboard_value` | `r_screenshotCopyClipboard` | `No;Yes` | Copies the saved screenshot path to the system clipboard. |
+| Capture Save Notice | `choiceDef` | `set_game_screenshotnotice_value` | `r_screenshotNotice` | `No;Yes` | Shows a brief on-screen confirmation when a screenshot or video is saved. |
+| Capture Save Sound | `choiceDef` | `set_game_screenshotsound_value` | `r_screenshotSound` | `No;Yes` | Plays a confirmation cue when a screenshot or video finishes saving. |
+| Separate VR Profile | `choiceDef` | `set_game_vr_separateconfig_value` | `vr_separateConfig` | `No;Yes` | Keeps VR graphics, renderer, audio device, comfort settings and `JOY*` binds separate from flatscreen in `openQ4_vr.cfg`. |
 
 ## System
 

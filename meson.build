@@ -1279,6 +1279,30 @@ if get_option('build_native_tests')
     timeout: 30,
   )
 
+  openq4_blue_noise_core_test = executable(
+    'openq4-blue-noise-core-test',
+    files('tools/tests/native/BlueNoiseCoreTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test(
+    'openq4-blue-noise-core',
+    openq4_blue_noise_core_test,
+    timeout: 30,
+  )
+
+  openq4_shadow_map_adaptive_core_test = executable(
+    'openq4-shadow-map-adaptive-core-test',
+    files('tools/tests/native/ShadowMapAdaptiveCoreTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test(
+    'openq4-shadow-map-adaptive-core',
+    openq4_shadow_map_adaptive_core_test,
+    timeout: 30,
+  )
+
   openq4_renderer_contracts_test = executable(
     'openq4-renderer-contracts-test',
     files(
@@ -2220,6 +2244,12 @@ if build_engine or get_option('build_native_tests')
     test('openq4-save-codec', py,
       args: [meson.project_source_root() / 'tools/tests/save_codec.py',
         '--compiler', ui_test_cpp.cmd_array()[-1]], timeout: durable_file_timeout)
+    test('openq4-user-storage-phase1', py,
+      args: [meson.project_source_root() / 'tools/tests/user_storage_phase1.py'], timeout: 120)
+    test('openq4-user-storage-phase2', py,
+      args: [meson.project_source_root() / 'tools/tests/user_storage_phase2.py'], timeout: 120)
+    test('openq4-vr-config-profile', py,
+      args: [meson.project_source_root() / 'tools/tests/vr_config_profile.py'], timeout: 120)
     openq4_ui_state_test = executable(
       'openq4-ui-state-test',
       files('tools/tests/native/UiStateTest.cpp'),
@@ -3579,6 +3609,11 @@ if build_engine
   # Vulkan renderer configuration is evaluated before the client target so
   # static_renderer_vk can compile and link openq4_renderer_vk_static directly
   # into the client binary.
+  # Vulkan module availability needs the SDL3 window-services seam on every host.
+  # macOS is admitted through MoltenVK, a Vulkan-on-Metal translation layer, per
+  # docs/dev/macos-moltenvk-decision.md; the module is built and shipped there but
+  # stays opt-in behind r_renderApi vulkan with OpenGL as the default renderer.
+  # MoltenVK is not a native Metal renderer and must never be described as one.
   build_renderer_vk = get_option('build_renderer_vk')
   if build_renderer_vk and (platform_backend != 'sdl3' or host_system == 'android')
     build_renderer_vk = false

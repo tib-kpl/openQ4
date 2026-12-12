@@ -68,6 +68,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "LoadingPresentation.h"
 #include "SaveGameTransaction.h"
 #include "VideoCapture.h"
+#include "UserStorage.h"
 #include <filesystem>
 #if defined( USE_SDL3 )
 #include <SDL3/SDL_filesystem.h>
@@ -4487,6 +4488,10 @@ void idSessionLocal::Clear() {
 	retainedNoticesDirty = false;
 	retainedNoticesGui = NULL;
 	retainedNoticeGamepad.Clear();
+	guiCaptureNotice = NULL;
+	captureNoticeText.Clear();
+	captureNoticeShownAt = -1;
+	captureNoticeLeavingAt = -1;
 	retainedDemoRows.Clear();
 	retainedDemoFirst = 0;
 	retainedDemoSelected = -1;
@@ -5093,26 +5098,77 @@ void idSessionLocal::StartWipe( const char *_wipeMaterial, bool hold ) {
 ================
 idSessionLocal::WarmFirstGameFrame
 
-Draws the player's view once into a capture, as a save preview does, while the
-loading screen still owns the screen: nothing is presented, and the next
-loading frame draws over it. Single player only; a network client has no
-snapshot to draw yet.
+Draws one view into a capture, as a save preview does, while the loading screen
+still owns the screen: nothing is presented, and the next loading frame draws
+over it. Single player draws the player's view through game->Draw(0).
+Multiplayer warms the loaded render world directly with a synthetic camera
+inside a valid portal area so render targets, shader/pipeline caches, and
+static GPU buffers warm before the first server snapshot arrives.
 ================
 */
 int idSessionLocal::WarmFirstGameFrame() {
 #ifdef ID_DEDICATED
 	return 0;
 #else
-	if ( IsDedicatedServer() || !com_loadingWarmFirstFrame.GetBool() || idAsyncNetwork::IsActive() || IsMultiplayer() ||
+	if ( IsDedicatedServer() || !com_loadingWarmFirstFrame.GetBool() ||
 			readDemo || timeDemo != TD_NO || com_skipGameDraw.GetBool() || renderSystem == NULL || !renderSystem->IsOpenGLRunning() ) {
+		return 0;
+	}
+	const bool multiplayerWarm = idAsyncNetwork::IsActive() || IsMultiplayer();
+	if ( multiplayerWarm && ( rw == NULL || rw->NumAreas() <= 0 ) ) {
 		return 0;
 	}
 	const int start = Sys_Milliseconds();
 	{
 		sessionCaptureDrawGuard_t warmDraw( *this );
-		sessionRenderCropGuard_t warmCrop( renderSystem->GetScreenWidth(), renderSystem->GetScreenHeight() );
-		common->SetRenderableGameFrame( true );
-		game->Draw( 0 );
+		const int screenW = renderSystem->GetScreenWidth();
+		const int screenH = renderSystem->GetScreenHeight();
+		sessionRenderCropGuard_t warmCrop( screenW, screenH );
+		if ( !multiplayerWarm ) {
+			common->SetRenderableGameFrame( true );
+			game->Draw( 0 );
+		} else {
+			renderView_t warmView;
+			memset( &warmView, 0, sizeof( warmView ) );
+			warmView.x = 0;
+			warmView.y = 0;
+			warmView.width = SCREEN_WIDTH;
+			warmView.height = SCREEN_HEIGHT;
+			warmView.fov_x = 90.0f;
+			warmView.fov_y = 60.0f;
+			warmView.viewaxis.Identity();
+			warmView.vieworg.Zero();
+			warmView.time = 0;
+			warmView.shaderParms[0] = 1.0f;
+			warmView.shaderParms[1] = 1.0f;
+			warmView.shaderParms[2] = 1.0f;
+			warmView.shaderParms[3] = 1.0f;
+			if ( rw->PointInArea( warmView.vieworg ) < 0 ) {
+				const int numAreas = rw->NumAreas();
+				for ( int area = 0; area < numAreas; area++ ) {
+					if ( rw->NumPortalsInArea( area ) > 0 ) {
+						const exitPortal_t portal = rw->GetPortal( area, 0 );
+						if ( portal.w != NULL && portal.w->GetNumPoints() > 0 ) {
+							const idVec3 center = portal.w->GetCenter();
+							idPlane portalPlane;
+							portal.w->GetPlane( portalPlane );
+							const idVec3 normal = portalPlane.Normal();
+							const idVec3 posA = center + normal * 8.0f;
+							const idVec3 posB = center - normal * 8.0f;
+							if ( rw->PointInArea( posA ) >= 0 ) {
+								warmView.vieworg = posA;
+								break;
+							}
+							if ( rw->PointInArea( posB ) >= 0 ) {
+								warmView.vieworg = posB;
+								break;
+							}
+						}
+					}
+				}
+			}
+			rw->RenderScene( &warmView );
+		}
 		// Runs the queued view through the back end without a present.
 		renderSystem->CaptureRenderToImage( "_scratch" );
 	}
@@ -11446,6 +11502,11 @@ void idSessionLocal::Draw() {
 	// the on-screen keyboard stands over whichever screen holds the field it types into
 	DrawOnScreenKeyboard( presentationTime );
 
+	// non-interactive gameplay capture confirmation toast (suppressed during screenshot capture)
+	if ( guiActive == NULL && !insideExecuteMapChange && !StartViewActive() && !cvarSystem->GetCVarBool( "r_screenshotInProgress" ) ) {
+		DrawCaptureNotice( presentationTime );
+	}
+
 	// draw the wipe material on top of this if it hasn't completed yet
 	RetainedUI_Draw();
 	DrawWipeModel();
@@ -11981,6 +12042,11 @@ void Session_DeclareMultiplayerMenuGameCVars( void ) {
 		{ "si_overtime",			"120",	CVAR_INTEGER | CVAR_SERVERINFO },
 		{ "si_mercyLimit",			"0",	CVAR_INTEGER | CVAR_SERVERINFO },
 		{ "si_roundLimit",			"8",	CVAR_INTEGER | CVAR_SERVERINFO },
+		{ "si_hordeWaves",			"12",	CVAR_INTEGER | CVAR_SERVERINFO },
+		{ "si_hordeStartWave",		"1",	CVAR_INTEGER | CVAR_SERVERINFO },
+		{ "si_hordeDifficulty",		"1",	CVAR_INTEGER | CVAR_SERVERINFO },
+		{ "si_hordeLives",			"1",	CVAR_INTEGER | CVAR_SERVERINFO },
+		{ "si_hordeAwakening",		"0",	CVAR_BOOL | CVAR_SERVERINFO },
 		{ "si_maxBrightskin",		"1",	CVAR_FLOAT | CVAR_SERVERINFO },
 		{ "si_forcedModels",		"1",	CVAR_BOOL | CVAR_SERVERINFO },
 		{ "ui_weaponOrder",			"",		CVAR_USERINFO },
@@ -12070,6 +12136,7 @@ void idSessionLocal::Init() {
 	cmdSystem->AddCommand( "writePrecache", Sess_WritePrecache_f, CMD_FL_SYSTEM|CMD_FL_CHEAT, "writes precache commands" );
 
 	VideoCapture_Init();
+	UserStorage_InitCommands();
 
 #ifndef	ID_DEDICATED
 	cmdSystem->AddCommand( "openq4_startSingleplayer", Session_openQ4StartSingleplayer_f, CMD_FL_SYSTEM, "internal helper to start singleplayer after game-module switches" );

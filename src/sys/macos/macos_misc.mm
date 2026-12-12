@@ -47,6 +47,7 @@ If you have questions concerning this license or the applicable additional terms
 #import <unistd.h>
 #include "../sys_local.h"
 #include "../URLPolicy.h"
+#include "../FolderPolicy.h"
 
 #if defined(USE_SDL3)
 #include <SDL3/SDL.h>
@@ -420,6 +421,94 @@ void idSysLocal::OpenURL( const char *url, bool doexit ) {
 		cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "quit\n" );
 	}
 }
+
+bool Sys_CanOpenFileManager( void ) {
+#if defined( ID_DEDICATED ) || TARGET_OS_IPHONE
+	return false;
+#else
+	return true;
+#endif
+}
+
+bool Sys_OpenDirectory( const char *osPath ) {
+#if defined( ID_DEDICATED ) || TARGET_OS_IPHONE
+	(void)osPath;
+	return false;
+#else
+	if ( !Sys_CanOpenFileManager() ) {
+		return false;
+	}
+	if ( !openq4::folder_policy::IsSafeAbsoluteNativeOSPath( osPath, false ) ) {
+		common->Warning( "Sys_OpenDirectory: rejected unsafe path" );
+		return false;
+	}
+	struct stat st;
+	if ( stat( osPath, &st ) != 0 || !S_ISDIR( st.st_mode ) ) {
+		return false;
+	}
+	@autoreleasepool {
+		NSString *nsPath = [NSString stringWithUTF8String:osPath];
+		if ( nsPath == nil ) {
+			return false;
+		}
+		NSURL *url = [NSURL fileURLWithPath:nsPath isDirectory:YES];
+		return url != nil && [[NSWorkspace sharedWorkspace] openURL:url] != NO;
+	}
+#endif
+}
+
+bool Sys_RevealFile( const char *osPath ) {
+#if defined( ID_DEDICATED ) || TARGET_OS_IPHONE
+	(void)osPath;
+	return false;
+#else
+	if ( !Sys_CanOpenFileManager() ) {
+		return false;
+	}
+	if ( !openq4::folder_policy::IsSafeAbsoluteNativeOSPath( osPath, false ) ) {
+		common->Warning( "Sys_RevealFile: rejected unsafe path" );
+		return false;
+	}
+	struct stat st;
+	if ( stat( osPath, &st ) != 0 ) {
+		return false;
+	}
+	if ( S_ISDIR( st.st_mode ) ) {
+		return Sys_OpenDirectory( osPath );
+	}
+	@autoreleasepool {
+		NSString *nsPath = [NSString stringWithUTF8String:osPath];
+		if ( nsPath == nil ) {
+			return false;
+		}
+		NSURL *url = [NSURL fileURLWithPath:nsPath isDirectory:NO];
+		if ( url == nil ) {
+			return false;
+		}
+		[[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
+		return true;
+	}
+#endif
+}
+
+#if !defined( USE_SDL3 )
+bool Sys_CanBrowseDirectory( void ) {
+	return false;
+}
+
+bool Sys_BrowseDirectory( const char *initialPath, int requestTag ) {
+	(void)initialPath;
+	(void)requestTag;
+	return false;
+}
+
+bool Sys_PollBrowseDirectoryResult( int &outRequestTag, idStr &outSelectedPath, bool &outCancelled ) {
+	outRequestTag = 0;
+	outSelectedPath.Clear();
+	outCancelled = false;
+	return false;
+}
+#endif
 
 /*
 ==================

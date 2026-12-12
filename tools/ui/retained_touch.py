@@ -1239,8 +1239,8 @@ def _adapt_touch_overlays(doc: Document, overlays: list, theme: TouchTheme) -> N
             # Wrap oversized desktop canvas dialogs (e.g. controllerTestModal 620 dp,
             # weaponOrderModal 600 dp, vrSetupModal 490 dp) in a horizontally
             # scrolling container or clamp cleanly where rows fit 328 dp.
-            if ident == "vrSetupModal":
-                # VR setup rows were already built at ROW_W_DP (328 dp) inside touch_geometry()!
+            if ident in ("vrSetupModal", "storageModal", "vrProfileModal"):
+                # Setup/storage rows were already built at ROW_W_DP (328 dp) inside touch_geometry()!
                 # Fit the card neatly to 356 dp max-width: 100%.
                 new_w = ROW_W_DP + 20
                 dialog["properties"]["width"] = length(new_w)
@@ -1272,6 +1272,8 @@ def touch_subpage(doc: Document, prefix: str, title_key: str, tabs: list, *, ove
     scrolling responsive flow of ROW_W_DP (328 dp) rows (1-up at 360 dp, 2-up
     on wider landscape phones and tablets)."""
     sizes = Sizes(None)
+    if prefix in ("settings", "audio", "controls", "game"):
+        doc.state.setdefault("vrProfile.active", {"type": "boolean", "initial": False})
     timelines = doc.timelines.items
     tabbed = len(tabs) > 1
     bounds = body

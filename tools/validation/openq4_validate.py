@@ -917,6 +917,7 @@ def run_python_tests(args: argparse.Namespace, root: Path, env: dict[str, str]) 
         (root / "tools" / "tests" / 'native_input_terminal.py', []),
         (root / "tools" / "tests" / 'native_event_retirement.py', []),
         (root / "tools" / "tests" / 'sdl3_clipboard_status.py', []),
+        (root / "tools" / "tests" / 'sdl3_wgl_context_diagnostics.py', []),
         (root / "tools" / "tests" / 'sdl3_wayland_mode_contract.py', []),
         (root / "tools" / "tests" / 'sdl3_text_provenance.py', []),
         (root / "tools" / "tests" / 'sdl3_native_fence.py', []),
@@ -1062,6 +1063,16 @@ def run_python_tests(args: argparse.Namespace, root: Path, env: dict[str, str]) 
         (root / "tools" / "tests" / 'bse_lifecycle_runtime.py', ['--self-test']),
         (root / "tools" / "tests" / 'turbo_lift_runtime.py', ['--self-test']),
         (root / "tools" / "tests" / 'awakening_vehicle_runtime.py', ['--self-test']),
+        (root / "tools" / "tests" / 'apple_localization_contract.py', []),
+        (root / "tools" / "tests" / 'apple_mobile_build_contract.py', []),
+        (root / "tools" / "tests" / 'apple_visionos_contract.py', []),
+        (root / "tools" / "tests" / 'core09_fast_map_contract.py', []),
+        (root / "tools" / "tests" / 'renderer_vulkan_state_cache.py', []),
+        (root / "tools" / "tests" / 'renderer_vulkan_vk07_contract.py', []),
+        (root / "tools" / "tests" / 'renderer_vulkan_vk08_contract.py', []),
+        (root / "tools" / "tests" / 'user_storage_phase1.py', []),
+        (root / "tools" / "tests" / 'user_storage_phase2.py', []),
+        (root / "tools" / "tests" / 'vr_config_profile.py', []),
     ]
     failures: list[str] = []
     checks: list[tuple[Path, list[str]]] = []

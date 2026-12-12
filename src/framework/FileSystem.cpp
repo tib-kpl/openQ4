@@ -33,8 +33,10 @@ If you have questions concerning this license or the applicable additional terms
 #include "GameDirPolicy.h"
 #include "LevelLoadCacheManager.h"
 #include "OSListingCache.h"
+#include "UserStorage.h"
 #include "openq4_paks_generated.h"
 #include "../sys/URLPolicy.h"
+#include "../sys/FolderPolicy.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -1613,10 +1615,10 @@ private:
 	friend dword 			BackgroundDownloadThread( void *parms );
 
 	searchpath_t *			searchPaths;
-	int						readCount;			// total bytes read
+	std::atomic<int64_t>	readCount;			// total bytes read
 	// bytes read since the last loading-pacifier offer, see AddToReadCount
-	static const int		READCOUNT_PACIFIER_INTERVAL_BYTES = 1024 * 1024;
-	int						readCountPacifierBytes;
+	static const int64_t	READCOUNT_PACIFIER_INTERVAL_BYTES = 1024 * 1024;
+	std::atomic<int64_t>	readCountPacifierBytes;
 	std::mutex				readCountMutex;
 	std::thread::id			fileSystemMainThread;
 	friend bool				FileSystem_AdoptMainThread( void );
@@ -1652,6 +1654,12 @@ private:
 	xthreadInfo				backgroundThread;
 
 	idList<pack_t *>		serverPaks;
+	mutable idStr			cachedLevelLoadContentKey;
+	mutable idStr			cachedContentKeyGame;
+	mutable idStr			cachedContentKeyBase;
+	mutable int				cachedContentKeyServerPaks;
+	mutable bool			cachedContentKeyValid;
+	int						suppressLevelLoadHookDepth;
 	bool					loadedFileFromDir;		// set to true once a file was loaded from a directory - can't switch to pure anymore
 	bool					loadedImageCacheFromDir;	// a generated image cache entry or expanded loading background was read: a pure lock must evict those images
 	bool					pureImageCacheEvictionPending;	// the pure lock was taken over such reads; TakePureImageCacheEviction hands it on
@@ -1790,6 +1798,7 @@ idCVar	idFileSystemLocal::fs_cacheVerifiedPaks( "fs_cacheVerifiedPaks", "1", CVA
 idCVar	idFileSystemLocal::fs_cacheDirectoryListings( "fs_cacheDirectoryListings", "1", CVAR_SYSTEM | CVAR_BOOL, "on a case-sensitive filesystem, list each install or retail directory once for letter-case recovery instead of at every missed open (save, cache and dev paths are always listed afresh)" );
 idCVar	idFileSystemLocal::fs_cacheLooseDirectories( "fs_cacheLooseDirectories", "1", CVAR_SYSTEM | CVAR_BOOL, "during a level load, remember which loose search-path directories do not exist, so a lookup skips them instead of failing an open in each" );
 static idCVar fs_reusePackHandles( "fs_reusePackHandles", "1", CVAR_SYSTEM | CVAR_BOOL, "reuse idle read handles of a pk4 instead of opening the pack file again for every member read" );
+static idCVar fs_mmapPacks( "fs_mmapPacks", "1", CVAR_SYSTEM | CVAR_BOOL, "memory-map pk4 archives read-only on 64-bit platforms for lock-free concurrent member reads without extra OS file handles" );
 
 idFileSystemLocal	fileSystemLocal;
 idFileSystem *		fileSystem = &fileSystemLocal;
@@ -1802,8 +1811,11 @@ idFileSystemLocal::idFileSystemLocal
 idFileSystemLocal::idFileSystemLocal( void ) {
 	searchPaths = NULL;
 	fileSystemMainThread = std::this_thread::get_id();
-	readCount = 0;
-	readCountPacifierBytes = 0;
+	readCount.store( 0, std::memory_order_relaxed );
+	readCountPacifierBytes.store( 0, std::memory_order_relaxed );
+	cachedContentKeyServerPaks = -1;
+	cachedContentKeyValid = false;
+	suppressLevelLoadHookDepth = 0;
 	loadCount = 0;
 	loadStack = 0;
 	dir_cache_index = 0;
@@ -1854,6 +1866,13 @@ validated separately by each manifest/cache source identity.
 ================
 */
 void idFileSystemLocal::BuildLevelLoadContentKey( idStr &key ) const {
+	if ( cachedContentKeyValid &&
+		 cachedContentKeyServerPaks == serverPaks.Num() &&
+		 cachedContentKeyGame.Cmp( fs_game.GetString() ) == 0 &&
+		 cachedContentKeyBase.Cmp( fs_game_base.GetString() ) == 0 ) {
+		key = cachedLevelLoadContentKey;
+		return;
+	}
 	key = va( "game=%s|base=%s|", fs_game.GetString(), fs_game_base.GetString() );
 	int order = 0;
 	for ( const searchpath_t *search = searchPaths; search != NULL; search = search->next, order++ ) {
@@ -1875,16 +1894,21 @@ void idFileSystemLocal::BuildLevelLoadContentKey( idStr &key ) const {
 	for ( int i = 0; i < serverPaks.Num(); i++ ) {
 		key += va( "%08x,", static_cast<unsigned int>( serverPaks[ i ]->checksum ) );
 	}
+	cachedLevelLoadContentKey = key;
+	cachedContentKeyGame = fs_game.GetString();
+	cachedContentKeyBase = fs_game_base.GetString();
+	cachedContentKeyServerPaks = serverPaks.Num();
+	cachedContentKeyValid = true;
 }
 
 void idFileSystemLocal::RecordOpenedLevelLoadSource( const char *relativePath, idFile *file ) {
-	if ( levelLoadCache != NULL ) {
+	if ( levelLoadCache != NULL && suppressLevelLoadHookDepth == 0 ) {
 		levelLoadCache->RecordOpenedSource( relativePath, file );
 	}
 }
 
 idFile *idFileSystemLocal::UsePreloadedLevelLoadSource( const char *relativePath, idFile *file ) {
-	if ( levelLoadCache == NULL || file == NULL ) {
+	if ( levelLoadCache == NULL || file == NULL || suppressLevelLoadHookDepth > 0 ) {
 		return file;
 	}
 	idFile *preloaded = levelLoadCache->OpenPreloadedSource( relativePath, file );
@@ -1899,12 +1923,15 @@ void idFileSystemLocal::BeginLevelLoadCache( const char *mapKey, const char *gam
 		const char *entityFilter, const char *settingsKey ) {
 	SetLooseDirectoryCacheActive( true );
 	osListingCache.ResetCounts();
+	cachedContentKeyValid = false;
 	if ( levelLoadCache == NULL ) {
 		return;
 	}
 	idStr contentKey;
 	BuildLevelLoadContentKey( contentKey );
+	suppressLevelLoadHookDepth++;
 	levelLoadCache->Begin( mapKey, gameMode, entityFilter, contentKey.c_str(), settingsKey );
+	suppressLevelLoadHookDepth--;
 }
 
 void idFileSystemLocal::FinishLevelLoadCache( const bool successful ) {
@@ -2080,8 +2107,11 @@ idFile *idFileSystemLocal::OpenGeneratedCacheRead( const generatedCacheKind_t ki
 	}
 	idStr contentKey;
 	BuildLevelLoadContentKey( contentKey );
-	return levelLoadCache->OpenGeneratedCacheRead( kind, sourcePath, parserVersion,
+	suppressLevelLoadHookDepth++;
+	idFile *result = levelLoadCache->OpenGeneratedCacheRead( kind, sourcePath, parserVersion,
 		settingsKey, contentKey.c_str() );
+	suppressLevelLoadHookDepth--;
+	return result;
 }
 
 bool idFileSystemLocal::WriteGeneratedCache( const generatedCacheKind_t kind,
@@ -2092,8 +2122,11 @@ bool idFileSystemLocal::WriteGeneratedCache( const generatedCacheKind_t kind,
 	}
 	idStr contentKey;
 	BuildLevelLoadContentKey( contentKey );
-	return levelLoadCache->WriteGeneratedCache( kind, sourcePath, parserVersion,
+	suppressLevelLoadHookDepth++;
+	const bool wrote = levelLoadCache->WriteGeneratedCache( kind, sourcePath, parserVersion,
 		settingsKey, payload, payloadBytes, contentKey.c_str() );
+	suppressLevelLoadHookDepth--;
+	return wrote;
 }
 
 void idFileSystemLocal::DiscardGeneratedCache( const generatedCacheKind_t kind,
@@ -2103,8 +2136,10 @@ void idFileSystemLocal::DiscardGeneratedCache( const generatedCacheKind_t kind,
 	}
 	idStr contentKey;
 	BuildLevelLoadContentKey( contentKey );
+	suppressLevelLoadHookDepth++;
 	levelLoadCache->DiscardGeneratedCache( kind, sourcePath, parserVersion,
 		settingsKey, contentKey.c_str() );
+	suppressLevelLoadHookDepth--;
 }
 
 /*
@@ -2159,14 +2194,14 @@ shared progress counter, but keep presentation calls on the main thread.
 ================
 */
 void idFileSystemLocal::ResetReadCount( void ) {
-	std::lock_guard<std::mutex> lock( readCountMutex );
-	readCount = 0;
-	readCountPacifierBytes = 0;
+	readCount.store( 0, std::memory_order_relaxed );
+	readCountPacifierBytes.store( 0, std::memory_order_relaxed );
 }
 
 int idFileSystemLocal::GetReadCount( void ) {
-	std::lock_guard<std::mutex> lock( readCountMutex );
-	return readCount;
+	const int64_t current = readCount.load( std::memory_order_relaxed );
+	const int64_t maxCount = static_cast<int64_t>( ( std::numeric_limits<int>::max )() );
+	return static_cast<int>( current > maxCount ? maxCount : current );
 }
 
 void idFileSystemLocal::AddToReadCount( const int count ) {
@@ -2174,17 +2209,17 @@ void idFileSystemLocal::AddToReadCount( const int count ) {
 		return;
 	}
 
+	readCount.fetch_add( static_cast<int64_t>( count ), std::memory_order_relaxed );
+
 	bool offerPacifier = false;
-	{
-		std::lock_guard<std::mutex> lock( readCountMutex );
-		const int maxCount = ( std::numeric_limits<int>::max )();
-		readCount = count > maxCount - readCount ? maxCount : readCount + count;
-		readCountPacifierBytes = count > maxCount - readCountPacifierBytes
-			? maxCount
-			: readCountPacifierBytes + count;
-		if ( readCountPacifierBytes >= READCOUNT_PACIFIER_INTERVAL_BYTES ) {
-			readCountPacifierBytes = 0;
-			offerPacifier = true;
+	const int64_t after = readCountPacifierBytes.fetch_add( static_cast<int64_t>( count ), std::memory_order_relaxed ) + count;
+	if ( after >= READCOUNT_PACIFIER_INTERVAL_BYTES ) {
+		int64_t expected = after;
+		while ( expected >= READCOUNT_PACIFIER_INTERVAL_BYTES ) {
+			if ( readCountPacifierBytes.compare_exchange_weak( expected, 0, std::memory_order_relaxed ) ) {
+				offerPacifier = true;
+				break;
+			}
 		}
 	}
 
@@ -2429,13 +2464,31 @@ void idFileSystemLocal::CreateOSPath( const char *OSPath ) {
 		if ( OSListingCacheable( path.c_str() ) ) {
 			osListingCache.Clear();
 		}
-	}
 
-	// a directory remembered as missing may exist now
-	if ( looseDirectoryCacheActive ) {
-		std::lock_guard<std::mutex> lock( looseDirectoryLock );
-		for ( auto entry = looseDirectoryExists.begin(); entry != looseDirectoryExists.end(); ) {
-			entry = entry->second ? std::next( entry ) : looseDirectoryExists.erase( entry );
+		// Only negative loose-directory entries along the newly created
+		// directory path can have become valid; unrelated search roots stay cached.
+		if ( looseDirectoryCacheActive ) {
+			std::string createdKey;
+			const size_t createdLen = ( lastSeparator != NULL )
+				? static_cast<size_t>( lastSeparator - path.c_str() )
+				: static_cast<size_t>( path.Length() );
+			createdKey.reserve( createdLen );
+			FS_AppendLooseDirectoryKey( createdKey, path.c_str(), createdLen );
+			while ( createdKey.size() > 1 && createdKey.back() == '/' ) {
+				createdKey.pop_back();
+			}
+			std::lock_guard<std::mutex> lock( looseDirectoryLock );
+			for ( auto entry = looseDirectoryExists.begin(); entry != looseDirectoryExists.end(); ) {
+				if ( entry->second ) {
+					++entry;
+					continue;
+				}
+				const std::string &k = entry->first;
+				const bool isPrefix = ( createdKey.size() >= k.size()
+					&& createdKey.compare( 0, k.size(), k ) == 0
+					&& ( createdKey.size() == k.size() || createdKey[ k.size() ] == '/' ) );
+				entry = isPrefix ? looseDirectoryExists.erase( entry ) : std::next( entry );
+			}
 		}
 	}
 
@@ -3605,6 +3658,7 @@ pack_t *idFileSystemLocal::LoadZipFile( const char *zipfile ) {
 
 	fs_numHeaderLongs = 0;
 
+	unzSetMemoryMapping( fs_mmapPacks.GetBool() );
 	uf = unzOpen( zipfile );
 	if ( !uf ) {
 		common->Warning( "Could not open pk4 zip '%s'", zipfile );
@@ -3773,6 +3827,7 @@ int idFileSystemLocal::AddZipFileVerified( const char *path, int expectedChecksu
 	search->next = NULL;
 	if ( searchPaths == NULL ) {
 		searchPaths = search;
+	cachedContentKeyValid = false;
 	} else {
 		last = searchPaths;
 		while ( last->next ) {
@@ -5683,6 +5738,7 @@ void idFileSystemLocal::AddGameDirectory( const char *path, const char *dir ) {
 	search->dir->gamedir = dir;
 	search->next = searchPaths;
 	searchPaths = search;
+	cachedContentKeyValid = false;
 
 	// find all pak files in this directory
 	pakfile = BuildOSPath( path, dir, "" );
@@ -6917,10 +6973,22 @@ void idFileSystemLocal::Startup( void ) {
 #ifdef ID_DEDICATED
     const bool awakeningAllowed = FS_MultiplayerAwakeningAllowed();
 #else
-    const bool awakeningAllowed = ( !idStr::Icmp( cvarSystem->GetCVarString( "si_gameType" ), "singleplayer" ) &&
+	// si_gameType belongs to the game module, which the first filesystem startup
+	// precedes: unless the command line set it, it is still unregistered and
+	// empty here. Empty means its single-player default, not multiplayer, or a
+	// plain "+set fs_game_base q4xbase" would never mount anything (issue #273).
+	const char *startupGameType = cvarSystem->GetCVarString( "si_gameType" );
+	const bool singlePlayerGameType = startupGameType[ 0 ] == '\0' || !idStr::Icmp( startupGameType, "singleplayer" );
+    const bool awakeningAllowed = ( singlePlayerGameType &&
         idStr::Icmp( cvarSystem->GetCVarString( "com_nextGameModule" ), "game_mp" ) ) || FS_MultiplayerAwakeningAllowed();
 #endif
+	// Warnings raised before the search path exists never reach the log file,
+	// which opens with the first search path: hold them until it does.
+	idStrList deferredWarnings;
     if ( !awakeningAllowed ) {
+		if ( !idStr::Icmp( fs_game.GetString(), "q4xbase" ) || !idStr::Icmp( fs_game_base.GetString(), "q4xbase" ) ) {
+			deferredWarnings.Append( "Not mounting The Awakening (q4xbase): it is a single-player campaign, and this session is multiplayer" );
+		}
         if ( !idStr::Icmp( fs_game_base.GetString(), "q4xbase" ) ) fs_game_base.SetString( "" );
         if ( !idStr::Icmp( fs_game.GetString(), "q4xbase" ) ) fs_game.SetString( OPENQ4_GAMEDIR );
     }
@@ -6937,7 +7005,7 @@ void idFileSystemLocal::Startup( void ) {
 				fs_game.GetString(), invalidReason.c_str(), OPENQ4_GAMEDIR, OPENQ4_GAMEDIR );
 		}
 
-		common->Warning( "Ignoring fs_game '%s': %s", fs_game.GetString(), invalidReason.c_str() );
+		deferredWarnings.Append( va( "Ignoring fs_game '%s': %s", fs_game.GetString(), invalidReason.c_str() ) );
 		// Fall back to the default openQ4 game, not to retail-only content: an
 		// empty fs_game also drops the openQ4 runtime underlay (strings, GUIs,
 		// staged overrides), leaving a half-working game and serverinfo.
@@ -6973,7 +7041,7 @@ void idFileSystemLocal::Startup( void ) {
 		fs_game.SetString( "q4xbase" );
 		fs_game_base.SetString( "" );
 		if ( !ValidateConfiguredGameDir( "q4xbase", &invalidReason ) ) {
-			common->Warning( "Ignoring fs_game_base 'q4xbase': %s", invalidReason.c_str() );
+			deferredWarnings.Append( va( "Ignoring fs_game_base 'q4xbase': %s", invalidReason.c_str() ) );
 			fs_game.SetString( OPENQ4_GAMEDIR );
 		}
 	}
@@ -6981,7 +7049,7 @@ void idFileSystemLocal::Startup( void ) {
 	if ( fs_game_base.GetString()[ 0 ] &&
 		 idStr::Icmp( fs_game_base.GetString(), BASE_GAMEDIR ) &&
 		 !ValidateConfiguredGameDir( fs_game_base.GetString(), &invalidReason ) ) {
-		common->Warning( "Ignoring fs_game_base '%s': %s", fs_game_base.GetString(), invalidReason.c_str() );
+		deferredWarnings.Append( va( "Ignoring fs_game_base '%s': %s", fs_game_base.GetString(), invalidReason.c_str() ) );
 		fs_game_base.SetString( "" );
 	}
 
@@ -7028,6 +7096,9 @@ void idFileSystemLocal::Startup( void ) {
 	fs_awakeningActive.SetBool( !idStr::Icmp( fs_game.GetString(), "q4xbase" ) || !idStr::Icmp( fs_game_base.GetString(), "q4xbase" ) );
 	if ( fs_awakeningActive.GetBool() ) {
 		common->Printf( "The Awakening mounted: fs_game '%s', fs_game_base '%s'\n", fs_game.GetString(), fs_game_base.GetString() );
+	}
+	for ( int i = 0; i < deferredWarnings.Num(); i++ ) {
+		common->Warning( "%s", deferredWarnings[ i ].c_str() );
 	}
 	if ( campaignNoteIsWarning ) {
 		common->Warning( "%s", campaignNote.c_str() );
@@ -7446,6 +7517,7 @@ idFileSystemLocal::ClearPureChecksums
 void idFileSystemLocal::ClearPureChecksums( void ) {
 	common->DPrintf( "Cleared pure server lock\n" );
 	serverPaks.Clear();
+	cachedContentKeyValid = false;
 	pureImageCacheEvictionPending = false;
 	memset( gamePakForOS, 0, sizeof( gamePakForOS ) );
 }
@@ -7750,6 +7822,8 @@ void idFileSystemLocal::Init( void ) {
 	common->StartupVariable( "fs_basepath", false );
 	common->StartupVariable( "fs_homepath", false );
 	common->StartupVariable( "fs_savepath", false );
+	common->StartupVariable( "fs_cachepath", false );
+	common->StartupVariable( "fs_portable", false );
 	common->StartupVariable( "fs_game", true );
 	common->StartupVariable( "fs_game_base", true );
 	common->StartupVariable( "fs_awakeningpath", false );
@@ -7794,10 +7868,59 @@ void idFileSystemLocal::Init( void ) {
 		}
 	}
 
+	const bool cliSavePathOverride = ( fs_homepath.GetString()[0] != '\0' || fs_savepath.GetString()[0] != '\0' );
+	const bool cliCachePathOverride = ( fs_cachepath.GetString()[0] != '\0' );
+
+	// Portable mode: enabled when neither fs_savepath nor fs_homepath was
+	// explicitly forced on the command line and either +set fs_portable 1
+	// (--portable) was passed or a 'portable.txt' marker sits beside the
+	// executable. Keeps user files under <exeDir>/user/ so baseoq4/ stays
+	// clean for in-place updates (PKG-06).
+	bool portableActive = false;
+	idStr portableRoot;
+#if !defined( __ANDROID__ ) && !( defined( __APPLE__ ) && TARGET_OS_IPHONE )
+	if ( !cliSavePathOverride ) {
+		idStr exeDir = Sys_EXEPath();
+		if ( exeDir.Length() > 0 ) {
+			exeDir.StripFilename();
+		}
+		if ( exeDir.Length() == 0 ) {
+			exeDir = Sys_DefaultCDPath();
+		}
+		if ( exeDir.Length() > 0 ) {
+			bool hasMarker = false;
+			char markerPath[openq4::folder_policy::MAX_OS_PATH_BYTES];
+#if defined( _WIN32 ) || defined( WIN32 )
+			const bool isWin = true;
+#else
+			const bool isWin = false;
+#endif
+			if ( openq4::folder_policy::AppendNativePath( exeDir.c_str(), "portable.txt", isWin, markerPath, sizeof( markerPath ) ) ) {
+				FILE *markerFile = OpenOSFile( markerPath, "rb" );
+				if ( markerFile != NULL ) {
+					fclose( markerFile );
+					hasMarker = true;
+				}
+			}
+			if ( fs_portable.GetBool() || hasMarker ) {
+				char userRoot[openq4::folder_policy::MAX_OS_PATH_BYTES];
+				if ( openq4::folder_policy::AppendNativePath( exeDir.c_str(), "user", isWin, userRoot, sizeof( userRoot ) ) ) {
+					portableActive = true;
+					portableRoot = userRoot;
+					common->Printf( "Portable mode active (%s): user files rooted at '%s'\n",
+						hasMarker ? "portable.txt" : "fs_portable", portableRoot.c_str() );
+				}
+			}
+		}
+	}
+#endif
+
 	// fs_homepath is the user-writable root; fs_savepath follows it when unset.
 	if ( fs_homepath.GetString()[0] == '\0' ) {
 		if ( fs_savepath.GetString()[0] != '\0' ) {
 			fs_homepath.SetString( fs_savepath.GetString() );
+		} else if ( portableActive && portableRoot.Length() > 0 ) {
+			fs_homepath.SetString( portableRoot.c_str() );
 		} else {
 			fs_homepath.SetString( Sys_DefaultSavePath() );
 		}
@@ -7805,14 +7928,31 @@ void idFileSystemLocal::Init( void ) {
 	if ( fs_savepath.GetString()[0] == '\0' ) {
 		fs_savepath.SetString( fs_homepath.GetString() );
 	}
-	// Resolving this to fs_savepath rather than leaving it empty keeps the log
-	// honest about where the generated/ tree actually lands. It also costs
-	// nothing when the two are equal: SetupGameDirectories adds the cache first
-	// and AddGameDirectory ignores a duplicate path, so the search order comes
-	// out exactly as it did before.
+	// Separate regenerable caches into the OS cache root (or <portable>/cache)
+	// for normal launches, while keeping CLI-isolated fs_savepath runs self-contained.
 	if ( fs_cachepath.GetString()[0] == '\0' ) {
-		fs_cachepath.SetString( fs_savepath.GetString() );
+		if ( portableActive && portableRoot.Length() > 0 ) {
+			char portableCache[openq4::folder_policy::MAX_OS_PATH_BYTES];
+#if defined( _WIN32 ) || defined( WIN32 )
+			const bool isWin = true;
+#else
+			const bool isWin = false;
+#endif
+			if ( openq4::folder_policy::AppendNativePath( portableRoot.c_str(), "cache", isWin, portableCache, sizeof( portableCache ) ) ) {
+				fs_cachepath.SetString( portableCache );
+			}
+		} else if ( !cliSavePathOverride ) {
+			const char *defaultCache = Sys_DefaultCachePath();
+			if ( defaultCache != NULL && defaultCache[0] != '\0' ) {
+				fs_cachepath.SetString( defaultCache );
+			}
+		}
+		if ( fs_cachepath.GetString()[0] == '\0' ) {
+			fs_cachepath.SetString( fs_savepath.GetString() );
+		}
 	}
+	(void)cliCachePathOverride;
+	UserStorage_NoteFilesystemInit( cliSavePathOverride, portableActive, portableRoot.c_str() );
 	// fs_cdpath is locked to the platform content root (the app's Resources
 	// directory on macOS, otherwise the process current directory).
 	fs_cdpath.SetString( Sys_DefaultCDPath() );
@@ -7950,6 +8090,7 @@ void idFileSystemLocal::Shutdown( bool reloading ) {
 	// any FS_ calls will now be an error until reinitialized
 	searchPaths = NULL;
 	addonPaks = NULL;
+	cachedContentKeyValid = false;
 
 	cmdSystem->RemoveCommand( "path" );
 	cmdSystem->RemoveCommand( "dir" );
