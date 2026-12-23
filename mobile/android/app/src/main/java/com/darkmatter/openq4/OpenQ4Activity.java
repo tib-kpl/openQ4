@@ -37,6 +37,19 @@ import java.util.List;
 /** SDL owns the Activity lifecycle; Meson owns all native compilation. */
 public final class OpenQ4Activity extends SDLActivity {
     private boolean setupOpening;
+    private static volatile OpenQ4Activity current;
+
+    /** Setup asks the running game to quit; the engine then ends its process (Posix_Exit). */
+    static void requestQuit() {
+        OpenQ4Activity game = current;
+        if (game != null) game.runOnUiThread(() -> { if (!game.isFinishing()) game.finish(); });
+    }
+
+    /** The running game's mode, or null when no game Activity exists. */
+    static Boolean runningMultiplayer() {
+        OpenQ4Activity game = current;
+        return game == null ? null : game.getIntent().getBooleanExtra("multiplayer", false);
+    }
 
     /** Called by the engine thread at foreground entry; never calls native code on the UI thread. */
     public float[] getTouchSetup() {
@@ -219,6 +232,7 @@ public final class OpenQ4Activity extends SDLActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         StorageSession.INSTANCE.activityCreated(this);
+        current = this;
         super.onCreate(savedInstanceState);
         applyScreenOrientation();
         hideSystemBars();
@@ -250,7 +264,7 @@ public final class OpenQ4Activity extends SDLActivity {
     @Override
     protected void onDestroy() {
         try { super.onDestroy(); }
-        finally { StorageSession.INSTANCE.activityDestroyed(this); }
+        finally { if (current == this) current = null; StorageSession.INSTANCE.activityDestroyed(this); }
     }
 
     @Override

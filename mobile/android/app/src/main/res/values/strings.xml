@@ -32,7 +32,6 @@
     <string name="setup_size_bytes">%1$,d B</string>
     <string name="setup_issue_problem">Required: %1$s</string>
     <string name="setup_issue_warning">Warning: %1$s</string>
-    <string name="setup_game_active">The game is running or closing. Return to it now; file changes become available after it exits.</string>
     <string name="setup_return">Return to game</string>
 <string name="setup_open_menu">Open setup menu</string>
     <string name="setup_play_sp">Single player</string>
@@ -184,9 +183,13 @@
     <string name="setup_awakening_none">No q4xbase folder found in the folder you picked.</string>
     <string name="setup_awakening_failed">The Awakening import failed (%1$s). Check the folder and retry.</string>
     <string name="setup_awakening_no_space">Not enough storage for The Awakening. Free space, then retry.</string>
-    <string name="setup_alias_label">openQ4 Setup</string>
     <string name="setup_always_off">Always show this screen at start: off</string>
     <string name="setup_always_on">Always show this screen at start: on</string>
-    <string name="setup_shortcut_long">Open setup</string>
-    <string name="setup_shortcut_short">Setup</string>
+    <string name="setup_game_active">The game is running. Changing files closes it first; you can also return to the game.</string>
+    <string name="setup_close_title">Close the game?</string>
+    <string name="setup_close_confirm">Changing files needs the game to close first. The game will close now, the change will be made here, and the game will then restart by itself. Unsaved progress is lost.</string>
+    <string name="setup_close_ok">Close game and continue</string>
+    <string name="setup_game_closing">Closing the game…</string>
+    <string name="setup_relaunch_message">%1$s\n\nRestarting the game in %2$d…</string>
+    <string name="setup_relaunch_stay">Stay in setup</string>
 </resources>

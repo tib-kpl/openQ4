@@ -171,13 +171,21 @@ longer answers. If the server has gone, you see the usual connection message.
 
 ## Open setup without starting the game
 
-After the game files are verified, the normal icon starts the game at once.
-To change the storage location, import files or run checks first, use any of:
+After the game files are verified, launching starts the game at once. To change
+the storage location, import files or run checks first, turn on **Always show
+this screen at start** on the game data page: every normal launch then shows
+setup first.
 
-- the separate **openQ4 Setup** icon in your app list;
-- a long press on the normal icon, then **Setup** (Android 7.1 and later);
-- the **Always show this screen at start** button on the game data page, which
-  makes every normal launch show setup first.
+## Change files from inside the game
+
+While playing, hold **START and SELECT** together (or tap the gear, or use
+**Settings > Android setup**) to open setup. The storage, import, check and
+export buttons stay available. Choosing one asks you to confirm: the game
+closes (unsaved progress is lost), the action runs, and when it finishes
+successfully the game restarts by itself after a three second countdown, in the
+same single player or multiplayer mode. Select **Stay in setup** during the
+countdown to cancel the restart. If the action fails or you cancel a picker,
+setup stays open with the result and the Play buttons.
 
 ## Return to setup during play
 

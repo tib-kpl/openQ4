@@ -90,11 +90,13 @@ hold the source files. Android's picker grants read access to that folder;
 openQ4 copies the archives to its app-specific storage and preserves the
 originals. No retail game data is included in the APK.
 
-Once the game data is verified, the normal **Quake 4** icon starts the game
-directly. To reach setup (storage location, imports, checks) without starting
-the game, use the **openQ4 Setup** launcher icon, long-press the normal icon and
-choose **Setup**, or turn on **Always show this screen at start** on the game
-data page. From inside the game, Settings can reopen setup.
+Once the game data is verified, launching starts the game directly. To reach
+setup without starting the game, turn on **Always show this screen at start**
+on the game data page. From inside the game, hold START and SELECT together (or
+tap the gear, or use Settings > Android setup) to open setup. Its file buttons
+(storage location, folder import, The Awakening, checks, exports) work while the
+game runs: after a confirmation the game closes, the action is performed, and
+the game restarts by itself in the same mode unless you choose to stay in setup.
 
 Setup verifies the required archives and their contents, reports optional and
 language warnings, then prepares the bundled files with progress. **Cancel**

@@ -48,6 +48,9 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
     static final String DIAGNOSTIC_HOLD = "hold";
     /** Player option: never start the game on its own, always show this screen. */
     private static final String PREF_ALWAYS_SHOW = "always_show_setup";
+    /** A file action chosen while the game ran; the relaunched setup performs it once the game process is gone. */
+    private static final String PREF_PENDING_ACTION = "pending_action", PREF_PENDING_AT = "pending_action_at";
+    private static final int ACT_STORAGE = 1, ACT_FOLDER = 2, ACT_AWAKENING = 3, ACT_CHECK = 4, ACT_SAVES = 5, ACT_LOGS = 6;
     private static Session retained;
 
     private static final class Session {
@@ -56,7 +59,8 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         final SetupTask<DocumentExport.Result> export = new SetupTask<>(callback -> delivery.post(callback));
         final SharedPreferences prefs;
         Uri source;
-        boolean consumed, exporting;
+        boolean consumed, exporting, closing, relaunch;
+        int armedKind;
         int picking, notice;
         PrivateExport.Kind exportKind;
         Session(Context context) {
@@ -75,6 +79,7 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
     private ProgressBar progress;
     private static volatile boolean awakeningBusy;
     private static volatile String awakeningMessage = "";
+    private static volatile boolean awakeningOk = true;
     private TextView awakeningStatus;
     private Button awakening, storage, choose, check, retry, cancel, sp, mp, returnGame, saves, logs;
     private boolean started;
@@ -133,6 +138,13 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         if (state == null && launchDirectly()) { finish(); return; }
         theme = new SetupTheme(this);
         build();
+        if (state == null) {
+            int pending = consumePendingAction();
+            if (pending != 0) {
+                session.relaunch = true; session.armedKind = pending;
+                refresh.post(() -> perform(pending));
+            }
+        }
         if (state != null) scroll.post(() -> scroll.scrollTo(0, state.getInt("scroll", 0)));
     }
 
@@ -182,16 +194,11 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         return state.status == SetupTask.Status.IDLE && trusted();
     }
 
-    /** The "openQ4 Setup" launcher icon (an activity-alias) always opens setup. */
-    private boolean fromSetupAlias(Intent intent) {
-        return intent.getComponent() != null && intent.getComponent().getClassName().endsWith(".SetupAlias");
-    }
-
     /** Verified data and nothing asking for the menu: go straight to the game, as the last session played. */
     private boolean launchDirectly() {
         Intent intent = getIntent();
         if (intent == null || intent.getBooleanExtra(EXTRA_SHOW_MENU, false) || intent.getStringExtra(EXTRA_PAGE) != null) return false;
-        if (fromSetupAlias(intent) || session.prefs.getBoolean(PREF_ALWAYS_SHOW, false)) return false;
+        if (session.prefs.getBoolean(PREF_ALWAYS_SHOW, false)) return false;
         if (diagnosticLaunch != null || diagnosticHold) return false;
         if (!session.prefs.getBoolean("language_chosen", false) || session.prefs.getBoolean("pending", false)) return false;
         if (StorageSession.INSTANCE.activityActive() || StorageSession.INSTANCE.gameActive() || !trusted()) return false;
@@ -210,6 +217,7 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         super.onStart(); started = true; session.task.bind(this); session.export.bind(exportObserver);
     }
     @Override protected void onStop() {
+        if (relaunchDialog != null) relaunchDialog.dismiss();
         started = false; refresh.removeCallbacks(refreshState);
         session.task.unbind(this); session.export.unbind(exportObserver); super.onStop();
     }
@@ -349,18 +357,18 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         column.addView(progress, new LinearLayout.LayoutParams(-1, theme.dp(16)));
         amount = theme.text(R.string.setup_idle, false); column.addView(amount);
         sourceNotice = theme.text(R.string.setup_idle, false); column.addView(sourceNotice);
-        storage = theme.button(R.string.setup_storage, this::chooseStorage); addButton(column, storage);
+        storage = theme.button(R.string.setup_storage, () -> request(ACT_STORAGE)); addButton(column, storage);
         Button always = theme.button(alwaysShowLabel(), () -> {});
         always.setOnClickListener(v -> {
             session.prefs.edit().putBoolean(PREF_ALWAYS_SHOW, !session.prefs.getBoolean(PREF_ALWAYS_SHOW, false)).apply();
             always.setText(alwaysShowLabel());
         });
         addButton(column, always);
-        choose = theme.button(R.string.setup_choose, this::chooseFolder); addButton(column, choose);
+        choose = theme.button(R.string.setup_choose, () -> request(ACT_FOLDER)); addButton(column, choose);
         column.addView(theme.text(R.string.setup_awakening_help, false));
-        awakening = theme.button(R.string.setup_awakening, this::chooseAwakening); addButton(column, awakening);
+        awakening = theme.button(R.string.setup_awakening, () -> request(ACT_AWAKENING)); addButton(column, awakening);
         awakeningStatus = theme.text(R.string.setup_idle, false); column.addView(awakeningStatus);
-        check = theme.button(R.string.setup_check, () -> run(false)); addButton(column, check);
+        check = theme.button(R.string.setup_check, () -> request(ACT_CHECK)); addButton(column, check);
         retry = theme.button(R.string.setup_retry, () -> {
             if (session.exporting) chooseExport(session.exportKind);
             else run(session.prefs.getBoolean("import", false));
@@ -376,8 +384,8 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         addButton(column, theme.button(R.string.setup_interface, () -> { interfacePage = true; build(); }));
         column.addView(theme.text(R.string.setup_exports, true));
         column.addView(theme.text(R.string.setup_export_help, false));
-        saves = theme.button(R.string.setup_export_saves, () -> chooseExport(PrivateExport.Kind.SAVES)); addButton(column, saves);
-        logs = theme.button(R.string.setup_export_logs, () -> chooseExport(PrivateExport.Kind.LOGS)); addButton(column, logs);
+        saves = theme.button(R.string.setup_export_saves, () -> request(ACT_SAVES)); addButton(column, saves);
+        logs = theme.button(R.string.setup_export_logs, () -> request(ACT_LOGS)); addButton(column, logs);
         addButton(column, theme.button(R.string.setup_change_language, () -> {
             session.prefs.edit().putBoolean("language_chosen", false).apply();
             status = null; build();
@@ -387,8 +395,117 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         detail = theme.text(R.string.setup_idle, false); detail.setTextIsSelectable(true); column.addView(detail);
     }
 
+    /** No setup operation or picker is in flight. File actions may be asked for while the game runs. */
+    private boolean filesReady() {
+        return !session.task.state().busy() && !session.export.state().busy() && session.picking == 0 && !awakeningBusy && !session.closing;
+    }
+
     private boolean available() {
-        return !session.task.state().busy() && !session.export.state().busy() && session.picking == 0 && !awakeningBusy && !StorageSession.INSTANCE.gameActive();
+        return filesReady() && !StorageSession.INSTANCE.gameActive();
+    }
+
+    /** A file action: direct when the game is not running, otherwise after the player agrees to close the game. */
+    private void request(int action) {
+        if (!filesReady()) return;
+        if (!StorageSession.INSTANCE.gameActive()) { perform(action); return; }
+        new AlertDialog.Builder(this)
+            .setTitle(R.string.setup_close_title)
+            .setMessage(R.string.setup_close_confirm)
+            .setPositiveButton(R.string.setup_close_ok, (dialog, which) -> closeGameFor(action))
+            .setNegativeButton(R.string.setup_cancel, null)
+            .show();
+    }
+
+    private void perform(int action) {
+        switch (action) {
+            case ACT_STORAGE: chooseStorage(); break;
+            case ACT_FOLDER: chooseFolder(); break;
+            case ACT_AWAKENING: chooseAwakening(); break;
+            case ACT_CHECK: run(false); break;
+            case ACT_SAVES: chooseExport(PrivateExport.Kind.SAVES); break;
+            case ACT_LOGS: chooseExport(PrivateExport.Kind.LOGS); break;
+            default: session.relaunch = false; break;
+        }
+    }
+
+    /**
+     * The engine ends its whole process when it quits (Posix_Exit), so the game cannot be started again in
+     * this process. Remember the action and the game mode, ask the game to quit, and let a helper process
+     * relaunch setup once this one is gone; the new setup performs the action and then offers to restart
+     * the game.
+     */
+    private void closeGameFor(int action) {
+        SharedPreferences.Editor edit = session.prefs.edit()
+            .putInt(PREF_PENDING_ACTION, action).putLong(PREF_PENDING_AT, System.currentTimeMillis());
+        Boolean multiplayer = OpenQ4Activity.runningMultiplayer();
+        if (multiplayer != null) edit.putBoolean("last_multiplayer", multiplayer);
+        edit.commit();
+        try {
+            startActivity(new Intent(this, RestartActivity.class)
+                .putExtra(RestartActivity.EXTRA_PID, android.os.Process.myPid())
+                .putExtra(RestartActivity.EXTRA_NEXT, new Intent(this, LauncherActivity.class).putExtra(EXTRA_SHOW_MENU, true)));
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            session.prefs.edit().remove(PREF_PENDING_ACTION).apply();
+            session.notice = R.string.setup_launch_failed;
+            changed(session.task.state());
+            return;
+        }
+        session.closing = true;
+        OpenQ4Activity.requestQuit();
+        changed(session.task.state());
+    }
+
+    private int consumePendingAction() {
+        int action = session.prefs.getInt(PREF_PENDING_ACTION, 0);
+        long at = session.prefs.getLong(PREF_PENDING_AT, 0);
+        if (action == 0) return 0;
+        session.prefs.edit().remove(PREF_PENDING_ACTION).remove(PREF_PENDING_AT).apply();
+        long age = System.currentTimeMillis() - at;
+        return age >= 0 && age < 5 * 60 * 1000 && !StorageSession.INSTANCE.gameActive() ? action : 0;
+    }
+
+    private AlertDialog relaunchDialog;
+    private int relaunchLeft;
+    private String relaunchSummary = "";
+    private final Runnable relaunchTick = this::tickRelaunch;
+
+    /** The action started from the running game ended: restart the game after a short countdown, unless it failed. */
+    private void finishAction(boolean ok) {
+        if (!session.relaunch) return;
+        session.relaunch = false;
+        if (!ok || !dataReady(session.task.state())) return;
+        refresh.post(this::offerRelaunch);
+    }
+
+    private String relaunchText() {
+        return getString(R.string.setup_relaunch_message, relaunchSummary, relaunchLeft);
+    }
+
+    private void offerRelaunch() {
+        if (!started || isFinishing() || relaunchDialog != null) return;
+        StringBuilder summary = new StringBuilder(status == null ? "" : status.getText());
+        if (!awakeningMessage.isEmpty()) { if (summary.length() > 0) summary.append('\n'); summary.append(awakeningMessage); }
+        relaunchSummary = summary.toString();
+        relaunchLeft = 3;
+        relaunchDialog = new AlertDialog.Builder(this)
+            .setMessage(relaunchText())
+            .setNegativeButton(R.string.setup_relaunch_stay, null)
+            .setOnDismissListener(dialog -> { refresh.removeCallbacks(relaunchTick); relaunchDialog = null; })
+            .create();
+        relaunchDialog.show();
+        refresh.postDelayed(relaunchTick, 1000);
+    }
+
+    private void tickRelaunch() {
+        AlertDialog dialog = relaunchDialog;
+        if (dialog == null) return;
+        if (--relaunchLeft > 0) {
+            dialog.setMessage(relaunchText());
+            refresh.postDelayed(relaunchTick, 1000);
+            return;
+        }
+        dialog.dismiss();
+        launch(session.prefs.getBoolean("last_multiplayer", false));
     }
 
     private void run(boolean importing) {
@@ -408,7 +525,7 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         if (dirs != null)
             for (File dir : dirs)
                 if (dir != null && Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState(dir))) volumes.add(dir);
-        if (volumes.isEmpty()) return;
+        if (volumes.isEmpty()) { session.relaunch = false; return; }
         File current = GameStorage.root(getFilesDir(), getExternalFilesDir(null));
         String[] labels = new String[volumes.size()];
         int checked = 0, sd = 0;
@@ -430,8 +547,10 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
                     changed(session.task.state());
                 }
                 dialog.dismiss();
+                finishAction(true);
             })
-            .setNegativeButton(R.string.setup_cancel, null)
+            .setNegativeButton(R.string.setup_cancel, (dialog, which) -> session.relaunch = false)
+            .setOnCancelListener(dialog -> session.relaunch = false)
             .show();
     }
 
@@ -473,6 +592,7 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         Handler ui = new Handler(Looper.getMainLooper());
         new Thread(() -> {
             String message;
+            awakeningOk = true;
             try {
                 AwakeningImport.Result result = AwakeningImport.run(app.getContentResolver(), tree, root, (done, files, bytes) -> {
                     awakeningMessage = app.getString(R.string.setup_awakening_copying, done, Formatter.formatFileSize(app, bytes));
@@ -481,17 +601,21 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
                 message = app.getString(R.string.setup_awakening_done, result.copied, result.reused);
             } catch (AwakeningImport.Failure failure) {
                 if (quiet && failure.code == AwakeningImport.Code.NOT_FOUND) message = "";
-                else message = app.getString(failure.code == AwakeningImport.Code.NOT_FOUND ? R.string.setup_awakening_none
+                else { awakeningOk = false; message = app.getString(failure.code == AwakeningImport.Code.NOT_FOUND ? R.string.setup_awakening_none
                     : failure.code == AwakeningImport.Code.NO_SPACE ? R.string.setup_awakening_no_space
-                    : R.string.setup_awakening_failed, failure.name);
+                    : R.string.setup_awakening_failed, failure.name); }
                 Log.w("openQ4", "Awakening import failed", failure);
             } catch (java.io.IOException | RuntimeException error) {
+                awakeningOk = false;
                 message = app.getString(R.string.setup_awakening_failed, "");
                 Log.w("openQ4", "Awakening import failed", error);
             }
             awakeningMessage = message;
             awakeningBusy = false;
-            ui.post(() -> changed(session.task.state()));
+            ui.post(() -> {
+                changed(session.task.state());
+                if (session.relaunch && session.armedKind == ACT_AWAKENING) finishAction(awakeningOk);
+            });
         }, "openq4-awakening-import").start();
     }
 
@@ -514,6 +638,7 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         if (result != RESULT_OK) { session.notice = R.string.setup_export_picker_cancelled; changed(session.task.state()); return; }
         Uri uri = data == null ? null : data.getData();
         if (uri == null || !"content".equals(uri.getScheme()) || (data.getFlags() & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == 0) {
+            session.relaunch = false;
             session.notice = R.string.setup_export_no_grant; changed(session.task.state()); return;
         }
         if (!available()) { session.notice = R.string.setup_game_active; changed(session.task.state()); return; }
@@ -529,9 +654,11 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         super.onActivityResult(request, result, data);
         if (request != session.picking || request < PICK_FOLDER || request > PICK_AWAKENING) return;
         session.picking = 0;
+        if (result != RESULT_OK) session.relaunch = false;
         if (request == PICK_AWAKENING) {
             Uri tree = data == null ? null : data.getData();
             if (result != RESULT_OK || tree == null || !DocumentsContract.isTreeUri(tree)) {
+                session.relaunch = false;
                 session.notice = R.string.setup_picker_cancelled; changed(session.task.state()); return;
             }
             startAwakening(tree, false);
@@ -542,6 +669,7 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         Uri uri = data == null ? null : data.getData();
         if (uri == null || !"content".equals(uri.getScheme()) || !DocumentsContract.isTreeUri(uri) ||
                 (data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0) {
+            session.relaunch = false;
             session.notice = R.string.setup_no_grant; changed(session.task.state()); return;
         }
         String previous = session.prefs.getString("source", "");
@@ -615,10 +743,21 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
             trustedCache = null;
         }
         boolean ready = !session.consumed && dataReady(state);
+        if (session.relaunch && !busy && session.picking == 0 && !awakeningBusy) {
+            int kind = session.armedKind;
+            if (kind == ACT_CHECK || kind == ACT_FOLDER) {
+                if (state.status == SetupTask.Status.SUCCEEDED) { if (kind == ACT_CHECK || awakeningOk) finishAction(true); else session.relaunch = false; }
+                else if (state.status == SetupTask.Status.FAILED || state.status == SetupTask.Status.CANCELLED) session.relaunch = false;
+            } else if (kind == ACT_SAVES || kind == ACT_LOGS) {
+                SetupTask.Status exported = session.export.state().status;
+                if (exported == SetupTask.Status.SUCCEEDED) finishAction(true);
+                else if (exported == SetupTask.Status.FAILED || exported == SetupTask.Status.CANCELLED) session.relaunch = false;
+            }
+        }
         if (!busy && operation.status != SetupTask.Status.IDLE && session.prefs.getBoolean("pending", false))
             session.prefs.edit().putBoolean("pending", false).apply();
-        storage.setEnabled(available()); awakening.setEnabled(available()); choose.setEnabled(available()); check.setEnabled(available()); retry.setEnabled(available());
-        saves.setEnabled(available()); logs.setEnabled(available());
+        storage.setEnabled(filesReady()); awakening.setEnabled(filesReady()); choose.setEnabled(filesReady()); check.setEnabled(filesReady()); retry.setEnabled(available());
+        saves.setEnabled(filesReady()); logs.setEnabled(filesReady());
         awakeningStatus.setText(awakeningMessage);
         awakeningStatus.setVisibility(awakeningMessage.isEmpty() ? View.GONE : View.VISIBLE);
         retry.setVisibility(operation.status == SetupTask.Status.IDLE && !session.prefs.getBoolean("pending", false) ? View.GONE : View.VISIBLE);
@@ -639,7 +778,8 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         progress.setVisibility(busy && !game ? View.VISIBLE : View.GONE);
         amount.setVisibility(progress.getVisibility());
         int heading = R.string.setup_idle;
-        if (game) heading = R.string.setup_game_active;
+        if (session.closing) heading = R.string.setup_game_closing;
+        else if (game) heading = R.string.setup_game_active;
         else if (operation.status == SetupTask.Status.STOPPING) heading = R.string.setup_stopping;
         else if (busy) heading = phaseText(operation.progress == null ?
             (session.exporting ? SetupTask.Phase.PACKING_EXPORT : SetupTask.Phase.CHECKING_DATA) : operation.progress.phase);
