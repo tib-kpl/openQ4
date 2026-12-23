@@ -7,6 +7,10 @@
     <string name="setup_continue">Weiter</string>
     <string name="setup_data">Spieldaten</string>
     <string name="setup_data_help">Wähle den Ordner q4base deiner eigenen Installation von Quake 4 1.4.2. openQ4 kopiert und prüft die Archive; die Originale bleiben unverändert. Geeignet ist ein Unterordner von Downloads oder ein angeschlossenes USB-Laufwerk. Diese App enthält keine Spieldaten.</string>
+    <string name="setup_storage">Speicherort der Spieldaten</string>
+    <string name="setup_storage_internal">Interner Speicher</string>
+    <string name="setup_storage_sd">SD-Karte %1$d</string>
+    <string name="setup_storage_entry">%1$s (%2$s frei)</string>
     <string name="setup_choose">Spielordner wählen</string>
     <string name="setup_check">Installierte Dateien prüfen</string>
     <string name="setup_retry">Letzten Vorgang wiederholen</string>

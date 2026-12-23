@@ -2,6 +2,7 @@
 package com.darkmatter.openq4;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -30,6 +31,7 @@ import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 import java.io.File;
+import java.util.List;
 import java.util.Locale;
 
 /** Setup runs before SDL loads. Every game launch remains an explicit player action. */
@@ -67,7 +69,7 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
     private ScrollView scroll;
     private TextView status, detail, amount, sourceNotice;
     private ProgressBar progress;
-    private Button choose, check, retry, cancel, sp, mp, returnGame, saves, logs;
+    private Button storage, choose, check, retry, cancel, sp, mp, returnGame, saves, logs;
     private boolean started;
     private Boolean trustedCache;
     private RetailData.Report recordedResult;
@@ -161,7 +163,7 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
     private boolean trusted() {
         if (trustedCache == null) {
             String saved = session.prefs.getString("verified", "");
-            File external = getExternalFilesDir(null);
+            File external = GameStorage.root(this);
             trustedCache = !saved.isEmpty() && external != null
                 && saved.equals(VerifiedData.fingerprint(new File(external, "q4base")));
         }
@@ -330,6 +332,7 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         column.addView(progress, new LinearLayout.LayoutParams(-1, theme.dp(16)));
         amount = theme.text(R.string.setup_idle, false); column.addView(amount);
         sourceNotice = theme.text(R.string.setup_idle, false); column.addView(sourceNotice);
+        storage = theme.button(R.string.setup_storage, this::chooseStorage); addButton(column, storage);
         choose = theme.button(R.string.setup_choose, this::chooseFolder); addButton(column, choose);
         check = theme.button(R.string.setup_check, () -> run(false)); addButton(column, check);
         retry = theme.button(R.string.setup_retry, () -> {
@@ -369,6 +372,37 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         session.prefs.edit().putBoolean("pending", true).putBoolean("import", importing).putBoolean("exporting", false).apply();
         session.task.start(new SetupWork(getApplicationContext(), importing ? session.source : null));
         scroll.smoothScrollTo(0, 0);
+    }
+
+    /** Lists the app folder of each mounted volume with its free space; the choice is where game data is installed. */
+    private void chooseStorage() {
+        if (!available()) return;
+        List<File> volumes = GameStorage.volumes(this);
+        if (volumes.isEmpty()) return;
+        File current = GameStorage.root(this);
+        String[] labels = new String[volumes.size()];
+        int checked = 0, sd = 0;
+        for (int i = 0; i < labels.length; i++) {
+            File dir = volumes.get(i);
+            String name = GameStorage.isInternal(this, dir) ? getString(R.string.setup_storage_internal)
+                : getString(R.string.setup_storage_sd, ++sd);
+            labels[i] = getString(R.string.setup_storage_entry, name, Formatter.formatFileSize(this, dir.getUsableSpace()));
+            if (dir.equals(current)) checked = i;
+        }
+        new AlertDialog.Builder(this)
+            .setTitle(R.string.setup_storage)
+            .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                File dir = volumes.get(which);
+                if (!dir.equals(current)) {
+                    // Another volume holds other data: forget the check of the previous one.
+                    session.prefs.edit().putString(GameStorage.PREF, dir.getAbsolutePath()).putString("verified", "").apply();
+                    trustedCache = null; recordedResult = null;
+                    changed(session.task.state());
+                }
+                dialog.dismiss();
+            })
+            .setNegativeButton(R.string.setup_cancel, null)
+            .show();
     }
 
     @SuppressWarnings("deprecation")
@@ -489,7 +523,7 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         if (!busy && !session.exporting && state.status == SetupTask.Status.SUCCEEDED && state.result != null && state.result != recordedResult) {
             // Remember a complete pass (and forget a failed one) so the next start skips the check.
             recordedResult = state.result;
-            File external = getExternalFilesDir(null);
+            File external = GameStorage.root(this);
             session.prefs.edit().putString("verified", state.result.ready() && external != null
                 ? VerifiedData.fingerprint(new File(external, "q4base")) : "").apply();
             trustedCache = null;
@@ -497,7 +531,7 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         boolean ready = !session.consumed && dataReady(state);
         if (!busy && operation.status != SetupTask.Status.IDLE && session.prefs.getBoolean("pending", false))
             session.prefs.edit().putBoolean("pending", false).apply();
-        choose.setEnabled(available()); check.setEnabled(available()); retry.setEnabled(available());
+        storage.setEnabled(available()); choose.setEnabled(available()); check.setEnabled(available()); retry.setEnabled(available());
         saves.setEnabled(available()); logs.setEnabled(available());
         retry.setVisibility(operation.status == SetupTask.Status.IDLE && !session.prefs.getBoolean("pending", false) ? View.GONE : View.VISIBLE);
         cancel.setVisibility(busy ? View.VISIBLE : View.GONE);
