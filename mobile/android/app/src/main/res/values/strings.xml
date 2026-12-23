@@ -183,8 +183,6 @@
     <string name="setup_awakening_none">No q4xbase folder found in the folder you picked.</string>
     <string name="setup_awakening_failed">The Awakening import failed (%1$s). Check the folder and retry.</string>
     <string name="setup_awakening_no_space">Not enough storage for The Awakening. Free space, then retry.</string>
-    <string name="setup_always_off">Always show this screen at start: off</string>
-    <string name="setup_always_on">Always show this screen at start: on</string>
     <string name="setup_game_active">The game is running. Changing files closes it first; you can also return to the game.</string>
     <string name="setup_close_title">Close the game?</string>
     <string name="setup_close_confirm">Changing files needs the game to close first. The game will close now, the change will be made here, and the game will then restart by itself. Unsaved progress is lost.</string>

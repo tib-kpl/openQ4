@@ -169,13 +169,6 @@ Coming back after that reconnects you to the same server straight away; after
 a shorter break the game checks the connection and reconnects if the server no
 longer answers. If the server has gone, you see the usual connection message.
 
-## Open setup without starting the game
-
-After the game files are verified, launching starts the game at once. To change
-the storage location, import files or run checks first, turn on **Always show
-this screen at start** on the game data page: every normal launch then shows
-setup first.
-
 ## Change files from inside the game
 
 While playing, hold **START and SELECT** together (or tap the gear, or use

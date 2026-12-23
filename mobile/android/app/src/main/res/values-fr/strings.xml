@@ -176,8 +176,6 @@
     <string name="setup_awakening_none">Aucun dossier q4xbase dans le dossier choisi.</string>
     <string name="setup_awakening_failed">L\'import de The Awakening a échoué (%1$s). Vérifiez le dossier et réessayez.</string>
     <string name="setup_awakening_no_space">Pas assez d\'espace pour The Awakening. Libérez de la place, puis réessayez.</string>
-    <string name="setup_always_off">Toujours afficher cet écran au démarrage : non</string>
-    <string name="setup_always_on">Toujours afficher cet écran au démarrage : oui</string>
     <string name="setup_game_active">Le jeu est en cours. Modifier des fichiers le ferme d\'abord ; vous pouvez aussi retourner au jeu.</string>
     <string name="setup_close_title">Fermer le jeu ?</string>
     <string name="setup_close_confirm">Pour modifier des fichiers, le jeu doit d\'abord se fermer. Il va se fermer maintenant, la modification sera faite ici, puis le jeu redémarrera tout seul. La progression non sauvegardée sera perdue.</string>

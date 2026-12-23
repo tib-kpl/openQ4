@@ -46,8 +46,6 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
     static final String EXTRA_DIAGNOSTIC_LAUNCH = "diagnostic_launch";
     /** Debuggable builds only: "hold" keeps setup's screen on between qualification runs. */
     static final String DIAGNOSTIC_HOLD = "hold";
-    /** Player option: never start the game on its own, always show this screen. */
-    private static final String PREF_ALWAYS_SHOW = "always_show_setup";
     /** A file action chosen while the game ran; the relaunched setup performs it once the game process is gone. */
     private static final String PREF_PENDING_ACTION = "pending_action", PREF_PENDING_AT = "pending_action_at";
     private static final int ACT_STORAGE = 1, ACT_FOLDER = 2, ACT_AWAKENING = 3, ACT_CHECK = 4, ACT_SAVES = 5, ACT_LOGS = 6;
@@ -198,7 +196,6 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
     private boolean launchDirectly() {
         Intent intent = getIntent();
         if (intent == null || intent.getBooleanExtra(EXTRA_SHOW_MENU, false) || intent.getStringExtra(EXTRA_PAGE) != null) return false;
-        if (session.prefs.getBoolean(PREF_ALWAYS_SHOW, false)) return false;
         if (diagnosticLaunch != null || diagnosticHold) return false;
         if (!session.prefs.getBoolean("language_chosen", false) || session.prefs.getBoolean("pending", false)) return false;
         if (StorageSession.INSTANCE.activityActive() || StorageSession.INSTANCE.gameActive() || !trusted()) return false;
@@ -342,10 +339,6 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         }));
     }
 
-    private int alwaysShowLabel() {
-        return session.prefs.getBoolean(PREF_ALWAYS_SHOW, false) ? R.string.setup_always_on : R.string.setup_always_off;
-    }
-
     private void dataPage(LinearLayout column) {
         column.addView(theme.text(R.string.setup_data, true));
         column.addView(theme.text(R.string.setup_data_help, false));
@@ -358,12 +351,6 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         amount = theme.text(R.string.setup_idle, false); column.addView(amount);
         sourceNotice = theme.text(R.string.setup_idle, false); column.addView(sourceNotice);
         storage = theme.button(R.string.setup_storage, () -> request(ACT_STORAGE)); addButton(column, storage);
-        Button always = theme.button(alwaysShowLabel(), () -> {});
-        always.setOnClickListener(v -> {
-            session.prefs.edit().putBoolean(PREF_ALWAYS_SHOW, !session.prefs.getBoolean(PREF_ALWAYS_SHOW, false)).apply();
-            always.setText(alwaysShowLabel());
-        });
-        addButton(column, always);
         choose = theme.button(R.string.setup_choose, () -> request(ACT_FOLDER)); addButton(column, choose);
         column.addView(theme.text(R.string.setup_awakening_help, false));
         awakening = theme.button(R.string.setup_awakening, () -> request(ACT_AWAKENING)); addButton(column, awakening);
