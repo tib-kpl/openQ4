@@ -18,6 +18,15 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   spent 28 to 31 ms a frame in combat with 41 to 47 lights; desktop defaults are unchanged (`r_shadows 1`, `r_maxViewLights 0`).
   The settings stay available in the menu and the console. The cvar-default baseline records both variants.
 
+## Light diagnostics for map authors, 23 December 2026
+
+- Use `com_showLightCount 1` to see how many lights remain in the main
+  camera view after culling. Mirrors and remote cameras don't add to the
+  total. You can also read the count in the console with `r_viewLightCount`.
+- Use `r_showLightOrigins 1` to mark light positions through walls or
+  `r_showLightOrigins 2` to include light IDs and surface counts for
+  interactions and shadows. Set either display option to `0` to turn it off.
+
 ## Widescreen startup movies, 22 December 2026
 
 - [Widescreen startup movies](../user/startup-movies.md) play by default
