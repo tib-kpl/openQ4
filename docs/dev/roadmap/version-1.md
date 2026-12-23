@@ -80,13 +80,13 @@ REL-04 accepts either a signed Windows package or a stated decision against sign
 
 Every other open task, with its current priority. The roadmap keeps scheduling them; they do not block 1.0. Tasks marked with a decision move into the gate if that decision takes option B.
 
-- **Presentation:** HF-08, HF-09, VK-08, FPS-08, REN-02, REN-05, REN-06, REN-07, REN-09, REN-12, REN-13, REN-15, REN-16, REN-19, REN-20, REN-21, REN-22, REN-23, REN-24, REN-25, REN-26, REN-27, REN-28, REN-29, REN-30.
+- **Presentation:** HF-08, HF-09, VK-08, FPS-08, REN-02, REN-05, REN-06, REN-07, REN-09, REN-12, REN-13, REN-16, REN-19, REN-20, REN-21, REN-22, REN-23, REN-24, REN-25, REN-26, REN-28, REN-29, REN-30.
 - **Ray tracing:** RT-07.
 - **Virtual reality:** VR-02, VR-04, VR-07, VR-08, VR-09.
 - **Android and Apple:** AND-02, AND-03, AND-04, AND-05, IOS-01, IOS-02, IOS-03, IOS-04, IOS-05, IOS-06.
 - **Interface (D1):** UI-04, UI-06, UI-08, UI-09.
 - **Campaign:** Q4-04 (D2), Q4-06, Q4-08, Q4-09.
-- **Physics:** PHYS-02, PHYS-03, PHYS-04, PHYS-06.
+- **Physics:** PHYS-06.
 - **Multiplayer:** MP-01, MP-04, MP-06, MP-07, MP-09, MP-10, MP-11, MP-12, MP-13, MP-14, MP-15, MP-16, MP-17, MP-19, MP-20, MP-21, MP-22, MP-23, MP-24, MP-25, MP-26.
 - **Audio:** AUD-03, AUD-04, AUD-05, AUD-06.
 - **Controller:** PAD-03, PAD-04, PAD-07, PAD-08, PAD-10.

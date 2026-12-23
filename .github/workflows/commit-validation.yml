@@ -124,6 +124,8 @@ jobs:
             tools/validation/stock_asset_baseline.py \
             tools/tests/renderer_validation_matrix.py \
             tools/tests/aas_compiler_contract.py \
+            tools/tests/aas_routing_capacity.py \
+            tools/tests/aas_walk_links.py \
             tools/tests/stock_aas_availability.py \
             tools/tests/aas_settings_contract.py \
             tools/tests/chat_gameplay_smoke.py \
@@ -176,6 +178,7 @@ jobs:
             tools/tests/in_game_difficulty_restart.py \
             tools/tests/async_drop_client_contract.py \
             tools/tests/async_client_frame_contract.py \
+            tools/tests/async_dedicated_idle_contract.py \
             tools/tests/async_client_resume.py \
             tools/tests/async_rcon_verify_contract.py \
             tools/tests/async_session_command_contract.py \
@@ -222,6 +225,7 @@ jobs:
             tools/tests/docs_link_integrity.py \
             tools/tests/dmap_render_geometry_lifecycle.py \
             tools/tests/dmap_vertex_sharing.py \
+            tools/tests/dmap_brush_seams.py \
             tools/tests/dmap_tjunction_slivers.py \
             tools/tests/dmap_optimizer_zero_area.py \
             tools/tests/dmap_patch_texture_groups.py \
@@ -457,11 +461,13 @@ jobs:
             tools/tests/mp_instagib_contract.py \
             tools/tests/mp_modifiers_contract.py \
             tools/tests/mp_map_database_contract.py \
+            tools/tests/mp_map_cycle_contract.py \
             tools/tests/mp_bot_team_balance.py \
             tools/tests/mp_bot_team_orders.py \
             tools/tests/mp_bot_hazards.py \
             tools/tests/mp_client_combat_effects.py \
             tools/tests/bse_retail_parity.py \
+            tools/tests/terrain_effects_contract.py \
             tools/tests/renderer_low_tier_costs.py \
             tools/tests/mp_lag_compensation_contract.py \
             tools/tests/mp_lag_compensation_state.py \
@@ -533,6 +539,8 @@ jobs:
             tools/tests/material_constant_registers_contract.py \
             tools/tests/material_quality_reparse_contract.py \
             tools/tests/renderer_gl_window_view_contract.py \
+            tools/tests/renderer_gl_shadow_caster_contract.py \
+            tools/tests/renderer_gl_pbr_portal.py \
             tools/tests/renderer_classic_gui_domain.py \
             tools/tests/renderer_classic_cinematic_post_domain.py \
             tools/tests/renderer_milestone_d_acceptance.py \
@@ -569,6 +577,7 @@ jobs:
             tools/tests/ai_medic_combat_stance_restore.py \
             tools/tests/ai_cover_move_watchdog.py \
             tools/tests/ai_combat_parity_contract.py \
+            tools/tests/bound_teleport_coordinates_contract.py \
             tools/tests/savegame_corruption_contract.py \
             tools/tests/savegame_gui_layout_contract.py \
             tools/tests/weapon_gui_event_queue_contract.py \
@@ -766,6 +775,7 @@ jobs:
             tools/tests/renderer_image_residency.py \
             tools/tests/renderer_vulkan_material_resources.py \
             tools/tests/renderer_gl_display_policy.py \
+            tools/tests/roq_hold_fixtures.py \
             tools/tests/sdl3_strict_window.py \
             tools/tests/ui_capture_display_device.py \
             tools/ui/capture_display_device.py \
@@ -859,6 +869,8 @@ jobs:
           python tools/tests/renderer_selection_startup.py
           python tools/tests/ui_rendering_settings.py
           python tools/tests/aas_compiler_contract.py
+          python tools/tests/aas_routing_capacity.py
+          python tools/tests/aas_walk_links.py
           python tools/tests/stock_aas_availability.py
           python tools/tests/aas_settings_contract.py
           python tools/tests/chat_history.py
@@ -883,6 +895,7 @@ jobs:
           python tools/tests/in_game_difficulty_restart.py
           python tools/tests/async_drop_client_contract.py
           python tools/tests/async_client_frame_contract.py
+          python tools/tests/async_dedicated_idle_contract.py
           python tools/tests/async_client_resume.py
           python tools/tests/async_rcon_verify_contract.py --mutations
           python tools/tests/async_session_command_contract.py
@@ -913,6 +926,7 @@ jobs:
           python tools/tests/docs_link_integrity.py
           python tools/tests/dmap_render_geometry_lifecycle.py
           python tools/tests/dmap_vertex_sharing.py
+          python tools/tests/dmap_brush_seams.py --self-test
           python tools/tests/dmap_tjunction_slivers.py
           python tools/tests/dmap_optimizer_zero_area.py
           python tools/tests/dmap_patch_texture_groups.py
@@ -1118,11 +1132,13 @@ jobs:
           python tools/tests/mp_instagib_contract.py
           python tools/tests/mp_modifiers_contract.py
           python tools/tests/mp_map_database_contract.py
+          python tools/tests/mp_map_cycle_contract.py
           python tools/tests/mp_bot_team_balance.py
           python tools/tests/mp_bot_team_orders.py
           python tools/tests/mp_bot_hazards.py
           python tools/tests/mp_client_combat_effects.py
           python tools/tests/bse_retail_parity.py
+          python tools/tests/terrain_effects_contract.py
           python tools/tests/renderer_low_tier_costs.py
           python tools/tests/mp_lag_compensation_contract.py
           python tools/tests/mp_lag_compensation_state.py
@@ -1181,6 +1197,8 @@ jobs:
           python tools/tests/material_constant_registers_contract.py
           python tools/tests/material_quality_reparse_contract.py
           python tools/tests/renderer_gl_window_view_contract.py
+          python tools/tests/renderer_gl_shadow_caster_contract.py
+          python tools/tests/renderer_gl_pbr_portal.py
           python tools/tests/renderer_classic_gui_domain.py
           python tools/tests/renderer_classic_cinematic_post_domain.py
           python tools/tests/renderer_classic_special_frame_domain.py
@@ -1214,6 +1232,7 @@ jobs:
           python tools/tests/ai_medic_combat_stance_restore.py
           python tools/tests/ai_cover_move_watchdog.py
           python tools/tests/ai_combat_parity_contract.py
+          python tools/tests/bound_teleport_coordinates_contract.py
           python tools/tests/savegame_corruption_contract.py
           python tools/tests/savegame_gui_layout_contract.py
           python tools/tests/weapon_gui_event_queue_contract.py
@@ -1356,6 +1375,7 @@ jobs:
           python tools/tests/renderer_image_residency.py
           python tools/tests/renderer_vulkan_material_resources.py
           python tools/tests/renderer_gl_display_policy.py
+          python tools/tests/roq_hold_fixtures.py --self-test
           python tools/tests/sdl3_strict_window.py
           python tools/tests/ui_capture_display_device.py
           python tools/tests/ui_legacy_inventory.py

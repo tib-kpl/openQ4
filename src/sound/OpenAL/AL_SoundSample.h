@@ -316,7 +316,8 @@ protected:
 	bool			LoadOgg( const idStr& name );
 	bool			BeginOggLoad( const idStr& name, idSoundSampleDecode** asyncDecode );
 	bool			FinishOggDecode( const idStr& name, unsigned int decodedFrames );
-	bool			FinishOggLoad( int channels, int sampleRate, unsigned int frames );
+	bool			FinishPCM( int channels, int sampleRate, unsigned int frames );
+	bool			LoadMovieAudio( const idStr& name );
 	bool			LoadOggStream( const idStr& filename );
 	// LoadOggStream for a level load: the envelope pass runs on a job worker.
 	// preloaded, when given, is the whole file already read; it is taken over
@@ -328,6 +329,7 @@ protected:
 	void			WriteAllSamples( const idStr& sampleName );
 	bool			LoadGeneratedSample( const idStr& name );
 	void			WriteGeneratedSample( idFile* fileOut );
+	bool			LoadRadioResource();
 
 	struct MS_ADPCM_decodeState_t
 	{
@@ -404,6 +406,8 @@ protected:
 	idStr					pendingDecodeName;
 	// Set only inside LoadResourceDeferringEnvelope.
 	bool					deferStreamEnvelope;
+	// Set on transient dry decoders used to synthesize derived radio-filtered samples.
+	bool					skipOpenALUpload;
 };
 
 /*

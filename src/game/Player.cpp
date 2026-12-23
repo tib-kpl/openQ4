@@ -7,6 +7,7 @@
 #pragma hdrstop
 
 #include "Game_local.h"
+#include "awakening/ContentRepairs.h"
 #include "gamesys/HudPrimitives.h"
 #include "VRWristDisplay.h"
 
@@ -41,14 +42,16 @@ idCVar net_showPredictionError( "net_showPredictionError", "-1", CVAR_INTEGER | 
 idCVar cl_player_outline_enemy( "cl_player_outline_enemy", "0", CVAR_FLOAT | CVAR_GAME | CVAR_ARCHIVE, "enemy player outline strength in multiplayer", 0.0f, 1.0f );
 idCVar cl_player_outline_team( "cl_player_outline_team", "0", CVAR_FLOAT | CVAR_GAME | CVAR_ARCHIVE, "teammate player outline strength in multiplayer", 0.0f, 1.0f );
 idCVar cl_player_outline_width( "cl_player_outline_width", "2.0", CVAR_FLOAT | CVAR_GAME | CVAR_ARCHIVE, "multiplayer player outline width in screen pixels", 0.5f, 6.0f );
+idCVar cl_player_outline_through_walls( "cl_player_outline_through_walls", "1", CVAR_INTEGER | CVAR_GAME | CVAR_ARCHIVE, "through-wall player outlines: 0 = never (line of sight only), 1 = teammates and spectators, 2 = spectators only", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
+idCVar cl_player_outline_distance_fade( "cl_player_outline_distance_fade", "1", CVAR_BOOL | CVAR_GAME | CVAR_ARCHIVE, "taper wide player outlines at long distance so far silhouettes stay crisp" );
 idCVar cl_player_rimlight_enemy( "cl_player_rimlight_enemy", "0", CVAR_FLOAT | CVAR_GAME | CVAR_ARCHIVE, "enemy player rimlight strength in multiplayer", 0.0f, 1.0f );
 idCVar cl_player_rimlight_team( "cl_player_rimlight_team", "0", CVAR_FLOAT | CVAR_GAME | CVAR_ARCHIVE, "teammate player rimlight strength in multiplayer", 0.0f, 1.0f );
-idCVar cl_player_visibility_enemy_color( "cl_player_visibility_enemy_color", "1 0.12 0.05", CVAR_GAME | CVAR_ARCHIVE, "enemy player outline and rimlight color as RGB floats" );
-idCVar cl_player_visibility_team_color( "cl_player_visibility_team_color", "0.1 0.85 0.25", CVAR_GAME | CVAR_ARCHIVE, "teammate player outline and rimlight color as RGB floats" );
+idCVar cl_player_visibility_enemy_color( "cl_player_visibility_enemy_color", "1 0.12 0.05", CVAR_GAME | CVAR_ARCHIVE, "enemy player outline and rimlight color (0-1 RGB, 0-255 RGB, #hex, or color name)" );
+idCVar cl_player_visibility_team_color( "cl_player_visibility_team_color", "0.1 0.85 0.25", CVAR_GAME | CVAR_ARCHIVE, "teammate player outline and rimlight color (0-1 RGB, 0-255 RGB, #hex, or color name)" );
 idCVar cl_player_brightskin_enemy( "cl_player_brightskin_enemy", "0", CVAR_FLOAT | CVAR_GAME | CVAR_ARCHIVE, "enemy player brightskin strength in multiplayer", 0.0f, 1.0f );
 idCVar cl_player_brightskin_team( "cl_player_brightskin_team", "0", CVAR_FLOAT | CVAR_GAME | CVAR_ARCHIVE, "teammate player brightskin strength in multiplayer", 0.0f, 1.0f );
-idCVar cl_player_brightskin_enemy_color( "cl_player_brightskin_enemy_color", "1 0.05 0.02", CVAR_GAME | CVAR_ARCHIVE, "enemy player brightskin color as RGB floats" );
-idCVar cl_player_brightskin_team_color( "cl_player_brightskin_team_color", "0.05 1 0.22", CVAR_GAME | CVAR_ARCHIVE, "teammate player brightskin color as RGB floats" );
+idCVar cl_player_brightskin_enemy_color( "cl_player_brightskin_enemy_color", "1 0.05 0.02", CVAR_GAME | CVAR_ARCHIVE, "enemy player brightskin color (0-1 RGB, 0-255 RGB, #hex, or color name)" );
+idCVar cl_player_brightskin_team_color( "cl_player_brightskin_team_color", "0.05 1 0.22", CVAR_GAME | CVAR_ARCHIVE, "teammate player brightskin color (0-1 RGB, 0-255 RGB, #hex, or color name)" );
 idCVar g_showPlayerVisibilityEffects( "g_showPlayerVisibilityEffects", "0", CVAR_GAME | CVAR_BOOL, "log which players receive the outline / rimlight / brightskin overlays and why the rest do not" );
 
 
@@ -185,6 +188,7 @@ enum playerVisibilityReason_t {
 	PVR_IS_VIEWER,
 	PVR_VIEWER_DEAD,
 	PVR_OTHER_INSTANCE,
+	PVR_INVISIBLE,
 	PVR_NO_STRENGTH,
 	PVR_APPLIED,
 
@@ -268,12 +272,13 @@ Which of the two visibility colours a player takes.
 With a reference player it is the ordinary question - ally or opponent. Free
 flight has no side, so in a team game the two colours become the two teams, keyed
 on the team index so the assignment holds for a whole match instead of shifting
-with whoever happens to be on screen. Outside a team game there are no sides and
-everyone reads as an opponent, which is the same single colour a player sees.
+with whoever happens to be on screen; in Horde every fighter is a Marine ally.
+Outside a shared-side mode there are no sides and everyone reads as an opponent,
+which is the same single colour a player sees.
 ================
 */
 static bool Player_VisibilityUsesTeamColor( const idPlayer *reference, const idPlayer *subject ) {
-	if ( !gameLocal.IsTeamGame() ) {
+	if ( !gameLocal.PlayersShareSide() ) {
 		return false;
 	}
 	if ( reference != NULL ) {
@@ -307,13 +312,112 @@ static float Player_VisibilityStrength( const bool spectatorView, const bool tea
 	return Min( teamColor ? teamValue : enemyValue, Player_ServerVisibilityLimit() );
 }
 
-static bool Player_ParseVisibilityColor( const char *text, idVec3 &color ) {
-	if ( text == NULL || text[0] == '\0' ) {
+static int Player_VisibilityHexNibble( char c ) {
+	if ( c >= '0' && c <= '9' ) {
+		return c - '0';
+	}
+	if ( c >= 'a' && c <= 'f' ) {
+		return 10 + ( c - 'a' );
+	}
+	if ( c >= 'A' && c <= 'F' ) {
+		return 10 + ( c - 'A' );
+	}
+	return -1;
+}
+
+bool Player_ParseVisibilityColor( const char *text, idVec3 &color ) {
+	if ( text == NULL ) {
 		return false;
 	}
 
+	while ( *text == ' ' || *text == '\t' ) {
+		text++;
+	}
+	if ( *text == '\0' ) {
+		return false;
+	}
+
+	// Hex color: #RGB, #RRGGBB, #RRGGBBAA (alpha ignored)
+	if ( *text == '#' ) {
+		const char *hex = text + 1;
+		int len = 0;
+		while ( hex[len] != '\0' && hex[len] != ' ' && hex[len] != '\t' ) {
+			len++;
+		}
+		if ( len == 3 ) {
+			const int r = Player_VisibilityHexNibble( hex[0] );
+			const int g = Player_VisibilityHexNibble( hex[1] );
+			const int b = Player_VisibilityHexNibble( hex[2] );
+			if ( r >= 0 && g >= 0 && b >= 0 ) {
+				color.Set( ( r * 17 ) / 255.0f, ( g * 17 ) / 255.0f, ( b * 17 ) / 255.0f );
+				return true;
+			}
+		} else if ( len == 6 || len == 8 ) {
+			int h[6];
+			bool ok = true;
+			for ( int i = 0; i < 6; i++ ) {
+				h[i] = Player_VisibilityHexNibble( hex[i] );
+				if ( h[i] < 0 ) {
+					ok = false;
+				}
+			}
+			if ( ok ) {
+				color.Set(
+					( ( h[0] << 4 ) | h[1] ) / 255.0f,
+					( ( h[2] << 4 ) | h[3] ) / 255.0f,
+					( ( h[4] << 4 ) | h[5] ) / 255.0f );
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// Named color (case-insensitive, matching fnTech2's visibility palette)
+	if ( ( *text >= 'a' && *text <= 'z' ) || ( *text >= 'A' && *text <= 'Z' ) ) {
+		struct namedColor_t {
+			const char *name;
+			float r, g, b;
+		};
+		static const namedColor_t kNamedColors[] = {
+			{ "red",     1.00f, 0.12f, 0.05f },
+			{ "green",   0.10f, 0.85f, 0.35f },
+			{ "lime",    0.35f, 1.00f, 0.10f },
+			{ "blue",    0.10f, 0.45f, 1.00f },
+			{ "cyan",    0.10f, 0.88f, 1.00f },
+			{ "aqua",    0.10f, 0.88f, 1.00f },
+			{ "yellow",  1.00f, 0.88f, 0.10f },
+			{ "gold",    1.00f, 0.78f, 0.12f },
+			{ "orange",  1.00f, 0.45f, 0.05f },
+			{ "magenta", 1.00f, 0.12f, 0.85f },
+			{ "pink",    1.00f, 0.35f, 0.72f },
+			{ "purple",  0.68f, 0.20f, 1.00f },
+			{ "violet",  0.68f, 0.20f, 1.00f },
+			{ "white",   1.00f, 1.00f, 1.00f },
+			{ "silver",  0.78f, 0.80f, 0.84f },
+			{ "gray",    0.55f, 0.55f, 0.55f },
+			{ "grey",    0.55f, 0.55f, 0.55f },
+			{ "black",   0.00f, 0.00f, 0.00f }
+		};
+		char buf[32];
+		int n = 0;
+		while ( text[n] != '\0' && text[n] != ' ' && text[n] != '\t' && n + 1 < static_cast<int>( sizeof( buf ) ) ) {
+			buf[n] = text[n];
+			n++;
+		}
+		buf[n] = '\0';
+		for ( int i = 0; i < static_cast<int>( sizeof( kNamedColors ) / sizeof( kNamedColors[0] ) ); i++ ) {
+			if ( idStr::Icmp( buf, kNamedColors[i].name ) == 0 ) {
+				color.Set( kNamedColors[i].r, kNamedColors[i].g, kNamedColors[i].b );
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// Numeric triple: "r g b" or "r, g, b". Accepts 0..1 floats or 0..255 ints (>1.0).
 	float values[3];
 	const char *scan = text;
+	bool anyOverOne = false;
 	for ( int i = 0; i < 3; i++ ) {
 		while ( *scan == ' ' || *scan == '\t' || *scan == ',' ) {
 			scan++;
@@ -323,24 +427,53 @@ static bool Player_ParseVisibilityColor( const char *text, idVec3 &color ) {
 		}
 
 		char *end = NULL;
-		values[i] = static_cast<float>( strtod( scan, &end ) );
-		if ( end == scan ) {
+		const float v = static_cast<float>( strtod( scan, &end ) );
+		if ( end == scan || !std::isfinite( v ) ) {
 			return false;
 		}
+		if ( v > 1.0f ) {
+			anyOverOne = true;
+		}
+		values[i] = v;
 		scan = end;
 	}
 
+	const float scale = anyOverOne ? ( 1.0f / 255.0f ) : 1.0f;
 	color.Set(
-		idMath::ClampFloat( 0.0f, 1.0f, values[0] ),
-		idMath::ClampFloat( 0.0f, 1.0f, values[1] ),
-		idMath::ClampFloat( 0.0f, 1.0f, values[2] ) );
+		idMath::ClampFloat( 0.0f, 1.0f, values[0] * scale ),
+		idMath::ClampFloat( 0.0f, 1.0f, values[1] * scale ),
+		idMath::ClampFloat( 0.0f, 1.0f, values[2] * scale ) );
 	return true;
 }
 
+struct playerVisibilityColorCache_t {
+	idStr	lastText;
+	idVec3	color;
+	bool	valid;
+};
+
+static idVec3 Player_ReadCachedVisibilityColor( playerVisibilityColorCache_t &cache, const idCVar &cvar, const idVec3 &fallback ) {
+	const char *text = cvar.GetString();
+	if ( text == NULL ) {
+		text = "";
+	}
+	if ( cache.valid && idStr::Cmp( text, cache.lastText.c_str() ) == 0 ) {
+		return cache.color;
+	}
+	idVec3 parsed = fallback;
+	Player_ParseVisibilityColor( text, parsed );
+	cache.lastText = text;
+	cache.color = parsed;
+	cache.valid = true;
+	return parsed;
+}
+
 static idVec4 Player_VisibilityColor( const bool teammate, const float alpha ) {
-	idVec3 color;
-	color.Set( teammate ? 0.1f : 1.0f, teammate ? 0.85f : 0.12f, teammate ? 0.25f : 0.05f );
-	Player_ParseVisibilityColor( teammate ? cl_player_visibility_team_color.GetString() : cl_player_visibility_enemy_color.GetString(), color );
+	static playerVisibilityColorCache_t enemyCache = { idStr(), idVec3( 1.0f, 0.12f, 0.05f ), false };
+	static playerVisibilityColorCache_t teamCache = { idStr(), idVec3( 0.1f, 0.85f, 0.25f ), false };
+	const idVec3 color = teammate
+		? Player_ReadCachedVisibilityColor( teamCache, cl_player_visibility_team_color, idVec3( 0.1f, 0.85f, 0.25f ) )
+		: Player_ReadCachedVisibilityColor( enemyCache, cl_player_visibility_enemy_color, idVec3( 1.0f, 0.12f, 0.05f ) );
 
 	idVec4 result;
 	result.Set( color.x, color.y, color.z, idMath::ClampFloat( 0.0f, 1.0f, alpha ) );
@@ -348,9 +481,11 @@ static idVec4 Player_VisibilityColor( const bool teammate, const float alpha ) {
 }
 
 static idVec4 Player_BrightSkinColor( const bool teammate, const float alpha ) {
-	idVec3 color;
-	color.Set( teammate ? 0.05f : 1.0f, teammate ? 1.0f : 0.05f, teammate ? 0.22f : 0.02f );
-	Player_ParseVisibilityColor( teammate ? cl_player_brightskin_team_color.GetString() : cl_player_brightskin_enemy_color.GetString(), color );
+	static playerVisibilityColorCache_t enemyCache = { idStr(), idVec3( 1.0f, 0.05f, 0.02f ), false };
+	static playerVisibilityColorCache_t teamCache = { idStr(), idVec3( 0.05f, 1.0f, 0.22f ), false };
+	const idVec3 color = teammate
+		? Player_ReadCachedVisibilityColor( teamCache, cl_player_brightskin_team_color, idVec3( 0.05f, 1.0f, 0.22f ) )
+		: Player_ReadCachedVisibilityColor( enemyCache, cl_player_brightskin_enemy_color, idVec3( 1.0f, 0.05f, 0.02f ) );
 
 	idVec4 result;
 	result.Set( color.x, color.y, color.z, idMath::ClampFloat( 0.0f, 1.0f, alpha ) );
@@ -1805,6 +1940,9 @@ idPlayer::idPlayer() {
 	ResetCash();
 // RITUAL END
 
+	cachedScriptFovOffset	= spawnArgs.GetFloat( "openq4_scriptFovOffset", "0" );
+	lastPresentedScopeGui	= NULL;
+	lastPresentedScopeYaw	= 0.0f;
 	zoomFov.Init ( 0, 0, DefaultFov(), DefaultFov() );
 	zoomed					= false;
 	
@@ -1908,9 +2046,12 @@ void idPlayer::SetWeapon( int weaponIndex ) {
 		return;
 	}
 	
+	const float prevFov = zoomed ? CalcFov( true ) : 0.0f;
+
 	// Clear the weapon entity
 	delete weapon;
 	weapon = NULL;
+	lastPresentedScopeGui = NULL;
 
 	if ( currentWeapon >= 0 ) {
 		previousWeapon	= currentWeapon;
@@ -1941,7 +2082,7 @@ void idPlayer::SetWeapon( int weaponIndex ) {
 	weapon->CallSpawn( );
 
 	if ( zoomed ) {
-		zoomFov.Init ( gameLocal.time, 100, CalcFov(true), DefaultFov() );
+		zoomFov.Init ( gameLocal.time, 100, prevFov, DefaultFov() );
 		zoomed = false;
 	}				
 
@@ -2138,6 +2279,9 @@ void idPlayer::Init( void ) {
 	zoomed					= false;
 	centerView.Init( 0, 0, 0, 0 );
 	fxFov					= false;
+	cachedScriptFovOffset	= 0.0f;
+	lastPresentedScopeGui	= NULL;
+	lastPresentedScopeYaw	= 0.0f;
 	viewSweepActive			= false;
 	viewSweepStartTime		= 0;
 	viewSweepDurationMS		= 0;
@@ -3443,6 +3587,9 @@ void idPlayer::Restore( idRestoreGame *savefile ) {
 
 	savefile->ReadInterpolate( zoomFov );
 	zoomed = false;
+	cachedScriptFovOffset = spawnArgs.GetFloat( "openq4_scriptFovOffset", "0" );
+	lastPresentedScopeGui = NULL;
+	lastPresentedScopeYaw = 0.0f;
 	zoomFov.Init( 0, 0, DefaultFov(), DefaultFov() );
 	savefile->ReadInterpolate( centerView );
 	savefile->ReadBool( fxFov );
@@ -3579,6 +3726,7 @@ void idPlayer::Restore( idRestoreGame *savefile ) {
 	declManager->FindType( DECL_ENTITYDEF, "damage_openq4_lava", false, false );
 	declManager->FindType( DECL_ENTITYDEF, "damage_openq4_slime", false, false );
 	declManager->FindType( DECL_ENTITYDEF, "liquid_openq4", false, false );
+	G_PrecacheTerrainEffects();
 // openQ4 END
 	declManager->FindType( DECL_ENTITYDEF, "damage_suicide", false, false );
 	declManager->FindType( DECL_ENTITYDEF, "damage_telefrag", false, false );
@@ -4881,33 +5029,53 @@ void idPlayer::UpdateHudStats( idUserInterface *_hud ) {
 void idPlayer::DrawInput()
 {
 	rvHudPrimitives presentation;
-	idVec4 highlightColor(1.0f, 0.0f, 0.0f, 0.8f);
-	sscanf( hud_inputColor.GetString(), "%f %f %f", &highlightColor.x, &highlightColor.y, &highlightColor.z );
+	static idVec4 cachedHighlightColor( 1.0f, 0.0f, 0.0f, 0.8f );
+	static bool highlightColorValid = false;
+	if ( !highlightColorValid || hud_inputColor.IsModified() ) {
+		cachedHighlightColor.Set( 1.0f, 0.0f, 0.0f, 0.8f );
+		sscanf( hud_inputColor.GetString(), "%f %f %f", &cachedHighlightColor.x, &cachedHighlightColor.y, &cachedHighlightColor.z );
+		hud_inputColor.ClearModified();
+		highlightColorValid = true;
+	}
+	const idVec4 &highlightColor = cachedHighlightColor;
 
 	const idVec4 normalColor(1.0f, 1.0f, 1.0f, 0.8f);
 
-	idVec2 inputPos(500,90);
-	sscanf( hud_inputPosition.GetString(), "%f %f", &inputPos.x, &inputPos.y );
+	static idVec2 cachedInputPos( 500.0f, 90.0f );
+	static bool inputPosValid = false;
+	if ( !inputPosValid || hud_inputPosition.IsModified() ) {
+		cachedInputPos.Set( 500.0f, 90.0f );
+		sscanf( hud_inputPosition.GetString(), "%f %f", &cachedInputPos.x, &cachedInputPos.y );
+		hud_inputPosition.ClearModified();
+		inputPosValid = true;
+	}
+	const idVec2 &inputPos = cachedInputPos;
 
-	const idMaterial *centerMaterial = declManager->FindMaterial("gfx/guis/showinput/hud_showinput_center");
+	static const idDeclManager *cachedDeclManager = NULL;
+	static const idMaterial *centerMaterial = NULL;
+	static const idMaterial *forwardMaterial = NULL;
+	static const idMaterial *backMaterial = NULL;
+	static const idMaterial *leftMaterial = NULL;
+	static const idMaterial *rightMaterial = NULL;
+	static const idMaterial *upMaterial = NULL;
+	static const idMaterial *downMaterial = NULL;
+	if ( cachedDeclManager != declManager ) {
+		cachedDeclManager = declManager;
+		centerMaterial = declManager->FindMaterial("gfx/guis/showinput/hud_showinput_center");
+		forwardMaterial = declManager->FindMaterial("gfx/guis/showinput/hud_showinput_forward");
+		backMaterial = declManager->FindMaterial("gfx/guis/showinput/hud_showinput_back");
+		leftMaterial = declManager->FindMaterial("gfx/guis/showinput/hud_showinput_moveleft");
+		rightMaterial = declManager->FindMaterial("gfx/guis/showinput/hud_showinput_moveright");
+		upMaterial = declManager->FindMaterial("gfx/guis/showinput/hud_showinput_moveup");
+		downMaterial = declManager->FindMaterial("gfx/guis/showinput/hud_showinput_movedown");
+	}
+
 	presentation.Rect(inputPos.x + 10, inputPos.y + 10, 10.0f, 10.0f, normalColor, centerMaterial);
-
-	const idMaterial *forwardMaterial = declManager->FindMaterial("gfx/guis/showinput/hud_showinput_forward");
 	presentation.Rect(inputPos.x + 10, inputPos.y, 10.0f, 10.0f, (usercmd.forwardmove == 127) ? highlightColor : normalColor, forwardMaterial);
-
-	const idMaterial *backMaterial = declManager->FindMaterial("gfx/guis/showinput/hud_showinput_back");
 	presentation.Rect(inputPos.x + 10, inputPos.y + 20, 10.0f, 10.0f, (usercmd.forwardmove == -127) ? highlightColor : normalColor, backMaterial);
-
-	const idMaterial *leftMaterial = declManager->FindMaterial("gfx/guis/showinput/hud_showinput_moveleft");
 	presentation.Rect(inputPos.x, inputPos.y + 10, 10.0f, 10.0f, (usercmd.rightmove == -127) ? highlightColor : normalColor, leftMaterial);
-
-	const idMaterial *rightMaterial = declManager->FindMaterial("gfx/guis/showinput/hud_showinput_moveright");
 	presentation.Rect(inputPos.x + 20, inputPos.y + 10, 10.0f, 10.0f, (usercmd.rightmove == 127) ? highlightColor : normalColor, rightMaterial);
-
-	const idMaterial *upMaterial = declManager->FindMaterial("gfx/guis/showinput/hud_showinput_moveup");
 	presentation.Rect(inputPos.x + 36, inputPos.y, 14.0f, 14.0f, physicsObj.IsJumping() ? highlightColor : normalColor, upMaterial);
-
-	const idMaterial *downMaterial = declManager->FindMaterial("gfx/guis/showinput/hud_showinput_movedown");
 	presentation.Rect(inputPos.x + 36, inputPos.y + 17, 14.0f, 14.0f, physicsObj.IsCrouching() ? highlightColor : normalColor, downMaterial);
 	presentation.Draw("native/movement-input");
 }
@@ -5241,6 +5409,12 @@ void idPlayer::UpdateMultiplayerVisibilityEffects( renderEntity_t *headRenderEnt
 	}
 
 	const bool teamColor = Player_VisibilityUsesTeamColor( reference, this );
+	// Never mark an invisible opponent with outlines, rimlight, brightskin, or
+	// flat weapon tinting so visibility settings cannot defeat Invisibility.
+	if ( !teamColor && !spectatorView && PowerUpActive( POWERUP_INVISIBILITY ) ) {
+		Player_ReportVisibilityEffects( entityNumber, PVR_INVISIBLE, "skipped: opponent is invisible" );
+		return;
+	}
 	if ( idItem::UsesFlatOpponentWeapons() && !teamColor && weaponRenderEnt != NULL &&
 		weaponRenderEnt->flatDiffuseColor.w > 0.0f ) {
 		weaponRenderEnt->flatDiffuseFlags = REF_FLAT_DIFFUSE;
@@ -5274,15 +5448,21 @@ void idPlayer::UpdateMultiplayerVisibilityEffects( renderEntity_t *headRenderEnt
 		brightSkinColor = Player_BrightSkinColor( teamColor, brightSkinStrength );
 	}
 
-	// An ally, and everyone once you are spectating, gets a ring wherever they are:
-	// both are cases where knowing where people stand is the whole point, and
-	// neither leaks anything the viewer is not entitled to. An opponent seen by a
-	// live player stays depth tested and bounded by what they can actually see.
+	// An ally, and everyone once you are spectating, gets a ring wherever they are
+	// when cl_player_outline_through_walls allows it (1 = teammates and spectators,
+	// 2 = spectators only, 0 = line-of-sight only). An opponent seen by a live
+	// player always stays depth tested and bounded by what they can actually see.
 	//
 	// THROUGH_WORLD carries NODEPTH with it - the renderer draws that implication
 	// itself - but both are set here so the flags read as what was asked for.
-	const bool throughWorld = teamColor || spectatorView;
-	const int outlineFlags = throughWorld ? ( REF_OUTLINE_NODEPTH | REF_OUTLINE_THROUGH_WORLD ) : 0;
+	const int throughWallMode = idMath::ClampInt( 0, 2, cl_player_outline_through_walls.GetInteger() );
+	const bool throughWorld =
+		( throughWallMode == 1 && ( teamColor || spectatorView ) ) ||
+		( throughWallMode == 2 && spectatorView );
+	int outlineFlags = throughWorld ? ( REF_OUTLINE_NODEPTH | REF_OUTLINE_THROUGH_WORLD ) : 0;
+	if ( cl_player_outline_distance_fade.GetBool() ) {
+		outlineFlags |= REF_OUTLINE_DIST_FADE;
+	}
 	const float outlineWidth = idMath::ClampFloat( 0.5f, 6.0f, cl_player_outline_width.GetFloat() );
 
 	Player_SetVisibilityEffects( &renderEntity, outlineColor, outlineWidth, outlineFlags, rimlightColor, brightSkinColor );
@@ -5311,7 +5491,20 @@ idPlayer::UpdateZoomGuiViewState
 ===============
 */
 void idPlayer::UpdateZoomGuiViewState( void ) {
-	if ( weapon == NULL || weapon->GetZoomGui() == NULL ) {
+	if ( !zoomed && !g_debugYawHud.GetBool() ) {
+		return;
+	}
+
+	idUserInterface *activeZoomGui = NULL;
+	if ( vehicleController.IsDriving() ) {
+		rvVehicle *vehicle = vehicleController.GetVehicle();
+		rvVehiclePosition *position = vehicle ? vehicle->GetPosition( vehicleController.GetPosition() ) : NULL;
+		rvVehicleWeapon *vehicleWeapon = position ? position->GetActiveWeapon() : NULL;
+		activeZoomGui = vehicleWeapon ? vehicleWeapon->GetZoomGui() : NULL;
+	} else if ( weapon != NULL ) {
+		activeZoomGui = weapon->GetZoomGui();
+	}
+	if ( activeZoomGui == NULL ) {
 		return;
 	}
 
@@ -5319,8 +5512,14 @@ void idPlayer::UpdateZoomGuiViewState( void ) {
 	// tick, use the interpolated camera that is actually being drawn instead of
 	// the weapon's last authoritative simulation axis.
 	const idMat3 &presentedViewAxis = renderView != NULL ? renderView->viewaxis : firstPersonViewAxis;
-	weapon->GetZoomGui()->SetStateFloat( "playerYaw", presentedViewAxis.ToAngles().yaw );
-	weapon->GetZoomGui()->StateChanged( gameLocal.time );
+	const float presentedYaw = presentedViewAxis.ToAngles().yaw;
+	if ( activeZoomGui == lastPresentedScopeGui && presentedYaw == lastPresentedScopeYaw ) {
+		return;
+	}
+	lastPresentedScopeGui = activeZoomGui;
+	lastPresentedScopeYaw = presentedYaw;
+	activeZoomGui->SetStateFloat( "playerYaw", presentedYaw );
+	activeZoomGui->StateChanged( gameLocal.time );
 }
 
 /*
@@ -5521,9 +5720,21 @@ void idPlayer::DrawHUD( idUserInterface *_hud ) {
 			vehicleController.DrawHUD( );
 			if ( cursor && health > 0 && weaponWheelBlend <= 0.01f ) {			
 				// mekberg: adjustable crosshair size.
-				int crossSize = cvarSystem->GetCVarInteger( "g_crosshairSize" );
-				crossSize = crossSize - crossSize % 8;
-				cvarSystem->SetCVarInteger( "g_crosshairSize", crossSize );
+				static const idCVarSystem *cachedCrossSys = NULL;
+				static idCVar *cvCrossSize = NULL;
+				if ( cachedCrossSys != cvarSystem && cvarSystem != NULL ) {
+					cachedCrossSys = cvarSystem;
+					cvCrossSize = cvarSystem->Find( "g_crosshairSize" );
+				}
+				const int rawCrossSize = cvCrossSize ? cvCrossSize->GetInteger() : cvarSystem->GetCVarInteger( "g_crosshairSize" );
+				const int crossSize = rawCrossSize - rawCrossSize % 8;
+				if ( crossSize != rawCrossSize ) {
+					if ( cvCrossSize ) {
+						cvCrossSize->SetInteger( crossSize );
+					} else {
+						cvarSystem->SetCVarInteger( "g_crosshairSize", crossSize );
+					}
+				}
 				cursor->SetStateInt( "g_crosshairSize", crossSize );
 				cursor->SetStateBool( "vehiclecursor", true );
 
@@ -5562,7 +5773,15 @@ void idPlayer::DrawHUD( idUserInterface *_hud ) {
 	// FIXME: this is temp to allow the sound meter to show up in the hud
 	// it should be commented out before shipping but the code can remain
 	// for mod developers to enable for the same functionality
-	_hud->SetStateInt( "s_debug", cvarSystem->GetCVarInteger( "s_showLevelMeter" ) );
+	{
+		static const idCVarSystem *cachedSoundMeterSys = NULL;
+		static idCVar *cvShowLevelMeter = NULL;
+		if ( cachedSoundMeterSys != cvarSystem && cvarSystem != NULL ) {
+			cachedSoundMeterSys = cvarSystem;
+			cvShowLevelMeter = cvarSystem->Find( "s_showLevelMeter" );
+		}
+		_hud->SetStateInt( "s_debug", cvShowLevelMeter ? cvShowLevelMeter->GetInteger() : cvarSystem->GetCVarInteger( "s_showLevelMeter" ) );
+	}
 
 	// openQ4: an Arena presentation shot is a camera, not the player's eyes. The
 	// crosshair, the zoom and the status bar would sit over the cinematic card;
@@ -5585,9 +5804,21 @@ void idPlayer::DrawHUD( idUserInterface *_hud ) {
 			// The weapon wheel hides it, as it does over a vehicle's.
 			if ( cursor && health > 0 && !IsVRHandAiming() && weaponWheelBlend <= 0.01f ) {
 				// Pass the current weapon to the cursor gui for custom crosshairs
-				int crossSize = cvarSystem->GetCVarInteger( "g_crosshairSize" );
-				crossSize = crossSize - crossSize % 8;
-				cvarSystem->SetCVarInteger( "g_crosshairSize", crossSize );
+				static const idCVarSystem *cachedFootCrossSys = NULL;
+				static idCVar *cvFootCrossSize = NULL;
+				if ( cachedFootCrossSys != cvarSystem && cvarSystem != NULL ) {
+					cachedFootCrossSys = cvarSystem;
+					cvFootCrossSize = cvarSystem->Find( "g_crosshairSize" );
+				}
+				const int rawCrossSize = cvFootCrossSize ? cvFootCrossSize->GetInteger() : cvarSystem->GetCVarInteger( "g_crosshairSize" );
+				const int crossSize = rawCrossSize - rawCrossSize % 8;
+				if ( crossSize != rawCrossSize ) {
+					if ( cvFootCrossSize ) {
+						cvFootCrossSize->SetInteger( crossSize );
+					} else {
+						cvarSystem->SetCVarInteger( "g_crosshairSize", crossSize );
+					}
+				}
 				cursor->SetStateInt( "g_crosshairSize", crossSize );
 				cursor->Redraw( gameLocal.time );
 				// openQ4: switching the animated crosshair hands the combat picture
@@ -9316,7 +9547,7 @@ void idPlayer::UpdateFocus( void ) {
 		bool aimNamed = ( trace.fraction < 1.0f ) && ( trace.c.entityNum < MAX_CLIENTS ) && ( !((idPlayer*)gameLocal.entities[ trace.c.entityNum ])->PowerUpActive( POWERUP_INVISIBILITY ) );
 		if ( aimNamed && hud_crosshairNames.GetInteger() != 1 ) {
 			const idPlayer *aimed = static_cast< const idPlayer * >( gameLocal.entities[ trace.c.entityNum ] );
-			aimNamed = hud_crosshairNames.GetInteger() == 2 && gameLocal.IsTeamGame() && aimed->team == team;
+			aimNamed = hud_crosshairNames.GetInteger() == 2 && gameLocal.PlayersShareSide() && aimed->team == team;
 		}
  		if ( aimNamed ) {
 			const char* teammateHealth = "";
@@ -9325,7 +9556,7 @@ void idPlayer::UpdateFocus( void ) {
 			if( trace.c.entityNum != aimClientNum ) {
 				if( mphud ) {		
 					mphud->SetStateString( "aim_text", va( "%s\n%s", gameLocal.userInfo[ trace.c.entityNum ].GetString( "ui_name" ), gameLocal.userInfo[ trace.c.entityNum ].GetString( "ui_clan" ) ) );
-					if( gameLocal.IsTeamGame() ) {
+					if( gameLocal.PlayersShareSide() ) {
 						mphud->SetStateInt( "aim_player_team", p->team );
 	
 						if( p->team == team ) {
@@ -9350,7 +9581,7 @@ void idPlayer::UpdateFocus( void ) {
 				}	
 			} else {
 				// update health
-				if( gameLocal.IsTeamGame() && p->team == team ) {
+				if( gameLocal.PlayersShareSide() && p->team == team ) {
 					teammateHealth = va( "^iteh %d / ^itea %d", p->health, p->inventory.armor );
 				}
 
@@ -9428,7 +9659,7 @@ void idPlayer::UpdateFocus( void ) {
 									
 				if ( !ent->IsType(idPlayer::GetClassType()) ) {
 					isOk = false;
-				} else if ( gameLocal.IsTeamGame() && ((idPlayer*)ent)->team == team ) {
+				} else if ( gameLocal.PlayersShareSide() && ((idPlayer*)ent)->team == team ) {
 					isOk = false;
 				} else if ( ((idPlayer*)ent)->instance != instance ) {
 					isOk = false;
@@ -9650,7 +9881,8 @@ void idPlayer::UpdateFocus( void ) {
 					if ( renderTrace.fraction == -1 ) {
 						gameLocal.TracePoint( this, renderTrace, start, end, MASK_SHOT_RENDERMODEL, this );
 					}
-					if ( ( renderTrace.fraction < 1.0f ) && ( renderTrace.c.entityNum == ent->entityNumber ) ) {
+					if ( renderTrace.fraction < 1.0f && ( renderTrace.c.entityNum == ent->entityNumber ||
+						( focusLength < 80.0f && Awakening_PrisonerBehindGrid( this, body, renderTrace, end ) ) ) ) {
 						SetFocus ( FOCUS_CHARACTER, FOCUS_TIME, body, NULL );
 						if ( focusLength < 80.0f ) {
 							talkCursor = 1;
@@ -9668,7 +9900,8 @@ void idPlayer::UpdateFocus( void ) {
 					if ( renderTrace.fraction == -1 ) {
 						gameLocal.TracePoint( this, renderTrace, start, end, MASK_SHOT_RENDERMODEL, this );
 					}
-					if ( ( renderTrace.fraction < 1.0f ) && ( renderTrace.c.entityNum == ent->entityNumber ) ) {
+					if ( renderTrace.fraction < 1.0f && ( renderTrace.c.entityNum == ent->entityNumber ||
+						( focusLength < 80.0f && Awakening_PrisonerBehindGrid( this, ent, renderTrace, end ) ) ) ) {
 						SetFocus ( FOCUS_CHARACTER, FOCUS_TIME, ent, NULL );
 						if ( focusLength < 80.0f ) {
 							talkCursor = 1;
@@ -14018,7 +14251,7 @@ void idPlayer::Killed( idEntity *inflictor, idEntity *attacker, int damage, cons
 			killer = static_cast<idPlayer*>(attacker);
 
 			lastKiller = killer;
- 			if ( gameLocal.IsTeamGame() && killer->team == team ) {
+ 			if ( gameLocal.PlayersShareSide() && killer->team == team ) {
 				// don't worry about team killers
  				lastKiller = NULL;
  			}
@@ -14711,13 +14944,17 @@ void idPlayer::Teleport( const idVec3 &origin, const idAngles &angles, idEntity 
  		weapon->LowerWeapon();
  	}
  
-	if ( !spectating ) {
-		SetOrigin( origin + idVec3( 0, 0, CM_CLIP_EPSILON ) );
-	} else {
-		SetOrigin( origin + idVec3( 0, 0, CM_CLIP_EPSILON ) + idVec3( 0, 0, SPECTATE_RAISE ) );
+	idVec3 targetOrigin = origin + idVec3( 0, 0, CM_CLIP_EPSILON );
+	if ( spectating ) {
+		targetOrigin.z += SPECTATE_RAISE;
 	}
+	// Teleport receives world coordinates; convert through GetLocalCoordinates so
+	// a player who is still bound (for example during a deferred exitVehicle) is
+	// placed at the intended world position rather than using world coords as a
+	// bind-local offset.
+	SetOrigin( GetLocalCoordinates( targetOrigin ) );
  	if ( !gameLocal.isMultiplayer && GetFloorPos( 16.0f, org ) ) {
- 		SetOrigin( org );
+ 		SetOrigin( GetLocalCoordinates( org ) );
  	}
 
  	// clear the ik heights so model doesn't appear in the wrong place
@@ -14790,8 +15027,9 @@ float idPlayer::DefaultFov( void ) const {
 		}
 	} else {
 		// a map script's g_fov (see idThread::Event_SetCvar), kept with the
-		// spawn args so a savegame carries it
-		fov += spawnArgs.GetFloat( "openq4_scriptFovOffset", "0" );
+		// spawn args so a savegame carries it, cached transiently to avoid
+		// per-frame dictionary lookups
+		fov += cachedScriptFovOffset;
 	}
 
 	return fov;
@@ -14821,8 +15059,9 @@ float idPlayer::CalcFov( bool honorZoom ) {
 		rvVehicleWeapon * weapon		= position ? position->GetActiveWeapon() : 0;
 
 		if ( zoomFov.IsDone( gameLocal.time ) ) {
-			const float zoomTargetFov = ( weapon != NULL ) ? Player_CalcAspectAgnosticZoomFov( static_cast<float>( weapon->GetZoomFov() ) ) : DefaultFov();
- 			fov = ( honorZoom && zoomed && weapon ) ? zoomTargetFov : DefaultFov();
+			fov = ( honorZoom && zoomed && weapon != NULL && weapon->GetZoomFov() > 0 )
+				? Player_CalcAspectAgnosticZoomFov( static_cast<float>( weapon->GetZoomFov() ) )
+				: DefaultFov();
 		} else {
 			fov = zoomFov.GetCurrentValue( gameLocal.time );
 		}
@@ -14831,8 +15070,9 @@ float idPlayer::CalcFov( bool honorZoom ) {
 		}
 	} else {
 		if ( zoomFov.IsDone( gameLocal.time ) ) {
-			const float zoomTargetFov = ( weapon != NULL ) ? Player_CalcAspectAgnosticZoomFov( static_cast<float>( weapon->GetZoomFov() ) ) : DefaultFov();
- 			fov = ( honorZoom && zoomed && weapon ) ? zoomTargetFov : DefaultFov();
+			fov = ( honorZoom && zoomed && weapon != NULL && weapon->GetZoomFov() > 0 )
+				? Player_CalcAspectAgnosticZoomFov( static_cast<float>( weapon->GetZoomFov() ) )
+				: DefaultFov();
 		} else {
 			fov = zoomFov.GetCurrentValue( gameLocal.time );
 		}
@@ -18870,9 +19110,13 @@ void idPlayer::Event_ZoomIn ( void ) {
 		zoomFov.Init( gameLocal.time, SEC2MS(t), currentFov, zoomTargetFov );
 				
 		zoomed = true;
+		lastPresentedScopeGui = NULL;
+		weapon->UpdateRetainedScope();
 		if ( weapon->GetZoomGui() )	{
 			weapon->GetZoomGui()->HandleNamedEvent ( "zoomIn" );
-			weaponViewModel->StartSound ( "snd_zoomin", SND_CHANNEL_ANY, 0, false, NULL );
+			if ( weaponViewModel ) {
+				weaponViewModel->StartSound ( "snd_zoomin", SND_CHANNEL_ANY, 0, false, NULL );
+			}
 		}
 	} else if ( weapon && this->weaponEnabled ) {
 		currentFov = CalcFov ( true );
@@ -18883,9 +19127,13 @@ void idPlayer::Event_ZoomIn ( void ) {
 		zoomFov.Init( gameLocal.time, SEC2MS(t), currentFov, zoomTargetFov );
 				
 		zoomed = true;
+		lastPresentedScopeGui = NULL;
+		weapon->UpdateRetainedScope();
 		if ( weapon->GetZoomGui() )	{
 			weapon->GetZoomGui()->HandleNamedEvent ( "zoomIn" );
-			weaponViewModel->StartSound ( "snd_zoomin", SND_CHANNEL_ANY, 0, false, NULL );
+			if ( weaponViewModel ) {
+				weaponViewModel->StartSound ( "snd_zoomin", SND_CHANNEL_ANY, 0, false, NULL );
+			}
 		}
 	}
 }
@@ -18922,7 +19170,8 @@ void idPlayer::Event_ZoomOut ( void ) {
 
 		zoomFov.Init( gameLocal.time, SEC2MS(t), currentFov, DefaultFov() );
 		zoomed = false;
-		if ( weapon->GetZoomGui() )	{
+		lastPresentedScopeGui = NULL;
+		if ( weapon->GetZoomGui() && weaponViewModel )	{
 			weaponViewModel->StartSound ( "snd_zoomout", SND_CHANNEL_ANY, 0, false, NULL );
 		}
 	} else {
@@ -18940,7 +19189,8 @@ void idPlayer::Event_ZoomOut ( void ) {
 
 		zoomFov.Init( gameLocal.time, SEC2MS(t), currentFov, DefaultFov() );
 		zoomed = false;
-		if ( weapon->GetZoomGui() )	{
+		lastPresentedScopeGui = NULL;
+		if ( weapon->GetZoomGui() && weaponViewModel )	{
 			weaponViewModel->StartSound( "snd_zoomout", SND_CHANNEL_ANY, 0, false, NULL );
 		}
 	}
@@ -18979,7 +19229,7 @@ void idPlayer::Event_ExitTeleporter( void ) {
 
 	SetPrivateCameraView( NULL );
 	// setup origin and push according to the exit target
-	SetOrigin( exitEnt->GetPhysics()->GetOrigin() + idVec3( 0, 0, CM_CLIP_EPSILON ) );
+	SetOrigin( GetLocalCoordinates( exitEnt->GetPhysics()->GetOrigin() + idVec3( 0, 0, CM_CLIP_EPSILON ) ) );
 	SetViewAngles( exitEnt->GetPhysics()->GetAxis().ToAngles() );
 	physicsObj.SetLinearVelocity( exitEnt->GetPhysics()->GetAxis()[ 0 ] * pushVel );
 	physicsObj.ClearPushedVelocity( );
@@ -21672,6 +21922,7 @@ void idPlayer::PrecacheSpawnDecls( void ) {
 			declManager->FindType( DECL_ENTITYDEF, va( "%s_mp", spawnDefs[ i ] ), false, false );
 		}
 	}
+	G_PrecacheTerrainEffects();
 }
 
 /*
@@ -21716,6 +21967,20 @@ void idPlayer::PrecacheMultiplayerSpawn( void ) {
 	// The retained multiplayer menus parse this def with media caching off,
 	// in which case finding it again caches nothing.
 	gameLocal.CacheDictionaryMedia( &playerDef->dict );
+
+	// Award sounds bypass the announcer queue. The player def references
+	// only the stock versions, so also touch their optional replacements
+	// now, even if the player switches announcers during the match.
+	for ( const idKeyValue *award = playerDef->dict.MatchPrefix( "snd_award_" ); award != NULL;
+			award = playerDef->dict.MatchPrefix( "snd_award_", award ) ) {
+		if ( award->GetValue().Length() == 0 ) {
+			continue;
+		}
+		const idSoundShader *stock = declManager->FindSound( award->GetValue().c_str(), false );
+		if ( stock != NULL ) {
+			declManager->FindSound( va( "oq4_%s", stock->GetName() ), false );
+		}
+	}
 
 	// The def_default_model keys name playerModel decls, which the def_ media
 	// rule looks up as entityDefs and so misses. Cache the models this game
@@ -22789,12 +23054,16 @@ void idPlayer::PresentClassicHook( void ) {
 	if ( classicHookHead.hModel == NULL ) {
 		return;
 	}
-	classicHookHead.origin = end;
-	classicHookHead.axis = dir.ToMat3();
-	classicHookHead.bounds = classicHookHead.hModel->Bounds( &classicHookHead );
+	const idMat3 headAxis = dir.ToMat3();
 	if ( classicHookHeadHandle == -1 ) {
+		classicHookHead.origin = end;
+		classicHookHead.axis = headAxis;
+		classicHookHead.bounds = classicHookHead.hModel->Bounds( &classicHookHead );
 		classicHookHeadHandle = gameRenderWorld->AddEntityDef( &classicHookHead );
-	} else {
+	} else if ( classicHookHead.origin != end || classicHookHead.axis != headAxis ) {
+		classicHookHead.origin = end;
+		classicHookHead.axis = headAxis;
+		classicHookHead.bounds = classicHookHead.hModel->Bounds( &classicHookHead );
 		gameRenderWorld->UpdateEntityDef( classicHookHeadHandle, &classicHookHead );
 	}
 }

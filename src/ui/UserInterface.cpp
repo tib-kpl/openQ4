@@ -61,6 +61,12 @@ If you have questions concerning this license or the applicable additional terms
 
 extern idCVar r_skipGuiShaders;		// 1 = don't render any gui elements on surfaces
 extern idCVar gui_debugScript;
+static renderDebugHudStats_t debugHudFrame;
+
+void UI_RecordDebugHudFrame( ) {
+	renderSystem->GetDebugHudStats( debugHudFrame );
+}
+
 idCVar ui_aspectCorrection( "ui_aspectCorrection", "1", CVAR_GUI | CVAR_ARCHIVE | CVAR_BOOL,
 	"preserve classic 4:3 layout for 2D UI (menu, HUD, console, loading/init); 0 = stretch to full 2D viewport" );
 static idCVar ui_retainedHudStateCache( "ui_retainedHudStateCache", "1", CVAR_GUI | CVAR_BOOL | CVAR_NOCHEAT,
@@ -1423,7 +1429,8 @@ void idUserInterfaceLocal::ResetHudPresentation( bool sourceChanged ) {
 
 bool idUserInterfaceLocal::InitFromFile( const char *qpath, bool rebuild, bool cache ) { 
 	ResetHudPresentation( true );
-	evaluatedHudState.Clear();
+	evaluatedHudObserver.Clear();
+	evaluatedHudValid = false;
 	delete retainedHud; retainedHud = NULL;
 	delete remastered;
 	delete essentialHud; essentialHud = nullptr; remastered = NULL;
@@ -1572,7 +1579,8 @@ bool idUserInterfaceLocal::KeepForLevelLoad() {
     // them. The Remastered peers were joined to the previous map's windows:
     // they join again at their next draw, and the pickup lines start empty.
     ResetHudPresentation( false );
-    evaluatedHudState.Clear();
+    evaluatedHudObserver.Clear();
+    evaluatedHudValid = false;
     if ( remastered ) { remastered->Rejoin(); }
     if ( essentialHud ) { essentialHud->Rejoin(); }
     // Preserve the parsed tree, but repeat the backend initialization and
@@ -1646,6 +1654,25 @@ void idUserInterfaceLocal::HandleNamedEvent ( const char* eventName ) {
 }
 
 void idUserInterfaceLocal::Redraw( int _time, bool useAspectCorrection ) {
+	if ( source.Icmpn( "guis/debug/", 11 ) == 0 && State( ).GetInt( "debugHudFrame", "-1" ) != debugHudFrame.frame ) {
+		SetStateInt( "time_totalFrame", debugHudFrame.totalMsec );
+		SetStateInt( "time_gameFrame", debugHudFrame.gameMsec );
+		SetStateInt( "time_frontend", debugHudFrame.frontendMsec );
+		SetStateInt( "time_backend", debugHudFrame.backendMsec );
+		SetStateInt( "time_waiting", debugHudFrame.waitingMsec );
+		SetStateInt( "r_views", debugHudFrame.views );
+		SetStateInt( "r_draws", debugHudFrame.draws );
+		SetStateInt( "r_verts", debugHudFrame.vertices );
+		SetStateInt( "r_tris", debugHudFrame.triangles );
+		SetStateInt( "r_shadowtris", debugHudFrame.shadowTriangles );
+		SetStateFloat( "r_mbytes", debugHudFrame.textureMiB );
+		SetStateInt( "r_viewEnts", debugHudFrame.visibleEntities );
+		SetStateInt( "r_shadowEnts", debugHudFrame.shadowEntities );
+		SetStateInt( "r_viewLights", debugHudFrame.visibleLights );
+		// Graphs sample once per completed presentation, including paused games.
+		SetStateInt( "debugHudFrame", debugHudFrame.frame );
+		StateChanged( _time, false );
+	}
 	if ( r_skipGuiShaders.GetInteger() > 5 ) {
 		return;
 	}
@@ -1980,13 +2007,11 @@ void idUserInterfaceLocal::StateChanged( int _time, bool redraw ) {
 		idRemasteredHud::Enabled() && ui_retainedHudStateCache.GetBool() &&
 		!idWindow::gui_edit.GetBool() && gui_debugScript.GetInteger() == 0;
 	if ( cache && evaluatedHudValid && evaluatedHudTime == _time &&
-		evaluatedHudState.GetNumKeyVals() == state.GetNumKeyVals() ) {
-		bool same = true;
-		for ( int i = 0; same && i < state.GetNumKeyVals(); ++i )
-			same = *state.GetKeyVal( i ) == *evaluatedHudState.GetKeyVal( i );
-		if ( same ) return;
+		evaluatedHudObserver.Matches( state.ContentIdentity() ) ) {
+		return;
 	}
 	evaluatedHudValid = false;
+	evaluatedHudObserver.Clear();
 	if (desktop) {
 		desktop->StateChanged( redraw );
 	}
@@ -2001,7 +2026,7 @@ void idUserInterfaceLocal::StateChanged( int _time, bool redraw ) {
 		}
 	}
 	if ( cache ) {
-		evaluatedHudState = state;
+		evaluatedHudObserver.Attach( state.ContentIdentity() );
 		evaluatedHudTime = _time;
 		evaluatedHudValid = true;
 	}
@@ -2045,7 +2070,8 @@ void idUserInterfaceLocal::ReadFromDemoFile( class idDemoFile *f ) {
 		return;
 	}
 	ResetHudPresentation( true );
-	evaluatedHudState.Clear();
+	evaluatedHudObserver.Clear();
+	evaluatedHudValid = false;
 	// Restore may add legacy compatibility events beyond the parsed tree.
 	levelLoadCache.reset();
 	idStr work;
@@ -2271,7 +2297,8 @@ static bool UI_ReadSaveGameString( idFile *savefile, idStr &string, const char *
 
 bool idUserInterfaceLocal::ReadFromSaveGame( idFile *savefile ) {
 	ResetHudPresentation( false );
-	evaluatedHudState.Clear();
+	evaluatedHudObserver.Clear();
+	evaluatedHudValid = false;
 	// Restore may add legacy compatibility events beyond the parsed tree.
 	levelLoadCache.reset();
 	if ( savefile == NULL || desktop == NULL ) {
@@ -2553,7 +2580,7 @@ bool idUserInterfaceLocal::ReadFromSaveGameWithLayout( idFile *savefile, const c
 }
 
 size_t idUserInterfaceLocal::Size() {
-	size_t sz = sizeof(*this) + state.Size() + evaluatedHudState.Allocated() + source.Allocated();
+	size_t sz = sizeof(*this) + state.Size() + source.Allocated();
 	if ( levelLoadCache ) sz += levelLoadCache->Size();
 	if ( desktop ) {
 		sz += desktop->Size();

@@ -34,6 +34,7 @@ static const int VK_EXTRA_PIPELINE_LINES = 1 << 0;			// line-list topology
 static const int VK_EXTRA_PIPELINE_COLOR_OFF = 1 << 1;		// every colour channel masked
 static const int VK_EXTRA_PIPELINE_ALPHA_TO_COVERAGE = 1 << 2;
 static const int VK_EXTRA_PIPELINE_POINTS = 1 << 3;			// point-list topology
+static const int VK_EXTRA_PIPELINE_POST_COMPOSITE = 1 << 4;	// post composite layout (sets 0..6 + set 7 aux)
 
 // VK_Exec_ExtraPipeline kind ranges: vk_PostProcess.cpp 1-31,
 // vk_SceneEffects.cpp 32-63, vk_DebugTools.cpp 64-95, vk_GuiExecutor.cpp 96+
@@ -98,20 +99,29 @@ VkFrontFace VK_Exec_CanonicalFrontFace();
 int					VK_Exec_ActiveCubeFace( void );
 // samplePreviousDepth=false is for color-only intermediate passes which do not
 // sample the previous depth attachment; captures still manage their own layouts.
-bool				VK_Exec_SetRenderTarget( idRenderTexture *renderTexture, int cubeFace = 0, bool samplePreviousDepth = true );
+bool				VK_Exec_SetRenderTarget( idRenderTexture *renderTexture, int cubeFace = 0, bool samplePreviousDepth = true,
+							bool deferBeginScope = false, bool clearColor = false, bool clearDepth = false,
+							float depthValue = 1.0f, const float *colorValue = NULL, bool *outConsumedClear = NULL );
 void				VK_Exec_ClearRenderTarget( bool clearColor, bool clearDepth, float depthValue,
 							const float colorValue[ 4 ] );
 bool				VK_Exec_CopyRender( idImage *image, int x, int y, int width, int height,
-							int cubeFace, bool copyDepth );
+							int cubeFace, bool copyDepth, bool resumeScope = true );
 bool				VK_Exec_ResolveRenderTargets( idRenderTexture *sourceRenderTexture,
 							idRenderTexture *destinationRenderTexture, bool resolveDepth );
 // _currentDepth for this view, captured once (backEnd.currentDepthCopied)
 bool				VK_Exec_CaptureViewDepth( const viewDef_t *viewDef );
 
 VkPipelineLayout	VK_Exec_InteractionPipelineLayout( void );
+VkPipelineLayout	VK_Exec_DirectInteractionPipelineLayout( void );
+VkPipelineLayout	VK_Exec_DirectShadowInteractionPipelineLayout( void );
+VkPipelineLayout	VK_Exec_PostCompositePipelineLayout( void );
+VkDescriptorSet		VK_Exec_PostCompositeAuxSet( idImage *blueNoise, bool lutRequested );
 VkDescriptorSetLayout VK_Exec_SingleImageSetLayout( void );
 VkDescriptorSetLayout VK_Exec_PBRBlendSetLayout( void );
 VkDescriptorSetLayout VK_Exec_InteractionUniformSetLayout( void );
+VkDescriptorSetLayout VK_Exec_InteractionEffectsSetLayout( void );
+VkDescriptorSet		VK_Exec_InteractionEffectsSet( idImage *sceneDepthImage, idImage *decalSurfaceImage = NULL );
+idImage *			VK_Exec_ActiveDecalSurfaceMask( const viewDef_t *viewDef );
 VkPipeline			VK_Exec_CreateRTShadowInteractionPipeline( VkShaderModule vertModule,
 							VkShaderModule fragModule, VkShaderModule hdrFragModule,
 							VkPipelineLayout layout, bool transparent, bool pbrBlend );

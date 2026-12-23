@@ -67,6 +67,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "LoadingPresentation.h"
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -78,6 +79,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "PresentationPacing.h"
 #include "../sys/DisplayModeRule.h"
 #include "FrameWorkProfile.h"
+#include "WarningSummary.h"
 
 #if defined( USE_SDL3 )
 #include <SDL3/SDL_locale.h>
@@ -93,7 +95,6 @@ void Sys_SDL_KeepWindowResponsive( void );
 #endif
 
 #define	MAX_PRINT_MSG_SIZE	4096
-#define MAX_WARNING_LIST	256
 
 void openQ4_PrintFramePacingSnapshot( const char *reason );
 void openQ4_RecordMultiplayerFramePacing( void );
@@ -589,9 +590,16 @@ Step 1:
   only while all four hold the 0.15.0 values: one changed value means the set
   was tuned by hand.
 - com_levelLoadPreloadMaxEntries 64, 0.15.0's default and maximum, -> 512.
+
+Step 2:
+- com_levelLoadModernization was 0 (experimental) in 0.15.0 and is now on by
+  default after consolidating per-map caches into a single memory-mapped .oqcb
+  bundle. Move an archived 0 to 1 once unless com_levelLoadModernization was
+  given on the command line (in which case leave this step pending so a
+  diagnostic +set com_levelLoadModernization 0 run does not skip migration).
 ==================
 */
-static const int OPENQ4_RELEASE_DEFAULTS_MIGRATION_STEPS = 1;
+static const int OPENQ4_RELEASE_DEFAULTS_MIGRATION_STEPS = 2;
 
 static void Common_MigrateLegacyReleaseDefaults( void ) {
 	const int applied = com_releaseDefaultsMigrated.GetInteger();
@@ -613,6 +621,21 @@ static void Common_MigrateLegacyReleaseDefaults( void ) {
 			common->Printf( "Migrating legacy level-load config: com_levelLoadPreloadMaxEntries 64 -> 512\n" );
 			cvarSystem->SetCVarInteger( "com_levelLoadPreloadMaxEntries", 512, CVAR_ARCHIVE );
 		}
+	}
+	bool deferredLevelLoadStep = false;
+	if ( applied < 2 ) {
+		if ( Common_HasStartupVariable( "com_levelLoadModernization" ) ) {
+			deferredLevelLoadStep = true;
+		} else if ( !cvarSystem->GetCVarBool( "com_levelLoadModernization" ) ) {
+			common->Printf( "Migrating legacy level-load config: com_levelLoadModernization 0 -> 1\n" );
+			cvarSystem->SetCVarBool( "com_levelLoadModernization", true, CVAR_ARCHIVE );
+		}
+	}
+	if ( deferredLevelLoadStep ) {
+		if ( applied < 1 ) {
+			com_releaseDefaultsMigrated.SetInteger( 1 );
+		}
+		return;
 	}
 	com_releaseDefaultsMigrated.SetInteger( OPENQ4_RELEASE_DEFAULTS_MIGRATION_STEPS );
 }
@@ -683,7 +706,9 @@ static int Common_GetRequestedPresentationCap( void ) {
 	// com_hiddenWindowCap 0 lifts that for a headless measurement: under the cap
 	// a GPU with time to spare lowers its clock, an integrated one by a lot, and
 	// every pass then times longer the less work the frame holds (FPS-10).
-	return openq4::PresentationCapForWindow( com_maxfps.GetInteger(), Common_IsGameWindowShown() || !com_hiddenWindowCap.GetBool() );
+	const int windowCap = openq4::PresentationCapForWindow( com_maxfps.GetInteger(), Common_IsGameWindowShown() || !com_hiddenWindowCap.GetBool() );
+	const bool vrrActive = cvarSystem != NULL && cvarSystem->GetCVarBool( "r_vrr" ) && Common_IsGameWindowShown();
+	return openq4::ApplyVrrPresentationCap( windowCap, vrrActive, openQ4_GetDisplayRefreshHz() );
 }
 
 // Whether the limiter waits on the high-resolution timer (PresentationPacing.h).
@@ -1401,6 +1426,7 @@ public:
 	virtual void				Warning( const char *fmt, ... ) id_attribute((format(printf,2,3)));
 	virtual void				DWarning( const char *fmt, ...) id_attribute((format(printf,2,3)));
 	virtual void				PrintWarnings( void );
+	void						WriteWarningSummary( idFile *file, const char *filter );
 	virtual void				ClearWarnings( const char *reason );
 	virtual void				Error( const char *fmt, ... ) id_attribute((format(printf,2,3)));
 	virtual void				FatalError( const char *fmt, ... ) id_attribute((format(printf,2,3)));
@@ -1481,7 +1507,7 @@ private:
 	bool						com_renderableGameFrame;
 	bool						com_refreshOnPrint;		// update the screen every print for dmap
 	int							com_errorEntered;		// 0, ERP_DROP, etc
-	bool						com_shuttingDown;
+	std::atomic<bool>			com_shuttingDown;
 
 	idFile *					logFile;
 
@@ -1492,7 +1518,7 @@ private:
 	void						(*rd_flush)( const char *buffer );
 
 	idStr						warningCaption;
-	idStrList					warningList;
+	openq4::WarningSummary		warnings;
 	idStrList					errorList;
 
 	intptr_t					gameDLL;
@@ -2252,9 +2278,7 @@ void idCommonLocal::Warning( const char *fmt, ... ) {
 
 	Printf( S_COLOR_YELLOW "WARNING: " S_COLOR_RED "%s\n", msg );
 
-	if ( warningList.Num() < MAX_WARNING_LIST ) {
-		warningList.AddUnique( msg );
-	}
+	warnings.Record( msg );
 }
 
 /*
@@ -2263,26 +2287,51 @@ idCommonLocal::PrintWarnings
 ==================
 */
 void idCommonLocal::PrintWarnings( void ) {
-	int i;
-
-	if ( !warningList.Num() ) {
-		return;
+	if ( !warnings.Empty() ) {
+		WriteWarningSummary( NULL, "" );
 	}
+}
 
-	warningList.Sort();
-
-	Printf( "------------- Warnings ---------------\n" );
-	Printf( "during %s...\n", warningCaption.c_str() );
-
-	for ( i = 0; i < warningList.Num(); i++ ) {
-		Printf( S_COLOR_YELLOW "WARNING: " S_COLOR_RED "%s\n", warningList[i].c_str() );
-	}
-	if ( warningList.Num() ) {
-		if ( warningList.Num() >= MAX_WARNING_LIST ) {
-			Printf( "more than %d warnings\n", MAX_WARNING_LIST );
+void idCommonLocal::WriteWarningSummary( idFile *file, const char *filter ) {
+	using Entry = openq4::WarningSummary::Entry;
+	const auto entries = warnings.Sorted( []( const Entry &a, const Entry &b ) {
+		const int order = idStr::Icmp( a.message.c_str(), b.message.c_str() );
+		return order == 0 ? a.message < b.message : order < 0;
+	} );
+	const uint64_t omitted = warnings.Omitted();
+	auto print = [&]( const char *text ) {
+		if ( file ) {
+			file->Printf( "%s", text );
 		} else {
-			Printf( "%d warnings\n", warningList.Num() );
+			Printf( "%s", text );
 		}
+	};
+
+	print( "------------- Warnings ---------------\n" );
+	print( va( "during %s...\n", warningCaption.c_str() ) );
+
+	int matched = 0;
+	uint64_t total = 0;
+	for ( const Entry &entry : entries ) {
+		if ( *filter && idStr::FindText( entry.message.c_str(), filter, false ) < 0 ) {
+			continue;
+		}
+		++matched;
+		total += entry.count;
+		std::string line = file ? "WARNING: " : S_COLOR_YELLOW "WARNING: " S_COLOR_RED;
+		line += entry.message;
+		if ( entry.count > 1 ) {
+			line += va( " (%llu occurrences)", (unsigned long long)entry.count );
+		}
+		line += '\n';
+		print( line.c_str() );
+	}
+	const char *noun = matched == 1 ? "warning" : "warnings";
+	const char *suffix = total > (uint64_t)matched ? va( " (%llu occurrences)", (unsigned long long)total ) : "";
+	print( va( "%d %s%s%s\n", matched, *filter ? "matching " : "", noun, suffix ) );
+	if ( omitted ) {
+		print( va( "Omitted %llu more after the first %d distinct messages\n",
+			(unsigned long long)omitted, (int)openq4::WarningSummary::Capacity ) );
 	}
 }
 
@@ -2293,7 +2342,7 @@ idCommonLocal::ClearWarnings
 */
 void idCommonLocal::ClearWarnings( const char *reason ) {
 	warningCaption = reason;
-	warningList.Clear();
+	warnings.Clear();
 }
 
 /*
@@ -2305,25 +2354,14 @@ void idCommonLocal::DumpWarnings( void ) {
 	int			i;
 	idFile		*warningFile;
 
-	if ( !warningList.Num() ) {
+	if ( warnings.Empty() && !errorList.Num() ) {
 		return;
 	}
 
 	warningFile = fileSystem->OpenFileWrite( "warnings.txt", "fs_savepath" );
 	if ( warningFile ) {
 
-		warningFile->Printf( "------------- Warnings ---------------\n\n" );
-		warningFile->Printf( "during %s...\n", warningCaption.c_str() );
-		warningList.Sort();
-		for ( i = 0; i < warningList.Num(); i++ ) {
-		//	warningList[i].RemoveColors();
-			warningFile->Printf( "WARNING: %s\n", warningList[i].c_str() );
-		}
-		if ( warningList.Num() >= MAX_WARNING_LIST ) {
-			warningFile->Printf( "\nmore than %d warnings!\n", MAX_WARNING_LIST );
-		} else {
-			warningFile->Printf( "\n%d warnings.\n", warningList.Num() );
-		}
+		WriteWarningSummary( warningFile, "" );
 
 		warningFile->Printf( "\n\n-------------- Errors ---------------\n\n" );
 		errorList.Sort();
@@ -7549,6 +7587,10 @@ void idCommonLocal::InitCommands( void ) {
 	cmdSystem->AddCommand( "performancePresetSelfTest", Com_PerformancePresetSelfTest_f, CMD_FL_SYSTEM, "validates openQ4 performance preset commands and cvar mappings" );
 	cmdSystem->AddCommand( "jobsStats", Com_JobsStats_f, CMD_FL_SYSTEM, "prints bounded job-service scheduling and timing counters" );
 	cmdSystem->AddCommand( "jobsSelfTest", Com_JobsSelfTest_f, CMD_FL_SYSTEM, "validates job execution, dependencies, deterministic fallback, and metrics" );
+	cmdSystem->AddCommand( "listWarnings", []( const idCmdArgs &args ) {
+		const idStr filter = args.Args( 1 );
+		commonLocal.WriteWarningSummary( NULL, filter.c_str() );
+	}, CMD_FL_SYSTEM, "show warning counts for the current load, optionally matching text" );
 	cmdSystem->AddCommand( "verifyFastMapParse", Com_VerifyFastMapParse_f, CMD_FL_SYSTEM, "verifies entity-only streaming-CRC .map parsing against full parsing across maps" );
 	cmdSystem->AddCommand( "netIPv4SelfTest", Com_NetIPv4SelfTest_f, CMD_FL_SYSTEM, "validates IPv4 parsing and UDP loopback transport" );
 	cmdSystem->AddCommand( "netIPv6SelfTest", Com_NetIPv6SelfTest_f, CMD_FL_SYSTEM, "validates IPv6 parsing and UDP loopback transport" );
@@ -7776,6 +7818,7 @@ static void Common_DrawScaledSmallString( float x, float y, float charWidth, flo
 
 namespace {
 thread_local bool initializationActive = false;
+std::atomic<bool> initializationScreenActive{ false };
 bool initializationDrawing = false;
 idStr initializationMessage;
 openq4::LoadingFramePacer initializationPacing;
@@ -7797,11 +7840,14 @@ struct InitializationScope {
 		initializationStart = initializationLastHook = InitializationMilliseconds();
 		initializationMaxHookGap = initializationSubmit = 0;
 		initializationActive = true;
+		initializationScreenActive.store( true, std::memory_order_release );
+		Sys_GrabMouseCursor( false );
 		LoadingPresentation_Begin( "init" );
 	}
 	void Finish() {
 		if ( !initializationActive ) return;
 		initializationActive = false;
+		initializationScreenActive.store( false, std::memory_order_release );
 		LoadingPresentation_End();
 		initializationMessage.Clear();
 		// The view stays: until the session presents a menu or a level, its
@@ -7816,6 +7862,10 @@ struct InitializationScope {
 	}
 	~InitializationScope() { Finish(); }
 };
+}
+
+bool openQ4_IsInitializationActive( void ) {
+	return initializationScreenActive.load( std::memory_order_acquire );
 }
 
 bool openQ4_UpdateInitialization( void ) {
@@ -8076,6 +8126,14 @@ void idCommonLocal::Frame( void ) {
 		if (commonFrameWorkProfile.Active()) commonFrameWorkProfile.Begin(Common_FrameWorkNow());
 		openQ4_BeginPresentationFrame();
 		Common_PresentationStallProbe();
+#ifndef ID_DEDICATED
+		if ( renderSystem != NULL && idAsyncNetwork::serverDedicated.GetInteger() != 1
+				&& ( vrSystem == NULL || !vrSystem->IsPacing() )
+				&& !idAsyncNetwork::multiViewDemo.IsTimeDemo()
+				&& Common_IsGameWindowShown() ) {
+			renderSystem->BeginLowLatencyFrame();
+		}
+#endif
 		Common_MarkFrameWork(openq4::FrameWorkPhase::Wait);
 
 		// pump all the events
@@ -8153,9 +8211,9 @@ void idCommonLocal::Frame( void ) {
 			int		com_frameMsec = nowTime - lastTime;
 			lastTime = nowTime;
 			Printf( "frame:%i all:%3i gfr:%3i rf:%3i bk:%3i\n", com_frameNumber, com_frameMsec, time_gameFrame, time_frontend, time_backend );
-			time_gameFrame = 0;
-			time_gameDraw = 0;
-		}	
+		}
+		time_gameFrame = 0;
+		time_gameDraw  = 0;
 
 		com_frameNumber++;
 
@@ -8401,6 +8459,61 @@ void idCommonLocal::Async( void ) {
 		SingleAsyncTic();
 		lastTicMsec += ticMsec;
 	}
+}
+
+/*
+=================
+openQ4_GetAsyncThreadSleepMsec
+
+The POSIX (Linux/macOS) async thread used to poll every millisecond so Async()
+could hit the 60 Hz grid. Almost all of those wakes found nothing due. Sleep
+until just before the next tic instead. The last millisecond stays a short poll
+so the tic is not a whole scheduler quantum late, and com_preciseTic 0 keeps
+the historical 1 ms poll (one tic per wake).
+=================
+*/
+int openQ4_GetAsyncThreadSleepMsec( void ) {
+	static const int MAX_ASYNC_THREAD_SLEEP_MSEC = 50;
+
+	if ( common == NULL || !lastTicMsecValid || !com_preciseTic.GetBool() ) {
+		return 1;
+	}
+
+	// Same interval Async() will use for the next tic, including timescale.
+	double ticMsec = common->GetUserCmdMsecFloat();
+	const float timescale = com_timescale.GetFloat() * openQ4_gameTimeScale.load( std::memory_order_acquire );
+	if ( !openQ4_ShouldUseSmoothSingleplayerSlowTime( timescale ) && timescale != 1.0f ) {
+		if ( timescale > 0.0f && std::isfinite( timescale ) ) {
+			ticMsec /= static_cast<double>( timescale );
+		}
+		if ( ticMsec < 1.0 ) {
+			ticMsec = 1.0;
+		}
+	}
+
+	const double now = static_cast<double>( Sys_Milliseconds() );
+	// Sys_Milliseconds() is a signed 32-bit int and wraps to INT_MIN after
+	// 24.86 days. Wake in 1 ms so Async() pulls lastTicMsec forward instead of
+	// parking for the cap or overflowing an int conversion.
+	if ( now < lastTicMsec ) {
+		return 1;
+	}
+
+	const double remaining = ( lastTicMsec + ticMsec ) - now;
+	if ( !( remaining > 2.0 ) ) {
+		return 1;
+	}
+
+	// Cap in floating point before converting to int so extreme timescales or
+	// non-finite values can never trigger float-cast-overflow.
+	const double maxSleepMsec = static_cast<double>( MAX_ASYNC_THREAD_SLEEP_MSEC );
+	const double sleepMsecFloat = remaining - 1.0;
+	if ( !( sleepMsecFloat < maxSleepMsec ) ) {
+		return MAX_ASYNC_THREAD_SLEEP_MSEC;
+	}
+
+	const int sleepMsec = static_cast<int>( sleepMsecFloat );
+	return sleepMsec < 1 ? 1 : sleepMsec;
 }
 
 // Mirror of the multiplayer rows in the GameLibs descriptor table
@@ -9318,6 +9431,7 @@ void idCommonLocal::InitGame( void ) {
     }
 	// initialize the file system
 	fileSystem->Init();
+	StartupCheckpoint();
 
 	// attach the integrated BSE manager before decl initialization so DECL_EFFECT
 	// allocation is available when effect declarations are parsed.
@@ -9328,9 +9442,11 @@ void idCommonLocal::InitGame( void ) {
 	// AllocMaterialDecl carries the vtable of the renderer instance that
 	// will actually draw it (Phase B8 module seam)
 	R_RendererModule_BootEarly();
+	StartupCheckpoint();
 
 	// initialize the declaration manager
 	declManager->Init();
+	StartupCheckpoint();
 
 	// force r_fullscreen 0 if running a tool
 	CheckToolMode();
@@ -9355,6 +9471,7 @@ void idCommonLocal::InitGame( void ) {
 
 	// initialize the renderSystem data structures, but don't start OpenGL yet
 	renderSystem->Init();
+	StartupCheckpoint();
 
 	// VR commands; its session opens once the renderer has a device
 	vrSystem->Init();
@@ -9555,12 +9672,14 @@ void idCommonLocal::InitGame( void ) {
 
 	// start the sound system, but don't do any hardware operations yet
 	soundSystem->Init();
+	StartupCheckpoint();
 
 	PrintLoadingMessage( common->GetLanguageDict()->GetString( "#str_104347" ) );
 
 	// init async network
 	idAsyncNetwork::Init();
 	Updater_Init();
+	StartupCheckpoint();
 
 	// A first launch's detected preset, applied once the device exists.
 	bool startupPresetApplied = false;
@@ -9591,6 +9710,7 @@ void idCommonLocal::InitGame( void ) {
 			return;
 		}
 		InitRenderSystem();
+		StartupCheckpoint();
 		// Detect as soon as the device can be observed, before the interface,
 		// the game and the menu precache load anything: they then load once,
 		// under the detected settings, and the running device takes the preset

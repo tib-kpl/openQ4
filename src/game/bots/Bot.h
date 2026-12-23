@@ -403,6 +403,7 @@ private:
 	float					stuckCornerDistance;
 	int						offRouteProofTime;	// when OffRoute last asked the navmesh about the leg from where the bot stands
 	int						combatSteeringTime;	// last frame combat footwork altered the route direction
+	int						highGroundHoldSince;// when the bot first held an elevated perch over a visible enemy below
 	int						jumpRetries;		// run-ups taken at the current route's failed jump
 	int						jumpRetryPathTime;	// pathTime of the route jumpRetries counts for
 	int						climbCheckTime;		// since when the bot has pressed toward climbCheckTarget, 0 for not
@@ -634,6 +635,7 @@ public:
 	// Lifecycle hooks.
 	void					OnSpawnPlayer( int clientNum, bool isBot, const char *botName );
 	void					OnClientDisconnect( int clientNum );
+	void					OnMapStart( void );
 	void					OnMapShutdown( void );
 	void					OnMapRestart( int instance );
 	// Called from idPlayer::SpawnToPoint for every spawn, including the
@@ -701,6 +703,8 @@ public:
 	const idList<idItem *> &	GetItems( void ) const { return items; }
 	// Active Horde monsters (idAI) cached once per server frame.
 	const idList<idEntity *> &	GetHordeMonsters( void ) const { return hordeMonsters; }
+	// Active DeadZone control-zone triggers cached once per server frame.
+	const idList<idEntity *> &	GetControlZones( void ) const { return controlZones; }
 	int						CountBotsTargetingHordeMonster( const idEntity *monster, int excludeClient ) const;
 	bool					HasTeamCarrier( int team ) const;
 	bool					HasFrozenPlayers( void ) const { return hasFrozenPlayers; }
@@ -752,12 +756,14 @@ private:
 	void					UpdateProfile( double thinkTicks );
 
 	rvBot					bots[MAX_CLIENTS];
+	int						serverRunId;
 	bool					navBuilt;
 	bool					navFailed;
 	int						nextMinPlayerCheck;
 
 	idList<idItem *>		items;
 	idList<idEntity *>		hordeMonsters;
+	idList<idEntity *>		controlZones;
 	bool					teamHasCarrier[TEAM_MAX];
 	bool					hasFrozenPlayers;
 	int						quadHogClient;

@@ -127,6 +127,7 @@ static const classicSubviewDomainView_t *VK_ClassicSubview_Preflight(
 // vk_GuiExecutor.cpp
 void VK_GuiExecutor_SetClearColor( const float color[ 4 ] );
 void VK_GuiExecutor_FrontEndFrame( int frameCount );
+void VK_GuiExecutor_QueuePBRShadowWarmup( bool hasPBR, bool hasBlend );
 void VK_GuiExecutor_Draw2DView( const viewDef_t *viewDef );
 void VK_GuiExecutor_Draw3DView( const viewDef_t *viewDef );
 void VK_GuiExecutor_PrepareSpecialEffects( const drawSpecialEffectsCommand_t *cmd );
@@ -620,6 +621,7 @@ static void VK_ResolveMaterialProgramFamilies( void );
 void VK_Backend_PrepareThreadedFrame( void ) {
 	VK_Device_ServicePresentationRecovery();
 	VK_RayTracing_PublishAvailabilityCVars();
+	VK_LowLatency_PublishAvailabilityCVars();
 	VK_RayTracing_SnapshotFrameState();
 	vkThreadedWindowInfoValid = VK_Backend_PollWindowState( vkThreadedWindowInfo );
 	VK_ResolveMaterialProgramFamilies();
@@ -630,6 +632,7 @@ void VK_Backend_CompleteThreadedFrame( void ) {
 	// a device the render thread latched queues its recovery restart here
 	VK_Device_ServicePresentationRecovery();
 	VK_RayTracing_PublishAvailabilityCVars();
+	VK_LowLatency_PublishAvailabilityCVars();
 }
 
 /*
@@ -929,14 +932,40 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 			case RC_SET_RENDERTEXTURE: {
 				const setRenderTargetCommand_t *cmd = (const setRenderTargetCommand_t *)cmds;
 				c_renderTargetOps++;
+				const emptyCommand_t *nextCmd = (const emptyCommand_t *)cmds->next;
+				const bool nextIsCopy = nextCmd != NULL && nextCmd->commandId == RC_COPY_RENDER;
+				const renderClearBufferCommand_t *nextClear = ( nextCmd != NULL && nextCmd->commandId == RC_CLEAR_RENDERTARGET )
+					? (const renderClearBufferCommand_t *)nextCmd : NULL;
+				bool consumedClear = false;
+				bool bound = false;
 				if ( cmd->renderTexture != NULL ) {
-					if ( cmd->renderTexture->MakeCurrent() ) {
+					if ( cmd->renderTexture->EnsureDeviceHandle() ) {
+						bound = VK_Exec_SetRenderTarget( cmd->renderTexture, 0, true, nextIsCopy,
+							nextClear != NULL && nextClear->clearColor,
+							nextClear != NULL && nextClear->clearDepth,
+							nextClear != NULL ? nextClear->clearDepthValue : 1.0f,
+							nextClear != NULL ? nextClear->clearColorValue.ToFloatPtr() : NULL,
+							&consumedClear );
+					}
+					if ( bound ) {
 						backEnd.renderTexture = cmd->renderTexture;
 						backEnd.feedbackRenderTexture = cmd->feedbackRenderTexture;
 					}
-				} else if ( VK_Exec_SetRenderTarget( NULL ) ) {
-					backEnd.renderTexture = NULL;
-					backEnd.feedbackRenderTexture = NULL;
+				} else {
+					bound = VK_Exec_SetRenderTarget( NULL, 0, true, nextIsCopy,
+						nextClear != NULL && nextClear->clearColor,
+						nextClear != NULL && nextClear->clearDepth,
+						nextClear != NULL ? nextClear->clearDepthValue : 1.0f,
+						nextClear != NULL ? nextClear->clearColorValue.ToFloatPtr() : NULL,
+						&consumedClear );
+					if ( bound ) {
+						backEnd.renderTexture = NULL;
+						backEnd.feedbackRenderTexture = NULL;
+					}
+				}
+				if ( bound && consumedClear ) {
+					cmds = (const emptyCommand_t *)cmds->next;
+					c_renderTargetOps++;
 				}
 				break;
 			}
@@ -1016,6 +1045,10 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 						cmd->image, cmd->x, cmd->y, cmd->imageWidth,
 						cmd->imageHeight, cmd->cubeFace, cmd->copyDepth );
 				bool copied = false;
+				const emptyCommand_t *nextAfterCopy = (const emptyCommand_t *)cmds->next;
+				const bool resumeAfterCopy = nextAfterCopy == NULL
+					|| ( nextAfterCopy->commandId != RC_SET_RENDERTEXTURE
+						&& nextAfterCopy->commandId != RC_COPY_RENDER );
 				if ( !r_skipCopyTexture.GetBool() ) {
 					if ( sharedCaptureMatches ) {
 						copied = VK_Exec_CopyRender(
@@ -1025,10 +1058,12 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 							pendingSharedSubview->captureWidth,
 							pendingSharedSubview->captureHeight,
 							pendingSharedSubview->captureCubeFace,
-							pendingSharedSubview->captureCopyDepth );
+							pendingSharedSubview->captureCopyDepth,
+							resumeAfterCopy );
 					} else {
 						copied = VK_Exec_CopyRender( cmd->image, cmd->x, cmd->y,
-							cmd->imageWidth, cmd->imageHeight, cmd->cubeFace, cmd->copyDepth );
+							cmd->imageWidth, cmd->imageHeight, cmd->cubeFace, cmd->copyDepth,
+							resumeAfterCopy );
 					}
 				}
 				if ( pendingSharedSubview != NULL
@@ -1535,8 +1570,8 @@ static bool VK_SoftParticleBlendSupported( int drawStateBits ) {
 		|| blendBits == ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE );
 }
 
-bool VK_SoftParticleStageSupported( const drawSurf_t *surf, const shaderStage_t *pStage ) {
-	if ( !R_SoftParticlesEnabled() || surf == NULL || pStage == NULL || surf->geo == NULL ) {
+bool VK_SoftParticleStageContractSupported( const drawSurf_t *surf, const shaderStage_t *pStage ) {
+	if ( surf == NULL || pStage == NULL || surf->geo == NULL ) {
 		return false;
 	}
 	if ( ( surf->dsFlags & DSF_BSE_EFFECT ) == 0 || ( surf->geo->surfaceFlags & STF_SOFT_PARTICLE_CANDIDATE ) == 0 ) {
@@ -1562,6 +1597,10 @@ bool VK_SoftParticleStageSupported( const drawSurf_t *surf, const shaderStage_t 
 	}
 	const idMaterial *shader = surf->material;
 	return shader != NULL && shader->GetSort() >= SS_FAR && shader->GetSort() < SS_POST_PROCESS;
+}
+
+bool VK_SoftParticleStageSupported( const drawSurf_t *surf, const shaderStage_t *pStage ) {
+	return R_SoftParticlesEnabled() && VK_SoftParticleStageContractSupported( surf, pStage );
 }
 
 // RB_SoftParticleStageVisible
@@ -1791,17 +1830,48 @@ void R_PrecacheLevelMaterialPrograms( void ) {
 	VK_GuiExecutor_PollAsyncPipelineWarmup();
 	const int start = Sys_Milliseconds();
 	int materials = 0, programs = 0;
+	bool hasPBR = false, hasBlend = false;
 	const int numMaterials = declManager->GetNumDecls( DECL_MATERIAL );
 	for ( int i = 0; i < numMaterials; i++ ) {
 		const idDecl *decl = declManager->DeclByIndex( DECL_MATERIAL, i, false );
 		if ( decl == NULL || decl->GetState() != DS_PARSED ) {
 			continue;
 		}
-		const int ready = VK_MaterialPrograms_Precache( static_cast<const idMaterial *>( decl ) );
+		const idMaterial *material = static_cast<const idMaterial *>( decl );
+		if ( material->HasPBR() ) {
+			hasPBR = true;
+			hasBlend |= material->GetPBRInfo().blendLayer.enabled;
+		}
+		const int ready = VK_MaterialPrograms_Precache( material );
 		if ( ready > 0 ) {
 			materials++;
 			programs += ready;
 		}
+	}
+	VK_GuiExecutor_QueuePBRShadowWarmup( hasPBR, hasBlend );
+	// Precompile retained-UI scope blur and masked-resolve GLSL programs behind
+	// the loading screen using transient stage descriptors (so synthetic
+	// materials are not created before their render-target images exist).
+	{
+		auto precacheRetainedGLSL = [&]( const char *progName, const char *parmName, const char *tex0, const char *tex1 ) {
+			newShaderStage_t tmp = {};
+			tmp.glslProgram = true;
+			idStr::Copynz( tmp.glslProgramName, progName, sizeof( tmp.glslProgramName ) );
+			tmp.numShaderParms = 1;
+			idStr::Copynz( tmp.shaderParmNames[0], parmName, sizeof( tmp.shaderParmNames[0] ) );
+			tmp.shaderParmNumRegisters[0] = 4;
+			tmp.numShaderTextures = tex1 != NULL ? 2 : 1;
+			idStr::Copynz( tmp.shaderTextureNames[0], tex0, sizeof( tmp.shaderTextureNames[0] ) );
+			if ( tex1 != NULL ) {
+				idStr::Copynz( tmp.shaderTextureNames[1], tex1, sizeof( tmp.shaderTextureNames[1] ) );
+			}
+			if ( VK_MaterialPrograms_Validate( &tmp ) ) {
+				materials++;
+				programs++;
+			}
+		};
+		precacheRetainedGLSL( "glsl/retained_blur.glsl", "blur", "Source", NULL );
+		precacheRetainedGLSL( "_retained/blurMaskedResolve", "resolveParams", "Source", "Mask" );
 	}
 	common->Printf( "Vulkan: %d authored program stages of %d materials ready in %d msec\n",
 			programs, materials, Sys_Milliseconds() - start );
@@ -1824,6 +1894,8 @@ void R_FreeGLSLProgram( newShaderStage_t *stage ) {
 	stage->glslProgramLoaded = false;
 	stage->glslProgramValid = false;
 	stage->glslProgramGeneration = 0;
+	stage->glslNativeFamily = 0;
+	stage->glslSourceGeneration = 0;
 }
 
 void R_ListGLSLPrograms_f( const idCmdArgs &args ) {
@@ -1853,17 +1925,17 @@ void R_ReportShaderPrograms_f( const idCmdArgs &args ) {
 }
 
 bool R_ValidateGLSLProgram( newShaderStage_t *stage ) {
-	// The preceding handoff validated this immutable material. During full
-	// overlap the worker never rewrites these fields, so a producer lookup can
-	// use the result without joining. New/reloaded programs still join first.
-	if ( !R_RenderThread_OnRenderThread() && R_RenderThread_FrontEndMayOverlap()
-		&& stage != NULL && stage->glslProgramLoaded && stage->glslProgramGeneration == tr.glContextGeneration ) {
-		return stage->glslProgramValid;
-	}
-	R_RenderThread_Sync( "material program validation" );
 	if ( stage == NULL || !stage->glslProgram ) {
 		return false;
 	}
+	const int sourceGeneration = VK_MaterialPrograms_SourceGeneration();
+	// Already validated for the current context and source generation: avoid
+	// taking nativeFamilyMutex and hashing the program key on every draw.
+	if ( stage->glslProgramLoaded && stage->glslProgramGeneration == tr.glContextGeneration
+			&& stage->glslSourceGeneration == sourceGeneration ) {
+		return stage->glslProgramValid;
+	}
+	R_RenderThread_Sync( "material program validation" );
 
 	const vkGLSLProgramFamily_t family =
 			R_GetGLSLProgramFamily( stage->glslProgramName );
@@ -1874,6 +1946,8 @@ bool R_ValidateGLSLProgram( newShaderStage_t *stage ) {
 	stage->glslProgramLoaded = true;
 	stage->glslProgramValid = supported;
 	stage->glslProgramGeneration = tr.glContextGeneration;
+	stage->glslNativeFamily = static_cast<int>( family );
+	stage->glslSourceGeneration = sourceGeneration;
 	// Vulkan pipelines belong to the native caches. Keep all GL
 	// object handles zero so material teardown cannot mistake native Vulkan
 	// identities for live OpenGL resources.
@@ -2044,7 +2118,9 @@ void R_RenderGraphResources_PrintGfxInfo( void ) {
 	common->Printf( "Vulkan images: resident=%d capacity=%d\n", VK_Image_GetResidentCount(), VK_MAX_IMAGES );
 	VK_Device_PrintPipelineInfo();
 	VK_Device_PrintSwapchainInfo();
+	VK_LowLatency_PrintInfo();
 	VK_RayTracing_PrintInfo();
+	VK_Diagnostics_PrintSummary();
 }
 
 void R_RendererVulkanMemoryInfo_f( const idCmdArgs &args ) {
@@ -2054,7 +2130,32 @@ void R_RendererVulkanMemoryInfo_f( const idCmdArgs &args ) {
 	VK_Device_PrintPipelineInfo();
 	VK_Device_PrintSwapchainInfo();
 	VK_RayTracing_PrintInfo();
+	VK_Diagnostics_PrintSummary();
 	VK_Exec_PrintResourceInfo( args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "reset" ) == 0 );
+}
+
+void R_RendererVulkanCheckpoints_f( const idCmdArgs &args ) {
+	int recentCount = 16;
+	if ( args.Argc() > 1 ) {
+		recentCount = atoi( args.Argv( 1 ) );
+	}
+	VK_Checkpoint_PrintInfo( recentCount );
+}
+
+void R_RendererVulkanPipelineStats_f( const idCmdArgs &args ) {
+	if ( args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "reset" ) == 0 ) {
+		R_RenderThread_Sync( "vulkan pipeline stats reset" );
+		VK_PipelineExec_Reset();
+		common->Printf( "Vulkan pipeline executable snapshots cleared.\n" );
+		return;
+	}
+	if ( args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "dump" ) == 0 ) {
+		const char *filter = args.Argc() > 2 ? args.Argv( 2 ) : NULL;
+		VK_PipelineExec_PrintStats( filter, true );
+		return;
+	}
+	const char *filter = args.Argc() > 1 ? args.Argv( 1 ) : NULL;
+	VK_PipelineExec_PrintStats( filter, false );
 }
 
 void R_RendererVulkanRTInfo_f( const idCmdArgs &args ) {

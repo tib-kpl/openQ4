@@ -761,6 +761,7 @@ bool					AimAssistRedirect( const idVec3 &origin, idMat3 &axis );
 
  	float					DefaultFov( void ) const;
  	float					CalcFov( bool honorZoom );
+	void					SetScriptFovOffset( float offset ) { cachedScriptFovOffset = offset; }
 	void					CalculateViewWeaponPos( idVec3 &origin, idMat3 &axis, const idVec3 *viewOriginOverride = NULL, const idMat3 *viewAxisOverride = NULL );
 	void					GetViewPos( idVec3 &origin, idMat3 &axis ) const;
 
@@ -1348,6 +1349,9 @@ private:
 	idInterpolate<float>	zoomFov;
 	idInterpolate<float>	centerView;
 	bool					fxFov;
+	float					cachedScriptFovOffset;		// transient cache of spawnArgs "openq4_scriptFovOffset"
+	const idUserInterface *	lastPresentedScopeGui;		// transient yaw dedup cache for UpdateZoomGuiViewState
+	float					lastPresentedScopeYaw;
 
 	// Deterministic benchmark view sweep.  Driven entirely from game time so
 	// automated performance captures can pan the camera without synthesizing
@@ -1866,6 +1870,10 @@ ID_INLINE bool idPlayer::IsWaitingForPredictAck( void ) const {
 // openQ4 (PAD-03): forget the local player's aim-assist target and published
 // values; MapShutdown calls it when it resets the in_aimAssist* cvars
 void Player_ResetAimAssist( void );
+
+// Parse a multiplayer player visibility color: 0..1 float triple, 0..255 triple,
+// #RGB/#RRGGBB/#RRGGBBAA hex, or common color name ("red", "cyan", "green", etc.).
+bool Player_ParseVisibilityColor( const char *text, idVec3 &color );
 
 #endif /* !__GAME_PLAYER_H__ */
 

@@ -439,7 +439,7 @@ bool idRenderModelMD5::WriteLevelLoadCachePayload( idFile &file ) const {
 
 	idRenderModelCacheWriter writer( file );
 	if ( !writer.WriteUnsignedInt( MD5_MODEL_CACHE_MAGIC ) || !writer.WriteInt( MD5_MODEL_CACHE_VERSION )
-		|| !idRenderModelStatic::WriteLevelLoadCachePayload( file ) || !writer.WriteInt( joints.Num() ) ) {
+		|| !idRenderModelStatic::WriteStaticLevelLoadCachePayload( writer ) || !writer.WriteInt( joints.Num() ) ) {
 		return false;
 	}
 
@@ -545,22 +545,82 @@ bool idRenderModelMD5::WriteLevelLoadCachePayload( idFile &file ) const {
 		if ( !writer.WriteInt( mesh.numWeights ) || !writer.WriteInt( storedWeightCount ) ) {
 			return false;
 		}
-		for ( int i = 0; i < storedWeightCount; ++i ) {
-			const jointWeight_t &weight = mesh.weights[i];
-			if ( weight.weight < 0.0f || weight.jointMatOffset < 0
-				|| ( weight.jointMatOffset % static_cast<int>( sizeof( idJointMat ) ) ) != 0
-				|| weight.jointMatOffset / static_cast<int>( sizeof( idJointMat ) ) >= joints.Num()
-				|| weight.nextVertexOffset <= 0
-				|| !writer.WriteFloat( weight.weight ) || !writer.WriteInt( weight.jointMatOffset )
-				|| !writer.WriteInt( weight.nextVertexOffset ) || !writer.WriteVec4( mesh.scaledBaseVectors[i] ) ) {
+		if ( !Swap_IsBigEndian() ) {
+			byte weightChunk[256 * 28];
+			int chunkBytes = 0;
+			for ( int i = 0; i < storedWeightCount; ++i ) {
+				const jointWeight_t &weight = mesh.weights[i];
+				const idVec4 &baseVec = mesh.scaledBaseVectors[i];
+				if ( weight.weight < 0.0f || weight.jointMatOffset < 0
+					|| ( weight.jointMatOffset % static_cast<int>( sizeof( idJointMat ) ) ) != 0
+					|| weight.jointMatOffset / static_cast<int>( sizeof( idJointMat ) ) >= joints.Num()
+					|| weight.nextVertexOffset <= 0
+					|| !R_RenderModelCacheFloatIsFinite( weight.weight )
+					|| !R_RenderModelCacheFloatIsFinite( baseVec.x )
+					|| !R_RenderModelCacheFloatIsFinite( baseVec.y )
+					|| !R_RenderModelCacheFloatIsFinite( baseVec.z )
+					|| !R_RenderModelCacheFloatIsFinite( baseVec.w ) ) {
+					return false;
+				}
+				byte *dst = weightChunk + chunkBytes;
+				memcpy( dst + 0, &weight.weight, 4 );
+				memcpy( dst + 4, &weight.jointMatOffset, 4 );
+				memcpy( dst + 8, &weight.nextVertexOffset, 4 );
+				memcpy( dst + 12, &baseVec.x, 16 );
+				chunkBytes += 28;
+				if ( chunkBytes == sizeof( weightChunk ) ) {
+					if ( !writer.WriteBytes( weightChunk, chunkBytes ) ) {
+						return false;
+					}
+					chunkBytes = 0;
+				}
+			}
+			if ( chunkBytes > 0 && !writer.WriteBytes( weightChunk, chunkBytes ) ) {
 				return false;
 			}
-		}
-		for ( int i = 0; i < mesh.numWeights; ++i ) {
-			if ( !writer.WriteVec4( mesh.scaledWeights[i] )
-				|| !writer.WriteInt( mesh.weightIndex[i * 2 + 0] )
-				|| !writer.WriteInt( mesh.weightIndex[i * 2 + 1] ) ) {
+
+			byte scaledChunk[256 * 24];
+			chunkBytes = 0;
+			for ( int i = 0; i < mesh.numWeights; ++i ) {
+				const idVec4 &sw = mesh.scaledWeights[i];
+				if ( !R_RenderModelCacheFloatIsFinite( sw.x )
+					|| !R_RenderModelCacheFloatIsFinite( sw.y )
+					|| !R_RenderModelCacheFloatIsFinite( sw.z )
+					|| !R_RenderModelCacheFloatIsFinite( sw.w ) ) {
+					return false;
+				}
+				byte *dst = scaledChunk + chunkBytes;
+				memcpy( dst + 0, &sw.x, 16 );
+				memcpy( dst + 16, &mesh.weightIndex[i * 2 + 0], 8 );
+				chunkBytes += 24;
+				if ( chunkBytes == sizeof( scaledChunk ) ) {
+					if ( !writer.WriteBytes( scaledChunk, chunkBytes ) ) {
+						return false;
+					}
+					chunkBytes = 0;
+				}
+			}
+			if ( chunkBytes > 0 && !writer.WriteBytes( scaledChunk, chunkBytes ) ) {
 				return false;
+			}
+		} else {
+			for ( int i = 0; i < storedWeightCount; ++i ) {
+				const jointWeight_t &weight = mesh.weights[i];
+				if ( weight.weight < 0.0f || weight.jointMatOffset < 0
+					|| ( weight.jointMatOffset % static_cast<int>( sizeof( idJointMat ) ) ) != 0
+					|| weight.jointMatOffset / static_cast<int>( sizeof( idJointMat ) ) >= joints.Num()
+					|| weight.nextVertexOffset <= 0
+					|| !writer.WriteFloat( weight.weight ) || !writer.WriteInt( weight.jointMatOffset )
+					|| !writer.WriteInt( weight.nextVertexOffset ) || !writer.WriteVec4( mesh.scaledBaseVectors[i] ) ) {
+					return false;
+				}
+			}
+			for ( int i = 0; i < mesh.numWeights; ++i ) {
+				if ( !writer.WriteVec4( mesh.scaledWeights[i] )
+					|| !writer.WriteInt( mesh.weightIndex[i * 2 + 0] )
+					|| !writer.WriteInt( mesh.weightIndex[i * 2 + 1] ) ) {
+					return false;
+				}
 			}
 		}
 
@@ -584,14 +644,22 @@ bool idRenderModelMD5::WriteLevelLoadCachePayload( idFile &file ) const {
 				return false;
 			}
 		}
-		idList<int> indexPairs;
-		indexPairs.SetNum( deform.numIndexes * 2 );
-		for ( int i = 0; i < deform.numIndexes; ++i ) {
-			indexPairs[i * 2 + 0] = deform.indexes[i];
-			indexPairs[i * 2 + 1] = deform.silIndexes[i];
-		}
-		if ( !writer.WriteIntArray( indexPairs.Ptr(), indexPairs.Num() ) ) {
-			return false;
+		{
+			int pairChunk[512];
+			int chunkCount = 0;
+			for ( int i = 0; i < deform.numIndexes; ++i ) {
+				pairChunk[chunkCount++] = deform.indexes[i];
+				pairChunk[chunkCount++] = deform.silIndexes[i];
+				if ( chunkCount == 512 ) {
+					if ( !writer.WriteIntArray( pairChunk, chunkCount ) ) {
+						return false;
+					}
+					chunkCount = 0;
+				}
+			}
+			if ( chunkCount > 0 && !writer.WriteIntArray( pairChunk, chunkCount ) ) {
+				return false;
+			}
 		}
 		if ( !writer.WriteInt( deform.numMirroredVerts ) ) {
 			return false;
@@ -682,7 +750,7 @@ bool idRenderModelMD5::WriteLevelLoadCachePayload( idFile &file ) const {
 			return false;
 		}
 	}
-	return writer.IsValid();
+	return writer.Flush() && writer.IsValid();
 }
 
 bool idRenderModelMD5::ReadLevelLoadCachePayload( idFile &file ) {
@@ -695,7 +763,7 @@ bool idRenderModelMD5::ReadLevelLoadCachePayload( idFile &file ) {
 	}
 
 	idRenderModelMD5 staged;
-	if ( !staged.idRenderModelStatic::ReadLevelLoadCachePayload( file ) || staged.surfaces.Num() != 0 ) {
+	if ( !staged.idRenderModelStatic::ReadStaticLevelLoadCachePayload( reader ) || staged.surfaces.Num() != 0 ) {
 		return false;
 	}
 
@@ -1906,6 +1974,8 @@ void idRenderModelMD5::InitFromFile( const char *fileName ) {
 	LoadModel();
 }
 
+#include "Model_md5_prisoner.inl"
+
 /*
 ====================
 idRenderModelMD5::LoadModel
@@ -1925,6 +1995,10 @@ void idRenderModelMD5::LoadModel() {
 	idMD5Joint	*joint;
 	idJointMat *poseMat3;
 	const idStr sourceName = name;
+	// This virtual mesh depends on two installed files. Neither one's cache
+	// stamp alone identifies it. Assemble once per load, never persist it.
+	const bool prisoner = !sourceName.Icmp( "models/openq4/awakening/prisoner.md5mesh" ) && FS_AwakeningActive();
+	const char *rig = prisoner ? "models/characters/marine/newmarine_mesh2.md5mesh" : sourceName.c_str();
 
 	if ( !purged ) {
 		PurgeModel();
@@ -1946,7 +2020,7 @@ void idRenderModelMD5::LoadModel() {
 		requestedSubdivLevel, static_cast<int>( requestedSubdivScope ),
 		requestedCreaseAngle, requestedStrength );
 	const idStr cacheSettings = cacheSettingsBuffer;
-	if ( R_TryReadGeneratedRenderModelCache( *this, sourceName.c_str(),
+	if ( !prisoner && R_TryReadGeneratedRenderModelCache( *this, sourceName.c_str(),
 			MD5_MODEL_GENERATED_CACHE_PARSER_VERSION, cacheSettings.c_str() ) ) {
 		if ( name.Icmp( sourceName ) == 0 ) {
 			loadedSubdivLevel = requestedSubdivLevel;
@@ -1962,7 +2036,7 @@ void idRenderModelMD5::LoadModel() {
 		name = sourceName;
 	}
 
-	if ( !parser.LoadFile( sourceName ) ) {
+	if ( !parser.LoadFile( rig ) ) {
 		MakeDefaultModel();
 		purged = false;
 		return;
@@ -2001,7 +2075,7 @@ void idRenderModelMD5::LoadModel() {
 		parser.Error( "Invalid size: %d", num );
 	}
 	meshes.SetGranularity( 1 );
-	meshes.SetNum( num );
+	meshes.SetNum( prisoner ? 2 : num );
 
 	//
 	// parse joints
@@ -2029,7 +2103,8 @@ void idRenderModelMD5::LoadModel() {
 		skinSpaceToLocalMats[i].Invert();
 	}
 
-	if ( requestedSubdivLevel <= 0 || requestedStrength <= 0.0f ) {
+	const bool subdivide = requestedSubdivLevel > 0 && requestedStrength > 0.0f;
+	if ( !prisoner && !subdivide ) {
 		for( i = 0; i < meshes.Num(); i++ ) {
 			parser.ExpectTokenString( "mesh" );
 			meshes[ i ].ParseMesh( parser, defaultPose.Num(), poseMat3 );
@@ -2038,12 +2113,22 @@ void idRenderModelMD5::LoadModel() {
 		idList<md5ParsedMesh_s> parsedMeshes;
 		parsedMeshes.SetGranularity( 1 );
 		parsedMeshes.SetNum( meshes.Num() );
+		idList<idVec3> prisonerNormals[2];
+		if ( prisoner && !R_AssemblePrisoner( *this, poseMat3, skinSpaceToLocalMats.Ptr(), parsedMeshes.Ptr(), prisonerNormals ) ) {
+			common->Warning( "Cannot fit the installed medical marine to the Awakening prisoner rig" );
+			PurgeModel();
+			MakeDefaultModel();
+			purged = false;
+			return;
+		}
 		bool anyEligible = false;
 
 		std::vector<md5RefinementMeshInput_t> refineInputs( static_cast<size_t>( meshes.Num() ) );
 		for ( i = 0; i < meshes.Num(); ++i ) {
-			parser.ExpectTokenString( "mesh" );
-			R_ParseMD5MeshData( parser, defaultPose.Num(), parsedMeshes[i] );
+			if ( !prisoner ) {
+				parser.ExpectTokenString( "mesh" );
+				R_ParseMD5MeshData( parser, defaultPose.Num(), parsedMeshes[i] );
+			}
 
 			const md5ParsedMesh_s &parsed = parsedMeshes[i];
 			const idMaterial *mat = parsed.shader;
@@ -2054,7 +2139,7 @@ void idRenderModelMD5::LoadModel() {
 				&& ( mat->IsDrawn() || mat->SurfaceCastsShadow() ) );
 
 			md5RefinementMode_t mode = MD5_REFINE_MODE_DEFAULT;
-			const bool eligible = nonCollision
+			const bool eligible = subdivide && nonCollision
 				&& parsed.texCoords.Num() > 0
 				&& parsed.numTris > 0
 				&& Md5RefinementCore_ResolveSubMeshPolicy( sourceName.c_str(), mat->GetName(), requestedSubdivScope, mode );
@@ -2100,12 +2185,19 @@ void idRenderModelMD5::LoadModel() {
 				in.indexes[idx] = parsed.tris[idx];
 			}
 
-			R_DeriveUnrefinedBindPoseNormals( parsed, in.positions, in.shadingNormals );
+			if ( prisoner ) {
+				for ( int v = 0; v < vertCount; ++v ) {
+					const idVec3 &n = prisonerNormals[i][v];
+					in.shadingNormals.push_back( Md5RefinementCoreDetail::MakeVec3( n.x, n.y, n.z ) );
+				}
+			} else {
+				R_DeriveUnrefinedBindPoseNormals( parsed, in.positions, in.shadingNormals );
+			}
 		}
 
 		if ( !anyEligible ) {
 			for ( i = 0; i < meshes.Num(); ++i ) {
-				meshes[i].BuildFromParsedMesh( parsedMeshes[i], defaultPose.Num(), poseMat3, NULL );
+				meshes[i].BuildFromParsedMesh( parsedMeshes[i], defaultPose.Num(), poseMat3, prisoner ? &prisonerNormals[i] : NULL );
 			}
 		} else {
 			md5RefinementParams_t refineParams;
@@ -2123,7 +2215,7 @@ void idRenderModelMD5::LoadModel() {
 				const md5ParsedMesh_s &origParsed = parsedMeshes[i];
 				const md5RefinementMeshOutput_t &refined = refineOutputs[i];
 				if ( !refined.refined ) {
-					meshes[i].BuildFromParsedMesh( origParsed, defaultPose.Num(), poseMat3, NULL );
+					meshes[i].BuildFromParsedMesh( origParsed, defaultPose.Num(), poseMat3, prisoner ? &prisonerNormals[i] : NULL );
 					continue;
 				}
 
@@ -2216,10 +2308,12 @@ void idRenderModelMD5::LoadModel() {
 	loadedSubdivStrength = requestedStrength;
 
 	// set the timestamp for reloadmodels
-	fileSystem->ReadFile( sourceName, NULL, &timeStamp );
+	fileSystem->ReadFile( rig, NULL, &timeStamp );
 	purged = false;
-	R_WriteGeneratedRenderModelCache( *this, sourceName.c_str(),
-		MD5_MODEL_GENERATED_CACHE_PARSER_VERSION, cacheSettings.c_str() );
+	if ( !prisoner ) {
+		R_WriteGeneratedRenderModelCache( *this, sourceName.c_str(),
+			MD5_MODEL_GENERATED_CACHE_PARSER_VERSION, cacheSettings.c_str() );
+	}
 }
 
 /*

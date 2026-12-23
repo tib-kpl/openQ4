@@ -30,6 +30,9 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include "EmissiveFillLights.h"
+#include "MaterialLightingHelpers.h"
+#include "RasterSmoke.h"
 #include "VolumetricLighting.h"
 #if !defined( OPENQ4_RENDERER_VK_MODULE ) && !defined( OPENQ4_RENDERER_GLES_MODULE )
 #include "draw_pbr.h"
@@ -527,6 +530,23 @@ idCVar r_hdrAdaptUpSpeed( "r_hdrAdaptUpSpeed", "3.0", CVAR_RENDERER | CVAR_ARCHI
 idCVar r_hdrAdaptDownSpeed( "r_hdrAdaptDownSpeed", "1.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "adaptation speed when exposure needs to darken", 0.01f, 16.0f );
 idCVar r_hdrHighlightDesaturation( "r_hdrHighlightDesaturation", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "desaturate tone-mapped highlights before the final clamp", 0.0f, 1.0f );
 idCVar r_hdrGamutCompression( "r_hdrGamutCompression", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "compress saturated highlights before the final clamp", 0.0f, 4.0f );
+// Opt-in filmic tone-mapping curves, scotopic low-light adaptation, 3D color-grading LUTs (REN-27) and SDR blue-noise dithering (REN-15).
+idCVar r_dither( "r_dither", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable opt-in triangular-distribution 64x64 blue-noise output dithering on 8-bit SDR frames (auto-bypassed on HDR10/scRGB output)" );
+idCVar r_ditherStrength( "r_ditherStrength", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "blue-noise output dithering amplitude in 8-bit quantization steps (1.0 = +/-1/255 TPDF)", 0.0f, 2.0f );
+idCVar r_hdrToneMapCurve( "r_hdrToneMapCurve", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "filmic tone-mapping curve when r_hdrToneMap is enabled: 0 = Stock (default), 1 = ACES Filmic, 2 = AgX, 3 = Khronos PBR Neutral, 4 = Extended Reinhard", 0, 4, idCmdSystem::ArgCompletion_Integer<0,4> );
+idCVar r_hdrHighlightKnee( "r_hdrHighlightKnee", "0.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "highlight shoulder start knee for filmic tone mapping (0.5 keeps stock curve byte-identical)", 0.1f, 0.95f );
+idCVar r_hdrOverbrightHeadroom( "r_hdrOverbrightHeadroom", "0.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "extra highlight headroom preserved for additive self-illuminated peaks above 1.0 (0.0 = off)", 0.0f, 1.0f );
+idCVar r_hdrScotopic( "r_hdrScotopic", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable opt-in scotopic low-light eye-adaptation desaturation and dark-room film grain" );
+idCVar r_hdrScotopicStrength( "r_hdrScotopicStrength", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "maximum scotopic low-light desaturation and Purkinje cool shift in dark interiors", 0.0f, 1.0f );
+idCVar r_hdrScotopicGrain( "r_hdrScotopicGrain", "0.018", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "low-light blue-noise film grain amplitude when r_hdrScotopic is enabled", 0.0f, 0.15f );
+idCVar r_hdrScotopicThreshold( "r_hdrScotopicThreshold", "0.12", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "adapted scene luminance threshold below which scotopic cues smoothly engage", 0.01f, 1.0f );
+idCVar r_hdrColorGradeLut( "r_hdrColorGradeLut", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "opt-in CPU-baked 3D-in-2D color-grading strip LUT: 0 = Off, 1 = Custom, 2 = Strogg Cold Steel, 3 = Marine Warm Amber, 4 = High-Contrast Filmic, 5 = Bleach Bypass", 0, 5, idCmdSystem::ArgCompletion_Integer<0,5> );
+idCVar r_hdrLutStrength( "r_hdrLutStrength", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "blend amount for the 3D color-grading LUT", 0.0f, 1.0f );
+idCVar r_hdrLutBlackLevel( "r_hdrLutBlackLevel", "0.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "black-point floor / cinema lift baked into the 3D color-grading LUT", -0.1f, 0.15f );
+idCVar r_hdrLutShadows( "r_hdrLutShadows", "1.0 1.0 1.0", CVAR_RENDERER | CVAR_ARCHIVE, "RGB 3-band shadow tone tint baked into the 3D color-grading LUT (\"r g b\")" );
+idCVar r_hdrLutMidtones( "r_hdrLutMidtones", "1.0 1.0 1.0", CVAR_RENDERER | CVAR_ARCHIVE, "RGB 3-band midtone tone tint baked into the 3D color-grading LUT (\"r g b\")" );
+idCVar r_hdrLutHighlights( "r_hdrLutHighlights", "1.0 1.0 1.0", CVAR_RENDERER | CVAR_ARCHIVE, "RGB 3-band highlight tone tint baked into the 3D color-grading LUT (\"r g b\")" );
+idCVar r_hdrLutBlendMode( "r_hdrLutBlendMode", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "blend operator baked into the 3D color-grading LUT: 0 = Normal, 1 = Soft Light, 2 = Overlay", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 idCVar r_hdrSRGBTextures( "r_hdrSRGBTextures", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "experimental strict sRGB texture decode path; disabled by default until the full renderer is linearized" );
 idCVar r_hdrSRGB( "r_hdrSRGB", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "experimental final framebuffer sRGB conversion path; disabled by default until the full renderer is linearized" );
 idCVar r_hdrDebugView( "r_hdrDebugView", "0", CVAR_RENDERER | CVAR_INTEGER, "HDR debug view: 0 = off, 1 = pre-tonemap heatmap, 2 = log-luminance grayscale", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
@@ -537,6 +557,21 @@ idCVar r_hdrOutputPeak( "r_hdrOutputPeak", "0", CVAR_RENDERER | CVAR_ARCHIVE | C
 idCVar r_hdrOutputPaperWhite( "r_hdrOutputPaperWhite", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "brightness of SDR white (the interface and everything below the tone curve's shoulder) on an HDR display, in nits; 0 = the operating system's SDR content brightness, or 200 when it reports nothing", 0.0f, 1000.0f );
 idCVar r_hdrOutputSDRCurve( "r_hdrOutputSDRCurve", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "how HDR output decodes the SDR composition: 0 = gamma 2.2, as an SDR monitor shows it, 1 = piecewise sRGB, as the Windows desktop shows SDR applications in HDR mode", 0, 1, idCmdSystem::ArgCompletion_Integer<0,1> );
 idCVar r_hdrOutputCalibration( "r_hdrOutputCalibration", "0", CVAR_RENDERER | CVAR_INTEGER, "HDR calibration pattern: 0 = off, 1 = top reference strip over the frame (peak clip and paper white), 2 = dedicated full-screen calibration screen (peak clip, paper white, mid-grey/shadow detail, highlight & colour ramps above the bottom UI dock)", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
+// Opt-in auto-synthesized emissive-surface and in-world GUI fill lights (REN-25).
+idCVar r_emissiveFillLights( "r_emissiveFillLights", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable opt-in auto-synthesized projected fill lights from bright in-world GUI consoles, emissive panels, and view weapons" );
+idCVar r_emissiveFillMaxLights( "r_emissiveFillMaxLights", "8", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "maximum auto-synthesized emissive fill lights injected per view", 1, 32, idCmdSystem::ArgCompletion_Integer<1,32> );
+idCVar r_emissiveFillRadius( "r_emissiveFillRadius", "128.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "maximum forward reach / radius soft cap in world units for emissive and GUI fill lights", 24.0f, 384.0f );
+idCVar r_emissiveFillCone( "r_emissiveFillCone", "120.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "projected cone spread angle in degrees for auto-synthesized emissive fill lights", 45.0f, 155.0f );
+idCVar r_emissiveFillFalloff( "r_emissiveFillFalloff", "2.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "forward distance attenuation exponent for auto-synthesized emissive fill lights (1 = linear, 2 = quadratic)", 0.5f, 4.0f );
+idCVar r_emissiveFillIntensity( "r_emissiveFillIntensity", "0.65", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "overall intensity scale for auto-synthesized emissive fill lights", 0.0f, 2.0f );
+idCVar r_emissiveFillSaturation( "r_emissiveFillSaturation", "1.15", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "color saturation multiplier for auto-synthesized emissive fill lights", 0.0f, 2.0f );
+idCVar r_emissiveFillSpecular( "r_emissiveFillSpecular", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "allow specular highlights from auto-synthesized emissive fill lights (0 = diffuse-only bounce)" );
+idCVar r_emissiveFillGui( "r_emissiveFillGui", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "synthesize fill lights from bright in-world GUI consoles and screens when r_emissiveFillLights is enabled" );
+idCVar r_emissiveFillSurfaces( "r_emissiveFillSurfaces", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "synthesize fill lights from emissive world and prop surfaces when r_emissiveFillLights is enabled" );
+idCVar r_emissiveFillWeapon( "r_emissiveFillWeapon", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "synthesize short-range emissive fill from glowing view-weapon displays and coils when r_emissiveFillLights is enabled" );
+idCVar r_emissiveFillWeaponRadius( "r_emissiveFillWeaponRadius", "56.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "short-range reach cap in world units for view-weapon emissive fill lights", 16.0f, 160.0f );
+idCVar r_emissiveFillMaxDist( "r_emissiveFillMaxDist", "768.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "maximum camera distance in world units for auto-synthesized emissive fill lights (smooth fade over outer 30%)", 128.0f, 4096.0f );
+idCVar r_showEmissiveFillLights( "r_showEmissiveFillLights", "0", CVAR_RENDERER | CVAR_BOOL, "debug overlay drawing origins, forward normals, and bounds of synthesized emissive fill lights" );
 idCVar r_crt( "r_crt", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable CRT monitor post-process" );
 idCVar r_crtAmount( "r_crtAmount", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "overall blend amount for the CRT monitor post-process", 0.0f, 1.0f );
 idCVar r_crtScanlineStrength( "r_crtScanlineStrength", "0.55", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "scanline intensity for the CRT monitor post-process", 0.0f, 1.0f );
@@ -598,6 +633,7 @@ idCVar r_ttfFontDebug( "r_ttfFontDebug", "0", CVAR_RENDERER | CVAR_BOOL, "dump e
 idCVar r_useShadowMap( "r_useShadowMap", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use a simple shadow-map path for projected and point lights when supported" );
 idCVar r_shadowMapCSM( "r_shadowMapCSM", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use projected-light cascaded shadow maps when shadow maps are enabled" );
 idCVar r_shadowMapHashedAlpha( "r_shadowMapHashedAlpha", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use hashed alpha testing for perforated shadow-map casters when supported" );
+idCVar r_shadowMapAlphaDensity( "r_shadowMapAlphaDensity", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "perforated shadow-map caster density multiplier for grates and foliage (1.0 = exact stock coverage, lower values dither perforations)", 0.0f, 1.0f );
 idCVar r_shadowMapCharacterSelfShadow( "r_shadowMapCharacterSelfShadow", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "under shadow-mapped lights, animated characters shadow themselves, each other and props although their materials say noSelfShadow; 0 keeps the original rule" );
 idCVar r_shadowMapTranslucentMoments( "r_shadowMapTranslucentMoments", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "accumulate experimental translucent shadow moments for blended casters" );
 idCVar r_shadowMapTranslucentDensity( "r_shadowMapTranslucentDensity", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "density scale applied when resolving translucent shadow moments", 0.0f, 8.0f );
@@ -754,10 +790,197 @@ bool R_HeatHazeDepthRejectCaptures( void ) {
 }
 
 idCVar r_softParticleFadeDistance( "r_softParticleFadeDistance", "64", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "world-unit distance over which r_softParticles fades particle intersections", 1.0f, 512.0f );
+// Opt-in environment-aware lit and absorbing raster smoke (REN-24).
+idCVar r_smokeLighting( "r_smokeLighting", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable opt-in environment-aware lighting, dark-corridor fade, and soot absorption on raster smoke, steam, and dust particles" );
+idCVar r_smokeDarknessFade( "r_smokeDarknessFade", "0.75", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "strength of dark-corridor background luminance attenuation on lit raster smoke", 0.0f, 1.0f );
+idCVar r_smokeDarknessFloor( "r_smokeDarknessFloor", "0.18", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "minimum residual luminance floor for raster smoke in unlit dark rooms", 0.0f, 1.0f );
+idCVar r_smokeLightStrength( "r_smokeLightStrength", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "modulation strength for nearby scene-light 6-axis cube and prime-light smoke illumination", 0.0f, 2.0f );
+idCVar r_smokeAbsorbDensity( "r_smokeAbsorbDensity", "0.65", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "soot core darkening and alpha-absorption density multiplier for raster smoke", 0.0f, 1.5f );
+idCVar r_smokeForwardScatter( "r_smokeForwardScatter", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "Henyey-Greenstein forward-scattering anisotropy g for backlit raster smoke plumes", 0.0f, 0.85f );
 idCVar r_enhancedMaterials( "r_enhancedMaterials", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use enhanced GLSL interaction shading for existing materials when supported" );
 idCVar r_enhancedMaterialNormalScale( "r_enhancedMaterialNormalScale", "1.25", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "tangent-space normal XY scale when enhanced material shading is enabled", 0.5f, 2.0f );
 idCVar r_enhancedMaterialSpecularBoost( "r_enhancedMaterialSpecularBoost", "1.15", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "specular intensity scale when enhanced material shading is enabled", 0.0f, 4.0f );
 idCVar r_enhancedMaterialFresnel( "r_enhancedMaterialFresnel", "0.65", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "grazing-angle fresnel contribution when enhanced material shading is enabled", 0.0f, 1.0f );
+idCVar r_decalLitHighlights( "r_decalLitHighlights", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "scale non-glowing _add decal rim highlight stages (such as bullet holes) by underlying surface light instead of glowing in darkness" );
+idCVar r_contactShadows( "r_contactShadows", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable per-light screen-space contact shadows in direct lighting to ground fine crevices and prop contacts (auto-bypassed when ray-traced shadows are active)" );
+idCVar r_contactShadowsLength( "r_contactShadowsLength", "12.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "screen-space contact shadow ray march length in world units", 1.0f, 64.0f );
+idCVar r_contactShadowsThickness( "r_contactShadowsThickness", "4.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "screen-space contact shadow occluder thickness in world units", 0.5f, 32.0f );
+idCVar r_contactShadowsSteps( "r_contactShadowsSteps", "8", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "screen-space contact shadow ray march steps (4..16)", 4, 16, idCmdSystem::ArgCompletion_Integer<4,16> );
+idCVar r_contactShadowsStrength( "r_contactShadowsStrength", "0.85", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "maximum darkening applied by screen-space contact shadows", 0.0f, 1.0f );
+idCVar r_contactShadowsSoftness( "r_contactShadowsSoftness", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "edge softness for screen-space contact shadow transitions", 0.0f, 1.0f );
+idCVar r_contactShadowsBias( "r_contactShadowsBias", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "depth bias in world units along the ray to prevent contact shadow self-occlusion", 0.0f, 4.0f );
+idCVar r_contactShadowsFadeDist( "r_contactShadowsFadeDist", "768.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "view distance over which screen-space contact shadows smoothly fade out", 64.0f, 4096.0f );
+idCVar r_skinSubsurface( "r_skinSubsurface", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable asset-free analytical skin and flesh subsurface scattering (RGB wrapped diffuse and warm shadow penumbra scatter)" );
+idCVar r_skinSubsurfaceWrap( "r_skinSubsurfaceWrap", "0.42", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "RGB wrapped diffuse width for analytical skin subsurface scattering", 0.0f, 1.0f );
+idCVar r_skinSubsurfaceScatter( "r_skinSubsurfaceScatter", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "warm terminator scatter intensity for analytical skin subsurface scattering", 0.0f, 1.0f );
+idCVar r_skinSubsurfaceShadowTint( "r_skinSubsurfaceShadowTint", "0.45", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "warm red-shifted shadow penumbra transmission for analytical skin subsurface scattering", 0.0f, 1.0f );
+idCVar r_decalSurfaceResponse( "r_decalSurfaceResponse", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable physically reactive surface-modifying decals (wet blood sheen/meniscus relief, matte scorch/grime roughening and SSR modulation)" );
+idCVar r_decalBloodRoughness( "r_decalBloodRoughness", "0.12", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "dielectric specular roughness for reactive wet blood and slime decals", 0.04f, 0.50f );
+idCVar r_decalBloodSheen( "r_decalBloodSheen", "0.85", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "Fresnel specular clearcoat sheen intensity for reactive wet blood decals", 0.0f, 2.0f );
+idCVar r_decalBloodRelief( "r_decalBloodRelief", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "film-edge meniscus normal relief strength for reactive wet blood decals", 0.0f, 1.0f );
+idCVar r_decalMatteRoughness( "r_decalMatteRoughness", "0.92", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "target surface roughness over reactive matte grime, dirt, and scorch decals", 0.50f, 1.0f );
+idCVar r_decalMatteSpecDamp( "r_decalMatteSpecDamp", "0.85", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "underlying specular highlight suppression over reactive matte grime, dirt, and scorch decals", 0.0f, 1.0f );
+
+bool R_DecalStageUsesLitHighlightBlend( const idMaterial *shader, const shaderStage_t *stage ) {
+	if ( !r_decalLitHighlights.GetBool() || shader == NULL || stage == NULL ) {
+		return false;
+	}
+	const idImage *image = stage->texture.image;
+	const char *imageName = image != NULL ? image->GetName() : NULL;
+	const bool isDecalSort = shader->GetSort() >= SS_DECAL && shader->GetSort() < SS_FAR;
+	return openq4::material_lighting::DecalStageUsesLitHighlightBlendSpec(
+		isDecalSort,
+		stage->lighting == SL_AMBIENT,
+		stage->texture.texgen == TG_EXPLICIT,
+		stage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ),
+		GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE,
+		imageName,
+		shader->GetName() );
+}
+
+bool R_ContactShadowsViewActive( const viewDef_t *viewDef, bool rtShadowsActive ) {
+	if ( !r_contactShadows.GetBool() || rtShadowsActive || viewDef == NULL ) {
+		return false;
+	}
+	if ( r_contactShadowsStrength.GetFloat() <= 0.001f || r_contactShadowsLength.GetFloat() <= 0.01f ) {
+		return false;
+	}
+	return openq4::material_lighting::ContactShadowsProjectionSupported(
+		viewDef->projectionMatrix,
+		viewDef->obliqueNearPlane,
+		viewDef->isSubview || viewDef->superView != NULL || viewDef->isXraySubview,
+		viewDef->isMirror,
+		false );
+}
+
+bool R_SkinSubsurfaceActiveForMaterial( const idMaterial *shader ) {
+	return r_skinSubsurface.GetBool() && shader != NULL && shader->EligibleForSkinSubsurface();
+}
+
+int R_DecalStageSurfaceCoverageMode( const shaderStage_t *stage ) {
+	if ( stage == NULL || stage->texture.image == NULL ) {
+		return -1;
+	}
+	const int srcBlend = stage->drawStateBits & GLS_SRCBLEND_BITS;
+	const int dstBlend = stage->drawStateBits & GLS_DSTBLEND_BITS;
+	return openq4::material_lighting::DecalStageSurfaceCoverageModeSpec(
+		stage->lighting == SL_AMBIENT,
+		stage->texture.texgen == TG_EXPLICIT,
+		srcBlend, dstBlend,
+		GLS_SRCBLEND_SRC_ALPHA, GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA,
+		GLS_SRCBLEND_ZERO, GLS_DSTBLEND_ONE_MINUS_SRC_COLOR,
+		GLS_SRCBLEND_DST_COLOR, GLS_DSTBLEND_ZERO,
+		GLS_DSTBLEND_SRC_COLOR, GLS_SRCBLEND_ONE, GLS_DSTBLEND_ONE,
+		stage->texture.image->GetName() );
+}
+
+bool R_DecalSurfaceResponseViewEligible( const viewDef_t *viewDef ) {
+	if ( !r_decalSurfaceResponse.GetBool() || r_skipDecals.GetBool() || viewDef == NULL ) {
+		return false;
+	}
+	if ( viewDef->isSubview || viewDef->superView != NULL || viewDef->isXraySubview
+			|| viewDef->isMirror || ( viewDef->renderFlags & RF_PORTAL_SKY ) != 0 ) {
+		return false;
+	}
+	return viewDef->viewEntitys != NULL && viewDef->numDrawSurfs > 0;
+}
+
+int R_DecalSurface_CollectWetClearcoatLights( const viewDef_t *viewDef, const idVec3 &worldCenter,
+		float outPosRadius[ 4 ][ 4 ], float outColor[ 4 ][ 4 ] ) {
+	memset( outPosRadius, 0, sizeof( float ) * 16 );
+	memset( outColor, 0, sizeof( float ) * 16 );
+	if ( viewDef == NULL ) {
+		return 0;
+	}
+	float bestScores[ 4 ] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	int count = 0;
+	const float lightScale = Max( 0.25f, r_lightScale.GetFloat() * 0.5f );
+
+	for ( const viewLight_t *vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next ) {
+		if ( vLight->lightShader == NULL
+				|| vLight->lightShader->IsFogLight()
+				|| vLight->lightShader->IsBlendLight()
+				|| vLight->lightShader->IsAmbientLight() ) {
+			continue;
+		}
+		float lr = 1.0f, lg = 1.0f, lb = 1.0f;
+		if ( vLight->lightShader->GetNumStages() > 0 && vLight->shaderRegisters != NULL ) {
+			const shaderStage_t *ls = vLight->lightShader->GetStage( 0 );
+			if ( ls != NULL ) {
+				if ( vLight->shaderRegisters[ ls->conditionRegister ] == 0.0f ) {
+					continue;
+				}
+				lr = Max( 0.0f, vLight->shaderRegisters[ ls->color.registers[ 0 ] ] );
+				lg = Max( 0.0f, vLight->shaderRegisters[ ls->color.registers[ 1 ] ] );
+				lb = Max( 0.0f, vLight->shaderRegisters[ ls->color.registers[ 2 ] ] );
+			}
+		}
+		const float luma = lr * 0.2126f + lg * 0.7152f + lb * 0.0722f;
+		if ( luma <= 0.005f ) {
+			continue;
+		}
+
+		float px = vLight->globalLightOrigin.x;
+		float py = vLight->globalLightOrigin.y;
+		float pz = vLight->globalLightOrigin.z;
+		float invRadius = 0.0f;
+		float score = 0.0f;
+		if ( vLight->parallel ) {
+			idVec3 dir = vLight->globalLightOrigin - worldCenter;
+			if ( dir.Normalize() <= 1.0e-5f ) {
+				dir.Set( 0.0f, 0.0f, 1.0f );
+			}
+			px = dir.x;
+			py = dir.y;
+			pz = dir.z;
+			invRadius = -1.0f;
+			score = luma * 0.85f;
+		} else {
+			const float maxRadius = Max( 32.0f,
+				Max( idMath::Fabs( vLight->lightRadius.x ),
+					Max( idMath::Fabs( vLight->lightRadius.y ), idMath::Fabs( vLight->lightRadius.z ) ) ) );
+			// Expand radius modestly so nearby lights near the edge of a large decal still contribute smoothly.
+			const float effectiveRadius = maxRadius * 1.15f;
+			const float dist = ( vLight->globalLightOrigin - worldCenter ).Length();
+			if ( dist >= effectiveRadius ) {
+				continue;
+			}
+			const float t = 1.0f - ( dist / effectiveRadius );
+			invRadius = 1.0f / effectiveRadius;
+			score = luma * t * t;
+		}
+		if ( score <= 0.001f ) {
+			continue;
+		}
+
+		int slot = -1;
+		if ( count < 4 ) {
+			slot = count++;
+		} else {
+			int minIdx = 0;
+			for ( int i = 1; i < 4; ++i ) {
+				if ( bestScores[ i ] < bestScores[ minIdx ] ) {
+					minIdx = i;
+				}
+			}
+			if ( score > bestScores[ minIdx ] ) {
+				slot = minIdx;
+			}
+		}
+		if ( slot >= 0 ) {
+			bestScores[ slot ] = score;
+			outPosRadius[ slot ][ 0 ] = px;
+			outPosRadius[ slot ][ 1 ] = py;
+			outPosRadius[ slot ][ 2 ] = pz;
+			outPosRadius[ slot ][ 3 ] = invRadius;
+			outColor[ slot ][ 0 ] = Min( lr * lightScale, 4.0f );
+			outColor[ slot ][ 1 ] = Min( lg * lightScale, 4.0f );
+			outColor[ slot ][ 2 ] = Min( lb * lightScale, 4.0f );
+			outColor[ slot ][ 3 ] = 1.0f;
+		}
+	}
+	return count;
+}
 idCVar r_useShadowSurfaceScissor( "r_useShadowSurfaceScissor", "0", CVAR_RENDERER | CVAR_BOOL, "scissor shadows by the scissor rect of the interaction surfaces" );
 idCVar r_useInteractionTable( "r_useInteractionTable", "1", CVAR_RENDERER | CVAR_BOOL, "create a full entityDefs * lightDefs table to make finding interactions faster" );
 idCVar r_useTurboShadow( "r_useTurboShadow", "1", CVAR_RENDERER | CVAR_BOOL, "use the infinite projection with W technique for dynamic shadows" );
@@ -812,6 +1035,11 @@ idCVar cl_gunfov_adjust( "cl_gunfov_adjust", "1", CVAR_RENDERER | CVAR_ARCHIVE |
 idCVar r_ignoreGLErrors( "r_ignoreGLErrors", "1", CVAR_RENDERER | CVAR_BOOL, "ignore GL errors" );
 idCVar r_finish( "r_finish", "0", CVAR_RENDERER | CVAR_BOOL, "force a call to glFinish() every frame" );
 idCVar r_swapInterval( "r_swapInterval", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "controls the platform swap interval / VSync state" );
+idCVar r_vrr( "r_vrr", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "variable refresh rate (G-SYNC / FreeSync / Adaptive-Sync) frame pacing: keeps V-Sync enabled and caps presentation just below the active display refresh rate to avoid tearing and V-Sync latency" );
+idCVar r_lowLatency( "r_lowLatency", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "Vulkan low-latency frame pacing (VK_NV_low_latency2 / VK_AMD_anti_lag): 0 = off, 1 = on (minimise CPU-GPU render queue), 2 = on + boost (also requests higher GPU clocks on NVIDIA Reflex; acts as 1 on AMD Anti-Lag)", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
+idCVar r_lowLatencyStats( "r_lowLatencyStats", "0", CVAR_RENDERER | CVAR_BOOL, "diagnostic: log periodic driver latency timings from VK_NV_low_latency2 (works with r_lowLatency 0 for A/B comparison)" );
+idCVar r_lowLatencyAvailable( "r_lowLatencyAvailable", "0", CVAR_RENDERER | CVAR_ROM | CVAR_BOOL, "1 when the active Vulkan renderer supports VK_NV_low_latency2 (NVIDIA Reflex) or VK_AMD_anti_lag (AMD Anti-Lag)" );
+idCVar r_lowLatencyStatus( "r_lowLatencyStatus", "requires_vulkan", CVAR_RENDERER | CVAR_ROM, "low-latency availability status token (reflex, antilag, requires_vulkan, unsupported)" );
 idCVar r_disableVSyncDuringLevelLoad( "r_disableVSyncDuringLevelLoad", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "temporarily disable VSync for loading-screen presents during blocking level loads" );
 
 static bool r_loadingScreenSwapIntervalBypass = false;
@@ -820,7 +1048,7 @@ static bool r_loadingScreenSwapIntervalBypass = false;
 static bool r_vrSwapIntervalBypass = false;
 
 static int R_GetEffectiveSwapIntervalForState( bool loadingScreenBypassActive ) {
-	const int configuredInterval = r_swapInterval.GetInteger();
+	const int configuredInterval = r_vrr.GetBool() ? 1 : r_swapInterval.GetInteger();
 	if ( r_vrSwapIntervalBypass && configuredInterval != 0 ) {
 		return 0;
 	}
@@ -999,6 +1227,7 @@ idCVar r_skipFogLights( "r_skipFogLights", "0", CVAR_RENDERER | CVAR_BOOL, "skip
 idCVar r_skipPlayerVisibilityEffects( "r_skipPlayerVisibilityEffects", "0", CVAR_RENDERER | CVAR_BOOL, "skip the multiplayer player brightskin / rimlight / outline overlays" );
 idCVar r_playerRimlightPower( "r_playerRimlightPower", "2.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "multiplayer player rimlight falloff exponent; higher tightens the band to the silhouette, lower spreads it across the body", RB_PLAYER_RIMLIGHT_MIN_POWER, RB_PLAYER_RIMLIGHT_MAX_POWER );
 idCVar r_playerRimlightFloor( "r_playerRimlightFloor", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "multiplayer player rimlight floor; lifts the whole body by this much of the rim strength so a player facing the camera is still tinted", RB_PLAYER_RIMLIGHT_MIN_FLOOR, RB_PLAYER_RIMLIGHT_MAX_FLOOR );
+idCVar r_playerOutlineOccludedAlpha( "r_playerOutlineOccludedAlpha", "0.55", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "alpha multiplier for behind-wall segments of see-through player outlines (0 hides occluded segments, 1 matches visible strength)", RB_PLAYER_OUTLINE_MIN_OCCLUDED_ALPHA, RB_PLAYER_OUTLINE_MAX_OCCLUDED_ALPHA );
 idCVar r_skipDeforms( "r_skipDeforms", "0", CVAR_RENDERER | CVAR_BOOL, "leave all deform materials in their original state" );
 idCVar r_skipFrontEnd( "r_skipFrontEnd", "0", CVAR_RENDERER | CVAR_BOOL, "bypasses all front end work, but 2D gui rendering still draws" );
 idCVar r_skipUpdates( "r_skipUpdates", "0", CVAR_RENDERER | CVAR_BOOL, "1 = don't accept any entity or light updates, making everything static" );
@@ -2642,6 +2871,8 @@ static bool R_InitOpenGLInternal( bool legacyPolicy, bool forceWindow, char *err
 	R_SetColorMappings();
 	r_rayTracingAvailable.SetBool( false );
 	r_rayTracingStatus.SetString( "requires_vulkan" );
+	r_lowLatencyAvailable.SetBool( false );
+	r_lowLatencyStatus.SetString( "requires_vulkan" );
 	R_RecordRendererStartupPhase( RENDERER_STARTUP_PHASE_READY );
 
 #ifdef _WIN32
@@ -2835,6 +3066,71 @@ R_TestVideo_f
 Plays the cinematic file in a testImage
 =============
 */
+static bool R_RoQTestCount( const char *text, int maximum, int &value ) {
+	value = 0;
+	for ( ; *text; ++text ) {
+		if ( *text < '0' || *text > '9' ) {
+			return false;
+		}
+		value = value * 10 + ( *text - '0' );
+		if ( value > maximum ) {
+			return false;
+		}
+	}
+	return value > 0;
+}
+
+static void R_RoQHoldSelfTest_f( const idCmdArgs &args ) {
+	const bool truncated = args.Argc( ) == 6 && !idStr::Icmp( args.Argv( 5 ), "truncated" );
+	if ( args.Argc( ) != 5 && !truncated ) {
+		common->Printf( "rendererRoQHoldSelfTest <material> <video> <end-ms> <frames> [truncated]\n" );
+		return;
+	}
+	int endTime;
+	int frames;
+	const idMaterial *material = declManager->FindMaterial( args.Argv( 1 ), false );
+	if ( material == NULL || material->GetNumStages( ) != 1 || !R_RoQTestCount( args.Argv( 3 ), 600000, endTime ) ||
+		 !R_RoQTestCount( args.Argv( 4 ), 72000, frames ) || frames < 2 ) {
+		common->Warning( "RoQ hold self-test has invalid inputs" );
+		return;
+	}
+	idCinematic *held = material->GetStage( 0 )->texture.cinematic;
+	if ( held == NULL ) {
+		common->Warning( "RoQ hold self-test material has no cinematic" );
+		return;
+	}
+	R_RenderThread_Sync( "RoQ hold self-test" );
+	held->ResetTime( 0 );
+	const cinData_t first	 = held->ImageForTime( 0 );
+	const cinData_t last	 = held->ImageForTime( endTime );
+	const cinData_t repeated = held->ImageForTime( endTime + 1000 );
+	if ( truncated ) {
+		if ( first.image == NULL || last.frameSerial - first.frameSerial != frames - 1 || repeated.image != NULL ) {
+			common->Warning( "RoQ short-read self-test failed" );
+		} else {
+			common->Printf( "RoQ short-read self-test passed (%d decoded frames, no retained image)\n", frames );
+		}
+		return;
+	}
+	held->ResetTime( 0 );
+	const cinData_t restarted	= held->ImageForTime( 0 );
+	idCinematic	   *ordinary	= idCinematic::Alloc( );
+	const bool		initialized = ordinary->InitFromFile( args.Argv( 2 ), false );
+	ordinary->ResetTime( 0 );
+	ordinary->ImageForTime( endTime );
+	const cinData_t ordinaryAfterEnd = ordinary->ImageForTime( endTime + 1000 );
+	delete ordinary;
+	if ( first.image == NULL || last.image == NULL || last.frameSerial - first.frameSerial != frames - 1 ||
+		 repeated.image != last.image || repeated.frameSerial != last.frameSerial || restarted.image == NULL ||
+		 restarted.frameSerial <= last.frameSerial || !initialized || ordinaryAfterEnd.image != NULL ) {
+		common->Warning( "RoQ hold self-test failed (frame serials %d %d %d %d)", first.frameSerial, last.frameSerial,
+						 repeated.frameSerial, restarted.frameSerial );
+		return;
+	}
+	common->Printf( "RoQ hold self-test passed (%d decoded frames, final frame retained and playback restarted)\n",
+					frames );
+}
+
 void R_TestVideo_f( const idCmdArgs &args ) {
 	if ( tr.testVideo ) {
 		delete tr.testVideo;
@@ -5477,6 +5773,21 @@ static void R_GfxInfoPrintAAState( void ) {
 }
 
 
+static void R_RendererLowLatencyInfo_f( const idCmdArgs &args ) {
+	(void)args;
+	common->Printf( "VRR: requested=%d swapInterval=%d (effective=%d)\n",
+		r_vrr.GetBool() ? 1 : 0,
+		r_swapInterval.GetInteger(),
+		R_GetEffectiveSwapInterval() );
+#ifdef OPENQ4_RENDERER_VK_MODULE
+	extern void VK_LowLatency_PrintInfo( void );
+	VK_LowLatency_PrintInfo();
+#else
+	common->Printf( "Low latency: unavailable (requires Vulkan renderer; r_lowLatency=%d status=%s)\n",
+		r_lowLatency.GetInteger(), r_lowLatencyStatus.GetString() );
+#endif
+}
+
 /*
 ================
 GfxInfo_f
@@ -5577,6 +5888,12 @@ void GfxInfo_f( const idCmdArgs &args ) {
 		RendererCaps_FormatSummary( glConfig.backendCaps, capsSummary, sizeof( capsSummary ) );
 		common->Printf( "Renderer caps: %s\n", capsSummary );
 	}
+	common->Printf( "VRR / Low Latency: r_vrr=%d effectiveSwapInterval=%d r_lowLatency=%d available=%d status=%s\n",
+		r_vrr.GetBool() ? 1 : 0,
+		R_GetEffectiveSwapInterval(),
+		r_lowLatency.GetInteger(),
+		r_lowLatencyAvailable.GetBool() ? 1 : 0,
+		r_lowLatencyStatus.GetString() );
 	RendererModule_PrintGfxInfo();
 	R_GpuSkinning_PrintGfxInfo();
 	R_Md5Refinement_PrintGfxInfo();
@@ -6985,6 +7302,7 @@ void R_InitCommands( void ) {
 	cmdSystem->AddCommand( "makeAmbientMap", R_MakeAmbientMap_f, CMD_FL_RENDERER|CMD_FL_CHEAT, "makes an ambient map" );
 	cmdSystem->AddCommand( "benchmark", R_Benchmark_f, CMD_FL_RENDERER, "benchmark" );
 	cmdSystem->AddCommand( "gfxInfo", GfxInfo_f, CMD_FL_RENDERER, "show graphics info" );
+	cmdSystem->AddCommand( "rendererLowLatencyInfo", R_RendererLowLatencyInfo_f, CMD_FL_RENDERER, "report VRR (r_vrr) and Vulkan low-latency (VK_NV_low_latency2 / VK_AMD_anti_lag) state and timings" );
 	cmdSystem->AddCommand( "rendererTierSelfTest", R_RendererTierSelfTest_f, CMD_FL_RENDERER, "run renderer tier-selection self tests" );
 	cmdSystem->AddCommand( "rendererTierContractSelfTest", R_RendererTierContractSelfTest_f, CMD_FL_RENDERER, "run renderer tier workload-contract self tests" );
 	cmdSystem->AddCommand( "rendererContextLadderSelfTest", R_RendererContextLadderSelfTest_f, CMD_FL_RENDERER, "run renderer context ladder self tests" );
@@ -7007,6 +7325,8 @@ void R_InitCommands( void ) {
 	extern void R_RendererVulkanPresentTiming_f( const idCmdArgs &args );
 	extern void R_RendererVulkanRTInfo_f( const idCmdArgs &args );
 	extern void R_RTResetAccumulation_f( const idCmdArgs &args );
+	extern void R_RendererVulkanCheckpoints_f( const idCmdArgs &args );
+	extern void R_RendererVulkanPipelineStats_f( const idCmdArgs &args );
 	cmdSystem->AddCommand( "rendererPresentTiming", R_RendererVulkanPresentTiming_f,
 			CMD_FL_RENDERER, "when frames reached the display since the last 'rendererPresentTiming reset' (r_vkPresentTiming 1, VK_KHR_present_wait)" );
 	cmdSystem->AddCommand( "rendererVulkanTemporalMotionSelfTest", R_RendererVulkanTemporalMotionSelfTest_f,
@@ -7017,6 +7337,10 @@ void R_InitCommands( void ) {
 			CMD_FL_RENDERER, "report Vulkan hardware ray tracing availability, mode, BLAS/TLAS counts, memory, and calibration" );
 	cmdSystem->AddCommand( "rtResetAccumulation", R_RTResetAccumulation_f,
 			CMD_FL_RENDERER, "reset Vulkan ray tracing temporal history and converged reference accumulation" );
+	cmdSystem->AddCommand( "rendererVulkanCheckpoints", R_RendererVulkanCheckpoints_f,
+			CMD_FL_RENDERER, "report VK_NV_device_diagnostic_checkpoints status, active queue checkpoints and recent breadcrumbs [count]" );
+	cmdSystem->AddCommand( "rendererVulkanPipelineStats", R_RendererVulkanPipelineStats_f,
+			CMD_FL_RENDERER, "report VK_KHR_pipeline_executable_properties shader statistics [filter | dump [filter] | reset]" );
 	cmdSystem->AddCommand( "rendererVulkanHDRSelfTest", R_RendererVulkanHDRSelfTest_f,
 			CMD_FL_RENDERER, "test Vulkan floating-point scenes and exposure on the active GPU" );
 	cmdSystem->AddCommand( "rendererVulkanHDRInfo", R_RendererVulkanHDRInfo_f,
@@ -7069,9 +7393,13 @@ void R_InitCommands( void ) {
 	cmdSystem->AddCommand( "rendererShaderLibraryReload", R_RendererShaderLibraryReload_f, CMD_FL_RENDERER, "reload the internal modern GL shader library when r_rendererShaderReload is enabled" );
 	cmdSystem->AddCommand( "rendererModernGLDrawPlanSelfTest", R_RendererModernGLDrawPlanSelfTest_f, CMD_FL_RENDERER, "run renderer modern GL draw-plan self tests" );
 	cmdSystem->AddCommand( "rendererModernGLSubmitPlanSelfTest", R_RendererModernGLSubmitPlanSelfTest_f, CMD_FL_RENDERER, "run renderer modern GL submit-plan self tests" );
+	cmdSystem->AddCommand( "rendererEmissiveFillStatus", R_EmissiveFill_Status_f, CMD_FL_RENDERER, "prints status and active candidate diagnostics for REN-25 emissive fill lights (pass 'verbose' for per-light details)" );
+	cmdSystem->AddCommand( "rendererSmokeLightingStatus", R_RasterSmoke_Status_f, CMD_FL_RENDERER, "prints status and active smoke surface diagnostics for REN-24 raster smoke lighting (pass 'verbose' for per-surface details)" );
 	cmdSystem->AddCommand( "modulateLights", R_ModulateLights_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "modifies shader parms on all lights" );
 	cmdSystem->AddCommand( "testImage", R_TestImage_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "displays the given image centered on screen", idCmdSystem::ArgCompletion_ImageName );
 	cmdSystem->AddCommand( "testVideo", R_TestVideo_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "displays the given cinematic", idCmdSystem::ArgCompletion_VideoName );
+	cmdSystem->AddCommand( "rendererRoQHoldSelfTest", R_RoQHoldSelfTest_f, CMD_FL_RENDERER,
+						   "verify native RoQ frame hold and restart" );
 	cmdSystem->AddCommand( "reportSurfaceAreas", R_ReportSurfaceAreas_f, CMD_FL_RENDERER, "lists all used materials sorted by surface area" );
 	cmdSystem->AddCommand( "reportImageDuplication", R_ReportImageDuplication_f, CMD_FL_RENDERER, "checks all referenced images for duplications" );
 	cmdSystem->AddCommand( "reportShaderPrograms", R_ReportShaderPrograms_f, CMD_FL_RENDERER, "shows ARB plus material/shadow GLSL shader program status" );
@@ -7315,6 +7643,7 @@ void idRenderSystemLocal::Shutdown( void ) {
 
 	delete guiModel;
 	R_ShutdownStereoGuiShare();
+	R_EmissiveFill_ClearCache();
 	delete demoGuiModel;
 	delete demoFrameGuiModel;
 	demoFrameGuiModel = NULL;

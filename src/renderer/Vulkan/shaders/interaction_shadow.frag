@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
 #include "../../PBRMath.h"
 
 // openQ4 Vulkan shadow-receiving interaction â€” fragment stage (Phase F2a).
@@ -177,6 +178,8 @@ vec3 ApplyFlatDiffuseSweep(vec3 diffuse, float localZ) {
     return mix(diffuse, vec3(1.0), inter.flatDiffuseParams.x * band);
 }
 
+#define VK_INTERACTION_EFFECTS 1
+#include "interaction_effects.glsl"
 #include "pbr_direct.glsl"
 
 int ShadowCascadeCount() {
@@ -692,33 +695,14 @@ float WholeLightHeld(int wholeLight) {
     return clamp(CascadeHoldMargin(wholeLight - 1) / kWholeLightFade, 0.0, 1.0);
 }
 
-float SampleShadowFactor() {
-    int cascadeIndex = SelectShadowCascade(vViewDepth);
-    gShadowCascadeIndex = cascadeIndex;
-    gShadowCascadeBlend = 0.0;
-    int wholeLight = WholeLightCascade();
-    if (wholeLight > 0 && cascadeIndex >= wholeLight) {
-        float held = WholeLightHeld(wholeLight);
-        if (held >= 1.0) {
-            gShadowCascadeIndex = wholeLight - 1;
-            return SampleCascadeByIndex(wholeLight - 1);
-        }
-        float whole = SampleCascadeByIndex(wholeLight);
-        if (held <= 0.0) {
-            return whole;
-        }
-        gShadowCascadeIndex = wholeLight - 1;
-        gShadowCascadeBlend = 1.0 - held;
-        return mix(whole, SampleCascadeByIndex(wholeLight - 1), held);
-    }
-    float shadowFactor = SampleCascadeByIndex(cascadeIndex);
+float InteriorCascadeBlend(int cascadeIndex, int wholeLight) {
     int lastInteriorIndex = ShadowCascadeCount() - 2;
     float cascadeBlend = shadow.biasParams.z;
     // Inside the reach a receiver never blends toward the whole-light map:
     // the fitted cascade it is in is finer.
     if (cascadeIndex > lastInteriorIndex || cascadeBlend <= 0.0
             || cascadeIndex + 1 == wholeLight) {
-        return shadowFactor;
+        return 0.0;
     }
 
     float previousSplit = cascadeIndex == 0 ? 0.0
@@ -728,16 +712,49 @@ float SampleShadowFactor() {
         (currentSplit - previousSplit) * cascadeBlend);
     float blendStart = currentSplit - blendWidth;
     if (vViewDepth <= blendStart) {
-        return shadowFactor;
+        return 0.0;
+    }
+    return clamp((vViewDepth - blendStart) / blendWidth, 0.0, 1.0);
+}
+
+float SampleShadowFactor() {
+    int cascadeIndex = SelectShadowCascade(vViewDepth);
+    gShadowCascadeIndex = cascadeIndex;
+    gShadowCascadeBlend = 0.0;
+    int wholeLight = WholeLightCascade();
+    int nextIndex = cascadeIndex + 1;
+    float blend = 0.0;
+    if (wholeLight > 0 && cascadeIndex >= wholeLight) {
+        float held = WholeLightHeld(wholeLight);
+        cascadeIndex = wholeLight;
+        nextIndex = wholeLight - 1;
+        if (held > 0.0) {
+            gShadowCascadeIndex = nextIndex;
+            gShadowCascadeBlend = 1.0 - held;
+            if (held >= 1.0) {
+                cascadeIndex = nextIndex;
+            } else {
+                blend = held;
+            }
+        }
+    } else {
+        blend = InteriorCascadeBlend(cascadeIndex, wholeLight);
+        if (blend <= 0.02) {
+            blend = 0.0;
+        }
+        gShadowCascadeBlend = blend;
     }
 
-    float blend = clamp((vViewDepth - blendStart) / blendWidth, 0.0, 1.0);
-    if (blend <= 0.02) {
-        return shadowFactor;
+    // Keep one copy of the full PCSS/PCF filter in the driver compiler.
+    // Inlining it at every cascade exit made the first projected light take
+    // seconds to compile, even for a flashlight with just one cascade.
+    float shadowFactor = 1.0;
+    int count = blend > 0.0 ? 2 : 1;
+    [[dont_unroll]] for (int i = 0; i < count; ++i) {
+        float factor = SampleCascadeByIndex(i == 0 ? cascadeIndex : nextIndex);
+        shadowFactor = i == 0 ? factor : mix(shadowFactor, factor, blend);
     }
-    gShadowCascadeBlend = blend;
-    return mix(shadowFactor, SampleCascadeByIndex(cascadeIndex + 1),
-        blend);
+    return shadowFactor;
 }
 
 // GL SampleFilteredMoments: the center plus four half-offset taps, all
@@ -829,23 +846,10 @@ vec3 SampleTranslucentShadow() {
         return mix(whole, SampleTranslucentCascadeByIndex(wholeLight - 1), held);
     }
     vec3 transmittance = SampleTranslucentCascadeByIndex(cascadeIndex);
-    int lastInteriorIndex = ShadowCascadeCount() - 2;
-    float cascadeBlend = shadow.biasParams.z;
-    if (cascadeIndex > lastInteriorIndex || cascadeBlend <= 0.0
-            || cascadeIndex + 1 == wholeLight) {
+    float blend = InteriorCascadeBlend(cascadeIndex, wholeLight);
+    if (blend <= 0.0) {
         return transmittance;
     }
-
-    float previousSplit = cascadeIndex == 0 ? 0.0
-        : CascadeComponent(shadow.splitDepths, cascadeIndex - 1);
-    float currentSplit = CascadeComponent(shadow.splitDepths, cascadeIndex);
-    float blendWidth = max(1.0,
-        (currentSplit - previousSplit) * cascadeBlend);
-    float blendStart = currentSplit - blendWidth;
-    if (vViewDepth <= blendStart) {
-        return transmittance;
-    }
-    float blend = clamp((vViewDepth - blendStart) / blendWidth, 0.0, 1.0);
     return mix(transmittance, SampleTranslucentCascadeByIndex(cascadeIndex + 1), blend);
 }
 
@@ -1085,6 +1089,8 @@ void main() {
         }
     }
 
+    float contactShadow = (ContactShadowsActive() && pc.a.z <= 0.5 && pc.d.x <= 1.5 && !ShadowVisualDebugMode())
+        ? EvaluateContactShadow() : 1.0;
     if (pc.d.x > 2.5) {
         // Emission is drawn once per surface in the ambient walk. An ordered
         // transparent draw still owes the frame its coverage, so it composites
@@ -1100,7 +1106,14 @@ void main() {
     vec2 bumpTexCoord = vBumpTexCoord;
     vec2 diffuseTexCoord = vDiffuseTexCoord;
     vec2 specularTexCoord = vSpecularTexCoord;
-    if (pc.d.x > 0.5) {
+#ifdef VK_PBR_BLEND_LAYER
+    // Only native PBR binds the second layer. Let the driver drop the
+    // entire classic lighting path, including its copy of the shadow filter.
+    const bool nativePBR = true;
+#else
+    bool nativePBR = pc.d.x > 0.5;
+#endif
+    if (nativePBR) {
         vec3 localNormal = PBRDirectNormal(bumpTexCoord);
         // EvaluatePBRDirect builds its radiance from these two samples, so
         // where they are black the result is black whatever the shadow says:
@@ -1111,7 +1124,7 @@ void main() {
         bool lit = max(reach.r, max(reach.g, reach.b)) > 0.0 || ShadowVisualDebugMode();
         float shadowFactor = 1.0;
         if (lit) {
-            shadowFactor = SampleShadowFactor();
+            shadowFactor = SampleShadowFactor() * contactShadow;
         }
         vec3 packed = EvaluatePBRDirect(localNormal,
             diffuseTexCoord, specularTexCoord, shadowFactor);
@@ -1147,26 +1160,32 @@ void main() {
         : vec3(bumpSample.a, bumpSample.g, bumpSample.b) * 2.0 - 1.0;
 
     vec3 lightDir = (pc.a.z > 0.5) ? pc.b.xyz : SafeNormalize(vLightVector);
-    float ndotl = max(dot(lightDir, localNormal), 0.0);
+    float rawNdotL = dot(lightDir, localNormal);
+    float ndotl = max(rawNdotL, 0.0);
+    bool sssOn = (pc.a.z <= 0.5) && SkinSubsurfaceActive();
+    vec3 diffuseNdotL = sssOn ? EvaluateSkinSubsurfaceDiffuse(rawNdotL) : vec3(ndotl);
 
-    vec3 light = vec3(ndotl)
-        * textureProj(lightFalloffMap, vLightFalloffTexCoord).rgb
+    vec3 falloffProj = textureProj(lightFalloffMap, vLightFalloffTexCoord).rgb
         * textureProj(lightProjectionMap, vLightProjectionTexCoord).rgb;
+    vec3 light = diffuseNdotL * falloffProj;
     // A fragment the light does not reach (outside the projected image, past
     // the falloff, turned away) has no shadow to resolve, and the filter is
     // most of this shader's cost. The debug views still show every fragment.
     bool lit = max(light.r, max(light.g, light.b)) > 0.0;
+    float shadowVis = 1.0;
     if (lit || debugView) {
-        light *= SampleShadowFactor();
+        shadowVis = SampleShadowFactor();
     }
     if (debugView) {
         outColor = ShadowDebugOutput();
         return;
     }
-    lit = max(light.r, max(light.g, light.b)) > 0.0;
+    shadowVis *= contactShadow;
+    lit = lit && shadowVis > 0.0;
+    vec3 translucentVis = vec3(1.0);
     if (lit) {
-        light *= SampleTranslucentShadow();
-        lit = max(light.r, max(light.g, light.b)) > 0.0;
+        translucentVis = SampleTranslucentShadow();
+        lit = max(translucentVis.r, max(translucentVis.g, translucentVis.b)) > 0.0;
     }
 
     vec3 diffuseSample = RetailTexture(diffuseMap, diffuseTexCoord, gPBRAlbedoDx, gPBRAlbedoDy).rgb;
@@ -1192,10 +1211,18 @@ void main() {
         specularTerm = CelSpecularTerm(specularTerm);
     }
     vec3 specular = specularSample * inter.specularColor.rgb * specularTerm;
+    ApplyDecalSurfaceClassic(diffuse, specular);
 
-    light *= RetailParallaxShadow();
-    light = CelQuantizeLight(light);
-    outColor = vec4((diffuse + specular) * light * vVertexColor, 0.0);
+    float directVis = shadowVis * RetailParallaxShadow();
+    if (sssOn) {
+        vec3 diffuseLight = CelQuantizeLight(diffuseNdotL * falloffProj * EvaluateSkinSubsurfaceShadow(directVis) * translucentVis);
+        vec3 specLight = CelQuantizeLight(vec3(ndotl) * falloffProj * directVis * translucentVis);
+        outColor = vec4((diffuse * diffuseLight + specular * specLight) * vVertexColor, 0.0);
+    } else {
+        light *= directVis * translucentVis;
+        light = CelQuantizeLight(light);
+        outColor = vec4((diffuse + specular) * light * vVertexColor, 0.0);
+    }
 }
 
 #ifdef VK_HDR_DOMAIN_MRT

@@ -4,6 +4,7 @@
 
 #include "AAS_local.h"
 #include "../Game_local.h"		// for print and error
+#include "AI_Manager.h"
 
 #define CACHETYPE_AREA				1
 #define CACHETYPE_PORTAL			2
@@ -30,10 +31,11 @@ idRoutingCache::idRoutingCache( int size ) {
 	startTravelTime = 0;
 	type = 0;
 	this->size = size;
-	// Allocate travelTimes (2-byte aligned) and reachabilities (1-byte aligned)
+	// Allocate travelTimes (2-byte aligned) and reachabilities (2-byte aligned)
 	// in a single contiguous zeroed block to halve per-cache heap churn and improve locality.
-	travelTimes = (unsigned short *) Mem_ClearedAlloc( size * ( sizeof( unsigned short ) + sizeof( byte ) ), MA_AAS );
-	reachabilities = (byte *)( travelTimes + size );
+	travelTimes =
+		( unsigned short * )Mem_ClearedAlloc( size * ( sizeof( *travelTimes ) + sizeof( *reachabilities ) ), MA_AAS );
+	reachabilities = travelTimes + size;
 }
 
 /*
@@ -98,8 +100,7 @@ void idAASLocal::CalculateAreaTravelTimes(void) {
 	int totalReaches = 0;
 	numAreaTravelTimes = 0;
 	areaReachOffset = (int *) Mem_ClearedAlloc( numAreas * sizeof( int ), MA_AAS );
-	// A count can be MAX_REACH_PER_AREA (256), which does not fit in a byte
-	areaReachCount = (unsigned short *) Mem_ClearedAlloc( numAreas * sizeof( unsigned short ), MA_AAS );
+	areaReachCount		   = ( unsigned short * )Mem_ClearedAlloc( numAreas * sizeof( *areaReachCount ), MA_AAS );
 
 	for ( n = 0; n < numAreas; n++ ) {
 		areaReachOffset[n] = totalReaches;
@@ -110,7 +111,10 @@ void idAASLocal::CalculateAreaTravelTimes(void) {
 		if ( numReach > MAX_REACH_PER_AREA ) {
 			gameLocal.Error( "i >= MAX_REACH_PER_AREA on area %d at %g,%g,%g", n, file->GetArea( n ).center.x, file->GetArea( n ).center.y, file->GetArea( n ).center.z );
 		}
-		areaReachCount[n] = (unsigned short)numReach;
+		if ( numReach > idMath::INT_MAX / int( sizeof( *areaReachTable ) ) - totalReaches ) {
+			gameLocal.Error( "AAS reachability lookup table too large at area %d", n );
+		}
+		areaReachCount[ n ] = static_cast<unsigned short>( numReach );
 		totalReaches += numReach;
 
 		if ( !(file->GetArea( n ).flags & (AREA_REACHABLE_WALK|AREA_REACHABLE_FLY)) ) {
@@ -120,6 +124,10 @@ void idAASLocal::CalculateAreaTravelTimes(void) {
 		numRevReach = 0;
 		for ( rev_reach = file->GetArea( n ).rev_reach; rev_reach; rev_reach = rev_reach->rev_next ) {
 			numRevReach++;
+		}
+		if ( numReach &&
+			 numRevReach > ( idMath::INT_MAX / int( sizeof( *areaTravelTimes ) ) - numAreaTravelTimes ) / numReach ) {
+			gameLocal.Error( "AAS travel time table too large at area %d", n );
 		}
 		numAreaTravelTimes += numReach * numRevReach;
 	}
@@ -152,7 +160,7 @@ void idAASLocal::CalculateAreaTravelTimes(void) {
 				gameLocal.Error( "i >= MAX_REACH_PER_AREA on area %d at %g,%g,%g", n, file->GetArea( n ).center.x, file->GetArea( n ).center.y, file->GetArea( n ).center.z );
 // RAVEN END
 			}
-			reach->number = i;
+			reach->number		   = static_cast<unsigned short>( i );
 			reach->disableCount = 0;
 			reach->areaTravelTimes = (unsigned short *) bytePtr;
 			for ( j = 0, rev_reach = file->GetArea( n ).rev_reach; rev_reach; rev_reach = rev_reach->rev_next, j++ ) {
@@ -379,10 +387,10 @@ void idAASLocal::RoutingStats( void ) const {
 	for ( cache = cacheListStart; cache; cache = cache->time_next ) {
 		if ( cache->type == CACHETYPE_AREA ) {
 			numAreaCache++;
-			totalAreaCacheMemory += sizeof( idRoutingCache ) + cache->size * (sizeof( unsigned short ) + sizeof( byte ));
+			totalAreaCacheMemory += cache->Size( );
 		} else {
 			numPortalCache++;
-			totalPortalCacheMemory += sizeof( idRoutingCache ) + cache->size * (sizeof( unsigned short ) + sizeof( byte ));
+			totalPortalCacheMemory += cache->Size( );
 		}
 	}
 
@@ -413,6 +421,7 @@ void idAASLocal::RemoveRoutingCacheUsingArea( int areaNum ) {
 		DeleteClusterCache( file->GetPortal( -clusterNum ).clusters[1] );
 	}
 	DeletePortalCache();
+	aiManager.BumpAASStateGeneration();
 }
 
 /*
@@ -1542,7 +1551,7 @@ bool idAASLocal::FindNearestGoal( aasGoal_t &goal, int areaNum, const idVec3 ori
 			// If outside of max distance skip this area without tainting parent state.
 			// Cheap AABB sphere reject/accept before running multi-pass PushPointIntoAreaNum.
 			if ( maxDistance > 0.0f ) {
-				if ( nextArea->bounds.ShortestDistance( origin ) > maxDistance ) {
+				if ( !nextArea->bounds.IsCleared() && nextArea->bounds.ShortestDistance( origin ) > maxDistance ) {
 					continue;
 				}
 				if ( ( origin - nextArea->center ).LengthSqr() > maxDistanceSqr ) {
@@ -1576,6 +1585,7 @@ bool idAASLocal::FindNearestGoal( aasGoal_t &goal, int areaNum, const idVec3 ori
 							break;
 						case idAASCallback::TEST_BADAREA:
 							if ( curUpdate->cluster != idAASCallback::TEST_BADAREA ) {
+								goalAreaTravelTimes[nextAreaNum] = t;
 								continue;
 							}
 							break;

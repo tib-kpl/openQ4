@@ -18,6 +18,226 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   spent 28 to 31 ms a frame in combat with 41 to 47 lights; desktop defaults are unchanged (`r_shadows 1`, `r_maxViewLights 0`).
   The settings stay available in the menu and the console. The cvar-default baseline records both variants.
 
+## Widescreen startup movies, 22 December 2026
+
+- [Widescreen startup movies](../user/startup-movies.md) play by default
+  in 1080p with the original stereo sound. The client reframes id, Raven
+  and Bethesda directly from the player's Quake 4 files. Optional AVIs
+  include the original Activision ending. **Settings → Game Options → General →
+  Skip Startup Logos** saves your preference separately from campaign
+  cinematics. Older profiles keep their saved value of `com_skipLogoVideos`.
+  Press Esc, Space, Enter, the left mouse button or a controller's confirm
+  or back button to advance one clip.
+- The client and AVI exporter project a wider view of the curved metal
+  into the id close-up. The native test checks that both sides retain
+  detail during the pullback and fade to black. It also covers stream
+  formats, chunk boundaries, padding, truncation and audio length.
+- Both Windows x64 archives (full and update) contained the tested client
+  and startup sequence. The core pack requires the menu files for playback
+  and skipping. With only retail movies, OpenGL played all three soundtracks
+  and reached `game/airdefense1`. Vulkan reached active play on `mp/q4dm1`
+  after skipping each clip. With sound disabled, a damaged id AVI fell
+  back to widescreen playback from the retail files.
+- On Windows x64, OpenGL reached `game/airdefense1` after the Bethesda
+  sequence. Vulkan confirmed an active player on `mp/q4dm1` after the
+  Activision sequence. All 1,408 frames decoded and the embedded PCM
+  matched the prepared stereo tracks sample for sample.
+
+## Fighter gunfire in The Awakening, 22 December 2026
+
+- In the first speeder race, the fighters use Quake 4's convoy gunfire
+  for either shot missing from The Awakening. If you have the original
+  sounds, the game keeps them.
+- Two Windows x64 OpenGL runs reached the first lockdown objective in
+  [M07](awakening-m07.md) with OpenAL mixing to a WAV file. With the
+  installed assets, the fighters fired ten shots using both convoy clips.
+  With a test WAV supplied for the first shot, the fighters used that WAV
+  and substituted only the second shot. Neither run logged turret sound
+  warnings.
+
+## Packed assets, character animation and rendering, 22 December 2026
+
+- Small reads from a cached PK4 header no longer decompress more of the
+  file on every hit. Large files can skip forward without restarting the
+  inflater. [CORE-09 and CORE-17](roadmap/engine-and-tools.md) cover the
+  seek tests and the cost of growing lists.
+- Character animation samples each synchronised clip at its own frame
+  rate. Exact keyframes skip interpolation, and a full-body animation
+  can fill the pose without a preliminary copy. Reloaded clips with the
+  wrong joint count are skipped. Long AI path predictions now round up
+  the step count without overflowing.
+- Vulkan reuses the lookup table for render snapshots across views.
+  [FPS-08](roadmap/frame-rate.md) records timings and memory use.
+  Render demos reuse unchanged HUD geometry and check the combined size
+  of new and repeated surfaces. Save, network and demo formats are unchanged.
+- On Windows x64, 315 distinct Meson tests passed across the main run
+  and targeted reruns. The staged client replayed all 241 recorded frames,
+  loaded a campaign save and ran a four-bot match on Q4DM1. Reloading
+  preserved all 1,886 entries in the object table. The resaved game state
+  differed at the byte level. OpenGL on Air Defense 2 and Vulkan with
+  validation on Medlabs both ran with decal response and highlights enabled.
+
+## Material loading, decals and multiplayer awards, 22 December 2026
+
+- Literal materials reuse their register storage. The parser skips unused
+  calculations and initialises only the entries it uses. Decals retain
+  per-impact timing and refresh cached colours when materials reload.
+  [Measurements on three stock maps](material-constant-registers.md)
+  cover allocation counts and lookup costs.
+- Table lookups guard invalid indices and keep declaration IDs separate
+  from registers. The material resource table checks stage conditions
+  even when the stage has no arithmetic. Both renderer self-tests passed
+  in Air Defense 1 on Windows x64. Vulkan validation reported no errors.
+  All 83 image comparisons between OpenGL and Vulkan passed in the
+  material lab, covering shader programs, reloads, lighting and other
+  rendering paths. Two Vulkan stress runs drew 261 and 181 shader
+  versions while respecting the 256-version and 32 MiB cache limits.
+- Multiplayer loads both announcers' available award lines with the map.
+  On The Fragging Yard, the smoke test found the Humiliation line ready
+  before the four bots joined. No award sounds loaded during play. In a
+  separate map rotation test the client received all three awards that
+  the dedicated server announced at intermission.
+- `listWarnings` shows counts for the current load. Add text to filter
+  the list, for example `listWarnings PBR`. The summary keeps counting
+  known messages after reaching 256 distinct entries.
+
+## Intel OpenGL shadow-map caster crash fix, 21 December 2026
+
+- **Fixed an OpenGL shadow-map caster crash on Intel Arc (Battlemage `igxe2hpgicd64.dll`) and Windows OpenGL-on-Vulkan drivers (`src/renderer/draw_arb2.cpp`, `src/renderer/draw_common.cpp`, `src/renderer/RendererCaps.{h,cpp}`, `src/renderer/ModernGLShaderLibrary.cpp`).**
+  - **GLSL bind ordering and vertex-attribute binding:** moved `glDisable( GL_VERTEX_PROGRAM_ARB )` and `glDisable( GL_FRAGMENT_PROGRAM_ARB )` ahead of `glUseProgramObjectARB()` across all six shadow-caster passes (`RB_RenderShadowMap`, `RB_RenderPointShadowMap`, `RB_RenderTranslucentShadowMap`, `RB_RenderPointTranslucentShadowMap`, and the shared-world projected/point map passes) plus `RB_ClassicFogBlend_GLDrawPreparedView`, so disabling legacy ARB vertex programs after binding a GLSL program can no longer invalidate the driver's active Vulkan vertex-shader stage (`vkState.stage[0] == NULL` inside `UpdateVertexInputState`). Also kept unit-0 `GL_TEXTURE_COORD_ARRAY` enabled and bound `glTexCoordPointer` alongside `glVertexPointer` for projected/point shadow casters whose vertex shaders unconditionally read `gl_MultiTexCoord0`, restoring the array state on every exit path.
+  - **Intel Windows `glProgramBinary` quirk (`RENDERER_DRIVER_QUIRK_DISABLE_PROGRAM_BINARY_CACHE`):** disabled `R_GLProgramBinaryCache` on Intel Windows OpenGL (`GL_VENDOR` `"Intel"`, `GL_VERSION` `"Build "` — leaving NVIDIA, AMD, and Linux Mesa binary caching intact), where the Intel NRE Vulkan driver serializes GLSL sources and recompiles from scratch on `glProgramBinary()` with no warm-load gain while exposing restored ARB shader-object programs to stage-binding faults.
+  - **Verification:** `tools/tests/renderer_gl_shadow_caster_contract.py`, `tools/tests/macos_apple_gl21_arb2_corridor.py`, `tools/tests/macos_renderer_startup_guard.py`, `tools/tests/repository_path_portability.py`, `rendererCompatibilityGatesSelfTest`, and staged Windows x64 OpenGL in-game shadow-map CSM runs (`r_renderApi gl`, `r_useShadowMap 1`, `r_shadowMapCSM 1`, `r_useLightGrid 1`, `r_multiSamples 8`, `r_postAA 1`, cold & warm caches, `r_ignoreGLErrors 0`).
+
+## Environment-aware lit and absorbing raster smoke (REN-24), 21 December 2026
+
+- **Added opt-in environment-aware lighting, dark-corridor attenuation, and absorbing soot density modulation for soft smoke, steam, dust, and haze particles across OpenGL and Vulkan (`r_smokeLighting`, default `0`) without requiring hardware ray tracing or custom asset overrides, keeping exact byte-identical default rollback (`0` changed pixels).**
+  - **Shared optical classifier & scene-light core (`src/renderer/RasterSmokeCore.h`, `src/renderer/RasterSmoke.{h,cpp}`, `src/renderer/Material.{h,cpp}`, `tools/tests/native/RasterSmokeCoreTest.cpp`):** caches conservative parse-time `MF_PARTICLE_SMOKE` / `MF_PARTICLE_ABSORBING` flags (shared cleanly with `REN-29`) that isolate atmospheric smoke, steam, dust, and absorbing soot (`smoke_dark`, `impact_smoke`) while strictly skipping flames, sparks, plasma, electricity, flashes, and weapon energy; collapses up to 256 world-space AABB-culled `viewDef->viewLights` at each smoke emitter center into a camera/billboard-space 6-axis directional ambient cube plus a dominant Henyey-Greenstein forward-scattering prime light.
+  - **OpenGL & Vulkan soft-particle integration (`content/baseoq4/pak0/glprogs/soft_particle.fs`, `src/renderer/draw_common.cpp`, `src/renderer/Vulkan/shaders/soft_particle.frag`, `src/renderer/Vulkan/shaders/gui_shaders_spv.h`, `src/renderer/Vulkan/vk_Backend.cpp`, `src/renderer/Vulkan/vk_GuiExecutor.cpp`, `src/renderer/RenderSystem_init.cpp`, `src/renderer/tr_local.h`):** adds 6 opt-in CVars (`r_smokeLighting`, `r_smokeDarknessFade`, `r_smokeDarknessFloor`, `r_smokeLightStrength`, `r_smokeAbsorbDensity`, `r_smokeForwardScatter`) and `rendererSmokeLightingStatus [verbose]`, samples a single per-view 1/8-res `RGBA8` bilinear background capture (`_smokeSceneColor`, 230 KiB at 1440p, decoupled from `backEnd.currentRenderCopied` so `SS_POST_PROCESS` heat-haze ordering stays intact) with branchless gamma-2 shading inside a 208-byte `SoftParticleBlock` (fitting the existing 256-byte set-6 dynamic UBO slice), works standalone even when `r_softParticles 0`, degrades cleanly on GLES / Apple GL 2.1, and auto-bypasses RT-owned alpha smoke when Vulkan `r_rayTracing >= 1 && r_rtLitParticles 1` is active so particles are never double-lit.
+  - **Verification:** `openq4-raster-smoke-core`, `vk_shader_header_pin.py`, `bse_retail_parity.py`, `performance_cvar_defaults.py`, `roadmap_index_contract.py`, and `repository_path_portability.py` pass; staged Windows x64 OpenGL & Vulkan validation (`tools/tests/renderer_raster_smoke.py`, RTX 4060, `r_vkValidation 1`, `r_ignoreGLErrors 0`, `0` errors) verified `0` changed pixels (`SHA-256` match) on live rollbacks, `vid_restart`, pure non-smoke views, and same-frame Vulkan `r_vkRenderThread 2` parity; verified dark-corridor fade, colored scene-light tinting, Henyey-Greenstein forward scatter, absorbing soot density, emissive fire immunity (`skippedEmissive = 31–37`, flame core `0.01–0.02%` delta), Vulkan RT `r_rtLitParticles` cooperation (`rtBypassed = 10–11`, `litSurfs = 0`, `max_channel_delta = 1`), tight GL/Vulkan parity (`-4.71` VK vs `-5.18` GL on `hub2`), and 2560×1440 cost of `2–17 µs` CPU, `14.9–22.1 µs` 1/8-res blit, `+0.099 ms` clock-normalized Vulkan and `+0.042–0.113 ms` OpenGL GPU delta (`< 0.15 ms` `FPS-01` budget). See [REN-24](roadmap/modern-rendering.md) and [display-settings.md](../user/display-settings.md).
+
+## Empty dedicated server idle pausing and POSIX async thread pacing (#280), 21 December 2026
+
+- **Reduced empty dedicated server idle CPU by waiting on the server socket instead of simulating an empty map at 60 Hz, and pacing the POSIX async thread sleep until just before the next tic (zero savegame or network wire format changes).**
+  - **Empty dedicated server loop (`src/framework/async/AsyncServer.{h,cpp}`, `src/game/Game_network.cpp`):** added `idAsyncServer::ShouldPauseEmptyDedicated()` so dedicated servers with no active clients (`SCS_PUREWAIT` or higher) block on `GetPacketBlocking` for up to `DEDICATED_IDLE_PACKET_MSEC` (100 ms) per pass while skipping map simulation, keeping `serverTime` advancing for heartbeats and timeouts. Bounded the cumulative idle wait across incoming OOB queries so `MasterHeartbeat()` and `CheckClientTimeouts()` run regularly; discarded idle elapsed time from `gameTimeResidual` before packet processing so a joining client or RCON command never triggers catch-up frames; exited the wait loop immediately on last-client disconnect; and kept simulation ticking when automatic bot filling (`bot_enable` + `bot_minPlayers > 0`), `g_autoExecAfterMapLoad`, scheduled `serverShutdown` (`g_serverShutdownPending`), or MVD recording is active.
+  - **POSIX async thread sleep pacing (`src/framework/Common.{h,cpp}`, `src/sys/linux/main.cpp`, `src/sys/macos/macos_compat.mm`):** added `openQ4_GetAsyncThreadSleepMsec()` for Linux and macOS `Sys_AsyncThread()` (keeping the 1 ms poll for `com_preciseTic 0`), handling 32-bit signed `Sys_Milliseconds()` wraps and capping the remaining wait in floating point before converting to `int` to avoid float-cast-overflow under UBSan.
+  - **Verification:** `tools/tests/async_dedicated_idle_contract.py` and `tools/tests/android_async.py` pass on Windows Clang/MSVC and Linux Ubuntu 24.04 GCC 13.3.0 / Clang 18.1.3 ASan+UBSan; `windows_dedicated_server_smoke.py` and `linux_dedicated_server_smoke.py` pass; live retail `mp/q4dm1` dedicated runs on both Windows x64 and Linux x64 verified idle CPU at `0.39%` (Windows, down from `~22.5%`) and `0.75%` (Linux) with `getInfo` RTT `~0.4–1.1 ms`, automatic `bot_minPlayers 2` fill both on fresh map load and when enabled on an already-empty paused server, and clean exit on `serverShutdown now` while empty.
+
+## Auto-synthesized emissive-surface and in-world GUI fill lights (REN-25), 20 December 2026
+
+- **Added opt-in auto-synthesized projected fill lights from bright in-world GUI consoles/screens, emissive world/prop surfaces, and glowing view weapons across OpenGL and Vulkan (`r_emissiveFillLights`, default `0`) without map edits or custom asset overrides, keeping exact byte-identical default rollback (`0` changed pixels).**
+  - **Backend-neutral synthesis core & native unit tests (`src/renderer/EmissiveFillLightCore.h`, `src/renderer/EmissiveFillLights.{h,cpp}`, `tools/tests/native/EmissiveFillLightCoreTest.cpp`):** caches coarse-mip emissive color/coverage summaries once at 2D image load (RGBA8, DXT1, DXT5, LUM8/L8A8 on `idImage`), captures live area-weighted RGB from in-world `idGuiModel` screens in `R_RenderGuiSurf`, splits multi-wall `.proc` surfaces via greedy spatial+normal triangle clustering (cached for static models), merges coplanar emitters, dampens fixtures already covered by authored map lights, ranks candidates deterministically by proximity/area/flux with smooth outer-30% distance and slot-boundary attenuation, clamps forward reach against facing solid walls via `FastWorldTrace`, and enforces open-portal area containment with procedural `TR_CLAMP_TO_ZERO` `_emissiveFillProj` / live-regenerable `_emissiveFillFalloff` lookup textures and a precached implicit `_emissiveFillLight` shader (out of network decl checksums).
+  - **Renderer integration & CVars (`src/renderer/RenderSystem_init.cpp`, `Image.h`, `Image_intrinsic.cpp`, `Image_load.cpp`, `GuiModel.h`, `tr_guisurf.cpp`, `tr_main.cpp`, `tr_lightrun.cpp`, `RenderWorld_load.cpp`, `RenderWorld_demo.cpp`, `tr_render.cpp`, `Vulkan/vk_Interactions.cpp`, `Vulkan/vk_PostProcess.cpp`, `ClassicInteractionDomain.cpp`, `GLES_D3/gles_interaction.cpp`, `draw_volumetric.cpp`):** added 14 opt-in CVars (`r_emissiveFillLights`, `r_emissiveFillMaxLights`, `r_emissiveFillRadius`, `r_emissiveFillCone`, `r_emissiveFillFalloff`, `r_emissiveFillIntensity`, `r_emissiveFillSaturation`, `r_emissiveFillSpecular`, `r_emissiveFillGui`, `r_emissiveFillSurfaces`, `r_emissiveFillWeapon`, `r_emissiveFillWeaponRadius`, `r_emissiveFillMaxDist`, `r_showEmissiveFillLights`) and `rendererEmissiveFillStatus [verbose]`, honored per-light `noSpecular` across OpenGL, Vulkan, `ClassicInteractionDomain`, and GLES, excluded synthetic lights from volumetric shafts and render-demo writes (`WriteVisibleDefs`), and auto-bypassed under `r_rayTracing 2` path tracing.
+  - **Verification:** `openq4-emissive-fill-light-core`, `performance_cvar_defaults.py`, `roadmap_index_contract.py`, and `repository_path_portability.py` pass; staged Windows x64 OpenGL & Vulkan validation (`tools/tests/renderer_emissive_fill_lights.py`, RTX 4060, `r_vkValidation 1`, `r_ignoreGLErrors 0`, `0` errors) verified `0` changed pixels (`SHA-256` match) on all live rollbacks, `vid_restart`, behind-wall containment (`58` units behind `airdefense2` console), and same-frame Vulkan `r_vkRenderThread 2` parity; verified independent GUI console, emissive panel, and Hyperblaster view-weapon fill across `airdefense2`, `hub2`, and `airdefense1` with `0.030–0.078` level GL/Vulkan added-light delta parity, clean render-demo neutrality, and 2560×1440 A-B-A cost of `123–132 µs` front-end CPU and `+0.120 ms` (`+0.572 ms` `worldLights`, `6.133 ms` total) Vulkan / `+0.869 ms` (`6.230 ms` total) OpenGL at 8 active fill lights (`213` linked receivers). See [REN-25](roadmap/modern-rendering.md) and [display-settings.md](../user/display-settings.md).
+
+## Linux GCC build and MCC Landing cannon chair dismount fixes (#281, #282), 20 December 2026
+
+- **Fixed the Linux GCC release build failure in retained vector rendering (#281) and the `game/mcc_landing` cannon control chair dismount regression (#282) (zero savegame or network wire format changes).**
+  - **Issue #281 (`src/ui/retained/VectorElement.cpp`):** added the missing `#include <cstring>` header required by strict libstdc++ on Linux GCC for `std::memcpy` in `VectorGeometry::Render`, and guarded the copy against empty index arrays.
+  - **Issue #282 (`src/game/Player.cpp`, `src/game/Misc.cpp`):** converted world teleport destinations (and the single-player `GetFloorPos()` snap) through `GetLocalCoordinates()` before calling `SetOrigin()` in `idPlayer::Teleport()`, `idPlayer::Event_ExitTeleporter()`, and `idPlayerStart::Teleport()`. On `game/mcc_landing`, `gunChairDone()` triggers `$gunExitPoint` immediately after `$player1.exitVehicle(1)` without a `sys.waitFrame()` while `player1` is still bound to `gunChair`; after `ba691fc29` fixed `idPhysics_Player::SetOrigin()` to link the clip model at `current.origin`, passing world coordinates directly caused `SetOrigin()` to treat them as a bind-local offset (`(8080, -4021, 288.25)`), so the subsequent forced exit dropped the player outside world bounds at `(7980, -4021, 288.25)`.
+  - **Verification:** `tools/tests/bound_teleport_coordinates_contract.py`, `tools/tests/repository_path_portability.py`, `tools/tests/ai_combat_parity_contract.py`, and full Ubuntu 24.04 GCC 13.3.0 `--buildtype=release --wrap-mode=forcefallback` build pass; live Windows x64 `Cannon_Trouble.save` repro verified entering `gunChair`, destroying the doors, dismounting cleanly inside the control room at `(6028, 2000, 144.25)` (`bind=none`, zero out-of-bounds warnings), and walking freely across the floor (`(6028, 2000, 144.25)` → `(6147.88, 2000, 144.25)`).
+
+## Level-load cache v2 single-container bundles and default-on promotion (CORE-10), 20 December 2026
+
+- **Promoted `com_levelLoadModernization` past experimental to default `1` via single-container per-map `.oqcb` cache bundles (`com_levelLoadCacheBundle 1`, zero `GAME_API_VERSION` / `RENDER_API_VERSION` / savegame / wire changes).**
+  - **Single-container `.oqcb` bundle format & zero-inflate VFS probe (`src/framework/LevelLoadCacheFormat.{h,cpp}`, `LevelLoadCacheManager.cpp`, `FileSystem.cpp`, `Common.cpp`):** consolidated generated render-model, render-world, collision and animation caches into one 4 KiB-aligned, `CRC32C`-verified, read-only memory-mapped bundle per map under `<fs_cachepath>/<gameDir>/generated/bundles/*.oqcb` (replacing ~1,018 loose NTFS files per map), written once asynchronously off the load critical path and cleanly unmapped prior to atomic promotion and in-game `clearCache`; added `FS_ProbeLevelLoadSourceIdentity` for zero-inflate VFS validation and Step 2 of `Common_MigrateLegacyReleaseDefaults` to migrate archived 0.15.0 `com_levelLoadModernization 0` configs to `1` once while honoring explicit `+set com_levelLoadModernization 0` command-line overrides.
+  - **Worker-parallel & zero-copy owner codecs (`src/game/anim/Anim.{h,cpp}`, `src/renderer/Model.{h,cpp}`, `Model_md5.cpp`, `Model_md5r.cpp`, `RenderWorld_load.cpp`, `src/cm/CollisionModel_files.cpp`):** added worker-safe `ParseGeneratedAnimFromBuffer` / `SerializeGeneratedAnimBuffer` for parallel `.oqcb` animation encode/decode inside `PrefetchAnimsParallel`, parallel `localModels` render-world encoding with zero-copy `ReadZeroCopySlice` warm reads, buffered 8 KiB / batched little-endian MD5 model encoding, and flat pointer-index / Floyd-cycle / zero-virtual-call collision caching.
+  - **Verification:** `openq4-level-load-cache-format`, `openq4-level-load-pipeline`, `level_load_cache.py`, `pure_level_load_cache_contract.py --mutations` (`25` mutations), `generated_animation_cache.py`, `performance_cvar_defaults.py`, `roadmap_index_contract.py`, and `repository_path_portability.py` pass; Windows x64 `game/airdefense1` cut cold overhead from `+38.2%` to within the `≤ 5%` promotion bar (`-5.68%` to `+0.52%` on Vulkan) while cutting warm load time **-27.3% to -42.3%** (Vulkan) and **-21.7% to -36.7%** (OpenGL) (`1,205/1,205` bundle hits, `1` `.oqcb` `99.85 MiB` + `1` `.oqpm` `0.56 MiB`); 24-load (3-lap × 8-map `mp/q4dm1..8`) dedicated tours ran **-21.2%** faster warm under normal LRU (`-60.7%` under `com_purgeAll 1`) and **-28.0%** faster on fresh `mp/q4dm1` boot; live payload bit-flip, half-truncation, corrupt manifest, multi-map + `clearCache` (`0` locked `.oqcb` files), and `si_pure 1` server/client (`0` hits/writes) drills plus Vulkan `0` vs `1` visual-parity captures all pass with `0` errors.
+
+## Filmic blue-noise output dithering, selectable tone mappers, scotopic adaptation & 3D color-grading LUTs (REN-15, REN-27), 20 December 2026
+
+- **Added opt-in filmic blue-noise SDR output dithering (`REN-15`) and selectable filmic HDR tone-mapping curves, scotopic low-light eye adaptation, and 3D color-grading strip LUTs (`REN-27`) across OpenGL and Vulkan with byte-identical default rollback (`0` changed pixels) and `VK-08` HDR10/scRGB alignment.**
+  - **Shared clean-room math & native unit tests (`src/renderer/FilmicToneMapCore.h`, `src/renderer/BlueNoiseCore.h`, `src/renderer/HDRExposureCore.h`, `tools/tests/native/FilmicToneMapCoreTest.cpp`, `tools/tests/native/BlueNoiseCoreTest.cpp`):** added endpoint-preserving triangular-PDF (TPDF) blue-noise dithering on the shared 64×64 periodic Void-and-Cluster `_blueNoise` tile, selectable tone-mapping curves (**Stock 0**, **ACES 1**, **AgX 2**, **Khronos PBR Neutral 3**, **Extended Reinhard 4**) with configurable highlight knee (`r_hdrHighlightKnee`), additive overbright headroom (`r_hdrOverbrightHeadroom`), and `VK-08` shoulder-knee alignment (`FilmicToneMap_HDRExpansionKnee`), scotopic low-light Purkinje desaturation + dark blue-noise grain (`HDRExposure_ScotopicFactor`, `r_hdrScotopic*`), and a CPU-baked `256×16` RGBA8 3D-in-2D color-grading strip LUT generator (identity + 4 built-in presets: Strogg Cold Steel, Marine Warm Amber, High-Contrast Filmic, Bleach Bypass; custom 3-band shadows/midtones/highlights, black level, and Normal/Soft Light/Overlay blend modes).
+  - **OpenGL & Vulkan integration (`content/baseoq4/pak0/glprogs/bloom.fs`, `src/renderer/draw_common.cpp`, `src/renderer/ScenePackets.cpp`, `src/renderer/Vulkan/shaders/{post_bloom_composite,display_color_mapping,hdr_output}.frag`, `post_shaders_spv.h`, `display_color_mapping_spv.h`, `hdr_output_spv.h`, `vk_PostProcess.cpp`, `vk_GuiExecutor.cpp`, `vk_ExecutorHooks.h`):** wired all 16 default-off/neutral CVars (`r_dither*`, `r_hdrToneMapCurve`, `r_hdrHighlightKnee`, `r_hdrOverbrightHeadroom`, `r_hdrScotopic*`, `r_hdrColorGradeLut`, `r_hdrLut*`) into both backends using an 8-set-safe `set 7` auxiliary descriptor layout and stall-free active-cmd-buffer LUT upload with `VK_Device_DeferDestroy` retirement on Vulkan, automatic `VK-08` HDR10/scRGB bypass for `r_dither`, and `gfxInfo` / `rendererVulkanHDRInfo` reporting.
+  - **Verification:** `openq4-blue-noise-core`, `openq4-filmic-tonemap-core`, `vk_shader_header_pin.py`, `vk_display_color_mapping_shader_pin.py`, `vk_display_color_mapping.py`, `hdr_postprocess_math.py`, `roadmap_index_contract.py`, and `repository_path_portability.py` pass; staged Windows x64 OpenGL & Vulkan runs (RTX 4060, `r_vkValidation 1`, `r_ignoreGLErrors 0`, `0` errors) pass `tools/tests/renderer_filmic_tonemap_dither.py` (`0` changed pixels on live rollback, static repeats, and `vid_restart`; `-27.3%` GL / `-27.4%` Vulkan dark flat-banding reduction; `0.005–0.006` identity LUT drift; `0.25–0.74` level GL/Vulkan parity; byte-identical `VK-08` HDR10 PFM dither bypass; `+0.024–0.031 ms` dither and `+0.034–0.043 ms` AgX isolated 2560×1440 Vulkan composite cost) and `tools/tests/renderer_hdr_output.py` (`20/20` at `100.0000%`). See [REN-15 / REN-27](roadmap/modern-rendering.md) and [display-settings.md](../user/display-settings.md).
+
+## Flashlight on PBR materials, 19 December 2026
+
+- Fixed a first-use pause when the flashlight was the first projected light
+  on a PBR map. Vulkan prepares the normal and, where needed, two-layer
+  receivers on the first world draw during loading. OpenGL links its PBR
+  receiver alongside the classic program. Both reuse the existing caches.
+- On the Hangar 1 Remaster overlay, the Vulkan delay came from a 14.24 s
+  pipeline build. The projected filter now uses one loop for the selected
+  cascade and optional blend, and the two-layer shader omits classic lighting.
+  Cold preparation took 1.40 s during loading. The first three frames after
+  switching on the light took 47 ms at a 60 fps cap. See the
+  [VK-06 evidence](roadmap/vulkan.md) for the setup.
+
+## Vulkan ray-traced lighting and shadows, 19 December 2026
+
+- Thin blockers beside a model can cast shadows even when one of its materials
+  ignores the model itself. Hybrid soft shadows use the nearest blocker through
+  grates. Path Traced lighting, reflections and Hybrid bounce light follow the
+  sampled light position more closely near surfaces.
+- The light grid avoids rereading selected lights to group them by visibility.
+  Direct lighting reuses an already tested sample only at the same light point.
+  See [RT-07 validation](vulkan-ray-tracing.md#99-lighting-and-shadow-visibility).
+- Path Traced restores stock highlights and overlapping lights, including in
+  `q4dm1`. Primary rays keep the portal sky visible during normal play and
+  reference accumulation. See the [brightness and sky checks](vulkan-ray-tracing.md#910-path-traced-brightness-and-portal-skies).
+
+## The Awakening's Tank armour, 19 December 2026
+
+- The campaign Tank wears chipped olive plates and steel braces. Hazard
+  stripes replace the checkerboard under the rocket tubes. The glowing
+  chest window breaks away with its frame to reveal the Tank's ribcage.
+  The new finish applies to existing campaign saves and leaves custom skins
+  and Horde alone. See [Q4-04](roadmap/retail-and-campaigns.md) for checks.
+
+## The Valkaryne signals her attacks, 19 December 2026
+
+- In The Awakening, the guardian's armour opens as she charges, her lights
+  turn blue-white before a blast wave, and she braces before the ground
+  ring. On foot she varies her volleys and uses a distinct rocket animation.
+  The new metal finish keeps the alpha's panel detail and glass visor.
+  Existing saves pick up the changes. See
+  [the encounter and save checks](awakening-missions.md#the-valkarynes-armour-and-attacks).
+- Once the Valkaryne is on foot, six glowing power cells reward precise
+  shots. Each one turns red at half health and burns out for 100 extra
+  damage. She recoils from the hit. Destroy the upper pair to disable
+  her claws, the lower pair to stop grenades and rockets, the centre to
+  stop the wave or the forehead to spoil her railgun aim. Saves keep
+  the damage and its effects on her attacks. See
+  [the six power nodes](awakening-missions.md#the-valkarynes-six-power-nodes).
+
+## The Awakening’s Strogg chaingun turret, 19 December 2026
+
+- Hold the trigger for just under a third of a second to bring the six
+  barrels up to firing speed. You’ll hear the clutch bite, the gears rise
+  in pitch and the brake catch as the gun winds down. Squeeze again before
+  it stops to fire sooner. Damage and the sustained firing rate stay the same.
+- The turret in Stranarus Trench and the prison now shows its armour plates
+  and worn edges even in deep shadow. From the gunner’s seat you can see the
+  feed rails, brass cartridges and heat vents above the drum. The red sensor
+  sits inside its metal bezel.
+- Install the matching client, game module and Awakening pack together.
+  Your expansion files, saves and controls stay as they are.
+
+## UI-driven Advanced Map Cycles, In-Game Queue & Match Summary Map Pick, 17 December 2026
+
+- **Delivered full, seamless UI-driven multi-mode map cycle authoring, runtime execution, in-game click-to-queue / cycle advancement, and interactive end-of-match Map Pick voting across desktop, touch (phone & tablet), and VR (zero network wire or savegame format changes).**
+  - **Shared `mpMapCycle` playlist core & live multi-mode execution (`src/idlib/MapCycle.{h,cpp}`, `src/game/mp/MapDatabaseHost.{h,cpp}`, `src/game/Game_local.cpp`, `src/game/MultiplayerGame.{h,cpp}`, `src/framework/async/AsyncNetwork.cpp`, `src/framework/ArenaCampaign.cpp`):** added structured `mapcycles/<slug>.cycle` playlists (`version 1`, title, `bounds 0|1`, up to 64 ordered steps with per-step `gametype`, `preset`, `scorelimit`, `timelimit`, `players <min> <max>`, `enabled`, and validated `set` overrides, supporting repeated maps with distinct rules); wired `g_mapCycleFile`, `si_nextMapInfo`, `si_mapPickVotes`, `si_mapQueue`, `si_mapQueueOpen`, `si_cycleMeta`, and `mapdb cycle`; ensured clean CVar reversion on every step transition and server shutdown, clean `MapRestart()` reloads across cross-mode and repeat-map cycle steps, `Net_CaptureServerReloadCVars` preservation across `game_sp -> game_mp` and `q4xbase` reloads, and offline Arena campaign isolation; and exposed in-game click-to-queue (`mpQueueMap`, `mpQueueClear`), admin cycle skip (`mpAdminNextMap`), and summary map voting (`mpSummaryPick`).
+  - **Start Server Map Cycle Builder & In-Game MP UI (`src/framework/Session_local.h`, `Session.cpp`, `Session_menu.cpp`, `UserInterfaceRetained.cpp`, `tools/ui/retained_create_server.py`, `retained_mp_menus.py`, `retained_mp_admin.py`, `retained_mp_summary.py`, `retained_touch_mp.py`, `retained_tooltips.py`, all 12 `*_openq4.lang` `#str_234300..#str_234348`, `docs/user/server-setup.md`, `docs/dev/roadmap/multiplayer.md`):** added the Start Server Map Cycle Builder drawer (and dedicated touch `CYCLE` tab) with 6 built-in templates + saved `.cycle` presets, automatic `_active.cycle` and legacy `si_mapCycle` sync, cross-mode **All Maps** browsing with live `#N` / `xN` badges, hero `+` quick-add and `CYCLE N` pill, concise icon-only toolbar (`+`, Shuffle, Save, Delete, Clear), `BOUNDS`/`QUEUE`/`PICK` toggle chips, 32-step playlist cards, and `STEP RULES`, `SAVE MAP CYCLE`, and `DELETE CYCLE` modals; upgraded Escape/Welcome **Server** with clickable rotation chips showing per-step mode/preset metadata, `NEXT` indicator, and live `QUEUE` summary + `CLEAR` bar; added **Next in Cycle** to Escape **Admin → Server**; and added the 3-card **VOTE NEXT MAP** levelshot strip with live vote badges to **Match Summary** (desktop & touch).
+  - **Verification:** `tools/tests/mp_map_cycle_contract.py` (wired into `tools/validation/openq4_validate.py`, including standalone `-Wall -Wextra -Werror` C++17 `MapCycle.cpp` test suite), `mp_map_database_contract.py`, `mp_create_server_contract.py`, `ui_retained_gate.py` (`1084` gate + `128` server card + `180` loading hold + `203` prompt glyph checks), `build_retained_screens.py --check`, `repository_path_portability.py`, and all 8/8 native Meson UI suites (`openq4-ui-retained-screens-{menus,pages,mp-pages,pointer-reach}`, `openq4-ui-retained-safe-area-{menus,pages}`, `openq4-ui-retained-touch`, `openq4-ui-retained-summary`) pass; live staged `.install/openQ4-client_x64.exe` & `openQ4-ded_x64.exe` runs verified `mp_map_rotation_smoke.py` (`47/47` checks), 4-step live multi-mode cycle launch & transitions (`DM q4dm1 -> CTF instactf q4ctf1 -> DM rocketarena q4dm1 (repeat map) -> Team DM q4dm5`) with full CVar reversion on step change and disconnect, live Escape Server queue bar & Admin Next in Cycle, live Match Summary 3-card `VOTE NEXT MAP` intermission voting (`0` retained-GUI errors), and visual inspection across 16:9, 21:9, 4:3, portrait 9:16, 150% text scale, VR, touch phone portrait, and touch tablet landscape.
+
+## Weapon scope cold/warm optimization & cross-engine efficiency round, 15 December 2026
+
+- **Eliminated weapon scope cold-start hitches and steady-state framerate drops across Machinegun, Railgun, Nailgun, and vehicle scopes alongside a cross-engine renderer, game/BSE, collision, audio, and framework optimization round (zero savegame or network wire format changes).**
+  - **Retained vector tessellation, compact shared mesh cache & async scope warming (`src/ui/retained/Vector.cpp`, `VectorCompile.h`, `VectorElement.{h,cpp}`, `Document.{h,cpp}`, `State.{h,cpp}`, `UserInterfaceRetained.{h,cpp}`, `src/game/gamesys/RetainedScope.h`, `Game_local.cpp`, `Weapon.{h,cpp}`, `Session.cpp`, `tools/ui/build_retained_scopes.py`, `nailgun_scope.rui`):** added analytical concentric polar ring tessellation (`EmitRadialRect`) with angular sector culling, exact piecewise-linear `PaintType::Diamond`, precomputed gradient stops with constant-color early-outs, min-step-8 dyadic interior tiling, convex quad `libtess2` bypass, and O(N) `Coverage::Emit` (cutting `focus-feather` from `39,818 -> 2,888` verts on MG and `40,777 -> 2,536` on Nailgun); packed cached vector meshes into 16-byte `PackedVectorVertex` entries inside a 64 MiB thread-safe LRU `SharedMeshCache` (`41.8 -> 15.5 MiB` across all three scopes); and prefetched/warmed gameplay scope views asynchronously on worker threads during level load in SP and MP.
+  - **Direct quarter/half-res masked backdrop blur & single-pass shader precache (`retained_blur.glslfp`, `BuiltinModelPreviewShader.h`, `MaterialProgramSource.cpp`, `Material.cpp`, `draw_arb2.cpp`, `Runtime.{h,cpp}`, `RetainedUI.cpp`, `vk_GuiExecutor.cpp`):** added `_retained/blurMaskedResolve` (aperture `discard` `< 1/510`) and `_retainedBlur/quarter{Down,H,V}` + `_retainedBlurMasked{Q,H}/<slot>` materials with 4×4 box prefilter, unlocked quarter-res direct masked blur (`sigma >= 10`) for all viewports `>= 16×16` (including non-multiple-of-4 windowed clients like `2538×1312`), eliminated the Frame 2 layer-cache redraw spike (`AllowImmediateLayerCache() = !warming`), and precached retained blur/resolve shaders once cleanly on both OpenGL (`precachedRetainedStages[2]`) and Vulkan (`VK_GuiExecutor_StartAsyncPipelineWarmup`).
+  - **Cross-engine optimizations & fixes (`vk_Backend.cpp`, `vk_GuiExecutor.cpp`, `vk_Image.cpp`, `vk_ShadowMap.cpp`, `vk_RenderThread.cpp`, `gl_RenderTexture.cpp`, `ModernGLExecutor.cpp`, `RenderWorld.cpp`, `ImageManager.cpp`, `Material.cpp`, `BSE*.cpp`, `Player.cpp`, `PlayerView.cpp`, `Subtitles.inl`, `Weapon{Railgun,Nailgun}.cpp`, `VehicleParts.cpp`, `Clip.cpp`, `Entity.cpp`, `Bot*.cpp`, `AAS_tactical.cpp`, `CollisionModel_*.cpp`, `snd_emitter.cpp`, `Heap.cpp`, `Dict.cpp`, `Parser.cpp`, `PrivateCommand.h`, `CVarSystem.cpp`, `DeclManager.cpp`, `ParallelJobSystem.cpp`, `UserInterface.cpp`):** fused Vulkan render-target bind + clear/copy commands, routed `SubImageUpload` through the persistent staging ring, throttled live VRAM polling, cached OpenGL FBO `glDrawBuffers` state, added material expression constant folding and scratch-image hashing, added dirty-state gating across HUD/scope/vehicle/subtitle updates, deferred `CM_ResolveMaterialType` to the winning trace hit with `uint32_t` checkcount wraparound handling, cached per-emitter sound liquid tests, guarded `idParser::ReadDefineParms` against recursive macro blowups, and added unchanged-value fast paths in `idDict::Set`.
+  - **Verification & 2560×1440 (`2538×1312` client) benchmarks (`docs/dev/performance-report.md` §45):** quiet-machine `game/airdefense1` runs cut cold peak `drawMs` by **-57.0% / -46.5% / -50.7%** on OpenGL (`60.98/93.89/86.87 -> 26.24/50.20/42.85 ms`, Frame 2 `-62.3%` to `-80.1%`, warm `drawMs` `-19.8%` to `-34.5%`, verts `-91.0%` to `-99.8%`) and **-91.2% / -56.7% / -64.3%** on Vulkan (`173.28/104.50/107.26 -> 15.18/45.26/38.24 ms`, Frame 2 `-83.5%` to `-90.2%`, warm `drawMs` `-54.7%` to `-66.7%` matching unzoomed `2.79 ms`, UI CPU `-88.7%` to `-89.6%`) with `direct_masks_mean: 1.0`, `backdrop_fallbacks: 0`, and verified split-frame visual parity; 15/15 Meson suites, 13/13 Python contract suites, `source_charset_integrity.py`, `build_retained_scopes.py --check`, and live staged `game/airdefense1` runs under `r_ignoreGLErrors 0` and `r_vkValidation 1` all pass with `0` errors.
+
+## NPC AI, AAS pathing, monster physics & Horde regression audit (#278, #279), 15 December 2026
+
+- **Fixed the `game/hub1` Strauss temperature-console progression blocker (#278), Strauss elevator hopping (#279), and high-impact regressions uncovered across the post-0.15.0 AI, AAS, physics, and monster-subclass pass (zero savegame or network wire format changes).**
+  - **Issue #278 & stock `disableMovement()` parity (`src/game/ai/AI.h`, `AI_events.cpp`, `AI_Medic.cpp`):** removed `idAI::Event_EnableMovement`/`Event_DisableMovement` binding `move.fl.disabled` and restored `rvAIMedic::Event_EnableMovement`/`Event_DisableMovement` to toggle `stationary` only, matching stock Quake 4. Fixes the `game/hub1` Strauss console softlock (#278) as well as scripted-face deadlocks on `game/airdefense1` (Anderson), `game/recomp` (Sasaki), and `game/waste` (Ruck & Wong).
+  - **Issue #279 & monster physics (`src/game/physics/Physics_Monster.cpp`):** removed the `putToRest` guard around `current.velocity += current.pushVelocity;` in `idPhysics_Monster::Evaluate` so stationary actors resting on descending elevators (`$MVA_Lift` in `game/hub1`) retain pusher-frame velocity instead of repeatedly launching upward every tick; clamped the stopping-elevator upward-push strip to actual upward velocity; guarded horizontal `knockbackVelocity` against scripted/disabled-movement AIs; and restored stock drop-off rejection in `StepMove`.
+  - **Core AI, vehicle targeting, `simpleThink` & movement (`AI.cpp`, `AI_Manager.h/.cpp`, `VehicleAI.cpp`, `AI_Move.h/.cpp`, `AI_States.cpp`, `AI_Util.cpp`, `AI_Network.cpp`):** restored enclosed-vehicle enemy acquisition (`rvVehicleAI::Think`, `idAI::FindEnemy` tracing the vehicle hull when `actor->IsInVehicle()`, `AI_Manager` ally-enemy & vehicle muzzle pass-entity checks) and removed the `combat.visRange` cap in `FindEnemy`; pruned dead, hidden, dormant, stopped, and frozen AIs from `rvAIManager::simpleThink` so corpses no longer starve living AIs of complex-think slots; scoped `idAI::ScriptedStop` `noGravity` cleanup to `State_ScriptedJumpDown`; added `aasStateGeneration` invalidation for per-frame AAS/path caches plus `idAI::SetModel`/`OnSetKey` cache refresh; fixed `BlockedFailSafe` (3D elevator progress, pause during `!CanMove()` / teammate yields, removed dead `stallSidestep*`/`stallOsc*` fields, excluded tether/entity moves), cover-move watchdog yield pauses, `AnimMove` root-motion action protection, `MOVETYPE_FLY` `ReachedPos`, `AITACTICAL_COVER_RETREAT`, `tacticalPainTaken`/`tacticalFlinches` retention, `StartMove` reservation leak, `rvAITetherRadius::ValidateDestination`, `UpdateJumpPadFlight` mid-air death `UseVelocityMove(false)`, `statusBaseOverlay` stacking with `hordeMarkerOverlay`, and `ApplyNetworkAnimations` late-join playback-rate phase alignment.
+  - **AAS, pathing & obstacle avoidance (`AAS_pathing.cpp`, `AI_pathing.cpp`, `AAS_Find.cpp`, `AAS_routing.cpp`, `AASFile_sample.cpp`, `ObstacleAvoidance.cpp`):** interpolated floor elevation along `prevEndPos -> endPos` in `WalkPathValid` (fixing sloped campaign ramps) and checked `curAreaNum == goalAreaNum` before `!FloorEdgeSplitPoint`; restored monotonic `SubSampleWalkPath` linear scan and proximity gating on `WalkPathToGoal` `AREA_LEDGE` transitions; fixed Cyrus-Beck tangent edge skims and single-point corner grazes, `GetPointOutsideObstacles` overlapping wall+entity detection, `GetFirstBlockingObstacle` interior/tie-break handling, `BuildPathTree` `firstObstacle`, `PathTrace` `planeNum >= 0`, `PredictPath` rejected step-up trace preservation, tethered flyer `AAS_Find` altitude, `PointReachableAreaNum` non-origin bounds fallback, and `FindNearestGoal` `TEST_BADAREA`/cleared-bounds guards.
+  - **Stock/Awakening monsters & Horde (`Monster_Harvester.cpp`, `Monster_NetworkGuardian.cpp`, `Monster_BossMakron.cpp`, `Monster_Gunner.cpp`, `Monster_StroggMarine.cpp`, `Monster_StreamProtector.cpp`, `Monster_TurretFlying.cpp`, `Monster_TeleportDropper.cpp`, `Monster_BossBuddy.cpp`, `Monster_RepairBot.cpp`, `Monster_LightTank.cpp`, `Monster_Valkaryne.cpp`, `Monster_PainLord.cpp`, `Monster_Tank.cpp`, `Monster_Retch.cpp`, `Actor.cpp`, `HordeSwarm.h`, `Horde.cpp`):** stopped Harvester anim states in `State_Killed` before playing death (fixing permanent `State_Dead` softlocks and post-mortem rockets); ordered `SetAnimState` before `FLY_TRANSITION` in Network Guardian landing/takeoff; scoped Makron's `OnStopAction` `undying` reset to aborted `Torso_Teleport`; restored Gunner/StroggMarine `minShots` and StreamProtector/Makron visibility-grace bursts; replaced `fl.takedamage` overloading in `Monster_TurretFlying` with a transient `opened` flag; tightened `Monster_TeleportDropper::Restore` `inLeapAction`; fixed BossBuddy warning-bar cleanup, RepairBot hidden/dormant beam cleanup, and LightTank `OnSetKey` health cache; made Valkaryne's MP blast wave visible and snapshot-bounded with ally-LOF check; fixed PainLord Horde stun re-trigger loops, `dudeMaxHealth` scaling, and listen-server shield-bar leak; ordered Horde friendly-fire filtering and modifiers before `GetDamageForLocation` and moved `MonsterDamaged` after `AdjustHealthByDamage`; fixed Tank restore duplicate smoke, Retch hidden-ally restore, `HordeSwarm` overlap/corridor steering sign consistency, `Horde` `RecoverStalls` (`HordeTeleportTo`), and overflow melee-ring/large-hull stability.
+  - **Verification:** `ai_combat_parity_contract.py` (expanded with #278, #279, vehicle/simpleThink, and boss lifecycle checks), `ai_cover_move_watchdog.py`, `ai_medic_approach_watchdog.py`, `ai_medic_combat_stance_restore.py`, `aas_settings_contract.py`, `aas_compiler_contract.py`, `game_retail_parity_contract.py`, `source_charset_integrity.py`, `repository_path_portability.py`, and all 12 native Meson suites (`openq4-monster-navigation-core` with new tangent/corner graze checks, `openq4-horde-swarm` with new overlap/band steering checks, `openq4-aas-tactical-game`, `openq4-aas-liquid-area`, `openq4-horde-{director,snapshot,radar}`, `openq4-restore-{events,animation,physics,render-handles-actor}`, `openq4-savegame-durability`) pass; live staged `.install/openQ4-client_x64.exe` runs verified Issue #278 (`Cold_Controls.save`: Strauss walks to `strauss_point_5` within `2.3 u`, faces console, enters `console_stand_loop` with `0` timeouts), Issue #279 (`Autosave_game_hub1.save`: `strauss.z - MVA_Lift.z` locked at `16.28 ± 0.01 u` across `41/41` samples vs `+1.93 u` repeated launches before), and 3-wave `mp_horde_smoke.py --client` (`PASS`, `0` failures, `0` stall recoveries, `6` client replicas).
+
 ## Vulkan post-VK-08 Windows x64 re-qualification, contract sync, WSL2 llvmpipe & VK-02 phase telemetry (VK-01/VK-02 partial), 11 December 2026
 
 - **Completed all remaining non-hardware-locked Vulkan qualification, regression, and telemetry gates under `VK-01`, `VK-02`, and `VK-08` on clean commit `7479b0f3`; all three remain `Partial` pending physical non-local hardware (AMD, bare-metal Linux GPU, Apple Silicon MoltenVK, MUX/external direct-NVIDIA + DC battery, physical HDR10/scRGB monitor).**
@@ -1385,14 +1605,12 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   Linux x64 and second-vendor RT GPUs (AMD RDNA 2+ / Intel Arc) remain open
   under RT-07.
 
-## Horde robustness, co-op scoring, and HUD polish (MP-26), 3 December 2026
+## Horde stability, scoring and HUD polish (MP-26), 3 December 2026
 
-- **Accurate co-op scoring and end-of-match summary.** Getting killed by a
-  Strogg monster in Horde no longer subtracts `-1` from your score as a
-  suicide, friendly-fire kills under `si_teamDamage 1` penalize the teamkiller
-  instead of awarding a frag, and Horde's end-of-match summary banner now shows
-  the team's actual co-op outcome (`VICTORY - N waves survived` or
-  `DEFEATED - every fighter has fallen`) instead of a free-for-all winner line.
+- **Accurate scores and match results.** Getting killed by the Strogg no
+  longer costs you a point. With `si_teamDamage 1`, killing a teammate costs
+  you a point. The final banner shows the team's result
+  (`VICTORY - N waves survived` or `DEFEATED - every fighter has fallen`).
   Eliminated Horde fighters now also grey out properly on the stock scoreboard.
 - **Unified Wildcards, client-predicted low gravity, and cross-wave Momentum.**
   All six Wildcard modifiers now read from one authoritative table—giving
@@ -1420,7 +1638,7 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   `mp_create_server_contract.py` pass, and live Vulkan client smokes on
   `mp/q4dm1` pass with zero failures across 3-wave client, Wave 6 Gladiator &
   Heavy Hover Tank Boss + Wildcard, and natural 2-wave client+bot victory runs
-  (with clean rotation to `mp/q4dm2`), with 1280×720 HUD and co-op summary
+  (with clean rotation to `mp/q4dm2`), with 1280×720 HUD and match summary
   screenshots visually verified.
 
 ## Clean level memory release on disconnect and map changes, 2 December 2026
@@ -1825,7 +2043,7 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   groups and OpenGL captures of every tab ([record](ui/create-server-audit.md)).
 - [ ] Vulkan and portrait captures; Horde's rows once its game type lands.
 
-## Horde, co-operative waves against the Strogg (MP-26), 30 November 2026
+## Horde, waves of Strogg (MP-26), 30 November 2026
 
 - [x] New game type **Horde** (`si_gameType Horde`): every player on the
   Marine side against server-spawned Quake 4 Strogg, in waves that count down,
@@ -2490,8 +2708,9 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   Viper to Falcon late in development, but its marines still wore the Viper
   squad's patch, and most marines from other squads wore Rhino's, Kane's squad
   from Quake 4. Every armoured marine now wears the patch of the squad shown
-  when you aim at them. Quake 4 never drew Falcon, Fox or Hades patches, so
-  openQ4 adds its own.
+  when you aim at them. Quake 4 never drew Falcon, Fox, Atlas, Hades or Razor
+  patches, so openQ4 adds its own in the flat-color military style of retail
+  Quake 4's squads, matching the Falcon radio stencil on the Remastered HUD.
 - **What to do.** Nothing. Marines already in a save keep the patch they had.
 - Evidence: hidden probes on m01, M03, m04, m06 and the m06 invasion, a
   Quake 4 control and screenshots; `awakening_squad_patch_contract.py`.
@@ -3013,10 +3232,48 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   failed: Rescue Strauss", as losing Darnell on the bridge already did.
 - **"Locate mainframe control room" appears when Tak says you need it.** The
   level completed this objective at the control room but never gave it.
-- **Prisoners look like prisoners.** The captured marines in the cellblocks
-  kneel wounded or wave for help instead of standing idle, and the marines
-  in the conveyor's tubes float unconscious, as the level asked. Five
-  prisoners whose sitting or lying pose never shipped keep standing.
+- **Five voices bring the cellblocks to life.** The captured marines
+  wear torn olive shorts and show different injuries. Across the cells,
+  listen for defiant shouts, sobs, broken laughter and whispers inspired
+  by Quake II. The five voices have 70 new performances. Prisoners sharing
+  a voice cycle through different calls and run barefoot when freed. Five
+  matching casualty variants lie in the cells. The conveyor's occupants
+  float unconscious.
+  Start Prison afresh to see the new cast.
+- **Prison sounds different from room to room.** Listen for a prisoner
+  pounding on a door, a distant answer and a shout that breaks into sobs.
+  Seven areas each cycle through six recordings. The scientist encounter
+  has six more possible screams. Existing Prison saves pick up the new
+  sounds automatically. Stand close to a cell's force field to talk to
+  the prisoner behind it. Cellblock 1 falls quiet once all six marines
+  escape. Their barefoot steps vary even on the lowest sound setting.
+- **Cellblock 2 has its scientist again.** After the turret defence a
+  Strogg scientist operates on the patient behind the force field.
+  Start Prison afresh to see the restored scene.
+- **The Prison finale is back.** Fight the tank that comes up the lift,
+  then watch the squad descend to Bio-Processing. Earlier in the mission,
+  a scientist flees ahead of a captured marine, another guards the transfer
+  room and Strauss answers from inside his pod. Start Prison afresh for
+  these scenes. Existing saves keep their previous mission script.
+- **Follow Strauss through Bio-Processing.** Mitchell spots him in the
+  passing tubes, the scanner ambush waits for your approach, and Viper
+  Squad stays to finish the bridge defence. The Pain Lord's machinery
+  releases the pods when you win, and Darnell calls you aboard the lift.
+  The ten captives now wear prison clothes and show different wounds.
+  Five rooms have distinct background cries, and three prisoners scream
+  as the Pain Lord processes them.
+  Restart Bio-Processing to pick up the restored scenes.
+- **Back aboard the MCC.** Strauss rejoins the landing party and briefs
+  the squad. Morris settles beside the table and the reinforcement column
+  clears the corridor. In MCC Invasion the Sci-Tech alarm and hatch climbs
+  play once, and the hangar crew is present even if you miss the approach
+  explosion. Restart each level to pick up the restored scenes. Earlier
+  saves keep their mission scripts.
+- **Speeder bike race.** Tak and Darnell finish their departure calls. Watch
+  for the Strogg ambush in the pipe bays and a second turret dropping through
+  each of the last two roofs. Tak leads the middle trench run, the next fighter
+  makes its pass and all three bikes reach the Cryofac platform before the fade.
+  Restart the current leg for these scenes and the restored checkpoints.
 - **Two cellblocks have their last prisoner.** Each had one marine who never
   appeared in the bottom cell.
 - **More of the squad's recorded lines:** Tak radios while you cross the heat
@@ -7908,7 +8165,9 @@ testing.
 - **Nothing to do.** Existing settings and saves are untouched, and a save
   loads whichever way the option is set. The row is in both the new and the
   classic interface, in all twelve languages.
-- How it works: `g_enhancedPhysics` (archived, default `0`) is committed when
+- How it works: `g_enhancedPhysics` (archived, promoted to default `1` on 21
+  December 2026; upgraded profiles keep saved explicit choices and `0` stays
+  supported) is committed when
   a map loads; servers publish it as `si_enhancedPhysics`. Rigid bodies get a
   semi-implicit step with persistent, warm-started contacts, friction,
   sleeping and swept motion only where needed; articulated figures get a
@@ -16059,6 +16318,26 @@ heading. It is not the contents of the 14 September 2026 release. See the
   shows its address, its players and its settings (map, time limit, the
   match's frag, capture or round limit, team damage, team autobalance, pure
   and spectators). openQ4 had kept the card hidden.
+
+- The rebuilt server browser has been streamlined to a modern widescreen-aware
+  Master-Detail workspace with a docked Server Inspector, a dedicated Favorites
+  tab alongside Internet and LAN, unified inline search (matching server names,
+  maps, game types and connected players), concise iconic toolbar actions with
+  tooltips in place of wordy button stacks, one-click Copy IP, and three layout
+  modes persisted in `ui_browserView` (`0` compact table, `1` media list, `2`
+  graphical map-art tiles) that adapt across 4:3, 16:9, 21:9/32:9, portrait,
+  mobile touch and VR.
+
+- The rebuilt Start Server and Demos menus share the same widescreen-aware
+  Master-Detail design across desktop, portrait, mobile touch and VR. Start
+  Server pairs an adaptive graphical Map Gallery (`ui_createMapView`: tile grid
+  or compact list with thumbnails and inline map search) and live match-briefing
+  card beside tabbed settings, replacing multi-word button plates with iconic
+  Reset and Ban List controls, a concise `START` action, and `UNBAN` in the
+  shared Ban List modal. The Demos browser adds inline search, iconic Refresh
+  and Open Folder actions, a docked Demo Inspector with `PLAY` and an iconic
+  Delete control, and three layout modes persisted in `ui_demosView` (`0` table,
+  `1` media list, `2` graphical tiles).
 
 - The rebuilt server browser shows the same server card: point at a server,
   or move to it with the keyboard or a controller, to see its address,

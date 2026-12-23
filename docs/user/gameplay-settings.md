@@ -279,7 +279,9 @@ In the new interface, every option on the **Settings** pages (Game Options, Disp
 
 ### Cinematics
 
-**Settings → Game Options → General → Auto Skip Cinematics** (`g_autoSkipCinematics 1`) skips every cinematic as soon as it starts, which is handy for replays and speed runs. It is off by default and affects the next cinematic, not one already playing. **Cinematic Shake** (**Settings → Game Options → Accessibility**; **General** in 0.14.1) scales the extra camera movement added to cinematics (`ui_cinematicShake`, `0` none to `1` full); VR always turns it off.
+**Settings → Game Options → General → Skip Startup Logos** takes you straight to the main menu on future launches. The [startup movies](startup-movies.md) play by default. Press **Esc** to skip just the current one.
+
+**Auto Skip Cinematics** on the same page (`g_autoSkipCinematics 1`) skips campaign cinematics as they start. It's off by default and takes effect at the next scene. **Settings → Game Options → Accessibility → Cinematic Shake** scales the extra camera movement in cinematics (`ui_cinematicShake`, `0` for none to `1` for full). VR always turns it off.
 
 Press **Esc** (or the controller's **Menu** button) to skip the cinematic that is playing. The picture softens and dims at once and a small spinner turns in the bottom-right corner while the game plays out the rest of the scene silently behind it, then you take control. A long scene takes a moment: the three-minute opening of Air Defense 1 takes about a second and a half on a fast PC. With reduced motion (`ui_retainedReducedMotion 1`) the picture softens without easing and the spinner holds still. In VR the last picture holds instead.
 
@@ -318,9 +320,9 @@ seta g_corpseRemoveDelayMP -1
 
 ### Enhanced physics
 
-**Settings → Game Options → General → Enhanced Physics** (`g_enhancedPhysics 1`) switches corpses, crates, barrels, debris and other loose objects to a newer simulation. Stacks settle and stay put, ragdolls fall on from the motion they had instead of dropping dead on the spot, and limbs no longer stay stretched after a blast. Hits push bodies with the same force as before, and a blast throws corpses, crates and barrels about as far as with the option off; thrown crates and barrels tumble instead of sliding upright. On a slope a loose crate or barrel comes to rest sooner, where the original keeps it sliding, and a stack that is bumped there may fall over where the original leaves it standing. On Windows and Linux it costs no more processor time than the original in the measured scenes and about half as much where piles of objects used to keep each other awake. The option is off by default while its last checks are finished and until it has been reviewed in play.
+**Settings → Game Options → General → Enhanced Physics** (`g_enhancedPhysics 1`) switches corpses, crates, barrels, debris and other loose objects to a newer simulation. Stacks settle and stay put, ragdolls fall on from the motion they had instead of dropping dead on the spot, and limbs no longer stay stretched after a blast. Hits push bodies with the same force as before, and a blast throws corpses, crates and barrels about as far as with the option off; thrown crates and barrels tumble instead of sliding upright. On a slope a loose crate or barrel comes to rest sooner, where the original keeps it sliding, and a stack that is bumped there may fall over where the original leaves it standing. On Windows and Linux it uses less processor time than the original across all measured single-player and multiplayer scenes, and about half as much where piles of objects used to keep each other awake.
 
-It is off by default; off runs the original physics exactly. A change takes effect from the next map or loaded save. In multiplayer the server's setting applies to everyone, and a demo plays back with the setting it was recorded with.
+It is **on by default** for fresh profiles (`g_enhancedPhysics 1`). Upgraded profiles keep their saved choice, and setting `g_enhancedPhysics 0` runs the original physics unchanged. A change takes effect from the next map or loaded save. In multiplayer the server's setting applies to everyone, and a demo plays back with the setting it was recorded with.
 
 ### Classic dynamic lights
 
@@ -377,7 +379,8 @@ All of these are saved automatically. Type them in the console, or put them in a
 | `g_turboMode` | `0` | Turbo Mode (single-player). |
 | `ui_autoSwitch` | `2` | Weapon pickups: `0` never switch, `1` always switch (Quake 4), `2` smart. **New in 0.15.0:** Quake 4's switch was `0` or `1`, default `1`. |
 | `g_fov` | `90` | Field of view, measured on a 4:3 screen. |
-| `g_autoSkipCinematics` | `0` | `1` skips cinematics as they start. |
+| `com_skipLogoVideos` | `0` | `1` skips the logo movies at launch. |
+| `g_autoSkipCinematics` | `0` | `1` skips campaign cinematics as they start. |
 | `g_cinematicSkipFrameMsec` | `33` | While a skipped cinematic catches up behind its softened picture, how many milliseconds of it run between two frames; `0` catches up in one frame with the last picture frozen, as Quake 4 did. |
 | `ui_cinematicShake` | `1` | Extra cinematic camera movement, `0` to `1`. |
 | `g_viewKick` | `1` | Camera kick and shake when you fire, `0` to `1`; aim is unchanged. |
@@ -385,7 +388,7 @@ All of these are saved automatically. Type them in the console, or put them in a
 | `g_corpseRemoveDelaySP` | `0` | Single-player corpse delay in seconds; `0` twice the original timing, `-1` never. |
 | `g_corpseRemoveDelayMP` | `0` | Multiplayer corpse delay in seconds; `0` twice the original timing, `-1` never. |
 | `g_corpseSink` | `0` | `0` dissolve, `1` sink as a ragdoll, `2` sink without ragdoll. |
-| `g_enhancedPhysics` | `0` | `1` uses the enhanced ragdoll and object physics from the next map; multiplayer follows the server. |
+| `g_enhancedPhysics` | `1` | `1` uses the enhanced ragdoll and object physics from the next map (`0` restores legacy simulation); multiplayer follows the server. |
 | `g_classicDynamicLights` | `1` | Dynamic lights on muzzle flashes, bright projectiles and explosions. |
 | `g_classicDynamicLightScale` | `1` | Radius of those lights, `0.25` to `4`. |
 | `g_flashlightBeam` | `1` | Characters' visible flashlight beams: `1` widen to the light's reach and stop at walls, `0` the original thin beam. **New in 0.15.0.** |

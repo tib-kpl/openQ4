@@ -47,6 +47,8 @@ from pathlib import Path
 import re
 import sys
 
+from async_drop_client_contract import function_body
+
 ROOT = Path(__file__).resolve().parents[2]
 LANGUAGES = (
     "english", "spanish", "french", "italian", "polish", "russian", "german",
@@ -107,7 +109,7 @@ def check_build() -> None:
 
 def check_abi() -> None:
     api = read("src/renderer/RenderModuleAPI.h")
-    require(api, "#define RENDER_API_VERSION\t\t\t42", "renderer module ABI version")
+    require(api, "#define RENDER_API_VERSION\t\t\t44", "renderer module ABI version")
     require(api, "void			( *RendererDeviceEvent )( int event );	// renderDeviceEvent_t",
             "the device lifetime service retains its signature")
     services = api[api.index("typedef struct renderModuleServices_s {"):api.index("} renderModuleServices_t;")]
@@ -131,7 +133,8 @@ def check_abi() -> None:
             or slots[4:] != ["PresentScaledScene", "BeginGuiRoot", "BeginSavePreview", "PollSavePreview", "CancelSavePreview",
                              "ReloadGeneratedCacheImages", "UploadImageRegion",
                              "RequestVideoFrame", "PollVideoFrame", "ReleaseVideoFrame", "EndVideoCapture",
-                             "SetViewDepthOfField"]:
+                             "SetViewDepthOfField", "BeginLowLatencyFrame",
+                             "SetDebugHudTimings", "GetDebugHudStats"]:
         raise AssertionError(f"the VR slots must retain their order before scaled presentation, GUI roots, checkpoint previews, the pure image-cache reload, region uploads, video capture and the depth-of-field request, found {slots}")
 
     # game modules call through idVRSystem too: its slots only ever grow at the end
@@ -154,7 +157,7 @@ def check_abi() -> None:
         require(render_world, field, "renderView_t keeps existing views symmetric")
 
     game = read("src/game/Game.h")
-    require(game, "const int GAME_API_VERSION\t\t= 67;", "game module ABI v67")
+    require(game, "const int GAME_API_VERSION\t\t= 68;", "game module ABI v68")
     import_block = game[game.index("struct gameImport_t {"):game.index("struct gameExport_t {")]
     # Append-only ABI: vrSystem (v50) keeps its slot; later members follow it.
     if not import_block.rstrip().rstrip("};").rstrip().endswith(
@@ -768,8 +771,11 @@ def check_body() -> None:
                    "static void VK_T_BlendLight( const drawSurf_t *surf ) {\n\tconst srfTriangles_t *tri = surf->geo;\n\tvkSurfaceWinding_t winding( interPass.cmd, surf );"):
         require(interactions, needle, "Vulkan interactions, fog and blend lights wind reflected surfaces")
     executor = read("src/renderer/Vulkan/vk_GuiExecutor.cpp")
-    if executor.count("vkSurfaceWinding_t winding( cmd, drawSurf );") != 2:
-        raise AssertionError("Vulkan depth fill and shader passes wind reflected surfaces")
+    # Decal passes also set winding. Check each receiver in its own function.
+    for signature in ("static bool VK_Exec_FillDepthSurface", "static bool VK_DecalSurface_RenderMask",
+                      "static bool VK_DecalSurface_DrawWetClearcoat", "void VK_GuiExecutor_Draw3DView"):
+        require(function_body(executor, signature + "("), "vkSurfaceWinding_t winding( cmd, drawSurf );",
+                f"{signature.split()[-1]} winds reflected surfaces")
 
 
 def check_strings() -> None:

@@ -58,6 +58,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "../imagetools/ImageTools.h"
 #include "../ui/RetainedUI.h"
 #include "../ui/SettingsService.h"
+#include "../ui/UserInterface.h"
 #include "../ui/UserInterfaceManaged.h"
 #include "../ui/UserInterfaceRetained.h"
 #include "../sound/SoundCapture.h"
@@ -123,7 +124,7 @@ static idCVar com_loadingWarmFirstFrame( "com_loadingWarmFirstFrame", "1", CVAR_
 	"single player: draw a level's first view once, unseen, before the loading screen hands over, so the first frame of play does no one-time work" );
 static idCVar com_saveGameAutosaveOnWorker( "com_saveGameAutosaveOnWorker", "1", CVAR_SYSTEM | CVAR_BOOL,
 	"write a level's start autosave on the checkpoint storage worker and finish it on a later frame, so the hand-off from the loading screen does not wait for the disk" );
-idCVar	com_skipLogoVideos( "com_skipLogoVideos", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "skip startup logo videos and go straight to the main menu" );
+idCVar	com_skipLogoVideos( "com_skipLogoVideos", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "skip startup logo videos and go straight to the main menu" );
 idCVar	com_showLevelshotBounds( "com_showLevelshotBounds", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "draw a centered 4:3 frame guide for levelshot composition" );
 idCVar	s_muteUnfocused( "s_muteUnfocused", "1", CVAR_ARCHIVE | CVAR_BOOL, "mute all audio when the application is out of focus" );
 
@@ -218,7 +219,7 @@ float Session_GetFramePacingPercentileMsec( const openq4FramePacingStats_t &stat
 
 static void Session_PrintFramePacingSummary( const openq4FramePacingStats_t &stats, const char *reason ) {
 	common->Printf(
-		"Frame pacing%s (%s): bound=%s, samples=%d, present=%.2f ms (%.1f Hz), p50=%.2f ms, p95=%.2f ms, p99=%.2f ms, max=%.2f ms, async=%.2f ms (%.1f Hz), ticDelta/frame=%.2f, gameTics/frame=%.2f, wait overshoot=%.2f ms, wake jitter=%.2f ms, swapInterval=%d, cap=%d, refresh=%.1f Hz\n",
+		"Frame pacing%s (%s): bound=%s, samples=%d, present=%.2f ms (%.1f Hz), p50=%.2f ms, p95=%.2f ms, p99=%.2f ms, max=%.2f ms, async=%.2f ms (%.1f Hz), ticDelta/frame=%.2f, gameTics/frame=%.2f, wait overshoot=%.2f ms, wake jitter=%.2f ms, swapInterval=%d, cap=%d, refresh=%.1f Hz%s\n",
 		reason != NULL ? reason : "",
 		stats.multiplayer ? "MP" : "SP",
 		Session_GetFramePacingBoundName( stats.boundMode ),
@@ -237,7 +238,8 @@ static void Session_PrintFramePacingSummary( const openq4FramePacingStats_t &sta
 		stats.avgWakeJitterMsec,
 		stats.swapInterval,
 		stats.presentationCap,
-		stats.refreshHz );
+		stats.refreshHz,
+		stats.vrrActive ? ", vrr=1" : "" );
 }
 
 #ifndef ID_DEDICATED
@@ -365,6 +367,7 @@ static openq4FramePacingBound_t Session_ClassifyFramePacing( const openq4FramePa
 	input.avgTicsPerFrame = stats.avgTicsPerFrame;
 	input.avgGameTicsPerFrame = stats.avgGameTicsPerFrame;
 	input.waitedForTic = stats.lastRequestedWaitMsec > 0;
+	input.vrrActive = stats.vrrActive;
 	switch ( openq4::ClassifyFramePacing( input ) ) {
 		case openq4::FramePacingBound::Simulation:
 			return OPENQ4_FRAME_BOUND_SIMULATION;
@@ -675,9 +678,22 @@ static bool Session_WriteSaveTextLine( idFile *file, const char *line, bool quot
 	return Session_WriteSaveGameBytes( file, output.c_str(), output.Length(), fieldName, savePath );
 }
 
+static idFile *Session_OpenSaveFileForRead( const char *relativePath ) {
+	if ( relativePath == NULL || relativePath[0] == '\0' ) {
+		return NULL;
+	}
+	const idStr osPath = fileSystem->RelativePathToOSPath( relativePath, "fs_savepath" );
+	if ( osPath.Length() > 0 ) {
+		if ( idFile *savePathFile = fileSystem->OpenExplicitFileRead( osPath.c_str() ) ) {
+			return savePathFile;
+		}
+	}
+	const idStr gameDir = cvarSystem->GetCVarString( "fs_game" );
+	return fileSystem->OpenFileRead( relativePath, true, gameDir.Length() ? gameDir.c_str() : NULL );
+}
+
 static bool Session_ValidateStagedSaveDescription( const idStr &descriptionPath, const idStr &expectedSlotName, saveType_t saveType ) {
-	idStr gameDir = cvarSystem->GetCVarString( "fs_game" );
-	idFile *file = fileSystem->OpenFileRead( descriptionPath.c_str(), true, gameDir.Length() ? gameDir.c_str() : NULL );
+	idFile *file = Session_OpenSaveFileForRead( descriptionPath.c_str() );
 	if ( file == NULL ) {
 		common->Warning( "Failed to reopen staged save description '%s' for validation", descriptionPath.c_str() );
 		return false;
@@ -1197,8 +1213,7 @@ static bool Session_RelativeSaveFileExists( const idStr &relativePath ) {
 }
 
 static bool Session_ValidateStagedSavePreview( const idStr &previewPath ) {
-	idStr gameDir = cvarSystem->GetCVarString( "fs_game" );
-	idFile *file = fileSystem->OpenFileRead( previewPath.c_str(), true, gameDir.Length() ? gameDir.c_str() : NULL );
+	idFile *file = Session_OpenSaveFileForRead( previewPath.c_str() );
 	if ( file == NULL ) {
 		return false;
 	}
@@ -1547,8 +1562,7 @@ static bool Session_ValidateSaveGameHeader( idFile *file, const idStr &savePath,
 }
 
 static bool Session_ValidateStagedSaveGameHeader( const idStr &savePath ) {
-	idStr gameDir = cvarSystem->GetCVarString( "fs_game" );
-	idFile *file = fileSystem->OpenFileRead( savePath.c_str(), true, gameDir.Length() ? gameDir.c_str() : NULL );
+	idFile *file = Session_OpenSaveFileForRead( savePath.c_str() );
 	if ( file == NULL ) {
 		common->Warning( "Failed to reopen staged savegame '%s' for validation", savePath.c_str() );
 		return false;
@@ -1661,6 +1675,8 @@ static void Session_RestoreGeneratedSaveState( idSessionLocal &session, bool gen
 		idSessionLocal::com_lastQuicksave.SetString( previousLastQuicksave );
 	} else if ( saveType == ST_CHECKPOINT ) {
 		session.lastCheckPoint = previousLastCheckPoint;
+	} else if ( saveType == ST_AUTO ) {
+		session.levelStartAutoSaveAvailable = false;
 	}
 }
 
@@ -1823,7 +1839,9 @@ void idSessionLocal::UpdateFramePacingStats( int requestedWaitMsec, int actualWa
 	framePacingStats.avgWaitOvershootMsec = Session_UpdateMetricAverage( framePacingStats.avgWaitOvershootMsec, static_cast<float>( framePacingStats.lastWaitOvershootMsec ), sampleCount );
 	framePacingStats.avgWakeJitterMsec = Session_UpdateMetricAverage( framePacingStats.avgWakeJitterMsec, static_cast<float>( framePacingStats.lastWakeJitterMsec ), sampleCount );
 
-	framePacingStats.swapInterval = cvarSystem != NULL ? cvarSystem->GetCVarInteger( "r_swapInterval" ) : 0;
+	framePacingStats.vrrActive = cvarSystem != NULL && cvarSystem->GetCVarBool( "r_vrr" );
+	framePacingStats.swapInterval = framePacingStats.vrrActive
+		? 1 : ( cvarSystem != NULL ? cvarSystem->GetCVarInteger( "r_swapInterval" ) : 0 );
 	framePacingStats.presentationCap = Session_FindPresentationCap();
 #if defined( USE_SDL3 )
 	framePacingStats.refreshHz = Sys_SDL_GetWindowRefreshHz();
@@ -4324,6 +4342,7 @@ void idSessionLocal::Clear() {
 
 	timeHitch = 0;
 	lastCheckPoint = -1;
+	levelStartAutoSaveAvailable = false;
 	objectiveFailed = false;
 	ResetFramePacingStats();
 
@@ -4472,6 +4491,15 @@ void idSessionLocal::Clear() {
 	retainedCreateMaps.Clear();
 	retainedCreateMapFirst = 0;
 	retainedCreateMapSelected = -1;
+	retainedCreateMapTotal = 0;
+	retainedCreateMapSearch.Clear();
+	retainedCreateMapAllModes = false;
+	retainedCreateCycle.Clear();
+	retainedCreateCycleSlug.Clear();
+	retainedCreateCycleSelected = -1;
+	retainedCreateCyclePresetIdx = 0;
+	retainedCreateCycleSavedSlugs.Clear();
+	retainedCreateCycleSavedTitles.Clear();
 	retainedCreateBanGuids.Clear();
 	retainedCreateBanSelected = -1;
 	guiRetainedJoin = NULL;
@@ -4511,6 +4539,7 @@ void idSessionLocal::Clear() {
 	retainedDemoFirst = 0;
 	retainedDemoSelected = -1;
 	retainedDemoFilter = 0;
+	retainedDemoSearch.Clear();
 	loadGameFailure = LOADGAME_FAILURE_NONE;
 	guiRetainedEscape = guiRetainedWelcome = guiRetainedMultiplayer = NULL;
 	guiRetainedSummary = guiRetainedArenaPause = retainedMultiplayerTarget = NULL;
@@ -4560,7 +4589,6 @@ void idSessionLocal::Clear() {
 	guiMsgRestore = NULL;
 	msgIgnoreButtons = false;
 	menuIntroBlackoutActive = false;
-	menuIntroBlackoutAwaitMenuMusic = false;
 	menuIntroBlackoutFadeStart = -1;
 	fallbackMenuStartTime = -1;
 
@@ -4676,6 +4704,7 @@ void idSessionLocal::ReleaseLevelResources( bool forShutdown ) {
 	currentMapName.Clear();
 	currentFilterString.Clear();
 	lastCheckPoint = -1;
+	levelStartAutoSaveAvailable = false;
 
 	mapSpawnData.serverInfo.Clear();
 	mapSpawnData.syncedCVars.Clear();
@@ -6745,6 +6774,8 @@ void idSessionLocal::StartNewGame( const char *mapName, bool devmap, const char 
 	// clear the userInfo so the player starts out with the defaults
 	mapSpawnData.userInfo[0].Clear();
 	mapSpawnData.persistentPlayerInfo[0].Clear();
+	lastCheckPoint = -1;
+	levelStartAutoSaveAvailable = false;
 	mapSpawnData.userInfo[0] = *cvarSystem->MoveCVarsToDict( CVAR_USERINFO );
 
 	mapSpawnData.serverInfo.Clear();
@@ -6793,8 +6824,7 @@ written. Fails unless the save belongs to expectedMap.
 ===============
 */
 static bool Session_ReadSaveGameLoadout( const idStr &savePath, const char *expectedMap, idDict loadout[MAX_ASYNC_CLIENTS] ) {
-	const idStr game = cvarSystem->GetCVarString( "fs_game" );
-	idFile *file = fileSystem->OpenFileRead( savePath, true, game.Length() ? game.c_str() : NULL );
+	idFile *file = Session_OpenSaveFileForRead( savePath.c_str() );
 	if ( file == NULL ) {
 		return false;
 	}
@@ -6853,12 +6883,14 @@ bool idSessionLocal::RestartLevelAtSkill( int skill ) {
 	}
 	skill = idMath::ClampInt( 0, 4, skill );
 
+	FinishPendingSave( true );
 	idStr autoSave = GetAutoSaveName( mapName.c_str() );
 	ScrubSaveGameFileName( autoSave );
 	autoSave.SetFileExtension( ".save" );
 	const idStr autoSavePath = idStr( "savegames/" ) + autoSave;
 	idDict loadout[MAX_ASYNC_CLIENTS];
-	if ( Session_ReadSaveGameLoadout( autoSavePath, mapName.c_str(), loadout ) ) {
+	if ( levelStartAutoSaveAvailable && !mapSpawnData.serverInfo.GetBool( "devmap" ) &&
+		 Session_ReadSaveGameLoadout( autoSavePath, mapName.c_str(), loadout ) ) {
 		for ( int i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
 			mapSpawnData.persistentPlayerInfo[i] = loadout[i];
 		}
@@ -6903,9 +6935,10 @@ void idSessionLocal::MoveToNewMap( const char *mapName ) {
 
 	ExecuteMapChange();
 
+	levelStartAutoSaveAvailable = false;
 	if ( !mapSpawnData.serverInfo.GetBool("devmap") ) {
 		// Autosave at the beginning of the level
-		SaveGame( NULL, ST_AUTO );
+		levelStartAutoSaveAvailable = SaveGame( NULL, ST_AUTO );
 	}
 	// openQ4: the level is a reached chapter of its campaign.
 	RecordCampaignChapter();
@@ -8449,7 +8482,7 @@ bool idSessionLocal::StartCampaignChapter( int chapter ) {
 	StartNewGame( chapters[chapter].map, chapter > 0, chapters[chapter].entityFilter );
 	if ( mapSpawned && mapSpawnData.serverInfo.GetBool( "devmap" ) ) {
 		mapSpawnData.serverInfo.Delete( "devmap" );
-		SaveGame( NULL, ST_AUTO );
+		levelStartAutoSaveAvailable = SaveGame( NULL, ST_AUTO );
 		RecordCampaignChapter();
 	}
 	return true;
@@ -10452,10 +10485,16 @@ bool idSessionLocal::LoadGame( const char *saveName ) {
 		}
 	}
 
-	// Open savegame file
-	// only allow loads from the game directory because we don't want a base game to load
+	// Open savegame file.
+	// Prefer fs_savepath (where SaveGame writes) so stale saves inside
+	// fs_awakeningpath/fs_basepath/fs_cdpath cannot shadow a newer save;
+	// only allow fallback loads from the active game directory.
 	idStr game = cvarSystem->GetCVarString( "fs_game" );
-	idFile *loadGameFile = fileSystem->OpenFileRead( in, true, game.Length() ? game : NULL );
+	const idStr savePathOS = fileSystem->RelativePathToOSPath( in.c_str(), "fs_savepath" );
+	idFile *loadGameFile = savePathOS.Length() > 0 ? fileSystem->OpenExplicitFileRead( savePathOS.c_str() ) : NULL;
+	if ( loadGameFile == NULL ) {
+		loadGameFile = fileSystem->OpenFileRead( in, true, game.Length() ? game : NULL );
+	}
 
 	if ( loadGameFile == NULL ) {
 		common->Warning( "Couldn't open savegame file %s", in.c_str() );
@@ -10584,6 +10623,7 @@ bool idSessionLocal::LoadGame( const char *saveName ) {
 			return false;
 		}
 
+		levelStartAutoSaveAvailable = !mapSpawnData.serverInfo.GetBool( "devmap" );
 		SetGUI( NULL, NULL );
 	}
 
@@ -10665,6 +10705,32 @@ bool openq4::Session_QueryNativeInputPublication(NativeSessionPublication& out) 
 }
 bool idSessionLocal::IsGUIActive() const {
 	return guiActive != NULL || guiTest != NULL || RetainedUI_IsOpen();
+}
+
+bool idSessionLocal::IsLoadingOrInitScreen() const {
+	if ( openQ4_IsAnyToolActive() || RetainedUI_IsOpen() || ( console != NULL && console->Active() ) ) {
+		return false;
+	}
+	if ( guiActive != NULL && guiActive == guiMsg ) {
+		return false;
+	}
+	if ( insideExecuteMapChange || startupLoadingHandoff || loadingSaveGame || StartViewActive() ) {
+		return true;
+	}
+	if ( guiLoadingHold != NULL && !retainedLoadingHoldFading ) {
+		return true;
+	}
+	if ( ( common == NULL || !common->IsInitialized() || openQ4_IsInitializationActive() ) && !IsGUIActive() ) {
+		return true;
+	}
+	if ( !mapSpawned && !IsDemoPlaybackActive() && !IsGUIActive() ) {
+		return true;
+	}
+	return false;
+}
+
+bool Session_IsLoadingOrInitScreen( void ) {
+	return sessLocal.IsLoadingOrInitScreen();
 }
 
 bool idSessionLocal::ProcessEvent( const sysEvent_t *event ) {
@@ -11320,6 +11386,8 @@ void idSessionLocal::Draw() {
 	float menuIntroBlackoutAlpha = 0.0f;
 	bool drawingFallbackLoadingScreen = false;
 
+	const bool playingLogo = IsMainMenuIntroPlaying();
+	if ( startupLogo && !playingLogo ) StopStartupLogo();
 	if ( insideExecuteMapChange ) {
 		if ( guiLoading ) {
 			guiLoading->Redraw( presentationTime );
@@ -11359,6 +11427,9 @@ void idSessionLocal::Draw() {
 			renderSystem->DrawStretchPic( 0, 0, 640, 480, 0, 0, 1, 1, declManager->FindMaterial( "_white" ) );
 		}
 		guiTest->Redraw( presentationTime );
+	} else if ( playingLogo ) {
+		// The menu fade starts on the first frame after the last logo.
+		DrawStartupLogo();
 	} else if ( guiActive ) {
 		// A screen that took input this frame presents at the pointer.
 		CarryMenuPointer();
@@ -11423,9 +11494,6 @@ void idSessionLocal::Draw() {
 
 		if ( guiActive == guiMainMenu ) {
 			if ( menuIntroBlackoutActive ) {
-				if ( menuIntroBlackoutAwaitMenuMusic ) {
-					menuIntroBlackoutAlpha = 1.0f;
-				} else {
 				if ( menuIntroBlackoutFadeStart < 0 ) {
 					menuIntroBlackoutFadeStart = presentationTime;
 				}
@@ -11437,15 +11505,12 @@ void idSessionLocal::Draw() {
 
 				if ( t >= 1.0f ) {
 					menuIntroBlackoutActive = false;
-					menuIntroBlackoutAwaitMenuMusic = false;
 					menuIntroBlackoutFadeStart = -1;
 					menuIntroBlackoutAlpha = 0.0f;
-				}
 				}
 			}
 		} else {
 			menuIntroBlackoutActive = false;
-			menuIntroBlackoutAwaitMenuMusic = false;
 			menuIntroBlackoutFadeStart = -1;
 		}
 	} else if ( readDemo ) {
@@ -11476,6 +11541,11 @@ void idSessionLocal::Draw() {
 		// A pause screen that just closed releases the softened view.
 		if ( guiRetainedReleasing != NULL ) {
 			guiRetainedReleasing->Redraw( presentationTime );
+		}
+		// Prepare loaded weapon scope overlays asynchronously (one step per
+		// frame, out of sight) so first-time zoom incurs no cold compile hitch.
+		if ( !writeDemo && !insideExecuteMapChange ) {
+			UI_RetainedWarmGameplayScopes();
 		}
 	} else {
 #if ID_CONSOLE_LOCK
@@ -11650,12 +11720,19 @@ void idSessionLocal::UpdateScreen( bool outOfSequence ) {
 	vrSystem->DrawMenuPointer();
 
 	settingsFrame.Submitting();
+	const bool recordHud = !outOfSequence && mapSpawned && cvarSystem->GetCVarInteger( "g_showDebugHud" ) > 0;
+	if ( recordHud ) {
+		renderSystem->SetDebugHudTimings( time_gameFrame, framePacingStats.lastWaitMsec );
+	}
 	if ( com_speeds.GetBool() ) {
 		renderSystem->EndFrame( &time_frontend, &time_backend );
 	} else {
 		renderSystem->EndFrame( NULL, NULL );
 	}
 	settingsFrame.Presented();
+	if ( recordHud ) {
+		UI_RecordDebugHudFrame( );
+	}
 	RetainedUI_FrameSubmitted();
 	LoadingPresentation_Presented( presentStart, LoadingPresentation_Now() );
 	vrSystem->EndFrame();
@@ -11724,9 +11801,9 @@ void idSessionLocal::Frame() {
 		return;
 	}
 
-	// if the console is down, we don't need to hold
-	// the mouse cursor
-	if ( console->Active() || com_editorActive ) {
+	// if the console is down, an editor is active, or a loading/init screen
+	// owns the view, do not hold the mouse cursor
+	if ( console->Active() || com_editorActive || Session_IsLoadingOrInitScreen() ) {
 		Sys_GrabMouseCursor( false );
 	} else {
 		Sys_GrabMouseCursor( true );
@@ -12097,7 +12174,9 @@ void Session_DeclareMultiplayerMenuGameCVars( void ) {
 		{ "bot_minPlayers",			"0",	CVAR_INTEGER },
 		{ "bot_skill",				"3",	CVAR_INTEGER },
 		{ "g_mapRotation",			"1",	CVAR_INTEGER },
+		{ "g_mapCycleFile",			"",		0 },
 		{ "g_mapQueue",				"1",	CVAR_BOOL },
+		{ "g_mapPick",				"0",	CVAR_BOOL },
 		{ "si_itemTimers",			"1",	CVAR_INTEGER | CVAR_SERVERINFO },
 		{ "si_timeouts",			"0",	CVAR_INTEGER | CVAR_SERVERINFO },
 		{ "si_spectatorLock",		"0",	CVAR_INTEGER | CVAR_SERVERINFO },

@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #include <functional>
 
 #include "tr_local.h"
+#include "LightGridPortal.h"
 #include "GaussianBlurCore.h"
 #include "VolumetricLighting.h"
 #include "draw_pbr.h"
@@ -49,6 +50,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "ScenePackets.h"
 #include "MotionBlurCore.h"
 #include "DepthOfFieldCore.h"
+#include "FilmicToneMapCore.h"
+#include "RasterSmoke.h"
 #include "ARBHeatHazeDepthReject.h"
 
 #ifndef GL_FRAMEBUFFER_SRGB
@@ -1287,6 +1290,8 @@ enum rbTemporalResolveUniformIndex_t {
 	RB_TEMPORAL_UNIFORM_SCREEN_EFFECTS0,
 	RB_TEMPORAL_UNIFORM_SCREEN_EFFECTS1,
 	RB_TEMPORAL_UNIFORM_PRESERVE_FAR_DEPTH,
+	RB_TEMPORAL_UNIFORM_DECAL_SURFACE_MASK,
+	RB_TEMPORAL_UNIFORM_DECAL_SURFACE_ENABLED,
 	RB_TEMPORAL_UNIFORM_COUNT
 };
 static GLint rbTemporalResolveUniforms[RB_TEMPORAL_UNIFORM_COUNT];
@@ -1970,6 +1975,10 @@ static bool RB_ViewRequestsSceneRenderTarget( const viewDef_t *viewDef ) {
 	const bool toneMapRequested = r_hdrToneMap.GetBool();
 	const bool autoExposureRequested = RB_HDRAutoExposureRequested();
 	const bool hdrDebugRequested = RB_HDRDebugViewValue() > 0;
+	const bool ditherRequested = r_dither.GetBool();
+	const bool scotopicRequested = r_hdrScotopic.GetBool()
+		&& ( r_hdrScotopicStrength.GetFloat() > 0.0001f || r_hdrScotopicGrain.GetFloat() > 0.0001f );
+	const bool lutRequested = r_hdrColorGradeLut.GetInteger() > 0 && r_hdrLutStrength.GetFloat() > 0.0001f;
 	const bool modernVisibleSceneTargetRequested = RB_ModernVisibleSceneTargetRequested();
 
 	// Bloom now always routes through the resolved scene target. The direct
@@ -1981,6 +1990,9 @@ static bool RB_ViewRequestsSceneRenderTarget( const viewDef_t *viewDef ) {
 		|| toneMapRequested
 		|| autoExposureRequested
 		|| hdrDebugRequested
+		|| ditherRequested
+		|| scotopicRequested
+		|| lutRequested
 		|| modernVisibleSceneTargetRequested
 		|| temporalRequested
 		|| screenSpaceRequested
@@ -5211,6 +5223,8 @@ enum rbBloomCompositeUniformIndex_t {
 	RB_BLOOM_COMPOSITE_UNIFORM_BLOOM_WEIGHT3,
 	RB_BLOOM_COMPOSITE_UNIFORM_BLOOM_WEIGHT4,
 	RB_BLOOM_COMPOSITE_UNIFORM_LINEAR_SCENE,
+	RB_BLOOM_COMPOSITE_UNIFORM_FILMIC_PARAMS,
+	RB_BLOOM_COMPOSITE_UNIFORM_SCOTOPIC_PARAMS,
 	RB_BLOOM_COMPOSITE_UNIFORM_COUNT
 };
 
@@ -5225,6 +5239,52 @@ static idRenderTexture *rbBloomRenderTextures[RB_BLOOM_MAX_LEVELS][2];
 static idImage *rbHDRExposureImages[RB_HDR_EXPOSURE_MAX_LEVELS];
 static idRenderTexture *rbHDRExposureRenderTextures[RB_HDR_EXPOSURE_MAX_LEVELS];
 static int rbHDRExposureLevelCount = 0;
+static idImage *rbColorGradeLutImage = NULL;
+static filmicColorGradeParams_t rbColorGradeLutParams = {};
+static bool rbColorGradeLutValid = false;
+static int rbColorGradeLutContextGeneration = -1;
+
+static void RB_FillColorGradeParams( filmicColorGradeParams_t &out ) {
+	out.preset = idMath::ClampInt( 0, FILMIC_LUT_PRESET_COUNT - 1, r_hdrColorGradeLut.GetInteger() );
+	out.blendMode = idMath::ClampInt( 0, FILMIC_LUT_BLEND_COUNT - 1, r_hdrLutBlendMode.GetInteger() );
+	out.blackLevel = idMath::ClampFloat( -0.1f, 0.15f, r_hdrLutBlackLevel.GetFloat() );
+	FilmicToneMap_ParseRGBTriplet( r_hdrLutShadows.GetString(), out.shadows );
+	FilmicToneMap_ParseRGBTriplet( r_hdrLutMidtones.GetString(), out.midtones );
+	FilmicToneMap_ParseRGBTriplet( r_hdrLutHighlights.GetString(), out.highlights );
+}
+
+static idImage *RB_EnsureColorGradeLutImage( void ) {
+	filmicColorGradeParams_t desired;
+	RB_FillColorGradeParams( desired );
+	if ( desired.preset <= FILMIC_LUT_OFF || globalImages == NULL ) {
+		return NULL;
+	}
+	if ( rbColorGradeLutValid && rbColorGradeLutImage != NULL && rbColorGradeLutImage->IsLoaded()
+			&& rbColorGradeLutContextGeneration == tr.glContextGeneration
+			&& FilmicToneMap_ColorGradeParamsEqual( rbColorGradeLutParams, desired ) ) {
+		return rbColorGradeLutImage;
+	}
+	idImageOpts opts;
+	opts.textureType = TT_2D;
+	opts.format = FMT_RGBA8;
+	opts.width = OPENQ4_COLOR_GRADE_LUT_WIDTH;
+	opts.height = OPENQ4_COLOR_GRADE_LUT_HEIGHT;
+	opts.numLevels = 1;
+	opts.isPersistant = true;
+	rbColorGradeLutImage = globalImages->ScratchImage( "_openq4ColorGradeLut", &opts, TF_LINEAR, TR_CLAMP, TD_LOOKUP_TABLE_RGBA );
+	if ( rbColorGradeLutImage == NULL ) {
+		rbColorGradeLutValid = false;
+		return NULL;
+	}
+	std::vector<uint8_t> pixels;
+	FilmicToneMap_BakeColorGradeLutRGBA8( desired, pixels );
+	rbColorGradeLutImage->SubImageUpload( 0, 0, 0, 0,
+		OPENQ4_COLOR_GRADE_LUT_WIDTH, OPENQ4_COLOR_GRADE_LUT_HEIGHT, pixels.data() );
+	rbColorGradeLutParams = desired;
+	rbColorGradeLutContextGeneration = tr.glContextGeneration;
+	rbColorGradeLutValid = true;
+	return rbColorGradeLutImage;
+}
 
 static void RB_InitBloomStages( void ) {
 	if ( rbBloomStagesInitialized ) {
@@ -5325,7 +5385,9 @@ static void RB_InitBloomStages( void ) {
 		{ "bloomWeight2", 1 },
 		{ "bloomWeight3", 1 },
 		{ "bloomWeight4", 1 },
-		{ "hdrLinearScene", 1 }
+		{ "hdrLinearScene", 1 },
+		{ "hdrFilmicParams", 4 },
+		{ "hdrScotopicParams", 4 }
 	};
 
 	rbBloomCompositeStage.numShaderParms = RB_BLOOM_COMPOSITE_UNIFORM_COUNT;
@@ -5333,11 +5395,13 @@ static void RB_InitBloomStages( void ) {
 		idStr::Copynz( rbBloomCompositeStage.shaderParmNames[i], compositeUniforms[i].name, sizeof( rbBloomCompositeStage.shaderParmNames[i] ) );
 		rbBloomCompositeStage.shaderParmNumRegisters[i] = compositeUniforms[i].components;
 	}
-	rbBloomCompositeStage.numShaderTextures = 1 + RB_BLOOM_MAX_LEVELS;
+	rbBloomCompositeStage.numShaderTextures = 1 + RB_BLOOM_MAX_LEVELS + 2;
 	idStr::Copynz( rbBloomCompositeStage.shaderTextureNames[0], "Scene", sizeof( rbBloomCompositeStage.shaderTextureNames[0] ) );
 	for ( int i = 0; i < RB_BLOOM_MAX_LEVELS; i++ ) {
 		idStr::Copynz( rbBloomCompositeStage.shaderTextureNames[i + 1], va( "BloomTex%d", i ), sizeof( rbBloomCompositeStage.shaderTextureNames[i + 1] ) );
 	}
+	idStr::Copynz( rbBloomCompositeStage.shaderTextureNames[1 + RB_BLOOM_MAX_LEVELS], "BlueNoiseMap", sizeof( rbBloomCompositeStage.shaderTextureNames[1 + RB_BLOOM_MAX_LEVELS] ) );
+	idStr::Copynz( rbBloomCompositeStage.shaderTextureNames[2 + RB_BLOOM_MAX_LEVELS], "ColorGradeLutMap", sizeof( rbBloomCompositeStage.shaderTextureNames[2 + RB_BLOOM_MAX_LEVELS] ) );
 
 	rbBloomStagesInitialized = true;
 }
@@ -5636,14 +5700,21 @@ static float RB_UpdateHDRAutoExposure( idImage *sceneImage, int viewportWidth, i
 
 void RB_HDRPrintGfxInfo( void ) {
 	const bool automatic = RB_HDRAutoExposureEnabled();
-	common->Printf( "OpenGL HDR: linear=%d toneMap=%d auto=%d initialized=%d luminance=%.7f target=%.7f adapted=%.7f effective=%.7f levels=%d async=%d\n",
+	const int curve = FilmicToneMap_ClampCurve( r_hdrToneMapCurve.GetInteger() );
+	const int lutPreset = idMath::ClampInt( 0, FILMIC_LUT_PRESET_COUNT - 1, r_hdrColorGradeLut.GetInteger() );
+	common->Printf( "OpenGL HDR: linear=%d toneMap=%d curve=%s(%d) knee=%.2f headroom=%.2f auto=%d initialized=%d luminance=%.7f target=%.7f adapted=%.7f effective=%.7f levels=%d async=%d scotopic=%d lut=%s(%d) dither=%d\n",
 		R_ModernGLExecutor_PBRLinearSceneActive() ? 1 : 0,
-		r_hdrToneMap.GetBool() ? 1 : 0, automatic ? 1 : 0,
+		r_hdrToneMap.GetBool() ? 1 : 0, FilmicToneMap_CurveName( curve ), curve,
+		idMath::ClampFloat( 0.1f, 0.95f, r_hdrHighlightKnee.GetFloat() ),
+		idMath::ClampFloat( 0.0f, 1.0f, r_hdrOverbrightHeadroom.GetFloat() ),
+		automatic ? 1 : 0,
 		rbHDRExposureInitialized ? 1 : 0, rbHDRLastAverageLuminance,
 		rbHDRLastTargetExposure, rbHDRAdaptedExposure,
 		r_hdrExposure.GetFloat() * ( automatic ? rbHDRAdaptedExposure : 1.0f ),
 		rbHDRExposureLevelCount,
-		( r_hdrAutoExposureAsync.GetBool() && glConfig.pixelBufferObjectAvailable ) ? 1 : 0 );
+		( r_hdrAutoExposureAsync.GetBool() && glConfig.pixelBufferObjectAvailable ) ? 1 : 0,
+		r_hdrScotopic.GetBool() ? 1 : 0, FilmicToneMap_LutPresetName( lutPreset ), lutPreset,
+		r_dither.GetBool() ? 1 : 0 );
 }
 
 static void RB_STD_Bloom( void ) {
@@ -5654,7 +5725,12 @@ static void RB_STD_Bloom( void ) {
 	const bool bloomRequested = RB_PostProcessBloomRequested();
 	const bool toneMapEnabled = r_hdrToneMap.GetBool();
 	const int hdrDebugView = RB_HDRDebugViewValue();
-	if ( !bloomRequested && !toneMapEnabled && hdrDebugView == 0 ) {
+	const bool ditherRequested = r_dither.GetBool() && r_ditherStrength.GetFloat() > 0.0001f;
+	const bool scotopicRequested = r_hdrScotopic.GetBool()
+		&& ( r_hdrScotopicStrength.GetFloat() > 0.0001f || r_hdrScotopicGrain.GetFloat() > 0.0001f );
+	const bool lutRequested = r_hdrColorGradeLut.GetInteger() > 0 && r_hdrLutStrength.GetFloat() > 0.0001f;
+	if ( !bloomRequested && !toneMapEnabled && hdrDebugView == 0
+			&& !ditherRequested && !scotopicRequested && !lutRequested ) {
 		return;
 	}
 
@@ -5845,11 +5921,46 @@ static void RB_STD_Bloom( void ) {
 		backEnd.viewDef->scissor.x2 - backEnd.viewDef->scissor.x1 + 1,
 		backEnd.viewDef->scissor.y2 - backEnd.viewDef->scissor.y1 + 1 );
 
+	const bool auxUnitsAvailable = glConfig.maxTextureImageUnits >= ( 1 + RB_BLOOM_MAX_LEVELS + 2 );
+	idImage *blueNoiseImage = ( auxUnitsAvailable && globalImages->blueNoiseImage != NULL )
+		? globalImages->blueNoiseImage : globalImages->blackImage;
+	idImage *lutImage = ( auxUnitsAvailable && lutRequested ) ? RB_EnsureColorGradeLutImage() : NULL;
+	const bool lutActive = ( lutImage != NULL );
+	const bool blueNoiseActive = ( auxUnitsAvailable && globalImages->blueNoiseImage != NULL );
+
+	const float filmicCurve = static_cast<float>( FilmicToneMap_ClampCurve( r_hdrToneMapCurve.GetInteger() ) );
+	const float highlightKnee = idMath::ClampFloat( 0.1f, 0.95f, r_hdrHighlightKnee.GetFloat() );
+	const float overbrightHeadroom = idMath::ClampFloat( 0.0f, 1.0f, r_hdrOverbrightHeadroom.GetFloat() );
+	const float ditherScale = ( ditherRequested && blueNoiseActive )
+		? ( idMath::ClampFloat( 0.0f, 2.0f, r_ditherStrength.GetFloat() ) / 255.0f )
+		: 0.0f;
+	const float scotopicWeight = FilmicToneMap_ComputeScotopicWeight(
+		r_hdrScotopic.GetBool(), r_hdrScotopicStrength.GetFloat(),
+		RB_HDRAutoExposureEnabled(), rbHDRExposureInitialized,
+		rbHDRLastAverageLuminance, r_hdrScotopicThreshold.GetFloat() );
+	const float scotopicGrain = ( r_hdrScotopic.GetBool() && blueNoiseActive )
+		? ( idMath::ClampFloat( 0.0f, 0.15f, r_hdrScotopicGrain.GetFloat() )
+			* ( ( RB_HDRAutoExposureEnabled() && rbHDRExposureInitialized )
+				? HDRExposure_ScotopicFactor( rbHDRLastAverageLuminance, r_hdrScotopicThreshold.GetFloat() )
+				: 1.0f ) )
+		: 0.0f;
+	const float blueNoisePhase = BlueNoiseCore_ShadowTemporalPhase(
+		backEnd.viewDef->temporalJitterEnabled, backEnd.frameCount );
+	const float lutStrength = lutActive ? idMath::ClampFloat( 0.0f, 1.0f, r_hdrLutStrength.GetFloat() ) : 0.0f;
+	const GLfloat filmicParams[4] = { filmicCurve, highlightKnee, overbrightHeadroom, ditherScale };
+	const GLfloat scotopicParams[4] = { scotopicWeight, scotopicGrain, blueNoisePhase, lutStrength };
+
 	GL_SelectTexture( 0 );
 	sceneImage->Bind();
 	for ( int level = 0; level < RB_BLOOM_MAX_LEVELS; level++ ) {
 		GL_SelectTexture( level + 1 );
 		bloomImages[level]->Bind();
+	}
+	if ( auxUnitsAvailable ) {
+		GL_SelectTexture( 1 + RB_BLOOM_MAX_LEVELS );
+		blueNoiseImage->Bind();
+		GL_SelectTexture( 2 + RB_BLOOM_MAX_LEVELS );
+		( lutImage != NULL ? lutImage : globalImages->blackImage )->Bind();
 	}
 	GL_SelectTexture( 0 );
 
@@ -5920,6 +6031,12 @@ static void RB_STD_Bloom( void ) {
 	if ( rbBloomCompositeStage.shaderParmLocations[RB_BLOOM_COMPOSITE_UNIFORM_BLOOM_WEIGHT4] >= 0 ) {
 		glUniform1fARB( rbBloomCompositeStage.shaderParmLocations[RB_BLOOM_COMPOSITE_UNIFORM_BLOOM_WEIGHT4], bloomWeights[4] );
 	}
+	if ( rbBloomCompositeStage.shaderParmLocations[RB_BLOOM_COMPOSITE_UNIFORM_FILMIC_PARAMS] >= 0 ) {
+		glUniform4fvARB( rbBloomCompositeStage.shaderParmLocations[RB_BLOOM_COMPOSITE_UNIFORM_FILMIC_PARAMS], 1, filmicParams );
+	}
+	if ( rbBloomCompositeStage.shaderParmLocations[RB_BLOOM_COMPOSITE_UNIFORM_SCOTOPIC_PARAMS] >= 0 ) {
+		glUniform4fvARB( rbBloomCompositeStage.shaderParmLocations[RB_BLOOM_COMPOSITE_UNIFORM_SCOTOPIC_PARAMS], 1, scotopicParams );
+	}
 
 	if ( originalRenderTexture == NULL ) {
 		RB_SetFramebufferSRGBEnabled( true );
@@ -5929,8 +6046,9 @@ static void RB_STD_Bloom( void ) {
 		RB_SetFramebufferSRGBEnabled( false );
 	}
 	glUseProgramObjectARB( 0 );
-	for ( int level = RB_BLOOM_MAX_LEVELS; level >= 1; level-- ) {
-		GL_SelectTexture( level );
+	const int maxUnbindUnit = auxUnitsAvailable ? ( 2 + RB_BLOOM_MAX_LEVELS ) : RB_BLOOM_MAX_LEVELS;
+	for ( int unit = maxUnbindUnit; unit >= 1; unit-- ) {
+		GL_SelectTexture( unit );
 		globalImages->BindNull();
 	}
 	GL_SelectTexture( 0 );
@@ -6020,6 +6138,8 @@ static bool RB_EnsureTemporalResolveProgram( void ) {
 		"uniform vec4 ScreenEffects0;\n"
 		"uniform vec4 ScreenEffects1;\n"
 		"uniform float PreserveFarDepth;\n"
+		"uniform sampler2D DecalSurfaceMask;\n"
+		"uniform float DecalSurfaceEnabled;\n"
 		"float ViewZFromDepth( float depth ) {\n"
 		"\tfloat denom = depth * 2.0 - 1.0 + DepthProjection.x;\n"
 		"\tif ( abs( denom ) < 0.00001 ) denom = denom < 0.0 ? -0.00001 : 0.00001;\n"
@@ -6168,11 +6288,29 @@ static bool RB_EnsureTemporalResolveProgram( void ) {
 		"}\n"
 		"vec3 ApplyScreenSpaceReflection( vec3 baseColor, vec2 uv, float depth, vec3 position, vec3 normal ) {\n"
 		"\tif ( !ScreenEffectEnabled( 2.0 ) || MotionParams.z < 0.5 || depth >= 0.99999 ) return baseColor;\n"
+		"\tvec3 ssrNormal = normal;\n"
+		"\tfloat decalWet = 0.0;\n"
+		"\tfloat decalMatte = 0.0;\n"
+		"\tif ( DecalSurfaceEnabled > 0.5 ) {\n"
+		"\t\tvec4 dm = texture2D( DecalSurfaceMask, uv );\n"
+		"\t\tif ( dm.a > 0.004 ) {\n"
+		"\t\t\tfloat signedClass = ( dm.r - ( 128.0 / 255.0 ) ) * ( 255.0 / 127.0 );\n"
+		"\t\t\tdecalWet = clamp( signedClass, 0.0, 1.0 );\n"
+		"\t\t\tdecalMatte = clamp( -signedClass, 0.0, 1.0 );\n"
+		"\t\t\tif ( decalWet > 0.001 ) {\n"
+		"\t\t\t\tvec2 relief = ( dm.gb - ( 128.0 / 255.0 ) ) * ( 255.0 / 127.0 );\n"
+		"\t\t\t\tvec3 refUp = abs( normal.y ) < 0.9 ? vec3( 0.0, 1.0, 0.0 ) : vec3( 1.0, 0.0, 0.0 );\n"
+		"\t\t\t\tvec3 tX = normalize( cross( refUp, normal ) );\n"
+		"\t\t\t\tvec3 tY = cross( normal, tX );\n"
+		"\t\t\t\tssrNormal = normalize( normal + ( tX * relief.x + tY * relief.y ) * ( 0.30 * decalWet ) );\n"
+		"\t\t\t}\n"
+		"\t\t}\n"
+		"\t}\n"
 		"\tvec3 incident = normalize( position );\n"
-		"\tvec3 rayDirection = normalize( reflect( incident, normal ) );\n"
+		"\tvec3 rayDirection = normalize( reflect( incident, ssrNormal ) );\n"
 		"\tfloat stepCount = clamp( floor( ScreenEffects1.z + 0.5 ), 4.0, 16.0 );\n"
 		"\tfloat stepLength = ScreenEffects1.y / stepCount;\n"
-		"\tvec3 rayPosition = position + normal * max( 1.0, abs( position.z ) * 0.002 );\n"
+		"\tvec3 rayPosition = position + ssrNormal * max( 1.0, abs( position.z ) * 0.002 );\n"
 		"\tvec3 hitColor = baseColor;\n"
 		"\tfloat hitWeight = 0.0;\n"
 		"\tfor ( int i = 0; i < 16; ++i ) {\n"
@@ -6194,9 +6332,18 @@ static bool RB_EnsureTemporalResolveProgram( void ) {
 		"\t\t\tbreak;\n"
 		"\t\t}\n"
 		"\t}\n"
-		"\tfloat facing = clamp( dot( -incident, normal ), 0.0, 1.0 );\n"
+		"\tfloat facing = clamp( dot( -incident, ssrNormal ), 0.0, 1.0 );\n"
 		"\tfloat fresnel = 0.04 + 0.96 * pow( 1.0 - facing, 5.0 );\n"
-		"\treturn mix( baseColor, hitColor, hitWeight * fresnel * ScreenEffects1.x );\n"
+		"\tfloat reflMix = hitWeight * fresnel * ScreenEffects1.x;\n"
+		"\tif ( decalMatte > 0.001 ) {\n"
+		"\t\treflMix *= ( 1.0 - decalMatte * 0.92 );\n"
+		"\t}\n"
+		"\tif ( decalWet > 0.001 ) {\n"
+		"\t\tfloat wetFresnel = 0.06 + 0.94 * pow( 1.0 - facing, 4.0 );\n"
+		"\t\tfloat wetMix = clamp( hitWeight * ( wetFresnel * ScreenEffects1.x * 2.2 + wetFresnel * 0.24 ), 0.0, 0.85 );\n"
+		"\t\treflMix = mix( reflMix, max( reflMix, wetMix ), decalWet );\n"
+		"\t}\n"
+		"\treturn mix( baseColor, hitColor, reflMix );\n"
 		"}\n"
 		"void main() {\n"
 		"\tvec2 outputUV = gl_TexCoord[0].st;\n"
@@ -6376,7 +6523,7 @@ static bool RB_EnsureTemporalResolveProgram( void ) {
 		"PreviousViewOrigin", "PreviousViewAxis0", "PreviousViewAxis1", "PreviousViewAxis2",
 		"CurrentJitter", "TemporalParams", "MotionParams",
 		"ReactiveRegion0", "ReactiveRegion1", "ScreenEffects0",
-		"ScreenEffects1", "PreserveFarDepth"
+		"ScreenEffects1", "PreserveFarDepth", "DecalSurfaceMask", "DecalSurfaceEnabled"
 	};
 	for ( int i = 0; i < RB_TEMPORAL_UNIFORM_COUNT; i++ ) {
 		rbTemporalResolveUniforms[i] = glGetUniformLocationARB( programObject, uniformNames[i] );
@@ -7140,16 +7287,27 @@ static bool RB_DrawTemporalResolvePass( const resolveTemporalPresentationCommand
 	const bool depthValid = depthImage != NULL;
 	const bool cameraValid = useHistory && depthValid
 		&& viewDef->temporalPreviousProjectionValid;
+	idImage *decalMaskImage = ( glConfig.maxTextureImageUnits >= 5 )
+		? RB_ActiveDecalSurfaceMaskImage( viewDef ) : NULL;
+	const bool decalMaskValid = decalMaskImage != NULL;
 	RB_BeginFullscreenPostProcessPass( 0, 0, outputWidth, outputHeight );
 	GL_SelectTexture( 0 ); sceneImage->Bind();
 	GL_SelectTexture( 1 ); ( depthValid ? depthImage : globalImages->whiteImage )->Bind();
 	GL_SelectTexture( 2 ); ( useHistory && historyImage != NULL ? historyImage : globalImages->blackImage )->Bind();
 	GL_SelectTexture( 3 ); ( useVelocity && velocityImage != NULL ? velocityImage : globalImages->blackImage )->Bind();
+	if ( glConfig.maxTextureImageUnits >= 5 ) {
+		GL_SelectTexture( 4 );
+		( decalMaskValid ? decalMaskImage : globalImages->blackImage )->Bind();
+	}
 	GL_SelectTexture( 0 );
 	glUseProgramObjectARB( rbTemporalResolveProgram );
 	for ( int i = 0; i < 4; i++ ) {
 		glUniform1iARB( rbTemporalResolveUniforms[RB_TEMPORAL_UNIFORM_SCENE + i], i );
 	}
+	glUniform1iARB( rbTemporalResolveUniforms[RB_TEMPORAL_UNIFORM_DECAL_SURFACE_MASK],
+		glConfig.maxTextureImageUnits >= 5 ? 4 : 3 );
+	glUniform1fARB( rbTemporalResolveUniforms[RB_TEMPORAL_UNIFORM_DECAL_SURFACE_ENABLED],
+		decalMaskValid ? 1.0f : 0.0f );
 
 	const GLfloat invSceneSize[2] = {
 		1.0f / static_cast<GLfloat>( Max( 1, sceneWidth ) ),
@@ -7226,7 +7384,7 @@ static bool RB_DrawTemporalResolvePass( const resolveTemporalPresentationCommand
 	RB_DrawFullscreenPostProcessQuadUnitUV();
 	RB_SetFramebufferSRGBEnabled( false );
 	glUseProgramObjectARB( 0 );
-	for ( int unit = 3; unit >= 0; unit-- ) {
+	for ( int unit = ( glConfig.maxTextureImageUnits >= 5 ? 4 : 3 ); unit >= 0; unit-- ) {
 		GL_SelectTexture( unit );
 		globalImages->BindNull();
 	}
@@ -8147,6 +8305,8 @@ static int rbColorMappingProgramGeneration = 0;
 static GLint rbColorMappingSceneLocation = -1;
 static GLint rbColorMappingBrightnessLocation = -1;
 static GLint rbColorMappingGammaLocation = -1;
+static GLint rbColorMappingBlueNoiseLocation = -1;
+static GLint rbColorMappingDitherParamsLocation = -1;
 // The context a build of the program failed in. Without it a program that
 // would not compile or link was built again, with its warning, at every swap
 // while gamma or brightness was off neutral.
@@ -8172,6 +8332,8 @@ static void RB_FreeColorMappingProgram( void ) {
 	rbColorMappingSceneLocation = -1;
 	rbColorMappingBrightnessLocation = -1;
 	rbColorMappingGammaLocation = -1;
+	rbColorMappingBlueNoiseLocation = -1;
+	rbColorMappingDitherParamsLocation = -1;
 }
 
 static bool RB_EnsureColorMappingProgram( void ) {
@@ -8197,14 +8359,24 @@ static bool RB_EnsureColorMappingProgram( void ) {
 		"}\n";
 	static const char *colorMappingFragmentSource =
 		"uniform sampler2D Scene;\n"
+		"uniform sampler2D BlueNoiseMap;\n"
 		"uniform float brightness;\n"
 		"uniform float gamma;\n"
+		"uniform vec2 ditherParams;\n"
 		"\n"
 		"void main() {\n"
 		"	vec4 sampleColor = texture2D( Scene, gl_TexCoord[0].st );\n"
 		"	vec3 color = clamp( sampleColor.rgb * brightness, 0.0, 1.0 );\n"
 		"	float safeGamma = max( gamma, 0.001 );\n"
 		"	color = pow( color, vec3( 1.0 / safeGamma ) );\n"
+		"	if ( ditherParams.x > 0.0 ) {\n"
+		"		vec3 bn = fract( texture2D( BlueNoiseMap, gl_FragCoord.xy * ( 1.0 / 64.0 ) ).rgb + vec3( ditherParams.y ) );\n"
+		"		vec3 orig = bn * 2.0 - 1.0;\n"
+		"		vec3 mag = vec3( 1.0 ) - sqrt( max( vec3( 0.0 ), vec3( 1.0 ) - abs( orig ) ) );\n"
+		"		vec3 tri = mix( mag, -mag, step( orig, vec3( 0.0 ) ) );\n"
+		"		vec3 interior = step( vec3( 1.0e-6 ), color ) * step( color, vec3( 1.0 - 1.0e-6 ) );\n"
+		"		color = clamp( color + tri * ditherParams.x * interior, 0.0, 1.0 );\n"
+		"	}\n"
 		"	gl_FragColor = vec4( color, sampleColor.a );\n"
 		"}\n";
 
@@ -8267,6 +8439,8 @@ static bool RB_EnsureColorMappingProgram( void ) {
 	rbColorMappingSceneLocation = glGetUniformLocationARB( programObject, "Scene" );
 	rbColorMappingBrightnessLocation = glGetUniformLocationARB( programObject, "brightness" );
 	rbColorMappingGammaLocation = glGetUniformLocationARB( programObject, "gamma" );
+	rbColorMappingBlueNoiseLocation = glGetUniformLocationARB( programObject, "BlueNoiseMap" );
+	rbColorMappingDitherParamsLocation = glGetUniformLocationARB( programObject, "ditherParams" );
 	if ( rbColorMappingSceneLocation < 0 || rbColorMappingBrightnessLocation < 0 || rbColorMappingGammaLocation < 0 ) {
 		common->Warning( "GLSL builtin/final_color_mapping is missing required uniforms" );
 		RB_FreeColorMappingProgram();
@@ -8304,7 +8478,10 @@ void RB_ApplyColorMappingsToBackBuffer( void ) {
 	// brightness is in [0, 2], scale RGB directly in-place via hardware blend
 	// (ZERO, SRC_COLOR for <=1; DST_COLOR, ONE for 1..2) while preserving alpha,
 	// avoiding the full-window RGBA16F CopyFramebuffer and GLSL sampling pass.
-	if ( idMath::Fabs( gamma - 1.0f ) <= 0.0001f && brightness <= 2.0f ) {
+	const bool ditherActive = r_dither.GetBool() && r_ditherStrength.GetFloat() > 0.0001f
+		&& glConfig.maxTextureImageUnits >= 2
+		&& globalImages != NULL && globalImages->blueNoiseImage != NULL;
+	if ( !ditherActive && idMath::Fabs( gamma - 1.0f ) <= 0.0001f && brightness <= 2.0f ) {
 		RB_LogComment( "---------- RB_ApplyColorMappingsToBackBuffer (brightness-only) ----------\n" );
 		idRenderTexture::BindNull();
 		backEnd.renderTexture = NULL;
@@ -8368,14 +8545,34 @@ void RB_ApplyColorMappingsToBackBuffer( void ) {
 	GL_SelectTexture( 0 );
 	sceneImage->Bind();
 	GL_TexEnv( GL_MODULATE );
+	if ( ditherActive ) {
+		GL_SelectTexture( 1 );
+		globalImages->blueNoiseImage->Bind();
+		GL_SelectTexture( 0 );
+	}
 
 	glUseProgramObjectARB( rbColorMappingProgram );
 	glUniform1iARB( rbColorMappingSceneLocation, 0 );
 	glUniform1fARB( rbColorMappingBrightnessLocation, brightness );
 	glUniform1fARB( rbColorMappingGammaLocation, gamma );
+	if ( rbColorMappingBlueNoiseLocation >= 0 ) {
+		glUniform1iARB( rbColorMappingBlueNoiseLocation, ditherActive ? 1 : 0 );
+	}
+	if ( rbColorMappingDitherParamsLocation >= 0 ) {
+		const GLfloat ditherParams[2] = {
+			ditherActive ? ( idMath::ClampFloat( 0.0f, 2.0f, r_ditherStrength.GetFloat() ) / 255.0f ) : 0.0f,
+			0.0f
+		};
+		glUniform2fvARB( rbColorMappingDitherParamsLocation, 1, ditherParams );
+	}
 
 	RB_DrawFullscreenPostProcessQuad( viewportWidth, viewportHeight, textureWidth, textureHeight );
 	glUseProgramObjectARB( 0 );
+	if ( ditherActive ) {
+		GL_SelectTexture( 1 );
+		globalImages->BindNull();
+		GL_SelectTexture( 0 );
+	}
 	globalImages->BindNull();
 	RB_EndFullscreenPostProcessPass();
 }
@@ -8947,11 +9144,90 @@ enum rbSoftParticleUniformIndex_t {
 	RB_SOFT_PARTICLE_UNIFORM_INV_DEPTH_TEX_SIZE,
 	RB_SOFT_PARTICLE_UNIFORM_FADE_DISTANCE,
 	RB_SOFT_PARTICLE_UNIFORM_ADDITIVE_BLEND,
+	RB_SOFT_PARTICLE_UNIFORM_INV_SCENE_COLOR_TEX_SIZE,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_PARAMS,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_EXTRA,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_POS_X,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_NEG_X,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_POS_Y,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_NEG_Y,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_POS_Z,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_NEG_Z,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_PRIME_DIR,
+	RB_SOFT_PARTICLE_UNIFORM_SMOKE_PRIME_COLOR,
 	RB_SOFT_PARTICLE_UNIFORM_COUNT
 };
 
 static newShaderStage_t rbSoftParticleStage;
 static bool rbSoftParticleStageInitialized = false;
+static int rbSmokeSceneColorFrame = -1;
+static const viewDef_t *rbSmokeSceneColorView = NULL;
+static bool rbSmokeSceneColorIsDownsampled = false;
+static idImage *rbSmokeSceneColorImage = NULL;
+static idRenderTexture *rbSmokeSceneColorRenderTexture = NULL;
+
+static bool RB_CaptureSmokeSceneColorDownsampled( int vpX, int vpY, int vpW, int vpH ) {
+	if ( globalImages == NULL || glBlitFramebuffer == NULL || glBindFramebuffer == NULL
+			|| vpW <= 0 || vpH <= 0 ) {
+		return false;
+	}
+	// Require single-sampled active color target so glBlitFramebuffer with GL_LINEAR
+	// succeeds without MSAA resolve restrictions; MSAA falls back cleanly.
+	if ( backEnd.renderTexture != NULL ) {
+		if ( backEnd.renderTexture->GetNumColorImages() <= 0 ) {
+			return false;
+		}
+		const idImage *srcColor = backEnd.renderTexture->GetColorImage( 0 );
+		if ( srcColor == NULL || srcColor->GetOpts().numMSAASamples > 1 ) {
+			return false;
+		}
+	} else if ( R_DefaultFramebufferSamples() > 1 ) {
+		return false;
+	}
+
+	const int dstW = Max( 16, vpW / 8 );
+	const int dstH = Max( 16, vpH / 8 );
+	idImageOpts opts;
+	memset( &opts, 0, sizeof( opts ) );
+	opts.textureType = TT_2D;
+	opts.format = FMT_RGBA8;
+	opts.width = dstW;
+	opts.height = dstH;
+	opts.numLevels = 1;
+	opts.numMSAASamples = 0;
+	opts.isPersistant = true;
+	rbSmokeSceneColorImage = globalImages->ScratchImage( "_smokeSceneColor", &opts, TF_LINEAR, TR_CLAMP, TD_DEFAULT );
+	if ( rbSmokeSceneColorImage == NULL ) {
+		return false;
+	}
+	if ( rbSmokeSceneColorRenderTexture == NULL ) {
+		rbSmokeSceneColorRenderTexture = tr.CreateRenderTexture( rbSmokeSceneColorImage, NULL );
+	} else if ( rbSmokeSceneColorRenderTexture->GetWidth() != dstW || rbSmokeSceneColorRenderTexture->GetHeight() != dstH ) {
+		tr.ResizeRenderTexture( rbSmokeSceneColorRenderTexture, dstW, dstH );
+	}
+	if ( rbSmokeSceneColorRenderTexture == NULL || !rbSmokeSceneColorRenderTexture->EnsureDeviceHandle() ) {
+		return false;
+	}
+	const GLuint dstFbo = static_cast<GLuint>( rbSmokeSceneColorRenderTexture->GetDeviceHandle() );
+	if ( dstFbo == 0 ) {
+		return false;
+	}
+
+	GLint prevDrawFbo = 0;
+	glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo );
+	const GLboolean scissorWasEnabled = glIsEnabled( GL_SCISSOR_TEST );
+	if ( scissorWasEnabled ) {
+		glDisable( GL_SCISSOR_TEST );
+	}
+	glBindFramebuffer( GL_DRAW_FRAMEBUFFER, dstFbo );
+	glBlitFramebuffer( vpX, vpY, vpX + vpW, vpY + vpH,
+		0, 0, dstW, dstH, GL_COLOR_BUFFER_BIT, GL_LINEAR );
+	glBindFramebuffer( GL_DRAW_FRAMEBUFFER, static_cast<GLuint>( prevDrawFbo ) );
+	if ( scissorWasEnabled ) {
+		glEnable( GL_SCISSOR_TEST );
+	}
+	return true;
+}
 
 static void RB_InitSoftParticleStage( void ) {
 	if ( rbSoftParticleStageInitialized ) {
@@ -8961,9 +9237,9 @@ static void RB_InitSoftParticleStage( void ) {
 	memset( &rbSoftParticleStage, 0, sizeof( rbSoftParticleStage ) );
 	rbSoftParticleStage.glslProgram = true;
 	// A shared program carries the record of what its uniforms hold, so the
-	// values that are the same for every particle stage of a view (the two
-	// sampler units, the depth projection, the viewport origin, the depth
-	// image's size and the fade distance) are uploaded once, not once a stage.
+	// values that are the same for every particle stage of a view (the sampler
+	// units, the depth projection, the viewport origin, the depth image's size
+	// and the fade distance) are uploaded once, not once a stage.
 	// Every write to this program goes through RB_GLSLStageUniform /
 	// RB_GLSLStageSampler; r_glslSkipRedundantUniforms 0 uploads them all again.
 	rbSoftParticleStage.glslProgramShareable = true;
@@ -8976,7 +9252,18 @@ static void RB_InitSoftParticleStage( void ) {
 		{ "viewportOrigin", 2 },
 		{ "invDepthTexSize", 2 },
 		{ "fadeDistance", 1 },
-		{ "additiveBlend", 1 }
+		{ "additiveBlend", 1 },
+		{ "invSceneColorTexSize", 2 },
+		{ "smokeParams", 4 },
+		{ "smokeExtra", 4 },
+		{ "smokeCubePosX", 4 },
+		{ "smokeCubeNegX", 4 },
+		{ "smokeCubePosY", 4 },
+		{ "smokeCubeNegY", 4 },
+		{ "smokeCubePosZ", 4 },
+		{ "smokeCubeNegZ", 4 },
+		{ "smokePrimeDir", 4 },
+		{ "smokePrimeColor", 4 }
 	};
 
 	rbSoftParticleStage.numShaderParms = RB_SOFT_PARTICLE_UNIFORM_COUNT;
@@ -8985,9 +9272,10 @@ static void RB_InitSoftParticleStage( void ) {
 		rbSoftParticleStage.shaderParmNumRegisters[i] = uniforms[i].components;
 	}
 
-	rbSoftParticleStage.numShaderTextures = 2;
+	rbSoftParticleStage.numShaderTextures = 3;
 	idStr::Copynz( rbSoftParticleStage.shaderTextureNames[0], "ParticleTexture", sizeof( rbSoftParticleStage.shaderTextureNames[0] ) );
 	idStr::Copynz( rbSoftParticleStage.shaderTextureNames[1], "SceneDepth", sizeof( rbSoftParticleStage.shaderTextureNames[1] ) );
+	idStr::Copynz( rbSoftParticleStage.shaderTextureNames[2], "SceneColor", sizeof( rbSoftParticleStage.shaderTextureNames[2] ) );
 
 	rbSoftParticleStageInitialized = true;
 }
@@ -9068,7 +9356,9 @@ static bool RB_SoftParticleStageVisible( const shaderStage_t *pStage, const floa
 }
 
 bool RB_DrawSurfHasSoftParticleStage( const drawSurf_t *surf ) {
-	if ( !R_SoftParticlesEnabled() || !glConfig.GLSLProgramAvailable ) {
+	const bool softEnabled = R_SoftParticlesEnabled();
+	const bool smokeEnabled = r_smokeLighting.GetBool();
+	if ( ( !softEnabled && !smokeEnabled ) || !glConfig.GLSLProgramAvailable ) {
 		return false;
 	}
 	if ( surf == NULL || surf->material == NULL || surf->geo == NULL ) {
@@ -9076,6 +9366,9 @@ bool RB_DrawSurfHasSoftParticleStage( const drawSurf_t *surf ) {
 	}
 	const idMaterial *shader = surf->material;
 	if ( !shader->HasAmbient() ) {
+		return false;
+	}
+	if ( !softEnabled && R_RasterSmoke_ClassifyMaterial( shader ) == openq4::PARTICLE_CLASS_EMISSIVE ) {
 		return false;
 	}
 
@@ -9092,10 +9385,15 @@ bool RB_DrawSurfHasSoftParticleStage( const drawSurf_t *surf ) {
 }
 
 static bool RB_SoftParticleStageEligible( const drawSurf_t *surf, const shaderStage_t *pStage ) {
-	if ( !R_SoftParticlesEnabled() || !glConfig.GLSLProgramAvailable ) {
+	const bool softEnabled = R_SoftParticlesEnabled();
+	const bool smokeEnabled = R_RasterSmoke_ViewActive( backEnd.viewDef );
+	if ( ( !softEnabled && !smokeEnabled ) || !glConfig.GLSLProgramAvailable ) {
 		return false;
 	}
-	if ( globalImages == NULL || globalImages->currentDepthImage == NULL || backEnd.viewDef == NULL ) {
+	if ( globalImages == NULL || backEnd.viewDef == NULL ) {
+		return false;
+	}
+	if ( softEnabled && globalImages->currentDepthImage == NULL ) {
 		return false;
 	}
 	// A mirror's oblique near plane (R_SetupObliqueNearPlane) makes depth
@@ -9105,7 +9403,13 @@ static bool RB_SoftParticleStageEligible( const drawSurf_t *surf, const shaderSt
 		return false;
 	}
 
-	return RB_SoftParticleStageContractSupported( surf, pStage );
+	if ( !RB_SoftParticleStageContractSupported( surf, pStage ) ) {
+		return false;
+	}
+	if ( !softEnabled && R_RasterSmoke_StageClass( backEnd.viewDef, surf, pStage ) == openq4::PARTICLE_CLASS_EMISSIVE ) {
+		return false;
+	}
+	return true;
 }
 
 static float RB_SoftParticleVertexColorModeValue( stageVertexColor_t vertexColor ) {
@@ -9202,19 +9506,83 @@ static bool RB_TryDrawSoftParticleStage( const drawSurf_t *surf, const shaderSta
 		return false;
 	}
 
-	if ( !backEnd.currentDepthCopied ) {
-		RB_CaptureCurrentDepthImage( viewportWidth, viewportHeight );
+	const bool softDepthActive = R_SoftParticlesEnabled();
+	idImage *depthImage = softDepthActive ? globalImages->currentDepthImage : NULL;
+	int depthTextureWidth = 1;
+	int depthTextureHeight = 1;
+	if ( softDepthActive ) {
+		if ( !backEnd.currentDepthCopied ) {
+			RB_CaptureCurrentDepthImage( viewportWidth, viewportHeight );
+		}
+		if ( depthImage == NULL || !backEnd.currentDepthCopied ) {
+			return false;
+		}
+		depthTextureWidth = depthImage->GetOpts().width;
+		depthTextureHeight = depthImage->GetOpts().height;
+		if ( depthTextureWidth <= 0 || depthTextureHeight <= 0 ) {
+			return false;
+		}
 	}
 
-	idImage *depthImage = globalImages->currentDepthImage;
-	if ( depthImage == NULL || !backEnd.currentDepthCopied ) {
-		return false;
+	const openq4::ParticleOpticalClass_t smokeClass = R_RasterSmoke_StageClass( backEnd.viewDef, surf, pStage );
+	const bool smokeLitActive = ( smokeClass != openq4::PARTICLE_CLASS_EMISSIVE );
+	if ( !smokeLitActive && R_RasterSmoke_ViewActive( backEnd.viewDef ) ) {
+		R_RasterSmoke_RecordSkippedEmissive( backEnd.viewDef );
 	}
 
-	const int depthTextureWidth = depthImage->GetOpts().width;
-	const int depthTextureHeight = depthImage->GetOpts().height;
-	if ( depthTextureWidth <= 0 || depthTextureHeight <= 0 ) {
-		return false;
+	// Lazily capture a tiny 1/8-res RGBA8 background color downsample once per
+	// view for lit smoke darkness fade (keeping VRAM bandwidth and fragment cache
+	// pressure negligible at 1440p+), while preserving backEnd.currentRenderCopied
+	// so the SS_POST_PROCESS pass-ordering sentinel stays unaffected.
+	bool smokeSceneColorReady = false;
+	idImage *sceneColorImage = globalImages->whiteImage;
+	GLfloat invSceneColorTexSize[2] = { 1.0f, 1.0f };
+	if ( smokeLitActive ) {
+		const bool smokeCopiedThisView = ( rbSmokeSceneColorFrame == backEnd.frameCount
+			&& rbSmokeSceneColorView == backEnd.viewDef );
+		if ( !backEnd.currentRenderCopied && !smokeCopiedThisView && RB_AutomaticCurrentRenderCaptureAllowed() ) {
+			if ( RB_CaptureSmokeSceneColorDownsampled(
+					backEnd.viewDef->viewport.x1, backEnd.viewDef->viewport.y1,
+					viewportWidth, viewportHeight ) ) {
+				rbSmokeSceneColorFrame = backEnd.frameCount;
+				rbSmokeSceneColorView = backEnd.viewDef;
+				rbSmokeSceneColorIsDownsampled = true;
+			} else if ( globalImages->currentRenderImage != NULL ) {
+				const bool colorSelfAlias = ( backEnd.renderTexture != NULL
+					&& backEnd.renderTexture->GetNumColorImages() > 0
+					&& backEnd.renderTexture->GetColorImage( 0 ) == globalImages->currentRenderImage );
+				if ( !colorSelfAlias ) {
+					const bool prevCurrentRenderCopied = backEnd.currentRenderCopied;
+					RB_CaptureCurrentRenderImage( viewportWidth, viewportHeight );
+					backEnd.currentRenderCopied = prevCurrentRenderCopied;
+					rbSmokeSceneColorFrame = backEnd.frameCount;
+					rbSmokeSceneColorView = backEnd.viewDef;
+					rbSmokeSceneColorIsDownsampled = false;
+				}
+			}
+		}
+		const bool hasSmokeCopy = ( rbSmokeSceneColorFrame == backEnd.frameCount
+			&& rbSmokeSceneColorView == backEnd.viewDef );
+		if ( hasSmokeCopy && rbSmokeSceneColorIsDownsampled && rbSmokeSceneColorImage != NULL ) {
+			sceneColorImage = rbSmokeSceneColorImage;
+			invSceneColorTexSize[0] = 1.0f / static_cast<GLfloat>( viewportWidth );
+			invSceneColorTexSize[1] = 1.0f / static_cast<GLfloat>( viewportHeight );
+			smokeSceneColorReady = true;
+		} else if ( ( backEnd.currentRenderCopied || hasSmokeCopy ) && globalImages->currentRenderImage != NULL ) {
+			const bool colorSelfAlias = ( backEnd.renderTexture != NULL
+				&& backEnd.renderTexture->GetNumColorImages() > 0
+				&& backEnd.renderTexture->GetColorImage( 0 ) == globalImages->currentRenderImage );
+			if ( !colorSelfAlias ) {
+				const int scW = globalImages->currentRenderImage->GetOpts().width;
+				const int scH = globalImages->currentRenderImage->GetOpts().height;
+				if ( scW > 0 && scH > 0 ) {
+					sceneColorImage = globalImages->currentRenderImage;
+					invSceneColorTexSize[0] = 1.0f / static_cast<GLfloat>( scW );
+					invSceneColorTexSize[1] = 1.0f / static_cast<GLfloat>( scH );
+					smokeSceneColorReady = true;
+				}
+			}
+		}
 	}
 
 	const bool useColorArray = pStage->vertexColor != SVC_IGNORE;
@@ -9238,8 +9606,18 @@ static bool RB_TryDrawSoftParticleStage( const drawSurf_t *surf, const shaderSta
 	}
 
 	GL_SelectTexture( 1 );
-	depthImage->Bind();
-	RB_EnsureCurrentDepthSampledPlain( depthImage );
+	if ( softDepthActive && depthImage != NULL ) {
+		depthImage->Bind();
+		RB_EnsureCurrentDepthSampledPlain( depthImage );
+	} else {
+		globalImages->whiteImage->Bind();
+	}
+	GL_SelectTexture( 2 );
+	if ( sceneColorImage != NULL ) {
+		sceneColorImage->Bind();
+	} else {
+		globalImages->whiteImage->Bind();
+	}
 	GL_SelectTexture( 0 );
 
 	if ( glConfig.ARBVertexProgramAvailable ) {
@@ -9252,6 +9630,7 @@ static bool RB_TryDrawSoftParticleStage( const drawSurf_t *surf, const shaderSta
 
 	RB_GLSLStageSampler( &rbSoftParticleStage, rbSoftParticleStage.shaderTextureLocations[0], 0 );
 	RB_GLSLStageSampler( &rbSoftParticleStage, rbSoftParticleStage.shaderTextureLocations[1], 1 );
+	RB_GLSLStageSampler( &rbSoftParticleStage, rbSoftParticleStage.shaderTextureLocations[2], 2 );
 
 	const GLfloat depthProjection[2] = {
 		backEnd.viewDef->projectionMatrix[10],
@@ -9265,12 +9644,26 @@ static bool RB_TryDrawSoftParticleStage( const drawSurf_t *surf, const shaderSta
 		1.0f / static_cast<GLfloat>( depthTextureWidth ),
 		1.0f / static_cast<GLfloat>( depthTextureHeight )
 	};
-	const GLfloat fadeDistance = idMath::ClampFloat( 1.0f, 512.0f, r_softParticleFadeDistance.GetFloat() );
-	const GLfloat vertexColorMode = RB_SoftParticleVertexColorModeValue( pStage->vertexColor );
-	const GLfloat additiveBlend =
-		( ( pStage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) == ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE ) )
-		? 1.0f
+	const GLfloat fadeDistance = softDepthActive
+		? idMath::ClampFloat( 1.0f, 512.0f, r_softParticleFadeDistance.GetFloat() )
 		: 0.0f;
+	const GLfloat vertexColorMode = RB_SoftParticleVertexColorModeValue( pStage->vertexColor );
+	const bool isAdditiveBlend =
+		( ( pStage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) == ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE ) );
+	const GLfloat additiveBlend = isAdditiveBlend ? 1.0f : 0.0f;
+
+	openq4::RasterSmokeUniformData_t smokeUniforms;
+	memset( &smokeUniforms, 0, sizeof( smokeUniforms ) );
+	if ( smokeLitActive ) {
+		R_RasterSmoke_EvaluateSurface(
+			backEnd.viewDef,
+			surf,
+			smokeClass,
+			isAdditiveBlend,
+			R_ModernGLExecutor_PBRLinearSceneActive(),
+			smokeSceneColorReady,
+			smokeUniforms );
+	}
 
 	const int *locations = rbSoftParticleStage.shaderParmLocations;
 	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_STAGE_COLOR], 4, color );
@@ -9280,10 +9673,23 @@ static bool RB_TryDrawSoftParticleStage( const drawSurf_t *surf, const shaderSta
 	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_INV_DEPTH_TEX_SIZE], 2, invDepthTexSize );
 	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_FADE_DISTANCE], 1, &fadeDistance );
 	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_ADDITIVE_BLEND], 1, &additiveBlend );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_INV_SCENE_COLOR_TEX_SIZE], 2, invSceneColorTexSize );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_PARAMS], 4, smokeUniforms.smokeParams );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_EXTRA], 4, smokeUniforms.smokeExtra );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_POS_X], 4, smokeUniforms.cubePosX );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_NEG_X], 4, smokeUniforms.cubeNegX );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_POS_Y], 4, smokeUniforms.cubePosY );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_NEG_Y], 4, smokeUniforms.cubeNegY );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_POS_Z], 4, smokeUniforms.cubePosZ );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_CUBE_NEG_Z], 4, smokeUniforms.cubeNegZ );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_PRIME_DIR], 4, smokeUniforms.primeLightDir );
+	RB_GLSLStageUniform( &rbSoftParticleStage, locations[RB_SOFT_PARTICLE_UNIFORM_SMOKE_PRIME_COLOR], 4, smokeUniforms.primeLightColor );
 
 	RB_DrawElementsWithCounters( tri );
 
 	glUseProgramObjectARB( 0 );
+	GL_SelectTexture( 2 );
+	globalImages->BindNull();
 	GL_SelectTexture( 1 );
 	globalImages->BindNull();
 	GL_SelectTexture( 0 );
@@ -9551,6 +9957,9 @@ void R_ReloadGLSLPrograms_f( const idCmdArgs &args ) {
 void RB_ShutdownScenePostProcess( void ) {
 	RB_FreeTemporalResolveProgram();
 	RB_FreeSceneDepthAwarePresentProgram();
+	// REN-26: release reactive decal surface mask FBO and builtin GLSL programs.
+	extern void RB_FreeDecalSurfaceResources( void );
+	RB_FreeDecalSurfaceResources();
 	RB_ResetBackendTemporalHistory( true );
 	rbTemporalResolveHistoryWriteFrame = -1;
 	rbTemporalResolveHistoryWriteTarget = NULL;
@@ -9565,6 +9974,11 @@ void RB_ShutdownScenePostProcess( void ) {
 	RB_Volumetric_GL_Shutdown();
 	RB_DestroyPostProcessRenderTexture( rbSceneRenderTexture );
 	rbSceneRenderTextureSamples = -1;
+	RB_DestroyPostProcessRenderTexture( rbSmokeSceneColorRenderTexture );
+	rbSmokeSceneColorImage = NULL;
+	rbSmokeSceneColorFrame = -1;
+	rbSmokeSceneColorView = NULL;
+	rbSmokeSceneColorIsDownsampled = false;
 	RB_DestroyPostProcessRenderTexture( rbWindowViewRenderTexture );
 	RB_DestroyPostProcessRenderTexture( rbWindowViewResolveRenderTexture );
 	rbWindowViewResolveImage = NULL;
@@ -9638,6 +10052,9 @@ void RB_ShutdownScenePostProcess( void ) {
 		rbHDRExposureImages[level] = NULL;
 	}
 	rbHDRExposureLevelCount = 0;
+	rbColorGradeLutImage = NULL;
+	rbColorGradeLutValid = false;
+	rbColorGradeLutContextGeneration = -1;
 	rbHDRAdaptedExposure = 1.0f;
 	rbHDRLastAverageLuminance = 1.0f;
 	rbHDRLastTargetExposure = 1.0f;
@@ -13382,16 +13799,21 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 		// differ by 1 ULP in depth on grazing surfaces. Relax GL_EQUAL to
 		// GL_LEQUAL with a -1 ULP depth bias so overlays/glows/reflections
 		// never suffer invariance dropouts against the modern depth buffer.
-		const bool relaxModernDepthEqual = ( pStage->drawStateBits & GLS_DEPTHFUNC_EQUAL ) != 0
+		int stageStateBits = pStage->drawStateBits;
+		if ( R_DecalStageUsesLitHighlightBlend( shader, pStage ) ) {
+			stageStateBits = ( stageStateBits & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) )
+				| GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ONE;
+		}
+		const bool relaxModernDepthEqual = ( stageStateBits & GLS_DEPTHFUNC_EQUAL ) != 0
 			&& R_ModernGLExecutor_ClassicDepthOwnedForView( backEnd.viewDef )
 			&& !shader->TestMaterialFlag( MF_POLYGONOFFSET )
 			&& pStage->privatePolygonOffset == 0.0f;
 		if ( relaxModernDepthEqual ) {
-			GL_State( ( pStage->drawStateBits & ~GLS_DEPTHFUNC_EQUAL ) | GLS_DEPTHFUNC_LESS );
+			GL_State( ( stageStateBits & ~GLS_DEPTHFUNC_EQUAL ) | GLS_DEPTHFUNC_LESS );
 			glEnable( GL_POLYGON_OFFSET_FILL );
 			glPolygonOffset( 0.0f, -1.0f );
 		} else {
-			GL_State( pStage->drawStateBits );
+			GL_State( stageStateBits );
 		}
 		
 		if ( !RB_PrepareStageTexturing( pStage, surf, ac ) ) {
@@ -13568,6 +13990,9 @@ int RB_STD_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs, rbShaderP
 	// surfaces won't draw any ambient passes
 	backEnd.currentSpace = NULL;
 	RB_SetSurfaceWinding( backEnd.currentSpace );
+	// Earlier passes may set hardware scissor without updating this cache.
+	// Let the first actual material receiver restore its own rectangle.
+	backEnd.currentScissor.Clear( );
 	for (i = 0  ; i < numDrawSurfs ; i++ ) {
 		if ( filter != NULL && !filter( drawSurfs[i] ) ) {
 			continue;
@@ -15215,14 +15640,14 @@ static bool RB_ClassicFogBlend_GLDrawPreparedView( const viewDef_t *viewDef, boo
 	// fallible caches, resources, state mappings, and exact ranges are sealed.
 	prepared.committed = true;
 	RB_LogComment( "---------- RB_ClassicFogBlend_DrawOwnedView ----------\n" );
-	if ( glConfig.GLSLProgramAvailable ) {
-		glUseProgramObjectARB( vertexProgram );
-	}
 	if ( glConfig.ARBVertexProgramAvailable ) {
 		glDisable( GL_VERTEX_PROGRAM_ARB );
 	}
 	if ( glConfig.ARBFragmentProgramAvailable ) {
 		glDisable( GL_FRAGMENT_PROGRAM_ARB );
+	}
+	if ( glConfig.GLSLProgramAvailable ) {
+		glUseProgramObjectARB( vertexProgram );
 	}
 	glEnable( GL_DEPTH_TEST );
 	glEnable( GL_BLEND );
@@ -15532,13 +15957,6 @@ static bool RB_LightGridUsesReceiverOnlySubmission( const int debugMode ) {
 		debugMode == 7;
 }
 
-struct rbLightGridPortalBlend_t {
-	const LightGrid *	neighborLightGrid;
-	idPlane				portalPlane;
-	idBounds			portalBounds;
-	float				blendDistance;
-};
-
 static bool RB_LightGridIsUsable( const LightGrid &candidate ) {
 	return candidate.IsUsable();
 }
@@ -15826,17 +16244,10 @@ bool RB_LightGridSurfaceModernRepresentable( const drawSurf_t *surf, const viewD
 	return blockReason == NULL;
 }
 
-bool RB_PrepareModernLightGrid( const drawSurf_t *surf, const viewDef_t *viewDef, const LightGrid *&grid ) {
-	grid = NULL;
-	if ( surf == NULL || surf->material == NULL || surf->space == NULL || surf->geo == NULL
-			|| viewDef == NULL || viewDef->renderWorld == NULL ) { return false; }
-	// The packet inventory is deliberately broader than the native receiver
-	// loop (it includes translucent albedo). Preserve that loop's exclusions.
-	if ( !RB_SurfaceCanReceiveLightGrid( surf ) ) { return true; }
-	if ( surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f ) { return false; }
-	if ( !RB_SurfaceHasLightGrid( surf, grid ) ) { return true; }
-	if ( RB_LightGridSurfaceNearBlendingPortal( surf, viewDef )
-			|| !viewDef->renderWorld->EnsureLightGridAreaImages( grid->area ) ) { return false; }
+static bool RB_PrepareLightGridImages( const LightGrid *grid, idRenderWorldLocal *world ) {
+	if ( !world->EnsureLightGridAreaImages( grid->area ) ) {
+		return false;
+	}
 	idImage *images[] = { grid->irradianceImage, grid->visibilityImage, grid->probeImage };
 	for ( int i = 0; i < 3; ++i ) {
 		if ( images[i] == NULL ) { return false; }
@@ -15854,6 +16265,51 @@ bool RB_PrepareModernLightGrid( const drawSurf_t *surf, const viewDef_t *viewDef
 		&& images[1]->GetOpts().width == images[0]->GetOpts().width
 		&& images[1]->GetOpts().height == images[0]->GetOpts().height
 		&& images[2]->GetOpts().width == cellsX && images[2]->GetOpts().height == cellsY;
+}
+
+bool RB_PrepareModernLightGrid( const drawSurf_t *surf, const viewDef_t *viewDef, const LightGrid *&grid ) {
+	grid = NULL;
+	if ( surf == NULL || surf->material == NULL || surf->space == NULL || surf->geo == NULL || viewDef == NULL ||
+		 viewDef->renderWorld == NULL ) {
+		return false;
+	}
+	// The packet inventory is deliberately broader than the native receiver
+	// loop (it includes translucent albedo). Preserve that loop's exclusions.
+	if ( !RB_SurfaceCanReceiveLightGrid( surf ) ) {
+		return true;
+	}
+	if ( surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f ) {
+		return false;
+	}
+	if ( !RB_SurfaceHasLightGrid( surf, grid ) ) {
+		return true;
+	}
+	return !RB_LightGridSurfaceNearBlendingPortal( surf, viewDef ) &&
+		   RB_PrepareLightGridImages( grid, viewDef->renderWorld );
+}
+
+static bool RB_SurfaceHasViewWeaponLightGrid( const drawSurf_t *surf, const LightGrid *&lightGrid );
+
+const LightGrid *RB_PrepareEnvironmentLightGrid( const drawSurf_t *surf, rbLightGridPortalBlend_t &blend ) {
+	const LightGrid *grid = NULL;
+	// A first-person weapon follows the camera's grid even when the muzzle
+	// crosses into another area. Its PBR pass already owns the depth hack.
+	if ( !backEnd.viewDef || !backEnd.viewDef->renderWorld ||
+		 ( !RB_SurfaceHasLightGrid( surf, grid ) && !RB_SurfaceHasViewWeaponLightGrid( surf, grid ) ) ||
+		 !RB_PrepareLightGridImages( grid, backEnd.viewDef->renderWorld ) ) {
+		return NULL;
+	}
+
+	// A portal can overlap the bounds of an entire merged wall or floor.
+	// Keep its own probes even when the neighboring atlas is unavailable.
+	if ( RB_SurfaceHasLightGridPortalBlend( surf, blend ) &&
+		 ( blend.neighborLightGrid == grid ||
+		   !RB_PrepareLightGridImages( blend.neighborLightGrid, backEnd.viewDef->renderWorld ) ) ) {
+		// The weapon can cross before the camera. The surface's neighbor
+		// is then the camera grid itself, which needs one full-weight draw.
+		blend.neighborLightGrid = NULL;
+	}
+	return grid;
 }
 
 static bool RB_SurfaceHasViewWeaponLightGrid( const drawSurf_t *surf, const LightGrid *&lightGrid ) {
@@ -17098,11 +17554,15 @@ static void RB_STD_LightGridIndirect( void ) {
 =========================================================================================
 */
 
-// Stencil bit used to mask the outline shell against the body it belongs to.
-// The pass runs after the interactions, where RB_STD_DrawView has already
-// neutralized the shadow stencil test, and only this single bit is ever cleared
-// or written so any remaining shadow counts survive untouched.
-static const GLuint RB_PLAYER_OUTLINE_STENCIL_BIT = 1;
+// Dedicated low stencil bits used to mask player outline shells without
+// disturbing shadow counts (which center on bit 7 / 128).
+// LOS_BIT covers visible bodies and depth-tested enemy rings; XRAY_BIT covers
+// all visible bodies, visible enemy rings (so behind-wall teammates never paint
+// over visible enemies), and unconditional through-wall silhouettes.
+static const GLuint RB_PLAYER_OUTLINE_STENCIL_LOS_BIT = 1;
+static const GLuint RB_PLAYER_OUTLINE_STENCIL_XRAY_BIT = 2;
+static const GLuint RB_PLAYER_OUTLINE_STENCIL_BOTH_BITS = RB_PLAYER_OUTLINE_STENCIL_LOS_BIT | RB_PLAYER_OUTLINE_STENCIL_XRAY_BIT;
+static const GLuint RB_PLAYER_OUTLINE_STENCIL_BIT = RB_PLAYER_OUTLINE_STENCIL_LOS_BIT;
 
 // Matches the value RB_DrawView and the modern executor install before their
 // own stencil clears, so restoring it leaves shared GL state exactly as found.
@@ -17220,7 +17680,7 @@ static void RB_PlayerVisibilityApplyScissor( const idScreenRect &rect ) {
 static void RB_PlayerVisibilitySetSurfaceSetup( const drawSurf_t *surf, const float *modelViewMatrix, const bool useSurfaceScissor ) {
 	glLoadMatrixf( modelViewMatrix );
 	backEnd.currentSpace = NULL;
-	RB_SetSurfaceWinding( backEnd.currentSpace );
+	RB_SetSurfaceWinding( surf->space );
 
 	RB_PlayerVisibilityApplyScissor( useSurfaceScissor ? surf->scissorRect : backEnd.viewDef->scissor );
 }
@@ -17352,18 +17812,24 @@ static void RB_PlayerVisibilitySetRimlightUniforms( const drawSurf_t *surf, cons
 	}
 }
 
-static void RB_PlayerVisibilitySetOutlineUniforms( const renderEntity_t &renderEntity ) {
+static void RB_PlayerVisibilitySetOutlineUniforms( const renderEntity_t &renderEntity, const float alphaScale ) {
 	const int viewportWidth = Max( 1, backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1 );
 	const int viewportHeight = Max( 1, backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1 );
 	const float outlineParams[4] = {
 		RB_PlayerVisibilityOutlineWidth( renderEntity ),
 		2.0f / static_cast<float>( viewportWidth ),
 		2.0f / static_cast<float>( viewportHeight ),
-		0.0f
+		( renderEntity.outlineFlags & REF_OUTLINE_DIST_FADE ) != 0 ? 1.0f : 0.0f
+	};
+	const float outlineColor[4] = {
+		renderEntity.outlineColor[0],
+		renderEntity.outlineColor[1],
+		renderEntity.outlineColor[2],
+		idMath::ClampFloat( 0.0f, 1.0f, renderEntity.outlineColor[3] * alphaScale )
 	};
 
 	if ( rbPlayerOutlineStage.shaderParmLocations[RB_PLAYER_OUTLINE_UNIFORM_COLOR] >= 0 ) {
-		glUniform4fvARB( rbPlayerOutlineStage.shaderParmLocations[RB_PLAYER_OUTLINE_UNIFORM_COLOR], 1, renderEntity.outlineColor.ToFloatPtr() );
+		glUniform4fvARB( rbPlayerOutlineStage.shaderParmLocations[RB_PLAYER_OUTLINE_UNIFORM_COLOR], 1, outlineColor );
 	}
 	if ( rbPlayerOutlineStage.shaderParmLocations[RB_PLAYER_OUTLINE_UNIFORM_PARAMS] >= 0 ) {
 		glUniform4fvARB( rbPlayerOutlineStage.shaderParmLocations[RB_PLAYER_OUTLINE_UNIFORM_PARAMS], 1, outlineParams );
@@ -17371,9 +17837,10 @@ static void RB_PlayerVisibilitySetOutlineUniforms( const renderEntity_t &renderE
 }
 
 // Marks the pixels the body itself covers, so the shell pass can stay outside
-// them. A depth tested outline only has to avoid the visible part of the body;
-// a see-through outline has to avoid all of it.
-static bool RB_PlayerVisibilityMaskOutlineSurface( const drawSurf_t *surf ) {
+// them. Stage 1 (unconditional == false) marks every visible outlined body at
+// LEQUAL depth; Stage 3 (unconditional == true) marks through-wall bodies at
+// ALWAYS depth so occluded rings never paint inside the hidden silhouette.
+static bool RB_PlayerVisibilityMaskOutlineSurface( const drawSurf_t *surf, const bool unconditional ) {
 	const renderEntity_t &renderEntity = surf->space->entityDef->parms;
 	if ( !RB_PlayerVisibilityEffectsHasOutline( renderEntity ) ) {
 		return false;
@@ -17386,18 +17853,24 @@ static bool RB_PlayerVisibilityMaskOutlineSurface( const drawSurf_t *surf ) {
 
 	RB_PlayerVisibilitySetSurfaceSetup( surf, surf->space->modelViewMatrix, false );
 
-	const int depthFunc = RB_PlayerVisibilityIsSeeThrough( renderEntity ) ? GLS_DEPTHFUNC_ALWAYS : GLS_DEPTHFUNC_EQUAL;
+	const int depthFunc = unconditional ? GLS_DEPTHFUNC_ALWAYS : GLS_DEPTHFUNC_LESS;
 	GL_State( GLS_DEPTHMASK | GLS_COLORMASK | GLS_ALPHAMASK | depthFunc );
-	GL_Cull( surf->material->GetCullType() );
+	GL_Cull( CT_TWO_SIDED );
 	glDisableClientState( GL_NORMAL_ARRAY );
 
 	RB_DrawElementsWithCounters( surf->geo );
 	return true;
 }
 
-static bool RB_PlayerVisibilityDrawOutlineSurface( const drawSurf_t *surf, const bool useGLSL, const bool maskSilhouette ) {
+static bool RB_PlayerVisibilityDrawOutlineSurface( const drawSurf_t *surf, const bool useGLSL, const bool maskSilhouette,
+		const int depthFunc, const float alphaScale ) {
 	const renderEntity_t &renderEntity = surf->space->entityDef->parms;
 	if ( !RB_PlayerVisibilityEffectsHasOutline( renderEntity ) || !RB_PlayerVisibilityOutlineShellAllowed( surf ) ) {
+		return false;
+	}
+
+	const float scaledAlpha = idMath::ClampFloat( 0.0f, 1.0f, renderEntity.outlineColor[3] * alphaScale );
+	if ( scaledAlpha <= 0.001f ) {
 		return false;
 	}
 
@@ -17408,34 +17881,33 @@ static bool RB_PlayerVisibilityDrawOutlineSurface( const drawSurf_t *surf, const
 
 	if ( useGLSL ) {
 		// Screen space normal extrusion holds the outline at the requested pixel
-		// width whatever the distance, which is what cl_player_outline_width
-		// documents.
+		// width (with optional distance fade) on any viewport aspect ratio.
 		RB_PlayerVisibilitySetSurfaceSetup( surf, surf->space->modelViewMatrix, false );
 		glNormalPointer( GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, normal ) ) );
 		glEnableClientState( GL_NORMAL_ARRAY );
-		RB_PlayerVisibilitySetOutlineUniforms( renderEntity );
+		RB_PlayerVisibilitySetOutlineUniforms( renderEntity, alphaScale );
 	} else {
 		float modelViewMatrix[16];
 		RB_PlayerVisibilityBuildExpandedModelViewMatrix( surf, RB_PlayerVisibilityOutlineScale( surf, RB_PlayerVisibilityOutlineWidth( renderEntity ) ), modelViewMatrix );
 		RB_PlayerVisibilitySetSurfaceSetup( surf, modelViewMatrix, false );
 		GL_SelectTexture( 0 );
 		globalImages->whiteImage->Bind();
-		glColor4fv( renderEntity.outlineColor.ToFloatPtr() );
+		const float fallbackColor[4] = {
+			renderEntity.outlineColor[0],
+			renderEntity.outlineColor[1],
+			renderEntity.outlineColor[2],
+			scaledAlpha
+		};
+		glColor4fv( fallbackColor );
 		glDisableClientState( GL_NORMAL_ARRAY );
 	}
 
-	// A see-through outline relies entirely on the silhouette mask to stay out of
-	// the body, so without one it has to keep depth testing instead. A surface
-	// forced in for its ring alone cannot fall back that way - it is in no depth
-	// buffer, so a depth test would reject all of it - which is why the pass
-	// declines to draw those at all when there is no stencil to mask with.
-	const bool ignoreDepth = maskSilhouette && RB_PlayerVisibilityIsSeeThrough( renderEntity );
-	GL_State( GLS_DEPTHMASK | GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA
-		| ( ignoreDepth ? GLS_DEPTHFUNC_ALWAYS : GLS_DEPTHFUNC_LESS ) );
-	// Draw the far side of the shell. Its depth sits behind the body, so the
-	// interior is rejected by the depth test as well as by the stencil mask, and
-	// the visible band is exactly the part that pokes past the silhouette.
-	GL_Cull( CT_BACK_SIDED );
+	GL_State( GLS_DEPTHMASK | GLS_ALPHAMASK | GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA | depthFunc );
+	// With a stencil silhouette mask active, draw two-sided so thin/open armour
+	// plates and near-wall silhouettes never drop shell edges, while stencil
+	// NOTEQUAL+REPLACE guarantees every ring pixel blends at most once. Only the
+	// no-stencil fallback restricts to backfaces to keep interior fragments out.
+	GL_Cull( maskSilhouette ? CT_TWO_SIDED : CT_BACK_SIDED );
 
 	RB_DrawElementsWithCounters( surf->geo );
 	return true;
@@ -17457,7 +17929,9 @@ static bool RB_PlayerVisibilityDrawRimlightSurface( const drawSurf_t *surf ) {
 	// outline is meant to read through geometry: it is a thin band that says
 	// "someone is there", where a rimlight through a wall shades the whole body
 	// and turns an ally marker into a full wallhack.
-	GL_State( GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_EQUAL );
+	// Premultiplied blend (ONE, ONE_MINUS_SRC_ALPHA) realizes the shader's
+	// mix(dst, color, 0.72*w) + color*(0.45*w) without washing out bright armor.
+	GL_State( GLS_DEPTHMASK | GLS_ALPHAMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA | GLS_DEPTHFUNC_EQUAL );
 	GL_Cull( surf->material->GetCullType() );
 
 	glNormalPointer( GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, normal ) ) );
@@ -17588,30 +18062,33 @@ static bool RB_PlayerVisibilityDrawRimlightPass( drawSurf_t **drawSurfs, int num
 	return submitted;
 }
 
-// Draws one depth group's shells against a mask built for that group alone.
-//
-// A see-through body marks every pixel it covers, occluded ones included, so a
-// single shared mask let a teammate hidden behind a wall eat the ring off an
-// enemy standing in front of it - and with teammate outlines always see-through,
-// that is the ordinary case in any team mode with both outlines on. Splitting the
-// mask per group fixes it. The see-through group still masks against every
-// outlined body, because a shell that already ignores depth has nothing else
-// keeping it off the players it overlaps.
-static void RB_PlayerVisibilityMaskOutlineList( drawSurf_t **surfs, int numSurfs, const bool seeThroughGroup ) {
+// 5-stage 2-bit stencil outline pass (matching fnTech2's LOS/X-ray priority):
+//   Stage 1: LOS silhouette mask for every visible outlined player (both
+//            depth-tested and see-through) at LEQUAL, setting LOS|XRAY.
+//   Stage 2: Depth-tested (opponent) shells at LEQUAL where LOS==0, setting
+//            LOS|XRAY so visible enemies always win over behind-wall allies.
+//   Stage 3: Unconditional X-ray mask for see-through bodies (including forced
+//            through-world surfaces) at ALWAYS, setting XRAY.
+//   Stage 4: Visible segments of see-through shells at LEQUAL (full alpha)
+//            where XRAY==0, setting XRAY.
+//   Stage 5: Occluded behind-wall segments of see-through shells at GREATER
+//            (dimmed by r_playerOutlineOccludedAlpha) where XRAY==0.
+static void RB_PlayerVisibilityMaskOutlineList( drawSurf_t **surfs, int numSurfs, const bool seeThroughOnly,
+		const bool unconditional ) {
 	for ( int i = 0; i < numSurfs; i++ ) {
 		const drawSurf_t *surf = surfs[i];
 		if ( !RB_PlayerVisibilityEffectsSurfaceAllowed( surf ) ) {
 			continue;
 		}
-		if ( !seeThroughGroup && RB_PlayerVisibilityIsSeeThrough( surf->space->entityDef->parms ) ) {
+		if ( seeThroughOnly && !RB_PlayerVisibilityIsSeeThrough( surf->space->entityDef->parms ) ) {
 			continue;
 		}
-		RB_PlayerVisibilityMaskOutlineSurface( surf );
+		RB_PlayerVisibilityMaskOutlineSurface( surf, unconditional );
 	}
 }
 
 static bool RB_PlayerVisibilityDrawOutlineList( drawSurf_t **surfs, int numSurfs, const bool seeThroughGroup,
-		const bool useGLSLOutline, const bool maskSilhouette ) {
+		const bool useGLSLOutline, const bool maskSilhouette, const int depthFunc, const float alphaScale ) {
 	bool submitted = false;
 
 	for ( int i = 0; i < numSurfs; i++ ) {
@@ -17622,62 +18099,9 @@ static bool RB_PlayerVisibilityDrawOutlineList( drawSurf_t **surfs, int numSurfs
 		if ( RB_PlayerVisibilityIsSeeThrough( surf->space->entityDef->parms ) != seeThroughGroup ) {
 			continue;
 		}
-		if ( RB_PlayerVisibilityDrawOutlineSurface( surf, useGLSLOutline, maskSilhouette ) ) {
+		if ( RB_PlayerVisibilityDrawOutlineSurface( surf, useGLSLOutline, maskSilhouette, depthFunc, alphaScale ) ) {
 			submitted = true;
 		}
-	}
-
-	return submitted;
-}
-
-static bool RB_PlayerVisibilityDrawOutlineGroup( drawSurf_t **drawSurfs, int numDrawSurfs, const bool seeThroughGroup,
-		const bool useGLSLOutline, const bool maskSilhouette ) {
-	// Surfaces forced in for their ring alone are always see-through, so only this
-	// group ever looks at them - and only with a stencil buffer to mask against.
-	// They are in no depth buffer, so the no-stencil fallback other shells use
-	// (keep depth testing) would reject every pixel, and drawing them unmasked
-	// would paint the far side of the body as a solid blob through the wall. Both
-	// are worse than no ring, so the pass declines instead of degrading.
-	int numOutlineOnly = 0;
-	drawSurf_t **outlineOnly = NULL;
-	if ( seeThroughGroup && maskSilhouette ) {
-		outlineOnly = RB_PlayerVisibilityOutlineOnlySurfaces( numOutlineOnly );
-	}
-
-	bool submitted = false;
-
-	if ( maskSilhouette ) {
-		// Reserve the mask bit over the whole view before any silhouette is
-		// marked. glClear honours the scissor and the stencil write mask, so
-		// this only touches RB_PLAYER_OUTLINE_STENCIL_BIT inside the view.
-		RB_PlayerVisibilityApplyScissor( backEnd.viewDef->scissor );
-		glEnable( GL_STENCIL_TEST );
-		glStencilMask( RB_PLAYER_OUTLINE_STENCIL_BIT );
-		glClearStencil( 0 );
-		glClear( GL_STENCIL_BUFFER_BIT );
-		glStencilFunc( GL_ALWAYS, RB_PLAYER_OUTLINE_STENCIL_BIT, RB_PLAYER_OUTLINE_STENCIL_BIT );
-		glStencilOp( GL_KEEP, GL_KEEP, GL_REPLACE );
-
-		RB_PlayerVisibilityMaskOutlineList( drawSurfs, numDrawSurfs, seeThroughGroup );
-		RB_PlayerVisibilityMaskOutlineList( outlineOnly, numOutlineOnly, seeThroughGroup );
-
-		// Paint the shell only where the silhouette bit is clear, and claim the
-		// bit as we go so overlapping surfaces never blend their shells over
-		// each other.
-		glStencilFunc( GL_NOTEQUAL, RB_PLAYER_OUTLINE_STENCIL_BIT, RB_PLAYER_OUTLINE_STENCIL_BIT );
-	}
-
-	if ( useGLSLOutline ) {
-		glUseProgramObjectARB( (GLhandleARB)rbPlayerOutlineStage.glslProgramObject );
-	}
-	if ( RB_PlayerVisibilityDrawOutlineList( drawSurfs, numDrawSurfs, seeThroughGroup, useGLSLOutline, maskSilhouette ) ) {
-		submitted = true;
-	}
-	if ( RB_PlayerVisibilityDrawOutlineList( outlineOnly, numOutlineOnly, seeThroughGroup, useGLSLOutline, maskSilhouette ) ) {
-		submitted = true;
-	}
-	if ( useGLSLOutline ) {
-		glUseProgramObjectARB( 0 );
 	}
 
 	return submitted;
@@ -17686,23 +18110,91 @@ static bool RB_PlayerVisibilityDrawOutlineGroup( drawSurf_t **drawSurfs, int num
 static bool RB_PlayerVisibilityDrawOutlinePass( drawSurf_t **drawSurfs, int numDrawSurfs, const rbPlayerVisibilityWork_t &work ) {
 	RB_InitPlayerOutlineStage();
 	const bool useGLSLOutline = glConfig.GLSLProgramAvailable && R_ValidateGLSLProgram( &rbPlayerOutlineStage );
-	// No stencil buffer means no silhouette mask. The depth tested outline still
-	// works - the body's own depth rejects the shell - so only the see-through
-	// variant has to give something up. The groups still run separately, which
-	// costs nothing there: without a mask to build, each still draws every one of
-	// its own surfaces exactly once.
-	const bool maskSilhouette = glConfig.stencilBits > 0;
+	// Two dedicated stencil bits (LOS + XRAY) separate visible silhouettes from
+	// through-wall rings in one stencil clear without touching shadow bit 7.
+	// Without stencil, only depth-tested visible rings draw (backface culled).
+	const bool maskSilhouette = glConfig.stencilBits >= 2;
+	const float occludedAlpha = idMath::ClampFloat(
+		RB_PLAYER_OUTLINE_MIN_OCCLUDED_ALPHA,
+		RB_PLAYER_OUTLINE_MAX_OCCLUDED_ALPHA,
+		r_playerOutlineOccludedAlpha.GetFloat() );
 	bool submitted = false;
 
-	// Depth tested first, so a see-through ring that overlaps one lands on top -
-	// the group that is meant to cut through geometry wins the pixel.
-	if ( work.outlineDepthTested
-		&& RB_PlayerVisibilityDrawOutlineGroup( drawSurfs, numDrawSurfs, false, useGLSLOutline, maskSilhouette ) ) {
-		submitted = true;
+	if ( maskSilhouette ) {
+		// One clear of LOS|XRAY bits over the view scissor serves all 5 stages.
+		RB_PlayerVisibilityApplyScissor( backEnd.viewDef->scissor );
+		glEnable( GL_STENCIL_TEST );
+		glStencilMask( RB_PLAYER_OUTLINE_STENCIL_BOTH_BITS );
+		glClearStencil( 0 );
+		glClear( GL_STENCIL_BUFFER_BIT );
+
+		// Stage 1: LOS silhouette mask for all visible outlined entities.
+		glStencilFunc( GL_ALWAYS, RB_PLAYER_OUTLINE_STENCIL_BOTH_BITS, 0xff );
+		glStencilOp( GL_KEEP, GL_KEEP, GL_REPLACE );
+		RB_PlayerVisibilityMaskOutlineList( drawSurfs, numDrawSurfs, false, false );
 	}
-	if ( work.outlineSeeThrough
-		&& RB_PlayerVisibilityDrawOutlineGroup( drawSurfs, numDrawSurfs, true, useGLSLOutline, maskSilhouette ) ) {
-		submitted = true;
+
+	// Stage 2: Line-of-sight shells (depth-tested opponents) win over X-ray.
+	if ( work.outlineDepthTested ) {
+		if ( maskSilhouette ) {
+			glStencilMask( RB_PLAYER_OUTLINE_STENCIL_BOTH_BITS );
+			glStencilFunc( GL_NOTEQUAL, RB_PLAYER_OUTLINE_STENCIL_BOTH_BITS, RB_PLAYER_OUTLINE_STENCIL_LOS_BIT );
+			glStencilOp( GL_KEEP, GL_KEEP, GL_REPLACE );
+		}
+		if ( useGLSLOutline ) {
+			glUseProgramObjectARB( (GLhandleARB)rbPlayerOutlineStage.glslProgramObject );
+		}
+		if ( RB_PlayerVisibilityDrawOutlineList( drawSurfs, numDrawSurfs, false, useGLSLOutline, maskSilhouette, GLS_DEPTHFUNC_LESS, 1.0f ) ) {
+			submitted = true;
+		}
+		if ( useGLSLOutline ) {
+			glUseProgramObjectARB( 0 );
+		}
+	}
+
+	if ( work.outlineSeeThrough ) {
+		int numOutlineOnly = 0;
+		drawSurf_t **outlineOnly = NULL;
+		if ( maskSilhouette ) {
+			outlineOnly = RB_PlayerVisibilityOutlineOnlySurfaces( numOutlineOnly );
+
+			// Stage 3: Unconditional through-wall mask for see-through bodies.
+			glStencilMask( RB_PLAYER_OUTLINE_STENCIL_XRAY_BIT );
+			glStencilFunc( GL_ALWAYS, RB_PLAYER_OUTLINE_STENCIL_XRAY_BIT, 0xff );
+			glStencilOp( GL_KEEP, GL_KEEP, GL_REPLACE );
+			RB_PlayerVisibilityMaskOutlineList( drawSurfs, numDrawSurfs, true, true );
+			RB_PlayerVisibilityMaskOutlineList( outlineOnly, numOutlineOnly, true, true );
+
+			glStencilMask( RB_PLAYER_OUTLINE_STENCIL_XRAY_BIT );
+			glStencilFunc( GL_NOTEQUAL, RB_PLAYER_OUTLINE_STENCIL_XRAY_BIT, RB_PLAYER_OUTLINE_STENCIL_XRAY_BIT );
+			glStencilOp( GL_KEEP, GL_KEEP, GL_REPLACE );
+		}
+
+		if ( useGLSLOutline ) {
+			glUseProgramObjectARB( (GLhandleARB)rbPlayerOutlineStage.glslProgramObject );
+		}
+
+		// Stage 4: Visible segments of see-through rings at full alpha (LEQUAL).
+		if ( RB_PlayerVisibilityDrawOutlineList( drawSurfs, numDrawSurfs, true, useGLSLOutline, maskSilhouette, GLS_DEPTHFUNC_LESS, 1.0f ) ) {
+			submitted = true;
+		}
+		if ( maskSilhouette && RB_PlayerVisibilityDrawOutlineList( outlineOnly, numOutlineOnly, true, useGLSLOutline, maskSilhouette, GLS_DEPTHFUNC_LESS, 1.0f ) ) {
+			submitted = true;
+		}
+
+		// Stage 5: Behind-wall occluded segments at dimmed alpha (GREATER).
+		if ( maskSilhouette && occludedAlpha > 0.001f ) {
+			if ( RB_PlayerVisibilityDrawOutlineList( drawSurfs, numDrawSurfs, true, useGLSLOutline, maskSilhouette, GLS_DEPTHFUNC_GREATER, occludedAlpha ) ) {
+				submitted = true;
+			}
+			if ( RB_PlayerVisibilityDrawOutlineList( outlineOnly, numOutlineOnly, true, useGLSLOutline, maskSilhouette, GLS_DEPTHFUNC_GREATER, occludedAlpha ) ) {
+				submitted = true;
+			}
+		}
+
+		if ( useGLSLOutline ) {
+			glUseProgramObjectARB( 0 );
+		}
 	}
 
 	if ( maskSilhouette ) {
@@ -18437,14 +18929,860 @@ bool RB_GLSLInteractionsOwnedByModernPath( void ) {
 		&& R_ModernGLExecutor_LegacyPassCanSkipForView( RENDER_PASS_ARB2_INTERACTION, backEnd.viewDef );
 }
 
+// ============================================================================
+// REN-26: Physically reactive surface-modifying decals (OpenGL)
+// ============================================================================
+static idImage *rbDecalSurfaceMaskImage = NULL;
+static idRenderTexture *rbDecalSurfaceMaskTarget = NULL;
+static int rbDecalSurfaceMaskWidth = 0;
+static int rbDecalSurfaceMaskHeight = 0;
+static int rbDecalSurfaceMaskContextGen = -1;
+static bool rbDecalSurfaceMaskValid = false;
+static const viewDef_t *rbDecalSurfaceMaskView = NULL;
+static int rbDecalSurfaceMaskFrame = -1;
+
+static GLhandleARB rbDecalMaskProg = 0;
+static GLhandleARB rbDecalMaskVS = 0;
+static GLhandleARB rbDecalMaskFS = 0;
+static int rbDecalMaskGen = -1;
+static GLint rbDecalMaskLocTex = -1;
+static GLint rbDecalMaskLocDepth = -1;
+static GLint rbDecalMaskLocStageColor = -1;
+static GLint rbDecalMaskLocFlags = -1;
+static GLint rbDecalMaskLocParams = -1;
+static GLint rbDecalMaskLocDepthProj = -1;
+static GLint rbDecalMaskLocDepthRect = -1;
+static GLint rbDecalMaskLocInvVpSize = -1;
+
+static GLhandleARB rbDecalCoatProg = 0;
+static GLhandleARB rbDecalCoatVS = 0;
+static GLhandleARB rbDecalCoatFS = 0;
+static int rbDecalCoatGen = -1;
+static GLint rbDecalCoatLocTex = -1;
+static GLint rbDecalCoatLocPreScene = -1;
+static GLint rbDecalCoatLocStageColor = -1;
+static GLint rbDecalCoatLocModelRow0 = -1;
+static GLint rbDecalCoatLocModelRow1 = -1;
+static GLint rbDecalCoatLocModelRow2 = -1;
+static GLint rbDecalCoatLocCamFlags = -1;
+static GLint rbDecalCoatLocCoatParams = -1;
+static GLint rbDecalCoatLocLightPos = -1;
+static GLint rbDecalCoatLocLightCol = -1;
+static GLint rbDecalCoatLocPreRect = -1;
+static GLint rbDecalCoatLocViewport = -1;
+
+void RB_FreeDecalSurfaceResources( void ) {
+	const bool canDelete = glConfig.isInitialized && rbDecalMaskGen == tr.glContextGeneration;
+	if ( rbDecalMaskProg != 0 && canDelete ) {
+		if ( rbDecalMaskVS != 0 ) glDetachObjectARB( rbDecalMaskProg, rbDecalMaskVS );
+		if ( rbDecalMaskFS != 0 ) glDetachObjectARB( rbDecalMaskProg, rbDecalMaskFS );
+		glDeleteObjectARB( rbDecalMaskProg );
+	}
+	if ( rbDecalMaskVS != 0 && canDelete ) glDeleteObjectARB( rbDecalMaskVS );
+	if ( rbDecalMaskFS != 0 && canDelete ) glDeleteObjectARB( rbDecalMaskFS );
+	rbDecalMaskProg = rbDecalMaskVS = rbDecalMaskFS = 0;
+	rbDecalMaskGen = -1;
+
+	const bool canDeleteCoat = glConfig.isInitialized && rbDecalCoatGen == tr.glContextGeneration;
+	if ( rbDecalCoatProg != 0 && canDeleteCoat ) {
+		if ( rbDecalCoatVS != 0 ) glDetachObjectARB( rbDecalCoatProg, rbDecalCoatVS );
+		if ( rbDecalCoatFS != 0 ) glDetachObjectARB( rbDecalCoatProg, rbDecalCoatFS );
+		glDeleteObjectARB( rbDecalCoatProg );
+	}
+	if ( rbDecalCoatVS != 0 && canDeleteCoat ) glDeleteObjectARB( rbDecalCoatVS );
+	if ( rbDecalCoatFS != 0 && canDeleteCoat ) glDeleteObjectARB( rbDecalCoatFS );
+	rbDecalCoatProg = rbDecalCoatVS = rbDecalCoatFS = 0;
+	rbDecalCoatGen = -1;
+
+	if ( rbDecalSurfaceMaskTarget != NULL ) {
+		tr.DestroyRenderTexture( rbDecalSurfaceMaskTarget );
+		rbDecalSurfaceMaskTarget = NULL;
+	}
+	rbDecalSurfaceMaskImage = NULL;
+	rbDecalSurfaceMaskWidth = 0;
+	rbDecalSurfaceMaskHeight = 0;
+	rbDecalSurfaceMaskContextGen = -1;
+	rbDecalSurfaceMaskValid = false;
+	rbDecalSurfaceMaskView = NULL;
+	rbDecalSurfaceMaskFrame = -1;
+}
+
+idImage *RB_ActiveDecalSurfaceMaskImage( const viewDef_t *viewDef ) {
+	if ( !rbDecalSurfaceMaskValid || rbDecalSurfaceMaskImage == NULL
+			|| rbDecalSurfaceMaskFrame != backEnd.frameCount
+			|| rbDecalSurfaceMaskContextGen != tr.glContextGeneration
+			|| ( viewDef != NULL && rbDecalSurfaceMaskView != viewDef ) ) {
+		return NULL;
+	}
+	return rbDecalSurfaceMaskImage;
+}
+
+static bool RB_DecalSurface_CompileProgram( const char *label, const char *vsSrc, const char *fsSrc,
+		GLhandleARB &outProg, GLhandleARB &outVS, GLhandleARB &outFS ) {
+	GLhandleARB vs = glCreateShaderObjectARB( GL_VERTEX_SHADER_ARB );
+	GLhandleARB fs = glCreateShaderObjectARB( GL_FRAGMENT_SHADER_ARB );
+	glShaderSourceARB( vs, 1, &vsSrc, NULL );
+	glShaderSourceARB( fs, 1, &fsSrc, NULL );
+	glCompileShaderARB( vs );
+	GLint ok = 0;
+	glGetObjectParameterivARB( vs, GL_OBJECT_COMPILE_STATUS_ARB, &ok );
+	if ( !ok ) {
+		RB_PrintGLSLInfoLog( vs, "vertex compile", label );
+		glDeleteObjectARB( vs ); glDeleteObjectARB( fs );
+		return false;
+	}
+	glCompileShaderARB( fs );
+	glGetObjectParameterivARB( fs, GL_OBJECT_COMPILE_STATUS_ARB, &ok );
+	if ( !ok ) {
+		RB_PrintGLSLInfoLog( fs, "fragment compile", label );
+		glDeleteObjectARB( vs ); glDeleteObjectARB( fs );
+		return false;
+	}
+	GLhandleARB prog = glCreateProgramObjectARB();
+	glAttachObjectARB( prog, vs );
+	glAttachObjectARB( prog, fs );
+	glLinkProgramARB( prog );
+	glGetObjectParameterivARB( prog, GL_OBJECT_LINK_STATUS_ARB, &ok );
+	if ( !ok ) {
+		RB_PrintGLSLInfoLog( prog, "program link", label );
+		glDetachObjectARB( prog, vs ); glDetachObjectARB( prog, fs );
+		glDeleteObjectARB( vs ); glDeleteObjectARB( fs ); glDeleteObjectARB( prog );
+		return false;
+	}
+	outProg = prog; outVS = vs; outFS = fs;
+	return true;
+}
+
+static bool RB_DecalSurface_EnsureMaskProgram( void ) {
+	if ( !glConfig.GLSLProgramAvailable ) {
+		return false;
+	}
+	if ( rbDecalMaskProg != 0 && rbDecalMaskGen == tr.glContextGeneration ) {
+		return true;
+	}
+	static const char *vsSrc =
+		"#version 110\n"
+		"uniform vec4 uStageColor;\n"
+		"uniform float uFlags;\n"
+		"varying vec2 vTexCoord;\n"
+		"varying vec4 vColor;\n"
+		"void main() {\n"
+		"\tgl_Position = ftransform();\n"
+		"\tvTexCoord = ( gl_TextureMatrix[0] * gl_MultiTexCoord0 ).xy;\n"
+		"\tint flags = int( uFlags + 0.5 );\n"
+		"\tfloat vcMode = mod( floor( float( flags ) / 8.0 ), 4.0 );\n"
+		"\tif ( vcMode > 1.5 ) vColor = ( vec4( 1.0 ) - gl_Color ) * uStageColor;\n"
+		"\telse if ( vcMode > 0.5 ) vColor = gl_Color * uStageColor;\n"
+		"\telse vColor = uStageColor;\n"
+		"}\n";
+	static const char *fsSrc =
+		"#version 110\n"
+		"uniform sampler2D uDecalTex;\n"
+		"uniform sampler2D uSceneDepth;\n"
+		"uniform float uFlags;\n"
+		"uniform vec4 uParams;\n"       // x = classSign (+1/-1), y = relief
+		"uniform vec4 uDepthProj;\n"    // x = P[10], y = P[14], z = weaponScale (1 or 2)
+		"uniform vec4 uDepthRect;\n"    // xy = vpW/texW, vpH/texH; zw = clamp max
+		"uniform vec2 uInvVpSize;\n"
+		"varying vec2 vTexCoord;\n"
+		"varying vec4 vColor;\n"
+		"float DecalViewZ( float d ) {\n"
+		"\tfloat denom = d * 2.0 - 1.0 + uDepthProj.x;\n"
+		"\tif ( abs( denom ) < 1.0e-5 ) denom = denom < 0.0 ? -1.0e-5 : 1.0e-5;\n"
+		"\treturn -uDepthProj.y / denom;\n"
+		"}\n"
+		"float ExtractCov( vec4 tex, float mode, vec4 vc ) {\n"
+		"\tif ( mode < 0.5 ) return clamp( tex.a * vc.a, 0.0, 1.0 );\n"
+		"\tif ( mode < 1.5 ) {\n"
+		"\t\tvec3 c = tex.rgb * vc.rgb;\n"
+		"\t\treturn smoothstep( 0.08, 0.72, max( c.r, max( c.g, c.b ) ) );\n"
+		"\t}\n"
+		"\tif ( mode < 2.5 ) {\n"
+		"\t\tfloat raw = 1.0 - min( tex.r, min( tex.g, tex.b ) );\n"
+		"\t\tfloat fade = clamp( max( vc.r, max( vc.g, vc.b ) ) * vc.a, 0.0, 1.0 );\n"
+		"\t\treturn smoothstep( 0.08, 0.70, raw ) * fade;\n"
+		"\t}\n"
+		"\tvec3 dev = abs( tex.rgb - vec3( 128.0 / 255.0 ) ) * 2.0;\n"
+		"\tfloat raw = max( dev.r, max( dev.g, dev.b ) );\n"
+		"\tfloat fade = clamp( min( vc.a, max( vc.r, max( vc.g, vc.b ) ) ), 0.0, 1.0 );\n"
+		"\treturn smoothstep( 0.08, 0.65, raw ) * fade;\n"
+		"}\n"
+		"void main() {\n"
+		"\tvec2 dUdx = dFdx( vTexCoord );\n"
+		"\tvec2 dUdy = dFdy( vTexCoord );\n"
+		"\tfloat covMode = mod( floor( uFlags + 0.5 ), 8.0 );\n"
+		"\tvec2 depthUV = clamp( gl_FragCoord.xy * uInvVpSize * uDepthRect.xy, vec2( 0.0 ), uDepthRect.zw );\n"
+		"\tfloat sceneD = texture2D( uSceneDepth, depthUV ).r;\n"
+		"\tfloat ws = uDepthProj.z;\n"
+		"\tfloat decalDist = -DecalViewZ( clamp( gl_FragCoord.z * ws, 0.0, 0.999999 ) );\n"
+		"\tfloat sceneDist = -DecalViewZ( clamp( sceneD * ws, 0.0, 0.999999 ) );\n"
+		"\tif ( decalDist > sceneDist + 1.5 ) discard;\n"
+		"\tfloat cov = ExtractCov( texture2D( uDecalTex, vTexCoord ), covMode, vColor );\n"
+		"\tif ( cov <= 0.004 ) discard;\n"
+		"\tfloat classSign = uParams.x;\n"
+		"\tfloat relief = uParams.y;\n"
+		"\tvec2 screenRelief = vec2( 0.0 );\n"
+		"\tif ( classSign > 0.0 && relief > 0.001 ) {\n"
+		"\t\tvec2 uvStep = clamp( max( abs( dUdx ) + abs( dUdy ), vec2( 1.0 / 512.0 ) ) * 1.5, vec2( 1.0 / 512.0 ), vec2( 0.035 ) );\n"
+		"\t\tfloat hR = smoothstep( 0.18, 0.80, ExtractCov( texture2D( uDecalTex, vTexCoord + vec2( uvStep.x, 0.0 ) ), covMode, vColor ) );\n"
+		"\t\tfloat hL = smoothstep( 0.18, 0.80, ExtractCov( texture2D( uDecalTex, vTexCoord - vec2( uvStep.x, 0.0 ) ), covMode, vColor ) );\n"
+		"\t\tfloat hU = smoothstep( 0.18, 0.80, ExtractCov( texture2D( uDecalTex, vTexCoord + vec2( 0.0, uvStep.y ) ), covMode, vColor ) );\n"
+		"\t\tfloat hD = smoothstep( 0.18, 0.80, ExtractCov( texture2D( uDecalTex, vTexCoord - vec2( 0.0, uvStep.y ) ), covMode, vColor ) );\n"
+		"\t\tvec2 gradUV = vec2( hR - hL, hU - hD );\n"
+		"\t\tfloat sx = dot( gradUV, dUdx ) / max( length( dUdx ), 1.0e-5 );\n"
+		"\t\tfloat sy = dot( gradUV, dUdy ) / max( length( dUdy ), 1.0e-5 );\n"
+		"\t\tscreenRelief = clamp( vec2( -sx, -sy ) * ( relief * 1.35 ), vec2( -1.0 ), vec2( 1.0 ) );\n"
+		"\t}\n"
+		"\tfloat kN = 128.0 / 255.0;\n"
+		"\tfloat kS = 127.0 / 255.0;\n"
+		"\tgl_FragColor = vec4( kN + classSign * kS, kN + screenRelief.x * kS, kN + screenRelief.y * kS, cov );\n"
+		"}\n";
+	if ( !RB_DecalSurface_CompileProgram( "builtin/decal_surface_mask", vsSrc, fsSrc,
+			rbDecalMaskProg, rbDecalMaskVS, rbDecalMaskFS ) ) {
+		return false;
+	}
+	rbDecalMaskLocTex = glGetUniformLocationARB( rbDecalMaskProg, "uDecalTex" );
+	rbDecalMaskLocDepth = glGetUniformLocationARB( rbDecalMaskProg, "uSceneDepth" );
+	rbDecalMaskLocStageColor = glGetUniformLocationARB( rbDecalMaskProg, "uStageColor" );
+	rbDecalMaskLocFlags = glGetUniformLocationARB( rbDecalMaskProg, "uFlags" );
+	rbDecalMaskLocParams = glGetUniformLocationARB( rbDecalMaskProg, "uParams" );
+	rbDecalMaskLocDepthProj = glGetUniformLocationARB( rbDecalMaskProg, "uDepthProj" );
+	rbDecalMaskLocDepthRect = glGetUniformLocationARB( rbDecalMaskProg, "uDepthRect" );
+	rbDecalMaskLocInvVpSize = glGetUniformLocationARB( rbDecalMaskProg, "uInvVpSize" );
+	rbDecalMaskGen = tr.glContextGeneration;
+	return true;
+}
+
+static bool RB_DecalSurface_EnsureWetClearcoatProgram( void ) {
+	if ( !glConfig.GLSLProgramAvailable ) {
+		return false;
+	}
+	if ( rbDecalCoatProg != 0 && rbDecalCoatGen == tr.glContextGeneration ) {
+		return true;
+	}
+	static const char *vsSrc =
+		"#version 110\n"
+		"uniform vec4 uStageColor;\n"
+		"uniform vec4 uModelRow0;\n"
+		"uniform vec4 uModelRow1;\n"
+		"uniform vec4 uModelRow2;\n"
+		"uniform vec4 uCameraOriginAndFlags;\n"
+		"varying vec2 vTexCoord;\n"
+		"varying vec4 vColor;\n"
+		"varying vec3 vWorldPos;\n"
+		"varying vec3 vWorldNormal;\n"
+		"varying vec3 vWorldTangent0;\n"
+		"varying vec3 vWorldTangent1;\n"
+		"void main() {\n"
+		"\tgl_Position = ftransform();\n"
+		"\tvTexCoord = ( gl_TextureMatrix[0] * gl_MultiTexCoord0 ).xy;\n"
+		"\tfloat vcMode = mod( floor( ( uCameraOriginAndFlags.w + 0.5 ) / 8.0 ), 4.0 );\n"
+		"\tif ( vcMode > 1.5 ) vColor = ( vec4( 1.0 ) - gl_Color ) * uStageColor;\n"
+		"\telse if ( vcMode > 0.5 ) vColor = gl_Color * uStageColor;\n"
+		"\telse vColor = uStageColor;\n"
+		"\tvec4 pos4 = vec4( gl_Vertex.xyz, 1.0 );\n"
+		"\tvWorldPos = vec3( dot( uModelRow0, pos4 ), dot( uModelRow1, pos4 ), dot( uModelRow2, pos4 ) );\n"
+		"\tvWorldNormal = vec3( dot( uModelRow0.xyz, gl_Normal ), dot( uModelRow1.xyz, gl_Normal ), dot( uModelRow2.xyz, gl_Normal ) );\n"
+		"\tvWorldTangent0 = vec3( dot( uModelRow0.xyz, gl_MultiTexCoord1.xyz ), dot( uModelRow1.xyz, gl_MultiTexCoord1.xyz ), dot( uModelRow2.xyz, gl_MultiTexCoord1.xyz ) );\n"
+		"\tvWorldTangent1 = vec3( dot( uModelRow0.xyz, gl_MultiTexCoord2.xyz ), dot( uModelRow1.xyz, gl_MultiTexCoord2.xyz ), dot( uModelRow2.xyz, gl_MultiTexCoord2.xyz ) );\n"
+		"}\n";
+	static const char *fsSrc =
+		"#version 110\n"
+		"uniform sampler2D uDecalTex;\n"
+		"uniform sampler2D uPreDecalScene;\n"
+		"uniform vec4 uCameraOriginAndFlags;\n"
+		"uniform vec4 uCoatParams;\n"       // x = roughness, y = sheen, z = relief, w = lightCount
+		"uniform vec4 uLightPosRadius[4];\n"
+		"uniform vec4 uLightColor[4];\n"
+		"uniform vec4 uPreDecalRect;\n"     // xy = vpW/texW, vpH/texH; zw = clamp max
+		"uniform vec4 uViewport;\n"         // xy = vpOrigin, zw = invVpSize
+		"varying vec2 vTexCoord;\n"
+		"varying vec4 vColor;\n"
+		"varying vec3 vWorldPos;\n"
+		"varying vec3 vWorldNormal;\n"
+		"varying vec3 vWorldTangent0;\n"
+		"varying vec3 vWorldTangent1;\n"
+		"vec3 SafeNorm( vec3 v, vec3 fb ) {\n"
+		"\tfloat l2 = dot( v, v );\n"
+		"\treturn l2 > 1.0e-8 ? v * inversesqrt( l2 ) : fb;\n"
+		"}\n"
+		"float ExtractCov( vec4 tex, float mode, vec4 vc ) {\n"
+		"\tif ( mode < 0.5 ) return clamp( tex.a * vc.a, 0.0, 1.0 );\n"
+		"\tif ( mode < 1.5 ) {\n"
+		"\t\tvec3 c = tex.rgb * vc.rgb;\n"
+		"\t\treturn smoothstep( 0.08, 0.72, max( c.r, max( c.g, c.b ) ) );\n"
+		"\t}\n"
+		"\tif ( mode < 2.5 ) {\n"
+		"\t\tfloat raw = 1.0 - min( tex.r, min( tex.g, tex.b ) );\n"
+		"\t\tfloat fade = clamp( max( vc.r, max( vc.g, vc.b ) ) * vc.a, 0.0, 1.0 );\n"
+		"\t\treturn smoothstep( 0.08, 0.70, raw ) * fade;\n"
+		"\t}\n"
+		"\tvec3 dev = abs( tex.rgb - vec3( 128.0 / 255.0 ) ) * 2.0;\n"
+		"\tfloat raw = max( dev.r, max( dev.g, dev.b ) );\n"
+		"\tfloat fade = clamp( min( vc.a, max( vc.r, max( vc.g, vc.b ) ) ), 0.0, 1.0 );\n"
+		"\treturn smoothstep( 0.08, 0.65, raw ) * fade;\n"
+		"}\n"
+		"void main() {\n"
+		"\tvec2 dUdx = dFdx( vTexCoord );\n"
+		"\tvec2 dUdy = dFdy( vTexCoord );\n"
+		"\tvec3 dPdx = dFdx( vWorldPos );\n"
+		"\tvec3 dPdy = dFdy( vWorldPos );\n"
+		"\tfloat covMode = mod( floor( uCameraOriginAndFlags.w + 0.5 ), 8.0 );\n"
+		"\tfloat cov = ExtractCov( texture2D( uDecalTex, vTexCoord ), covMode, vColor );\n"
+		"\tif ( cov <= 0.004 ) discard;\n"
+		"\tvec2 vpUV = clamp( ( gl_FragCoord.xy - uViewport.xy ) * uViewport.zw, vec2( 0.0 ), vec2( 1.0 ) );\n"
+		"\tvec2 sceneUV = clamp( vpUV * uPreDecalRect.xy, vec2( 0.0 ), uPreDecalRect.zw );\n"
+		"\tvec3 preLit = texture2D( uPreDecalScene, sceneUV ).rgb;\n"
+		"\tfloat preLuma = dot( preLit, vec3( 0.2126, 0.7152, 0.0722 ) );\n"
+		"\tfloat shadowGate = smoothstep( 0.015, 0.14, preLuma );\n"
+		"\tif ( shadowGate <= 0.001 ) discard;\n"
+		"\tvec3 V = SafeNorm( uCameraOriginAndFlags.xyz - vWorldPos, vec3( 0.0, 0.0, 1.0 ) );\n"
+		"\tvec3 faceN = SafeNorm( cross( dPdx, dPdy ), vec3( 0.0, 0.0, 1.0 ) );\n"
+		"\tif ( dot( faceN, V ) < 0.0 ) faceN = -faceN;\n"
+		"\tvec3 N = SafeNorm( vWorldNormal, faceN );\n"
+		"\tif ( dot( N, V ) < 0.0 ) N = -N;\n"
+		"\tvec3 fallbackT = SafeNorm( cross( abs( N.z ) < 0.9 ? vec3( 0.0, 0.0, 1.0 ) : vec3( 1.0, 0.0, 0.0 ), N ), vec3( 1.0, 0.0, 0.0 ) );\n"
+		"\tvec3 T = SafeNorm( vWorldTangent0 - N * dot( vWorldTangent0, N ), fallbackT );\n"
+		"\tvec3 B = SafeNorm( vWorldTangent1 - N * dot( vWorldTangent1, N ), cross( N, T ) );\n"
+		"\tfloat relief = clamp( uCoatParams.z, 0.0, 1.0 );\n"
+		"\tvec3 coatN = N;\n"
+		"\tif ( relief > 0.001 ) {\n"
+		"\t\tvec2 uvStep = clamp( max( abs( dUdx ) + abs( dUdy ), vec2( 1.0 / 512.0 ) ) * 1.5, vec2( 1.0 / 512.0 ), vec2( 0.035 ) );\n"
+		"\t\tfloat hR = smoothstep( 0.18, 0.80, ExtractCov( texture2D( uDecalTex, vTexCoord + vec2( uvStep.x, 0.0 ) ), covMode, vColor ) );\n"
+		"\t\tfloat hL = smoothstep( 0.18, 0.80, ExtractCov( texture2D( uDecalTex, vTexCoord - vec2( uvStep.x, 0.0 ) ), covMode, vColor ) );\n"
+		"\t\tfloat hU = smoothstep( 0.18, 0.80, ExtractCov( texture2D( uDecalTex, vTexCoord + vec2( 0.0, uvStep.y ) ), covMode, vColor ) );\n"
+		"\t\tfloat hD = smoothstep( 0.18, 0.80, ExtractCov( texture2D( uDecalTex, vTexCoord - vec2( 0.0, uvStep.y ) ), covMode, vColor ) );\n"
+		"\t\tvec2 gradUV = vec2( hR - hL, hU - hD );\n"
+		"\t\tcoatN = SafeNorm( N - ( T * gradUV.x + B * gradUV.y ) * ( relief * 1.35 ), N );\n"
+		"\t}\n"
+		"\tfloat roughness = clamp( uCoatParams.x, 0.04, 0.50 );\n"
+		"\tfloat sheen = clamp( uCoatParams.y, 0.0, 2.0 );\n"
+		"\tfloat numLights = clamp( floor( uCoatParams.w + 0.5 ), 0.0, 4.0 );\n"
+		"\tfloat alpha = roughness * roughness;\n"
+		"\tfloat a2 = alpha * alpha;\n"
+		"\tfloat broadRough = clamp( roughness * 2.4, 0.16, 0.48 );\n"
+		"\tfloat ba = broadRough * broadRough;\n"
+		"\tfloat ba2 = ba * ba;\n"
+		"\tfloat k = ( roughness + 1.0 );\n"
+		"\tk = ( k * k ) * 0.125;\n"
+		"\tfloat F0 = 0.045;\n"
+		"\tfloat NdotV = max( dot( coatN, V ), 0.001 );\n"
+		"\tvec3 directSpec = vec3( 0.0 );\n"
+		"\tfor ( int i = 0; i < 4; ++i ) {\n"
+		"\t\tif ( float( i ) >= numLights ) break;\n"
+		"\t\tvec4 lp = uLightPosRadius[i];\n"
+		"\t\tvec3 L;\n"
+		"\t\tfloat atten;\n"
+		"\t\tif ( lp.w < 0.0 ) {\n"
+		"\t\t\tL = SafeNorm( lp.xyz, vec3( 0.0, 0.0, 1.0 ) );\n"
+		"\t\t\tatten = 1.0;\n"
+		"\t\t} else {\n"
+		"\t\t\tvec3 toL = lp.xyz - vWorldPos;\n"
+		"\t\t\tfloat dist = length( toL );\n"
+		"\t\t\tL = toL / max( dist, 1.0e-4 );\n"
+		"\t\t\tfloat t = clamp( 1.0 - dist * lp.w, 0.0, 1.0 );\n"
+		"\t\t\tatten = t * t;\n"
+		"\t\t}\n"
+		"\t\tfloat NdotL = max( dot( coatN, L ), 0.0 );\n"
+		"\t\tif ( NdotL > 0.0001 && atten > 0.001 ) {\n"
+		"\t\t\tvec3 H = SafeNorm( L + V, coatN );\n"
+		"\t\t\tfloat NdotH = max( dot( coatN, H ), 0.0 );\n"
+		"\t\t\tfloat VdotH = max( dot( V, H ), 0.0 );\n"
+		"\t\t\tfloat denom = NdotH * NdotH * ( a2 - 1.0 ) + 1.0;\n"
+		"\t\t\tfloat D = a2 / max( 3.14159265 * denom * denom, 1.0e-5 );\n"
+		"\t\t\tfloat bDenom = NdotH * NdotH * ( ba2 - 1.0 ) + 1.0;\n"
+		"\t\t\tfloat Db = ba2 / max( 3.14159265 * bDenom * bDenom, 1.0e-5 );\n"
+		"\t\t\tfloat Gv = NdotV / ( NdotV * ( 1.0 - k ) + k );\n"
+		"\t\t\tfloat Gl = NdotL / ( NdotL * ( 1.0 - k ) + k );\n"
+		"\t\t\tfloat F = F0 + ( 1.0 - F0 ) * pow( 1.0 - VdotH, 5.0 );\n"
+		"\t\t\tfloat spec = min( ( ( D + Db * 0.28 ) * Gv * Gl * F ) / max( 4.0 * NdotV * NdotL, 0.001 ), 5.0 );\n"
+		"\t\t\tdirectSpec += uLightColor[i].rgb * ( spec * NdotL * atten );\n"
+		"\t\t}\n"
+		"\t}\n"
+		"\tfloat filmMask = smoothstep( 0.16, 0.68, cov );\n"
+		"\tfloat litScale = clamp( preLuma * 2.5, 0.0, 1.25 );\n"
+		"\tfloat fresnelV = F0 + ( 1.0 - F0 ) * pow( 1.0 - NdotV, 4.0 );\n"
+		"\tvec3 envSheen = preLit * ( fresnelV * 0.34 ) * sheen * shadowGate;\n"
+		"\tvec3 coat = ( directSpec * ( shadowGate * litScale * sheen * 0.72 ) + envSheen ) * filmMask;\n"
+		"\tcoat = coat / ( vec3( 1.0 ) + coat * 0.35 );\n"
+		"\tgl_FragColor = vec4( coat, 0.0 );\n"
+		"}\n";
+	if ( !RB_DecalSurface_CompileProgram( "builtin/decal_wet_clearcoat", vsSrc, fsSrc,
+			rbDecalCoatProg, rbDecalCoatVS, rbDecalCoatFS ) ) {
+		return false;
+	}
+	rbDecalCoatLocTex = glGetUniformLocationARB( rbDecalCoatProg, "uDecalTex" );
+	rbDecalCoatLocPreScene = glGetUniformLocationARB( rbDecalCoatProg, "uPreDecalScene" );
+	rbDecalCoatLocStageColor = glGetUniformLocationARB( rbDecalCoatProg, "uStageColor" );
+	rbDecalCoatLocModelRow0 = glGetUniformLocationARB( rbDecalCoatProg, "uModelRow0" );
+	rbDecalCoatLocModelRow1 = glGetUniformLocationARB( rbDecalCoatProg, "uModelRow1" );
+	rbDecalCoatLocModelRow2 = glGetUniformLocationARB( rbDecalCoatProg, "uModelRow2" );
+	rbDecalCoatLocCamFlags = glGetUniformLocationARB( rbDecalCoatProg, "uCameraOriginAndFlags" );
+	rbDecalCoatLocCoatParams = glGetUniformLocationARB( rbDecalCoatProg, "uCoatParams" );
+	rbDecalCoatLocLightPos = glGetUniformLocationARB( rbDecalCoatProg, "uLightPosRadius[0]" );
+	rbDecalCoatLocLightCol = glGetUniformLocationARB( rbDecalCoatProg, "uLightColor[0]" );
+	rbDecalCoatLocPreRect = glGetUniformLocationARB( rbDecalCoatProg, "uPreDecalRect" );
+	rbDecalCoatLocViewport = glGetUniformLocationARB( rbDecalCoatProg, "uViewport" );
+	rbDecalCoatGen = tr.glContextGeneration;
+	return true;
+}
+
+static bool RB_DecalSurface_EnsureMaskTarget( int width, int height ) {
+	if ( globalImages == NULL || width <= 0 || height <= 0 ) {
+		return false;
+	}
+	if ( rbDecalSurfaceMaskTarget != NULL && rbDecalSurfaceMaskImage != NULL
+			&& rbDecalSurfaceMaskWidth == width && rbDecalSurfaceMaskHeight == height
+			&& rbDecalSurfaceMaskContextGen == tr.glContextGeneration ) {
+		return true;
+	}
+	idImageOpts opts;
+	opts.textureType = TT_2D;
+	opts.format = FMT_RGBA8;
+	opts.width = width;
+	opts.height = height;
+	opts.numLevels = 1;
+	opts.numMSAASamples = 0;
+	opts.isPersistant = true;
+	if ( rbDecalSurfaceMaskImage == NULL || rbDecalSurfaceMaskContextGen != tr.glContextGeneration ) {
+		rbDecalSurfaceMaskImage = globalImages->ScratchImage( "_glDecalSurfaceMask", &opts, TF_LINEAR, TR_CLAMP, TD_DEFAULT );
+	} else {
+		rbDecalSurfaceMaskImage->AllocImage( opts, TF_LINEAR, TR_CLAMP );
+	}
+	if ( rbDecalSurfaceMaskImage == NULL ) {
+		return false;
+	}
+	if ( rbDecalSurfaceMaskTarget == NULL || rbDecalSurfaceMaskContextGen != tr.glContextGeneration ) {
+		if ( rbDecalSurfaceMaskTarget != NULL ) {
+			tr.DestroyRenderTexture( rbDecalSurfaceMaskTarget );
+			rbDecalSurfaceMaskTarget = NULL;
+		}
+		rbDecalSurfaceMaskTarget = tr.CreateRenderTexture( rbDecalSurfaceMaskImage, NULL );
+		if ( rbDecalSurfaceMaskTarget != NULL ) {
+			rbDecalSurfaceMaskTarget->SetDebugLabel( "OpenGL decal surface mask" );
+		}
+	} else if ( rbDecalSurfaceMaskTarget->GetWidth() != width || rbDecalSurfaceMaskTarget->GetHeight() != height ) {
+		if ( !tr.ResizeRenderTexture( rbDecalSurfaceMaskTarget, width, height ) ) {
+			return false;
+		}
+	}
+	if ( rbDecalSurfaceMaskTarget == NULL || !rbDecalSurfaceMaskTarget->EnsureDeviceHandle() ) {
+		return false;
+	}
+	rbDecalSurfaceMaskWidth = width;
+	rbDecalSurfaceMaskHeight = height;
+	rbDecalSurfaceMaskContextGen = tr.glContextGeneration;
+	return true;
+}
+
+static bool RB_DecalSurface_RenderMask( drawSurf_t **drawSurfs, int numDrawSurfs, int &outWetBloodCount ) {
+	outWetBloodCount = 0;
+	rbDecalSurfaceMaskValid = false;
+	rbDecalSurfaceMaskView = NULL;
+	const viewDef_t *viewDef = backEnd.viewDef;
+	if ( !glConfig.GLSLProgramAvailable || glConfig.maxTextureImageUnits <= 13
+			|| !R_DecalSurfaceResponseViewEligible( viewDef ) ) {
+		return false;
+	}
+	int reactiveCount = 0;
+	for ( int i = 0; i < numDrawSurfs; i++ ) {
+		const drawSurf_t *ds = drawSurfs[ i ];
+		if ( ds != NULL && ds->material != NULL && ds->material->HasReactiveDecalSurface()
+				&& ds->material->GetSort() < SS_POST_PROCESS && !ds->material->SuppressInSubview() ) {
+			reactiveCount++;
+			if ( ds->material->IsWetDecal() ) {
+				outWetBloodCount++;
+			}
+		}
+	}
+	if ( reactiveCount == 0 ) {
+		return false;
+	}
+	const int vpW = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+	const int vpH = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+	if ( vpW <= 0 || vpH <= 0 ) {
+		return false;
+	}
+	if ( !backEnd.currentDepthCopied ) {
+		RB_CaptureCurrentDepthImage( vpW, vpH );
+	}
+	idImage *depthImg = globalImages != NULL ? globalImages->currentDepthImage : NULL;
+	if ( !backEnd.currentDepthCopied || depthImg == NULL
+			|| depthImg->GetUploadWidth() <= 0 || depthImg->GetUploadHeight() <= 0 ) {
+		return false;
+	}
+	if ( !RB_DecalSurface_EnsureMaskProgram() || !RB_DecalSurface_EnsureMaskTarget( vpW, vpH ) ) {
+		return false;
+	}
+
+	idRenderTexture *prevRT = backEnd.renderTexture;
+	if ( !rbDecalSurfaceMaskTarget->MakeCurrent() ) {
+		return false;
+	}
+	backEnd.renderTexture = rbDecalSurfaceMaskTarget;
+
+	glViewport( 0, 0, vpW, vpH );
+	glScissor( 0, 0, vpW, vpH );
+	glClearColor( 128.0f / 255.0f, 128.0f / 255.0f, 128.0f / 255.0f, 0.0f );
+	glClear( GL_COLOR_BUFFER_BIT );
+
+	GL_State( GLS_DEPTHMASK | GLS_DEPTHFUNC_ALWAYS | GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA | GLS_ALPHA_COVERAGE );
+	glDisable( GL_DEPTH_TEST );
+
+	GL_SelectTexture( 1 );
+	depthImg->Bind();
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE );
+	glTexParameteri( GL_TEXTURE_2D, GL_DEPTH_TEXTURE_MODE, GL_LUMINANCE );
+	GL_SelectTexture( 0 );
+
+	glUseProgramObjectARB( rbDecalMaskProg );
+	if ( rbDecalMaskLocTex >= 0 ) glUniform1iARB( rbDecalMaskLocTex, 0 );
+	if ( rbDecalMaskLocDepth >= 0 ) glUniform1iARB( rbDecalMaskLocDepth, 1 );
+	const int texW = depthImg->GetUploadWidth();
+	const int texH = depthImg->GetUploadHeight();
+	if ( rbDecalMaskLocDepthRect >= 0 ) {
+		glUniform4fARB( rbDecalMaskLocDepthRect,
+			(float)vpW / (float)texW, (float)vpH / (float)texH,
+			Max( 0.0f, ( (float)vpW - 0.5f ) / (float)texW ),
+			Max( 0.0f, ( (float)vpH - 0.5f ) / (float)texH ) );
+	}
+	if ( rbDecalMaskLocInvVpSize >= 0 ) {
+		glUniform2fARB( rbDecalMaskLocInvVpSize, 1.0f / (float)vpW, 1.0f / (float)vpH );
+	}
+
+	const float bloodRelief = idMath::ClampFloat( 0.0f, 1.0f, r_decalBloodRelief.GetFloat() );
+	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
+	glEnableClientState( GL_COLOR_ARRAY );
+	backEnd.currentSpace = NULL;
+
+	for ( int i = 0; i < numDrawSurfs; i++ ) {
+		const drawSurf_t *surf = drawSurfs[ i ];
+		if ( surf == NULL || surf->material == NULL ) {
+			continue;
+		}
+		const idMaterial *shader = surf->material;
+		if ( !shader->HasReactiveDecalSurface() || shader->GetSort() >= SS_POST_PROCESS || shader->SuppressInSubview() ) {
+			continue;
+		}
+		const srfTriangles_t *tri = surf->geo;
+		if ( tri == NULL || tri->numIndexes <= 0 || tri->ambientCache == NULL ) {
+			continue;
+		}
+		if ( surf->space != backEnd.currentSpace ) {
+			glLoadMatrixf( surf->space->modelViewMatrix );
+			backEnd.currentSpace = surf->space;
+		}
+		const bool weaponHack = surf->space != NULL && surf->space->weaponDepthHack && surf->space->modelDepthHack == 0.0f;
+		if ( weaponHack ) {
+			RB_EnterWeaponDepthHack();
+		} else if ( surf->space != NULL && surf->space->modelDepthHack != 0.0f ) {
+			RB_EnterModelDepthHack( surf->space->modelDepthHack );
+		}
+		if ( rbDecalMaskLocDepthProj >= 0 ) {
+			glUniform4fARB( rbDecalMaskLocDepthProj,
+				viewDef->projectionMatrix[ 10 ], viewDef->projectionMatrix[ 14 ],
+				weaponHack ? 2.0f : 1.0f, 0.0f );
+		}
+		GL_Cull( shader->GetCullType() );
+		const void *ac = vertexCache.Position( tri->ambientCache );
+		glVertexPointer( 3, GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, xyz ) ) );
+		glTexCoordPointer( 2, GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, st ) ) );
+		glColorPointer( 4, GL_UNSIGNED_BYTE, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, color ) ) );
+
+		const float *regs = surf->shaderRegisters;
+		const bool isWet = shader->IsWetDecal();
+		if ( rbDecalMaskLocParams >= 0 ) {
+			glUniform4fARB( rbDecalMaskLocParams, isWet ? 1.0f : -1.0f, isWet ? bloodRelief : 0.0f, 0.0f, 0.0f );
+		}
+
+		for ( int stageNum = 0; stageNum < shader->GetNumStages(); stageNum++ ) {
+			const shaderStage_t *pStage = shader->GetStage( stageNum );
+			if ( regs != NULL && regs[ pStage->conditionRegister ] == 0.0f ) {
+				continue;
+			}
+			const int covMode = R_DecalStageSurfaceCoverageMode( pStage );
+			if ( covMode < 0 || pStage->texture.image == NULL ) {
+				continue;
+			}
+			const bool bakedVertColor = surf->decalColorCache != NULL && stageNum == 0
+				&& pStage->vertexColor != SVC_IGNORE;
+			float sc[ 4 ] = { 1.0f, 1.0f, 1.0f, 1.0f };
+			if ( !bakedVertColor && regs != NULL ) {
+				sc[ 0 ] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[ 0 ] ] );
+				sc[ 1 ] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[ 1 ] ] );
+				sc[ 2 ] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[ 2 ] ] );
+				sc[ 3 ] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[ 3 ] ] );
+			}
+			int flags = covMode;
+			if ( pStage->vertexColor == SVC_MODULATE ) flags |= 8;
+			else if ( pStage->vertexColor == SVC_INVERSE_MODULATE ) flags |= 16;
+
+			if ( rbDecalMaskLocStageColor >= 0 ) glUniform4fvARB( rbDecalMaskLocStageColor, 1, sc );
+			if ( rbDecalMaskLocFlags >= 0 ) glUniform1fARB( rbDecalMaskLocFlags, (float)flags );
+
+			GL_SelectTexture( 0 );
+			pStage->texture.image->Bind();
+			if ( pStage->texture.hasMatrix && regs != NULL ) {
+				RB_LoadShaderTextureMatrix( regs, &pStage->texture );
+			} else {
+				glMatrixMode( GL_TEXTURE );
+				glLoadIdentity();
+				glMatrixMode( GL_MODELVIEW );
+			}
+			RB_DrawElementsWithCounters( tri );
+		}
+		if ( surf->space != NULL && ( surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f ) ) {
+			RB_LeaveDepthHack();
+		}
+	}
+
+	glMatrixMode( GL_TEXTURE );
+	glLoadIdentity();
+	glMatrixMode( GL_MODELVIEW );
+	glDisableClientState( GL_COLOR_ARRAY );
+	glUseProgramObjectARB( 0 );
+	GL_SelectTexture( 1 );
+	globalImages->BindNull();
+	GL_SelectTexture( 0 );
+	globalImages->BindNull();
+	glEnable( GL_DEPTH_TEST );
+	GL_State( GLS_DEFAULT );
+	GL_Cull( CT_FRONT_SIDED );
+
+	if ( prevRT != NULL ) {
+		prevRT->MakeCurrent();
+	} else {
+		idRenderTexture::BindNull();
+	}
+	backEnd.renderTexture = prevRT;
+	glViewport(
+		tr.viewportOffset[ 0 ] + viewDef->viewport.x1,
+		tr.viewportOffset[ 1 ] + viewDef->viewport.y1,
+		vpW, vpH );
+	glScissor(
+		tr.viewportOffset[ 0 ] + viewDef->viewport.x1 + viewDef->scissor.x1,
+		tr.viewportOffset[ 1 ] + viewDef->viewport.y1 + viewDef->scissor.y1,
+		viewDef->scissor.x2 - viewDef->scissor.x1 + 1,
+		viewDef->scissor.y2 - viewDef->scissor.y1 + 1 );
+	backEnd.currentScissor = viewDef->scissor;
+	backEnd.currentSpace = NULL;
+
+	rbDecalSurfaceMaskValid = true;
+	rbDecalSurfaceMaskView = viewDef;
+	rbDecalSurfaceMaskFrame = backEnd.frameCount;
+	return true;
+}
+
+static void RB_DecalSurface_DrawWetClearcoat( drawSurf_t **drawSurfs, int surfEnd ) {
+	const viewDef_t *viewDef = backEnd.viewDef;
+	if ( viewDef == NULL || drawSurfs == NULL || surfEnd <= 0
+			|| !backEnd.currentRenderCopied || globalImages == NULL
+			|| globalImages->currentRenderImage == NULL ) {
+		return;
+	}
+	idImage *preImg = globalImages->currentRenderImage;
+	const int preW = preImg->GetUploadWidth();
+	const int preH = preImg->GetUploadHeight();
+	const int vpX = tr.viewportOffset[ 0 ] + viewDef->viewport.x1;
+	const int vpY = tr.viewportOffset[ 1 ] + viewDef->viewport.y1;
+	const int vpW = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+	const int vpH = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+	if ( preW <= 0 || preH <= 0 || vpW <= 0 || vpH <= 0 || !RB_DecalSurface_EnsureWetClearcoatProgram() ) {
+		return;
+	}
+
+	GL_State( GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_ALPHAMASK );
+	GL_SelectTexture( 1 );
+	preImg->Bind();
+	GL_SelectTexture( 0 );
+
+	glUseProgramObjectARB( rbDecalCoatProg );
+	if ( rbDecalCoatLocTex >= 0 ) glUniform1iARB( rbDecalCoatLocTex, 0 );
+	if ( rbDecalCoatLocPreScene >= 0 ) glUniform1iARB( rbDecalCoatLocPreScene, 1 );
+	if ( rbDecalCoatLocPreRect >= 0 ) {
+		glUniform4fARB( rbDecalCoatLocPreRect,
+			(float)vpW / (float)preW, (float)vpH / (float)preH,
+			Max( 0.0f, ( (float)vpW - 0.5f ) / (float)preW ),
+			Max( 0.0f, ( (float)vpH - 0.5f ) / (float)preH ) );
+	}
+	if ( rbDecalCoatLocViewport >= 0 ) {
+		glUniform4fARB( rbDecalCoatLocViewport,
+			(float)vpX, (float)vpY, 1.0f / (float)vpW, 1.0f / (float)vpH );
+	}
+
+	const float bloodRough = idMath::ClampFloat( 0.04f, 0.50f, r_decalBloodRoughness.GetFloat() );
+	const float bloodSheen = idMath::ClampFloat( 0.0f, 2.0f, r_decalBloodSheen.GetFloat() );
+	const float bloodRelief = idMath::ClampFloat( 0.0f, 1.0f, r_decalBloodRelief.GetFloat() );
+
+	glEnableClientState( GL_NORMAL_ARRAY );
+	glEnableClientState( GL_COLOR_ARRAY );
+	glClientActiveTextureARB( GL_TEXTURE1_ARB );
+	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
+	glClientActiveTextureARB( GL_TEXTURE2_ARB );
+	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
+	glClientActiveTextureARB( GL_TEXTURE0_ARB );
+	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
+
+	backEnd.currentSpace = NULL;
+	bool drewAny = false;
+
+	for ( int i = 0; i < surfEnd; i++ ) {
+		const drawSurf_t *surf = drawSurfs[ i ];
+		if ( surf == NULL || surf->material == NULL ) {
+			continue;
+		}
+		const idMaterial *shader = surf->material;
+		if ( !shader->IsWetDecal() || shader->GetSort() >= SS_POST_PROCESS || shader->SuppressInSubview() ) {
+			continue;
+		}
+		const srfTriangles_t *tri = surf->geo;
+		if ( tri == NULL || tri->numIndexes <= 0 || tri->ambientCache == NULL ) {
+			continue;
+		}
+		if ( surf->space != backEnd.currentSpace ) {
+			glLoadMatrixf( surf->space->modelViewMatrix );
+			backEnd.currentSpace = surf->space;
+		}
+		if ( surf->space != NULL && surf->space->weaponDepthHack && surf->space->modelDepthHack == 0.0f ) {
+			RB_EnterWeaponDepthHack();
+		} else if ( surf->space != NULL && surf->space->modelDepthHack != 0.0f ) {
+			RB_EnterModelDepthHack( surf->space->modelDepthHack );
+		}
+		if ( !backEnd.currentScissor.Equals( surf->scissorRect ) && r_useScissor.GetBool() ) {
+			glScissor( vpX + surf->scissorRect.x1, vpY + surf->scissorRect.y1,
+				surf->scissorRect.x2 + 1 - surf->scissorRect.x1,
+				surf->scissorRect.y2 + 1 - surf->scissorRect.y1 );
+			backEnd.currentScissor = surf->scissorRect;
+		}
+		GL_Cull( shader->GetCullType() );
+		if ( shader->TestMaterialFlag( MF_POLYGONOFFSET ) ) {
+			glEnable( GL_POLYGON_OFFSET_FILL );
+			glPolygonOffset( r_offsetFactor.GetFloat(), r_offsetUnits.GetFloat() * shader->GetPolygonOffset() );
+		} else {
+			glDisable( GL_POLYGON_OFFSET_FILL );
+		}
+
+		const void *ac = vertexCache.Position( tri->ambientCache );
+		glVertexPointer( 3, GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, xyz ) ) );
+		glNormalPointer( GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, normal ) ) );
+		glColorPointer( 4, GL_UNSIGNED_BYTE, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, color ) ) );
+		glClientActiveTextureARB( GL_TEXTURE0_ARB );
+		glTexCoordPointer( 2, GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, st ) ) );
+		glClientActiveTextureARB( GL_TEXTURE1_ARB );
+		glTexCoordPointer( 3, GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, DRAWVERT_TANGENT0_OFFSET ) );
+		glClientActiveTextureARB( GL_TEXTURE2_ARB );
+		glTexCoordPointer( 3, GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, DRAWVERT_TANGENT1_OFFSET ) );
+		glClientActiveTextureARB( GL_TEXTURE0_ARB );
+
+		const float *modelMatrix = surf->space != NULL ? surf->space->modelMatrix : viewDef->worldSpace.modelMatrix;
+		if ( rbDecalCoatLocModelRow0 >= 0 ) glUniform4fARB( rbDecalCoatLocModelRow0, modelMatrix[0], modelMatrix[4], modelMatrix[8], modelMatrix[12] );
+		if ( rbDecalCoatLocModelRow1 >= 0 ) glUniform4fARB( rbDecalCoatLocModelRow1, modelMatrix[1], modelMatrix[5], modelMatrix[9], modelMatrix[13] );
+		if ( rbDecalCoatLocModelRow2 >= 0 ) glUniform4fARB( rbDecalCoatLocModelRow2, modelMatrix[2], modelMatrix[6], modelMatrix[10], modelMatrix[14] );
+
+		idVec3 worldCenter;
+		R_LocalPointToGlobal( modelMatrix, tri->bounds.GetCenter(), worldCenter );
+		float lightPosRadius[ 4 ][ 4 ];
+		float lightColor[ 4 ][ 4 ];
+		const int numLights = R_DecalSurface_CollectWetClearcoatLights( viewDef, worldCenter, lightPosRadius, lightColor );
+		if ( rbDecalCoatLocCoatParams >= 0 ) {
+			glUniform4fARB( rbDecalCoatLocCoatParams, bloodRough, bloodSheen, bloodRelief, (float)numLights );
+		}
+		if ( rbDecalCoatLocLightPos >= 0 ) glUniform4fvARB( rbDecalCoatLocLightPos, 4, &lightPosRadius[ 0 ][ 0 ] );
+		if ( rbDecalCoatLocLightCol >= 0 ) glUniform4fvARB( rbDecalCoatLocLightCol, 4, &lightColor[ 0 ][ 0 ] );
+
+		const float *regs = surf->shaderRegisters;
+		for ( int stageNum = 0; stageNum < shader->GetNumStages(); stageNum++ ) {
+			const shaderStage_t *pStage = shader->GetStage( stageNum );
+			if ( regs != NULL && regs[ pStage->conditionRegister ] == 0.0f ) {
+				continue;
+			}
+			const int covMode = R_DecalStageSurfaceCoverageMode( pStage );
+			if ( covMode < 0 || pStage->texture.image == NULL ) {
+				continue;
+			}
+			const bool bakedVertColor = surf->decalColorCache != NULL && stageNum == 0
+				&& pStage->vertexColor != SVC_IGNORE;
+			float sc[ 4 ] = { 1.0f, 1.0f, 1.0f, 1.0f };
+			if ( !bakedVertColor && regs != NULL ) {
+				sc[ 0 ] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[ 0 ] ] );
+				sc[ 1 ] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[ 1 ] ] );
+				sc[ 2 ] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[ 2 ] ] );
+				sc[ 3 ] = idMath::ClampFloat( 0.0f, 1.0f, regs[ pStage->color.registers[ 3 ] ] );
+			}
+			int flags = covMode;
+			if ( pStage->vertexColor == SVC_MODULATE ) flags |= 8;
+			else if ( pStage->vertexColor == SVC_INVERSE_MODULATE ) flags |= 16;
+
+			if ( rbDecalCoatLocStageColor >= 0 ) glUniform4fvARB( rbDecalCoatLocStageColor, 1, sc );
+			if ( rbDecalCoatLocCamFlags >= 0 ) {
+				glUniform4fARB( rbDecalCoatLocCamFlags,
+					viewDef->renderView.vieworg.x, viewDef->renderView.vieworg.y, viewDef->renderView.vieworg.z,
+					(float)flags );
+			}
+			GL_SelectTexture( 0 );
+			pStage->texture.image->Bind();
+			if ( pStage->texture.hasMatrix && regs != NULL ) {
+				RB_LoadShaderTextureMatrix( regs, &pStage->texture );
+			} else {
+				glMatrixMode( GL_TEXTURE );
+				glLoadIdentity();
+				glMatrixMode( GL_MODELVIEW );
+			}
+			RB_DrawElementsWithCounters( tri );
+			drewAny = true;
+		}
+		if ( shader->TestMaterialFlag( MF_POLYGONOFFSET ) ) {
+			glDisable( GL_POLYGON_OFFSET_FILL );
+		}
+		if ( surf->space != NULL && ( surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f ) ) {
+			RB_LeaveDepthHack();
+		}
+	}
+
+	glMatrixMode( GL_TEXTURE );
+	glLoadIdentity();
+	glMatrixMode( GL_MODELVIEW );
+	glClientActiveTextureARB( GL_TEXTURE2_ARB );
+	glDisableClientState( GL_TEXTURE_COORD_ARRAY );
+	glClientActiveTextureARB( GL_TEXTURE1_ARB );
+	glDisableClientState( GL_TEXTURE_COORD_ARRAY );
+	glClientActiveTextureARB( GL_TEXTURE0_ARB );
+	glDisableClientState( GL_NORMAL_ARRAY );
+	glDisableClientState( GL_COLOR_ARRAY );
+	glUseProgramObjectARB( 0 );
+	GL_SelectTexture( 1 );
+	globalImages->BindNull();
+	GL_SelectTexture( 0 );
+	globalImages->BindNull();
+	GL_Cull( CT_FRONT_SIDED );
+	GL_State( GLS_DEFAULT );
+	glScissor( vpX + viewDef->scissor.x1, vpY + viewDef->scissor.y1,
+		viewDef->scissor.x2 - viewDef->scissor.x1 + 1,
+		viewDef->scissor.y2 - viewDef->scissor.y1 + 1 );
+	backEnd.currentScissor = viewDef->scissor;
+	backEnd.currentSpace = NULL;
+	if ( drewAny ) {
+		backEnd.currentRenderCopied = false;
+	}
+}
+
 void	RB_STD_DrawView( void ) {
 	drawSurf_t	 **drawSurfs;
 	int			numDrawSurfs;
 
 	RB_LogComment( "---------- RB_STD_DrawView ----------\n" );
+	if ( backEnd.viewDef != NULL && backEnd.viewDef->viewEntitys != NULL
+			&& !backEnd.viewDef->isSubview && !backEnd.viewDef->isXraySubview
+			&& ( backEnd.viewDef->renderFlags & RF_PORTAL_SKY ) == 0 ) {
+		rbDecalSurfaceMaskValid = false;
+		rbDecalSurfaceMaskView = NULL;
+	}
 
 	backEnd.depthFunc = GLS_DEPTHFUNC_EQUAL;
 	RB_GLPBR_BeginView();
+	rbSmokeSceneColorFrame = -1;
+	rbSmokeSceneColorView = NULL;
+	R_RasterSmoke_BeginView( backEnd.viewDef );
 
 	drawSurfs = (drawSurf_t **)&backEnd.viewDef->drawSurfs[0];
 	numDrawSurfs = backEnd.viewDef->numDrawSurfs;
@@ -18571,6 +19909,20 @@ void	RB_STD_DrawView( void ) {
 	}
 	RB_PrepareSSAOIndirectField();
 	RB_PrepareLightGridDepthTexture();
+	// REN-19: capture scene depth once before direct interactions when opt-in
+	// contact shadows are active for this view (reused by SSAO/particles/haze).
+	if ( glConfig.GLSLProgramAvailable
+			&& glConfig.maxTextureImageUnits > 12
+			&& !backEnd.currentDepthCopied
+			&& R_ContactShadowsViewActive( backEnd.viewDef, false ) ) {
+		const int csViewportWidth = backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1;
+		const int csViewportHeight = backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1;
+		RB_CaptureCurrentDepthImage( csViewportWidth, csViewportHeight );
+	}
+	// REN-26: build screen-space reactive decal surface mask right after depth prepass
+	// when opt-in reactive decals are enabled and present in this view.
+	int wetBloodDecalCount = 0;
+	RB_DecalSurface_RenderMask( drawSurfs, numDrawSurfs, wetBloodDecalCount );
 	RB_DisplaySpecialEffects( backEnd.viewDef->viewEntitys, false );
 
 	// main light renderer
@@ -18629,6 +19981,17 @@ void	RB_STD_DrawView( void ) {
 	// surfaces are held until after fog so additive BSE layers are not painted
 	// over by fog volumes that only owned the opaque scene depth.
 	const int processed = RB_STD_FindPostProcessStart( drawSurfs, numDrawSurfs );
+	// REN-26: capture pre-decal lit scene luminance before pre-fog decals darken
+	// the framebuffer so wet-blood clearcoat highlights stay shadow-accurate.
+	bool wetClearcoatCaptureReady = false;
+	if ( wetBloodDecalCount > 0 && rbDecalSurfaceMaskValid && RB_AutomaticCurrentRenderCaptureAllowed() ) {
+		const int preVpW = backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1;
+		const int preVpH = backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1;
+		if ( preVpW > 0 && preVpH > 0 ) {
+			RB_CaptureCurrentRenderImage( preVpW, preVpH );
+			wetClearcoatCaptureReady = backEnd.currentRenderCopied;
+		}
+	}
 	const bool ambientLegacySkipped = !sharedWorldAmbientOwned
 		&& R_ModernGLExecutor_LegacyPassCanSkipForView(
 			RENDER_PASS_AMBIENT, backEnd.viewDef );
@@ -18671,6 +20034,12 @@ void	RB_STD_DrawView( void ) {
 		R_ModernGLExecutor_RecordLegacyPassSkipped( RENDER_PASS_LIGHT_GRID );
 	} else {
 		RB_STD_LightGridIndirect();
+	}
+
+	// REN-26: shadow-gated wet-blood clearcoat specular + meniscus normal relief
+	// on top of pre-fog blood decals (before fog, volumetrics, bloom, and SSR).
+	if ( wetClearcoatCaptureReady ) {
+		RB_DecalSurface_DrawWetClearcoat( drawSurfs, processed );
 	}
 
 	RB_RecordARB2InteractionBypassFramePhase( RENDERER_STARTUP_PHASE_ARB2_INTERACTION_BYPASS_AMBIENT_RESCUE );

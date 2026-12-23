@@ -3,9 +3,8 @@
 the effects its alpha content left out (docs/user/awakening.md).
 
 - openQ4's materials for model common_turret_strogg load ahead of the
-  expansion's q4x_mapobjects.mtr, use openQ4's own colour, specular and glow
-  maps (all present in pak3, the Awakening's pack), and keep the expansion's normal maps, which
-  openQ4 never ships.
+  expansion's q4x_mapobjects.mtr, use openQ4's own colour, specular, height
+  and glow maps in pak3 and retain the expansion's local normals as inputs.
 - Under q4xbase idGameLocal::FindEntityDef finds "<name>_q4x_openq4" first;
   the turret's weapon definition inherits the expansion's, keeps its rate of
   fire and 40 damage a round, and adds presentation (muzzle flash and light,
@@ -28,7 +27,12 @@ the effects its alpha content left out (docs/user/awakening.md).
 
 from __future__ import annotations
 
+import math
 import re
+import runpy
+import sys
+import wave
+from array import array
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -135,15 +139,32 @@ def check_content() -> None:
     for name in TURRET_MATERIALS:
         assert name in materials, f"{name} is re-declared"
         body = materials[name]
-        bump = re.search(r"bumpmap\s+(\S+)", body)
-        assert bump and bump.group(1) == name + "_local.tga", f"{name} keeps the expansion's normal map"
+        local = name + "_local.tga"
+        assert not (PAK3 / local).exists(), "local normals stay in the player's copy"
+        bump = re.search(r"bumpmap\s+([^\n]+)", body)
+        assert bump, f"missing bump map for {name}"
+        expected = local
+        if name != TURRET_MATERIALS[3]:
+            height = f"models/openq4/awakening/turret_strogg/turret_strogg{name[-2:]}_h.tga"
+            scale = 4 if name == TURRET_MATERIALS[0] else 3
+            expected = f"addnormals({local},heightmap({height},{scale}))"
+            data = (PAK3 / height).read_bytes()
+            size = 1024 if name == TURRET_MATERIALS[0] else 512
+            assert data[2] == 3 and data[16] == 8, "uncompressed greyscale height"
+            assert data[12:16] == size.to_bytes(2, "little") * 2, "height matches normal resolution"
+            assert len(set(data[18:18 + size * size])) > 32, "missing surface relief"
+        assert re.sub(r"\s+", "", bump.group(1)) == expected, f"{name} keeps the expansion's normal map"
         for image in re.findall(r"(models/openq4/awakening/\S+\.(?:jpg|tga))", body):
             assert (PAK3 / image).is_file(), f"{name} names a missing image {image}"
         assert re.search(r"diffusemap|blend\s+diffusemap", body) and "specularmap" in body
-    assert "alphatest" in materials[TURRET_MATERIALS[1]], "the drum's windows stay cut out"
+    drum = materials[TURRET_MATERIALS[1]]
+    covers = [stage for stage in re.findall(r"\{([^{}]+)\}", drum) if "turret_strogg02_d.tga" in stage]
+    assert covers and all(re.search(r"alphatest\s+0\.5", stage) for stage in covers), \
+        "the drum's windows stay cut out in every pass"
     assert "twoSided" in materials[TURRET_MATERIALS[3]], "the rounds show through the front windows too"
     for index in (0, 2):
-        assert "blend\t\tadd" in materials[TURRET_MATERIALS[index]], "sensor lens and vent glow stages"
+        assert re.search(r"blend\s+add\s+map\s+\S+_glow\.jpg", materials[TURRET_MATERIALS[index]]), \
+            "sensor lens and vent glow stages"
 
     defs = decl_bodies(read(PAK3 / DEF_FILE))
     weapon = defs.get("vehicle_chaingun_weapon_q4x_openq4")
@@ -197,6 +218,61 @@ def check_content() -> None:
     assert not shipped, f"openQ4 never ships expansion paths: {shipped}"
 
 
+def check_rotary_assembly() -> None:
+    # Reconstruct the two original meshes without Blender or the expansion.
+    builder = runpy.run_path(str(ROOT / "tools/assets/awakening_turret/rotary.py"))
+    material = builder["MATERIAL"]
+    folder = (PAK3 / material).parent
+    body = decl_bodies(read(PAK3 / MATERIAL_FILE))[material]
+    for suffix in ("d", "s"):
+        image = f"{material}_{suffix}.jpg"
+        assert image in body and (PAK3 / image).is_file(), image
+    gun = read(ROOT / "src/game/awakening/vehicle/TurretGun.cpp")
+    for name in ("socket", "rotor"):
+        path = folder / f"{name}.lwo"
+        part = builder[name]()
+        assert part.lwo() == path.read_bytes(), f"rebuild {name}.lwo with rotary.py"
+        assert path.relative_to(PAK3).as_posix() in gun
+        assert len(part.points) == len(part.uv) and all(0 <= c <= 1 for uv in part.uv for c in uv)
+        assert all(len({part.points[i] for i in face}) == 3 for face in part.faces)
+
+    # Six twelve-sided crowns share a plane. Their inside edges bound open
+    # recesses, with enough radial clearance to turn around the old hex tube.
+    points = builder["rotor"]().points
+    tip = max(x for x, _, _ in points)
+    crown = {(round(y, 5), round(z, 5)) for x, y, z in points if x == tip}
+    assert len(crown) == 6 * 12 * 2
+    for i in range(6):
+        a = math.tau * i / 6
+        y, z = 2.23 * math.cos(a), 2.23 * math.sin(a)
+        radii = [math.hypot(u - y, v - z) for u, v in crown]
+        assert sum(r < 0.52 for r in radii) == 24 and min(radii) > 0.36
+    assert min(math.hypot(y, z) for x, y, z in points if x <= 0.04) > 1.55
+
+
+def check_motor() -> None:
+    source = read(ROOT / "src/game/awakening/vehicle/TurretGun.cpp")
+    shaders = read(PAK3 / "sound/openq4_awakening_turret.sndshd")
+    for cue in ("clutch", "drive", "coast", "brake"):
+        name = f"oq4_turret_{cue}"
+        body = function_body(shaders, "sound " + name, "openq4_awakening_turret.sndshd")
+        assert f'"{name}"' in source and ("looping" in body) == (cue == "drive")
+        sample = f"sound/openq4/awakening/turret/{cue}.wav"
+        assert sample in body
+        with wave.open(str(PAK3 / sample), "rb") as stream:
+            assert (stream.getnchannels(), stream.getframerate(), stream.getsampwidth()) == (1, 44100, 2)
+            pcm = array("h", stream.readframes(stream.getnframes()))
+        if sys.byteorder != "little":
+            pcm.byteswap()
+        assert 10000 < max(map(abs, pcm)) < 30000, f"{cue} has signal and peak headroom"
+        if cue == "drive":
+            assert len(pcm) == round(18 * 0.064 * 44100), "three complete revolutions per loop"
+            mean_step_sq = sum((a - b) ** 2 for a, b in zip(pcm, pcm[1:])) / (len(pcm) - 1)
+            assert abs(pcm[0] - pcm[-1]) < 3 * math.sqrt(mean_step_sq), "audible step at the loop seam"
+        else:
+            assert pcm[0] == pcm[-1] == 0, f"{cue} fades at the boundaries"
+
+
 def check_turret_gun() -> None:
     source = read(ROOT / "src/game/awakening/vehicle/TurretGun.cpp")
     assert "CLASS_DECLARATION( rvVehicleWeapon, idVehicleTurretGun )" in source
@@ -207,6 +283,14 @@ def check_turret_gun() -> None:
     assert "spread = spreadHot;" in post and "zoomSpreadScale" in post, "an AI gunner keeps the def's spread"
     save = function_body(source, "void idVehicleTurretGun::Save( idSaveGame *savefile ) const", "TurretGun.cpp")
     restore = function_body(source, "void idVehicleTurretGun::Restore( idRestoreGame *savefile )", "TurretGun.cpp")
+    assert "InitBarrels();" in restore and "InitBarrels();" in function_body(
+        source, "void idVehicleTurretGun::Spawn( void )", "TurretGun.cpp")
+    assert fire.index("rvVehicleWeapon::Fire()") < fire.index("driveUntil =") < fire.index("GetPlayerDriver()")
+    assert post.index("UpdateBarrels(") < post.index("if ( overheated"), "coast while locked"
+    assert post.index("player && enabled && attack && spin <") < post.index("rvVehicleWeapon::RunPostPhysics();")
+    assert "clearSavedMotor = true;" in restore
+    barrels = function_body(source, "void idVehicleTurretGun::UpdateBarrels( bool trigger )", "TurretGun.cpp")
+    assert barrels.index("StopMotorSound();") < barrels.index("trigger = false;") < barrels.index("UpdateMotorSound(")
     fields = ["heat", "overheated", "lastHeatTime", "lastShotTime"]
     assert re.findall(r"Write\w+\( (\w+) \)", save) == fields, "heat state is saved in order"
     assert re.findall(r"Read\w+\( (\w+) \)", restore) == fields, "and restored in the same order"
@@ -246,6 +330,8 @@ def main() -> None:
     check_vehicle_weapon()
     check_decl_override_files()
     check_content()
+    check_rotary_assembly()
+    check_motor()
     check_turret_gun()
     print("awakening_turret_skin_contract: ok")
 

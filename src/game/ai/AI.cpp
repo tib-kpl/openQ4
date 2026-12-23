@@ -199,6 +199,10 @@ idAI::idAI ( void ) {
 	liquidImmune			= false;
 	cachedMovePathTime		= -1;
 	cachedMovePathToArea	= 0;
+	cachedMovePathMoveType	= -1;
+	cachedMovePathTravelFlags = 0;
+	cachedMovePathAAS		= NULL;
+	cachedMovePathAasGen	= 0;
 	cachedMovePathOrigin.Zero();
 	cachedMovePathDest.Zero();
 	memset( &cachedMovePath, 0, sizeof( cachedMovePath ) );
@@ -207,6 +211,8 @@ idAI::idAI ( void ) {
 	cachedAreaOrigin.Zero();
 	cachedAreaScale			= 0.0f;
 	cachedAreaMoveType		= -1;
+	cachedAreaAAS			= NULL;
+	cachedAreaAasGen		= 0;
 	cachedAreaNum			= 0;
 	cachedLofTime			= -1;
 	cachedLofEnemyNum		= -1;
@@ -777,7 +783,7 @@ void idAI::Restore( idRestoreGame *savefile ) {
 
 	// Set the AAS if the character has the correct gravity vector
 	idVec3 gravity = spawnArgs.GetVector( "gravityDir", "0 0 -1" );
-	gravity *= g_gravity.GetFloat();
+	gravity *= gameLocal.isMultiplayer ? g_mp_gravity.GetFloat() : g_gravity.GetFloat();
 	if ( gravity == gameLocal.GetGravity() ) {
 		SetAAS();
 	}
@@ -804,6 +810,16 @@ void idAI::InvalidateTransientCaches( void ) {
 	cachedJointCount	= 0;
 	cachedJointCursor	= 0;
 	animPrefixGeneration++;
+}
+
+/*
+=====================
+idAI::SetModel
+=====================
+*/
+void idAI::SetModel( const char *modelname ) {
+	idActor::SetModel( modelname );
+	InvalidateTransientCaches();
 }
 
 /*
@@ -1078,7 +1094,7 @@ void idAI::Spawn( void ) {
 	physicsObj.SetOrigin( GetPhysics()->GetOrigin() + idVec3( 0, 0, CM_CLIP_EPSILON ) );
 	
 	idVec3 gravity = spawnArgs.GetVector( "gravityDir", "0 0 -1" );
-	gravity *= g_gravity.GetFloat();
+	gravity *= gameLocal.isMultiplayer ? g_mp_gravity.GetFloat() : g_gravity.GetFloat();
 	physicsObj.SetGravity( gravity );
 
 	SetPhysics( &physicsObj );
@@ -1579,7 +1595,7 @@ void idAI::Think( void ) {
 	aiManager.thinkCount++;
 
 	// AI Speeds
-	if ( ai_speeds.GetBool ( ) ) {
+	if ( ai_speeds.GetBool( ) || gameDebug.IsHudActive( DBGHUD_AI_PERFORM ) ) {
 		aiManager.timerThink.Start ( );
 	}
 
@@ -1701,7 +1717,7 @@ void idAI::Think( void ) {
 	LinkCombat();
 
 	// AI Speeds
-	if ( ai_speeds.GetBool ( ) ) {
+	if ( ai_speeds.GetBool( ) || gameDebug.IsHudActive( DBGHUD_AI_PERFORM ) ) {
 		aiManager.timerThink.Stop ( );
 	}
 }
@@ -2061,7 +2077,7 @@ void idAI::SetFreezeOverlay ( const char *material ) {
 	if ( nextOverlay == freezeOverlay ) {
 		return;
 	}
-	if ( freezeOverlay == NULL && retchBuffOverlay == NULL ) {
+	if ( freezeOverlay == NULL && retchBuffOverlay == NULL && hordeMarkerOverlay == NULL ) {
 		statusBaseOverlay = renderEntity.overlayShader;
 	}
 	freezeOverlay = nextOverlay;
@@ -2079,7 +2095,7 @@ bool idAI::ApplyRetchBuff( idAI *owner, float dealt, float taken, const idMateri
 	if ( owner == NULL || ( retchBuffOwner.GetEntity() != NULL && retchBuffOwner.GetEntity() != owner ) ) {
 		return false;
 	}
-	if ( freezeOverlay == NULL && retchBuffOverlay == NULL ) {
+	if ( freezeOverlay == NULL && retchBuffOverlay == NULL && hordeMarkerOverlay == NULL ) {
 		statusBaseOverlay = renderEntity.overlayShader;
 	}
 	retchBuffOwner = owner;
@@ -2106,7 +2122,7 @@ void idAI::SaveAwakeningState( idSaveGame *savefile ) const {
 	savefile->WriteInt( frozenSolidTime );
 	savefile->WriteInt( frozenLocation );
 	savefile->WriteMaterial( freezeOverlay );
-	savefile->WriteMaterial( freezeOverlay != NULL || retchBuffOverlay != NULL ? statusBaseOverlay : renderEntity.overlayShader );
+	savefile->WriteMaterial( freezeOverlay != NULL || retchBuffOverlay != NULL || hordeMarkerOverlay != NULL ? statusBaseOverlay : renderEntity.overlayShader );
 	retchBuffOwner.Save( savefile );
 	savefile->WriteFloat( retchDamageDealt );
 	savefile->WriteFloat( retchDamageTaken );
@@ -2268,6 +2284,13 @@ idAI::Pain
 =====================
 */
 bool idAI::Pain( idEntity *inflictor, idEntity *attacker, int damage, const idVec3 &dir, int location ) {
+	// The prisoners hold scripted poses and run to safety without entering
+	// the marine pain animation that normally plays this frame command.
+	if ( !gameLocal.isMultiplayer && aifl.scripted && damage > 0 && health > 0 &&
+		gameLocal.time >= pain_debounce_time && spawnArgs.FindKey( "oq4_prisonerCallDelay" ) &&
+		FS_AwakeningActive() && !IsHidden() && !IsSpeaking() ) {
+		Speak( "lipsync_pain", true );
+	}
 	aifl.pain   = idActor::Pain( inflictor, attacker, damage, dir, location );
 	aifl.damage = true;
 
@@ -2756,10 +2779,9 @@ void idAI::UpdateEnemy ( bool forceVisUpdate ) {
 
 	// Bail out if we arent queued to do a complex think
 	if ( aifl.simpleThink && !forceVisUpdate ) {
-		// Keep visible enemy positions and fov fresh every frame (zero traces) so aiming
-		// and head tracking do not lag by 100-250ms between complex thinks.
+		// Refresh inFov against the last confirmed enemy position without leaking
+		// true position updates through walls between complex-think LOS traces.
 		if ( IsEnemyVisible ( ) ) {
-			UpdateEnemyPosition ( false );
 			enemy.fl.inFov = CheckFOV( enemy.lastKnownPosition );
 		}
 	} else { 		
@@ -4745,6 +4767,22 @@ void idAI::OnSetKey	( const char* key, const char* value ) {
 		}
 	} else if ( !idStr::Icmp ( key, "animPrefix" ) ) {
 		animPrefix = value ? value : "";
+	} else if ( !idStr::Icmp ( key, "noSimpleThink" ) ) {
+		noSimpleThinkArg = spawnArgs.GetBool ( key );
+		if ( noSimpleThinkArg ) {
+			simpleThinkNode.Remove();
+		}
+	} else if ( !idStr::Icmp ( key, "ignoreplayer" ) ) {
+		ignorePlayer = spawnArgs.GetBool ( key );
+	} else if ( !idStr::Icmp ( key, "subStringOnlyTarget" ) ) {
+		onlyTargetSubstring = spawnArgs.GetBool ( key );
+	} else if ( !idStr::Icmpn ( key, "onlyTarget", 10 ) ) {
+		onlyTargets.Clear();
+		for ( const idKeyValue *kv = spawnArgs.MatchPrefix( "onlyTarget" ); kv; kv = spawnArgs.MatchPrefix( "onlyTarget", kv ) ) {
+			if ( kv->GetValue().Length() ) {
+				onlyTargets.Append( kv->GetValue() );
+			}
+		}
 	}
 	InvalidateTransientCaches();
 }
@@ -5069,8 +5107,6 @@ idEntity *idAI::FindEnemy ( bool inFov, bool forceNearest, float maxDistSqr ){
 	awareRangeSqr	 = Square ( combat.awareRange );
 	origin			 = GetEyePosition ( );
 
-	const float visRangeSqr = ( combat.visRange > 0.0f ) ? Square( combat.visRange ) : 0.0f;
-
 	// Iterate through the enemy team
 	for( actor = firstEnemy; actor; actor = actor->teamNode.Next() ) {
 		// Skip dead, hidden, dormant, noclip, and untargetable actors
@@ -5095,9 +5131,6 @@ idEntity *idAI::FindEnemy ( bool inFov, bool forceNearest, float maxDistSqr ){
 		}
 
 		if ( !forceNearest ) {
-			if ( visRangeSqr > 0.0f && distSqr > visRangeSqr ) {
-				continue;
-			}
 			if ( !gameLocal.pvs.InCurrentPVS( pvs, actor->GetPVSAreas(), actor->GetNumPVSAreas() ) ) {
 				continue;
 			}
@@ -5118,9 +5151,6 @@ idEntity *idAI::FindEnemy ( bool inFov, bool forceNearest, float maxDistSqr ){
 		}
 		
 		if ( forceNearest ) {
-			if ( visRangeSqr > 0.0f && distSqr > visRangeSqr ) {
-				continue;
-			}
 			if ( !gameLocal.pvs.InCurrentPVS( pvs, actor->GetPVSAreas(), actor->GetNumPVSAreas() ) ) {
 				continue;
 			}
@@ -5135,7 +5165,11 @@ idEntity *idAI::FindEnemy ( bool inFov, bool forceNearest, float maxDistSqr ){
 
 		const bool withinAware = ( distSqr < localAwareRangeSqr );
 		const bool testFov = inFov && !withinAware;
-		if ( CanSeeFrom ( origin, actor, testFov ) ) {
+		// Enclosed vehicles hide their driver; trace visibility against the vehicle itself.
+		idEntity *sightTarget = ( actor->IsInVehicle() && actor->GetVehicleController().GetVehicle() )
+			? static_cast<idEntity *>( actor->GetVehicleController().GetVehicle() )
+			: static_cast<idEntity *>( actor );
+		if ( CanSeeFrom ( origin, sightTarget, testFov ) ) {
 			bestThreat = threat;
 			bestEnemy  = actor;
 		}
@@ -5427,7 +5461,8 @@ bool idAI::Speak( const char *lipsync, bool random ){
 	if ( random ) {
 		// If there is no lipsync then skip it
 		if ( spawnArgs.MatchPrefix ( lipsync ) ) {
-			lipsync = spawnArgs.RandomPrefix ( lipsync, gameLocal.random );
+			const char *prisonerLine = Awakening_PrisonerLine( spawnArgs, lipsync );
+			lipsync = prisonerLine ? prisonerLine : spawnArgs.RandomPrefix ( lipsync, gameLocal.random );
 		} else { 
 			lipsync = NULL;
 		}
@@ -5443,8 +5478,11 @@ bool idAI::Speak( const char *lipsync, bool random ){
 	}
 	
 	// openQ4: an enemy's growls and taunts have no transcript; subtitles
-	// leave them out unless the words really are transcribed
-	const int speechFlags = team != AITEAM_MARINE ? SSF_CREATURE_SPEECH : 0;
+	// leave them out unless the words really are transcribed. Helmeted
+	// Awakening marines whose alpha dialogue was recorded dry also get
+	// retail Quake 4's helmet voice filter.
+	const int speechFlags = ( team != AITEAM_MARINE ? SSF_CREATURE_SPEECH : 0 ) |
+		Awakening_SpeechFlags( this, lipsync );
 	if ( head ) {
 		speakTime = head->StartLipSyncing( lipsync, speechFlags );
 	} else {
@@ -5602,7 +5640,9 @@ void idAI::ScriptedStop ( void ) {
 	}
 	aifl.scriptedEndWithIdle = true;
 	aifl.scripted			 = false;
-	move.fl.noGravity		 = false;
+	if ( stateThread.CurrentStateIs( "State_ScriptedJumpDown" ) && !spawnArgs.GetBool( "animate_z" ) && !( flagOverrides & ( 1 << AIFLAGOVERRIDE_NOGRAVITY ) ) ) {
+		move.fl.noGravity = false;
+	}
 	StopMove( MOVE_STATUS_DONE );
 }
 
@@ -5619,9 +5659,25 @@ void idAI::ScriptedMove ( idEntity* destEnt, float minDist, bool endWithIdle ) {
 	//disable all temporary blocked reachabilities due to teammate obstacle avoidance
 	aiManager.UnMarkAllReachBlocked();
 	//attempt the move - NOTE: this *can* fail if there's no route or AAS obstacles are in the way!
-	const bool moveStarted = MoveToEntity ( destEnt, minDist );
+	// Two Prison flights cross gaps in the walking AAS. Only the marked
+	// leg uses direct steering. Retain normal flight physics and collisions.
+	const bool directFlight = move.moveType == MOVETYPE_FLY && destEnt && !gameLocal.isMultiplayer &&
+		spawnArgs.FindKey( "oq4_flyDirectTo" ) && FS_AwakeningActive() &&
+		!idStr::Icmp( spawnArgs.GetString( "oq4_flyDirectTo" ), destEnt->GetName() );
+	const bool moveStarted = directFlight ?
+		StartMove( MOVE_TO_POSITION_DIRECT, destEnt->GetPhysics()->GetOrigin(), 0, destEnt, NULL, minDist ) :
+		MoveToEntity( destEnt, minDist );
 	//re-enable all temporary blocked reachabilities due to teammate obstacle avoidance
 	aiManager.ReMarkAllReachBlocked();
+	// The prison script releases each marine with a single move to safety.
+	// Stop cell replies even across a mid-escape save (both fields are saved).
+	if ( moveStarted && !gameLocal.isMultiplayer && spawnArgs.FindKey( "lipsync_prisoner_free" ) && FS_AwakeningActive() ) {
+		SetTalkState( TALK_NEVER );
+		chatterTime = idMath::INT_MAX;
+		if ( !IsSpeaking() && Awakening_SquadChatter( this, "lipsync_prisoner_free" ) ) {
+			Speak( "lipsync_prisoner_free", true );
+		}
+	}
 
 	// A scripted move that cannot run is a hard progression blocker: the map
 	// script waits on scriptedDone() forever, or the sequence "completes"

@@ -330,6 +330,10 @@ typedef struct viewLight_s {
 	// Optional smooth shadow fade-out [0 = full shadow, 1 = faded out] below
 	// the minimum shadowable footprint (r_shadowMapDistanceFade, 0 when off).
 	float					shadowMapFade;
+	// True to omit specular contribution for this view light (REN-25).
+	bool					noSpecular;
+	// True for transient front-end synthesized emissive fill lights (REN-25).
+	bool					isEmissiveFillLight;
 } viewLight_t;
 
 
@@ -544,6 +548,9 @@ typedef struct viewDef_s {
 	// True if any surface added to this view has a subview material, letting
 	// R_GenerateSubViews skip scanning drawSurfs when none exist.
 	bool				hasSubviewSurfaces;
+	// Per-view list of in-world GUI emitters captured during R_RenderGuiSurf
+	// when r_emissiveFillLights is enabled (REN-25).
+	struct emissiveFillGuiRecord_s *emissiveFillGuiRecords;
 } viewDef_t;
 
 
@@ -769,6 +776,7 @@ typedef struct {
 	emptyCommand_t	*cmdHead, *cmdTail;		// may be of other command type based on commandId
 	int slot;
 	struct frameLightReceipt_s *lightReceipts;
+	int							debugHudFrame, debugHudGameMsec, debugHudWaitingMsec;
 	int backendAllocCount, backendFreeCount, backendTangentIndexes, backendShadowVolumes;
 	size_t backendStaticAllocBytes;
 } frameData_t;
@@ -1099,6 +1107,8 @@ public:
 	virtual void EndVideoCapture();
 	virtual bool ReloadGeneratedCacheImages();
 	virtual void			SetPortalSkyCaptureViewCallback( renderPortalSkyCaptureViewCallback_t callback );
+	void SetDebugHudTimings( int gameMsec, int waitingMsec ) override;
+	void GetDebugHudStats( renderDebugHudStats_t &stats ) const override;
 	virtual void			UnCrop();
 	virtual void			GetCardCaps( bool &oldCard, bool &nv10or20 );
 	virtual bool			UploadImage( const char *imageName, const byte *data, int width, int height );
@@ -1142,6 +1152,7 @@ public:
 	virtual bool			SetVRRenderTarget( int eye );
 	virtual void			GetVRFrameResult( renderVRFrameResult_t &result ) const;
 	virtual bool			PresentScaledScene( idRenderTexture *sceneColorTarget );
+	virtual void			BeginLowLatencyFrame( void );
 public:
 	// internal functions
 							idRenderSystemLocal( void );
@@ -1534,6 +1545,22 @@ extern idCVar r_hdrAdaptUpSpeed;		// adaptation speed when moving toward a brigh
 extern idCVar r_hdrAdaptDownSpeed;		// adaptation speed when moving toward a darker exposure
 extern idCVar r_hdrHighlightDesaturation;	// desaturate highlights before the final clamp
 extern idCVar r_hdrGamutCompression;	// compress saturated highlights before the final clamp
+extern idCVar r_dither;					// opt-in triangular-PDF blue-noise SDR output dithering (REN-15)
+extern idCVar r_ditherStrength;			// blue-noise dither amplitude in 8-bit quantization steps
+extern idCVar r_hdrToneMapCurve;		// filmic tone-mapping curve (0=Stock, 1=ACES, 2=AgX, 3=PBR Neutral, 4=Reinhard; REN-27)
+extern idCVar r_hdrHighlightKnee;		// highlight shoulder start knee (0.5 = stock default)
+extern idCVar r_hdrOverbrightHeadroom;	// extra headroom for additive self-illuminated peaks above 1.0
+extern idCVar r_hdrScotopic;			// opt-in scotopic low-light eye adaptation and dark-room grain
+extern idCVar r_hdrScotopicStrength;	// maximum scotopic desaturation / Purkinje cool shift
+extern idCVar r_hdrScotopicGrain;		// low-light blue-noise film grain amplitude
+extern idCVar r_hdrScotopicThreshold;	// adapted scene luminance below which scotopic vision engages
+extern idCVar r_hdrColorGradeLut;		// opt-in CPU-baked 3D-in-2D color-grading strip LUT preset (0=off, 1=custom, 2..5=presets)
+extern idCVar r_hdrLutStrength;			// 3D color-grading LUT blend strength
+extern idCVar r_hdrLutBlackLevel;		// black-point lift/crush baked into the color-grading LUT
+extern idCVar r_hdrLutShadows;			// RGB 3-band shadow tone multiplier for the color-grading LUT
+extern idCVar r_hdrLutMidtones;			// RGB 3-band midtone tone multiplier for the color-grading LUT
+extern idCVar r_hdrLutHighlights;		// RGB 3-band highlight tone multiplier for the color-grading LUT
+extern idCVar r_hdrLutBlendMode;		// 3D color-grading LUT blend operator (0=Normal, 1=Soft Light, 2=Overlay)
 extern idCVar r_hdrSRGBTextures;		// store diffuse material textures in sRGB formats when available
 extern idCVar r_hdrSRGB;				// enable final framebuffer sRGB conversion when available
 extern idCVar r_hdrDebugView;			// 0 = off, 1 = pre-tonemap heatmap, 2 = log-luminance view
@@ -1589,6 +1616,11 @@ extern idCVar cl_gunfov_adjust;		// weapon FOV aspect policy
 extern idCVar r_finish;					// force a call to glFinish() every frame
 extern idCVar r_frontBuffer;			// draw to front buffer for debugging
 extern idCVar r_swapInterval;			// controls platform swap interval / VSync
+extern idCVar r_vrr;					// variable refresh rate pacing (V-Sync on + cap below display refresh)
+extern idCVar r_lowLatency;				// Vulkan low-latency frame pacing (0=off, 1=on, 2=on+boost)
+extern idCVar r_lowLatencyStats;		// diagnostic: log periodic VK_NV_low_latency2 pipeline timings
+extern idCVar r_lowLatencyAvailable;	// read-only runtime flag: 1 when active Vulkan device supports Reflex or Anti-Lag
+extern idCVar r_lowLatencyStatus;		// read-only status token: reflex, antilag, requires_vulkan, unsupported
 extern idCVar r_disableVSyncDuringLevelLoad;	// temporarily bypass VSync while drawing blocking loading screens
 extern idCVar r_offsetFactor;			// polygon offset parameter
 extern idCVar r_offsetUnits;			// polygon offset parameter
@@ -1721,6 +1753,7 @@ extern idCVar r_ttfFontDebug;			// 1 = dump each TrueType glyph atlas to fs_save
 extern idCVar r_useShadowMap;			// 1 = use a simple shadow-map path for projected and point lights when supported
 extern idCVar r_shadowMapCSM;			// 1 = use projected-light cascaded shadow maps when shadow maps are enabled
 extern idCVar r_shadowMapHashedAlpha;		// 1 = use hashed alpha testing for perforated shadow-map casters when available
+extern idCVar r_shadowMapAlphaDensity;		// perforated shadow-map caster density multiplier (1.0 = full stock coverage; REN-22)
 extern idCVar r_shadowMapCharacterSelfShadow;	// 1 = animated characters ignore their materials' noSelfShadow under shadow-mapped lights
 extern idCVar r_shadowMapTranslucentMoments;	// 1 = accumulate experimental translucent shadow moments for blended casters
 extern idCVar r_shadowMapTranslucentDensity;	// density scale applied when resolving translucent shadow moments
@@ -1846,10 +1879,44 @@ bool R_HeatHazeDepthRejectCaptures( void );	// the haze may copy the depth for i
 extern idCVar r_softParticles;			// depth-fade eligible BSE particle surfaces against the opaque scene depth: -1 = by preset tier, 0 = off, 1 = on
 bool R_SoftParticlesEnabled( void );	// r_softParticles resolved: -1 is on from the Performance preset up
 extern idCVar r_softParticleFadeDistance;	// world-unit fade distance for r_softParticles
+// Opt-in environment-aware lit and absorbing raster smoke (REN-24)
+extern idCVar r_smokeLighting;			// 0 = off (stock particle shading), 1 = environment-aware lit/absorbing raster smoke
+extern idCVar r_smokeDarknessFade;		// strength of background/environment darkness attenuation (0..1)
+extern idCVar r_smokeDarknessFloor;		// minimum unlit smoke floor in pitch-dark corridors (0..1)
+extern idCVar r_smokeLightStrength;		// local scene-light 6-axis cube + dominant light modulation strength (0..2)
+extern idCVar r_smokeAbsorbDensity;		// absorbing soot and dense smoke core darkening / opacity boost (0..1.5)
+extern idCVar r_smokeForwardScatter;	// Henyey-Greenstein forward-scatter anisotropy g for backlit smoke (0..0.85)
 extern idCVar r_enhancedMaterials;		// 1 = use enhanced GLSL interaction shading for stock materials when supported
 extern idCVar r_enhancedMaterialNormalScale;	// tangent-space normal XY scale when enhanced material shading is enabled
 extern idCVar r_enhancedMaterialSpecularBoost;	// specular intensity scale when enhanced material shading is enabled
 extern idCVar r_enhancedMaterialFresnel;	// grazing-angle fresnel contribution when enhanced material shading is enabled
+extern idCVar r_decalLitHighlights;			// scale non-glowing _add decal rim stages by underlying surface light instead of glowing in darkness
+extern idCVar r_contactShadows;				// opt-in per-light screen-space contact shadows in direct interaction passes (REN-19)
+extern idCVar r_contactShadowsLength;		// screen-space contact shadow ray length in world units
+extern idCVar r_contactShadowsThickness;	// screen-space contact shadow surface thickness threshold in world units
+extern idCVar r_contactShadowsSteps;		// screen-space contact shadow depth march steps (4..16)
+extern idCVar r_contactShadowsStrength;		// maximum contact shadow darkening strength (0..1)
+extern idCVar r_contactShadowsSoftness;		// contact shadow edge softness ramp (0..1)
+extern idCVar r_contactShadowsBias;			// self-occlusion depth bias in world units for contact shadows
+extern idCVar r_contactShadowsFadeDist;		// view distance over which contact shadows fade out cleanly
+extern idCVar r_skinSubsurface;				// opt-in analytical skin/flesh subsurface scattering (REN-22)
+extern idCVar r_skinSubsurfaceWrap;			// RGB diffuse wrap width for analytical skin SSS
+extern idCVar r_skinSubsurfaceScatter;		// warm red-shifted terminator scatter strength for analytical skin SSS
+extern idCVar r_skinSubsurfaceShadowTint;	// warm red-shifted shadow penumbra tint for analytical skin SSS
+extern idCVar r_decalSurfaceResponse;		// opt-in physically reactive surface-modifying decals (REN-26)
+extern idCVar r_decalBloodRoughness;		// dielectric clearcoat roughness for wet blood decals (0.04..0.5)
+extern idCVar r_decalBloodSheen;			// Fresnel specular sheen strength for wet blood decals (0..2)
+extern idCVar r_decalBloodRelief;			// film-edge meniscus normal relief strength for wet blood decals (0..1)
+extern idCVar r_decalMatteRoughness;		// target surface roughness for matte grime/scorch decals (0.5..1)
+extern idCVar r_decalMatteSpecDamp;			// underlying specular suppression for matte grime/scorch decals (0..1)
+bool R_DecalStageUsesLitHighlightBlend( const idMaterial *shader, const shaderStage_t *stage );
+bool R_ContactShadowsViewActive( const viewDef_t *viewDef, bool rtShadowsActive );
+bool R_SkinSubsurfaceActiveForMaterial( const idMaterial *shader );
+int  R_DecalStageSurfaceCoverageMode( const shaderStage_t *stage );
+bool R_DecalSurfaceResponseViewEligible( const viewDef_t *viewDef );
+int  R_DecalSurface_CollectWetClearcoatLights( const viewDef_t *viewDef, const idVec3 &worldCenter,
+		float outPosRadius[ 4 ][ 4 ], float outColor[ 4 ][ 4 ] );
+idImage *RB_ActiveDecalSurfaceMaskImage( const viewDef_t *viewDef );
 extern idCVar r_useDeferredTangents;	// 1 = don't always calc tangents after deform
 extern idCVar r_useCachedDynamicModels;	// 1 = cache snapshots of dynamic models
 extern idCVar r_useRepeatedStateReuse;	// 1 = keep model-space dynamic snapshots across transform-only entity updates
@@ -1901,6 +1968,21 @@ extern idCVar r_skipAmbient;			// bypasses all non-interaction drawing
 extern idCVar r_skipNewAmbient;			// bypasses all vertex/fragment program ambients
 extern idCVar r_forceAmbient;			// level of the ambient light added over the whole map
 const idMaterial *R_ForcedAmbientLightMaterial( void );	// that light's generated shader (RenderWorld.cpp)
+// Opt-in auto-synthesized emissive-surface and in-world GUI fill lights (REN-25).
+extern idCVar r_emissiveFillLights;
+extern idCVar r_emissiveFillMaxLights;
+extern idCVar r_emissiveFillRadius;
+extern idCVar r_emissiveFillCone;
+extern idCVar r_emissiveFillFalloff;
+extern idCVar r_emissiveFillIntensity;
+extern idCVar r_emissiveFillSaturation;
+extern idCVar r_emissiveFillSpecular;
+extern idCVar r_emissiveFillGui;
+extern idCVar r_emissiveFillSurfaces;
+extern idCVar r_emissiveFillWeapon;
+extern idCVar r_emissiveFillWeaponRadius;
+extern idCVar r_emissiveFillMaxDist;
+extern idCVar r_showEmissiveFillLights;
 extern idCVar r_useLightGrid;			// enable indirect diffuse from precomputed irradiance volumes
 extern idCVar r_lightGridIntensity;		// scales baked light-grid indirect diffuse contribution
 extern idCVar r_lightGridVisibilityFloor;	// minimum light-grid probe visibility after falloff
@@ -1932,8 +2014,16 @@ const float RB_PLAYER_RIMLIGHT_MAX_POWER = 8.0f;
 const float RB_PLAYER_RIMLIGHT_MIN_FLOOR = 0.0f;
 const float RB_PLAYER_RIMLIGHT_MAX_FLOOR = 1.0f;
 
+// Player outline occluded-segment alpha ladder (0 hides behind-wall segments,
+// 1 matches visible strength). Default 0.55 dims occluded X-ray rings so
+// line-of-sight and behind-wall segments read apart at a glance.
+const float RB_PLAYER_OUTLINE_MIN_OCCLUDED_ALPHA = 0.0f;
+const float RB_PLAYER_OUTLINE_MAX_OCCLUDED_ALPHA = 1.0f;
+const float RB_PLAYER_OUTLINE_DEFAULT_OCCLUDED_ALPHA = 0.55f;
+
 extern idCVar r_playerRimlightPower;	// player rimlight falloff exponent
 extern idCVar r_playerRimlightFloor;	// player rimlight floor, keeps a sliver of colour on camera-facing surfaces
+extern idCVar r_playerOutlineOccludedAlpha;	// alpha multiplier for behind-wall see-through outline segments
 extern idCVar r_skipSubviews;			// 1 = don't render any mirrors / cameras / etc
 extern idCVar r_skipSubviewClip;		// 1 = mirror views keep no clip plane
 extern idCVar r_skipGuiShaders;			// 1 = don't render any gui elements on surfaces
@@ -2137,6 +2227,7 @@ const int GLS_POLYMODE_LINE						= 0x00002000;
 
 const int GLS_DEPTHFUNC_ALWAYS					= 0x00010000;
 const int GLS_DEPTHFUNC_EQUAL					= 0x00020000;
+const int GLS_DEPTHFUNC_GREATER					= 0x00080000;
 const int GLS_DEPTHFUNC_LESS					= 0x0;
 
 const int GLS_ATEST_EQ_255						= 0x10000000;

@@ -152,7 +152,7 @@ void idAI::SpawnNetworkReplica( void ) {
 		physicsObj.SetClipMask( MASK_MONSTERSOLID );
 	}
 	idVec3 gravity = spawnArgs.GetVector( "gravityDir", "0 0 -1" );
-	gravity *= g_gravity.GetFloat();
+	gravity *= gameLocal.isMultiplayer ? g_mp_gravity.GetFloat() : g_gravity.GetFloat();
 	physicsObj.SetGravity( gravity );
 	physicsObj.SetOrigin( GetPhysics()->GetOrigin() );
 	SetPhysics( &physicsObj );
@@ -309,32 +309,62 @@ bool idAI::HordeTeleportTo( const idVec3 &origin, const idAngles &angles ) {
 	if ( networkReplica || aifl.dead ) {
 		return false;
 	}
-	// a destination placed for a player can be tight for a bigger hull: try
-	// the spot itself, then two hull-scaled rings around it, each a little raised
+	// a destination placed for a player can be tight for a bigger hull (or briefly
+	// occupied by the player who just exited): try the spot itself, then two
+	// hull-scaled rings biased in front of the teleporter's exit facing
 	const idBounds &hullBounds = physicsObj.GetBounds();
 	const float hullHalf = Max( 24.0f, Max( hullBounds[1][0] - hullBounds[0][0], hullBounds[1][1] - hullBounds[0][1] ) * 0.5f );
 	const float rings[ 2 ] = { hullHalf + 16.0f, hullHalf * 2.0f + 24.0f };
+	static const float angleOffsetsDeg[ 8 ] = { 0.0f, 45.0f, -45.0f, 90.0f, -90.0f, 135.0f, -135.0f, 180.0f };
+	const float baseYawRad = DEG2RAD( angles.yaw );
 	idVec3 dest;
 	bool clear = false;
-	for ( int attempt = 0; attempt <= 16 && !clear; attempt++ ) {
-		const float radius = ( attempt == 0 ) ? 0.0f : rings[ ( attempt - 1 ) / 8 ];
-		const float angle = ( attempt == 0 ) ? 0.0f : ( ( attempt - 1 ) % 8 ) * ( idMath::TWO_PI / 8.0f );
-		dest = origin + idVec3( idMath::Cos( angle ) * radius, idMath::Sin( angle ) * radius, attempt == 0 ? CM_CLIP_EPSILON : 8.0f );
+	auto tryDest = [&]( const idVec3 &cand ) -> bool {
+		if ( gameLocal.Contents( this, cand + idVec3( 0.0f, 0.0f, 16.0f ), NULL, mat3_identity, CONTENTS_LAVA | CONTENTS_SLIME, this ) != 0 ) {
+			return false;
+		}
 		trace_t tr;
-		gameLocal.TraceBounds( this, tr, dest, dest, hullBounds, MASK_MONSTERSOLID, this );
-		clear = tr.fraction >= 1.0f && tr.c.contents == 0 && gameLocal.Contents( this, dest, physicsObj.GetClipModel(), mat3_identity,
-			MASK_MONSTERSOLID, this ) == 0;
+		gameLocal.TraceBounds( this, tr, cand, cand, hullBounds, MASK_MONSTERSOLID, this );
+		return tr.fraction >= 1.0f && tr.c.contents == 0 &&
+			gameLocal.Contents( this, cand, physicsObj.GetClipModel(), mat3_identity, MASK_MONSTERSOLID, this ) == 0;
+	};
+	dest = origin + idVec3( 0.0f, 0.0f, CM_CLIP_EPSILON );
+	clear = tryDest( dest );
+	if ( !clear ) {
+		dest = origin + idVec3( 0.0f, 0.0f, 8.0f );
+		clear = tryDest( dest );
+	}
+	for ( int ring = 0; ring < 2 && !clear; ring++ ) {
+		for ( int a = 0; a < 8 && !clear; a++ ) {
+			const float ang = baseYawRad + DEG2RAD( angleOffsetsDeg[ a ] );
+			const float dx = idMath::Cos( ang ) * rings[ ring ];
+			const float dy = idMath::Sin( ang ) * rings[ ring ];
+			dest = origin + idVec3( dx, dy, CM_CLIP_EPSILON );
+			clear = tryDest( dest );
+			if ( !clear ) {
+				dest = origin + idVec3( dx, dy, 8.0f );
+				clear = tryDest( dest );
+			}
+		}
 	}
 	if ( !clear ) {
 		return false;
 	}
 	physicsObj.SetOrigin( dest );
 	physicsObj.SetLinearVelocity( vec3_origin );
+	jumpPadActive = false;
+	jumpPadSteered = false;
+	hordeRoutingLink = false;
+	physicsObj.UseVelocityMove( false );
+	hordeCrowdBlockedSince = 0;
+	hordeFireBlockedSince = 0;
+	hordeNextAttackSearchTime = 0;
 	gameLocal.InvalidateMPLagCompensationEntity( this );
 	viewAxis = angles.ToMat3();
 	move.current_yaw = move.ideal_yaw = angles.yaw;
 	UpdateVisuals();
 	StopMove( MOVE_STATUS_DONE );
+	HordeTrackEnemy();
 	ForceTacticalUpdate();
 	return true;
 }
@@ -702,6 +732,9 @@ void idAI::ApplyHordeMarkerOverlay( void ) {
 	if ( wanted == hordeMarkerOverlay ) {
 		return;
 	}
+	if ( freezeOverlay == NULL && retchBuffOverlay == NULL && hordeMarkerOverlay == NULL ) {
+		statusBaseOverlay = renderEntity.overlayShader;
+	}
 	hordeMarkerOverlay = wanted;
 	UpdateStatusOverlay();
 }
@@ -906,7 +939,8 @@ void idAI::ApplyNetworkAnimations( bool snap ) {
 			// the start time is on the server clock, which a client shares, so a
 			// late snapshot joins the animation where the server already is
 			const int start = Min( want.startTime, gameLocal.time );
-			if ( want.anim != have.anim || want.cycle != have.cycle || want.startTime != have.startTime ) {
+			const bool startedAnim = ( want.anim != have.anim || want.cycle != have.cycle || want.startTime != have.startTime );
+			if ( startedAnim ) {
 				if ( want.cycle ) {
 					animator.CycleAnim( channel, want.anim, start, blend );
 				} else {
@@ -915,7 +949,7 @@ void idAI::ApplyNetworkAnimations( bool snap ) {
 			}
 			idAnimBlend *current = animator.CurrentAnim( channel );
 			if ( current != NULL && current->GetPlaybackRate() != want.rate ) {
-				current->SetPlaybackRate( gameLocal.time, want.rate );
+				current->SetPlaybackRate( startedAnim ? start : gameLocal.time, want.rate );
 			}
 		}
 		have = want;

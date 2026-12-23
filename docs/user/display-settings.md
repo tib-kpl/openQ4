@@ -15,9 +15,9 @@ The Display page has four tabs, and after 0.15.0 a fifth, **Experimental** (in 0
 | Tab | What it holds |
 |---|---|
 | **Graphics** | Performance Preset, Auto-Detect, Rendering Backend, Rendering Device, Restart Renderer, UI Scale, Text Size, UI Aspect |
-| **Screen** | Display Device, Expand Across Displays, Window Mode, V-Sync, Frame Rate Cap, HDR Output and its levels, window size, Display Resolution, custom fullscreen size, Refresh Rate |
+| **Screen** | Display Device, Expand Across Displays, Window Mode, V-Sync, Frame Rate Cap, Variable Refresh Rate (VRR), HDR Output and its levels, window size, Display Resolution, custom fullscreen size, Refresh Rate, Low Latency (NVIDIA Reflex / AMD Anti-Lag on Vulkan) |
 | **Image Quality** | Brightness, Resolution Scale, MSAA, Post AA Mode, Anisotropic Filtering, specular, bump maps, detailed sky, ambient light |
-| **Effects** | Lighting: Shadows, character self-shadows, Irradiance Volumes, Preload Light Grids. Post-processing: Bloom, Ambient Occlusion, HDR Tonemap, Motion Blur, Depth of Field, CRT Emulation |
+| **Effects** | Lighting: Shadows, character self-shadows, Contact Shadows, Skin Subsurface, Lit Decal Highlights, Irradiance Volumes, Preload Light Grids. Post-processing: Bloom, Ambient Occlusion, HDR Tonemap, Motion Blur, Depth of Field, CRT Emulation |
 | **Experimental** | After 0.15.0. Advanced lighting: Volumetric Lighting, Volumetric Detail, Screen-Space Reflections, Screen-Space Bounce Light, Ray Tracing. Performance: Dynamic Resolution, Lowest Resolution, GPU Skinning. See [Experimental features](#experimental-features) |
 
 **Frame Rate Cap**, **Anisotropic Filtering**, **Shadow Maps** and **Motion Blur** are not in 0.14.1, where only the presets and the console set them. Choosing a preset still sets all four; change one afterwards and the rest of the preset stays as it was.
@@ -68,6 +68,14 @@ Brightness, exposure, CRT emulation and the experimental rendering modes are sep
 | **Soft (Ultra)** | Every shadow setting at its highest, including sharper point-light shadows. The most expensive. | Maximum |
 
 The list reads **Custom** when your shadow settings match none of these, which only happens if you set the shadow console variables yourself. Choosing a level replaces them with that level's values. [Shadow mapping](shadow-mapping.md) explains each level's settings.
+
+**After 0.15.0: lighting refinements.** Four opt-in lighting controls on **Settings → Display → Effects** apply immediately without **Apply Changes** and are left alone by presets (all off by default):
+
+- **Contact Shadows** (`r_contactShadows 1`): adds short per-light screen-space shadows that ground small geometry — feet, pickups, pipes, trim and view-weapon crevices — where shadow-map resolution leaves small contact gaps. Automatically stands down when hardware ray-traced shadows (`r_rayTracing 1`) are active; waits on OpenGL ES.
+- **Skin Subsurface** (`r_skinSubsurface 1`): softens and warms lighting on character skin and organic Strogg flesh with RGB wrapped diffuse and red-shifted shadow-edge scattering while leaving armor, glass and world architecture untouched. Works across classic, PBR and hybrid ray-traced lighting; waits on OpenGL ES.
+- **Lit Decal Highlights** (`r_decalLitHighlights 1`): modulates bright additive bullet-hole and cracked-glass decal highlight stages by the lit surface underneath so impacts do not glow uniformly in dark rooms.
+- **Reactive Decals** (`r_decalSurfaceResponse 1`): makes blood splatters and grime/scorch decals physically modify the surface underneath — wet blood gains shadow-gated Fresnel specular sheen, meniscus film-edge relief and glossy reflections, while matte scorch, soot and dirt dull specular glare, mask PBR metalness and break up screen-space reflections without affecting painted signs or glowing embers. Works across OpenGL and Vulkan; waits on OpenGL ES.
+- In the console, `r_shadowMapAlphaDensity` (default `1.0`) also lets shadow-mapped alpha-tested grates, fences and foliage cast softer partial-opacity shadows when lowered below `1.0`, `r_smokeLighting 1` adds environment-aware dark-corridor fade, local scene-light tinting and absorbing soot density to soft smoke/steam/dust particles without hardware ray tracing, and `r_emissiveFillLights 1` synthesizes bounded projected fill lights from bright in-world GUI consoles, emissive panels and glowing view weapons without editing maps.
 
 ### Custom settings
 
@@ -236,7 +244,11 @@ Notes:
 
 **Settings → Display → Screen → V-Sync** locks frames to your display's refresh to stop tearing. It applies as soon as you press **Apply Changes**, with no restart and no keep-or-revert question.
 
-Each preset sets a **frame-rate cap**. Change it on **Settings → Display → Screen → Frame Rate Cap** (not in 0.14.1): 30 to 360 frames a second, or **Unlimited**. In the console, `com_maxfps` sets any cap (`0` removes it); the menu shows no choice for a cap it doesn't list. With V-Sync on and a variable-refresh display (G-Sync, FreeSync), cap a few frames under the refresh rate, for example `com_maxfps 237` on a 240 Hz display, so frames never wait for the next refresh. A minimized or hidden window draws at most 60 frames a second.
+Each preset sets a **frame-rate cap**. Change it on **Settings → Display → Screen → Frame Rate Cap** (not in 0.14.1): 30 to 360 frames a second, or **Unlimited**. In the console, `com_maxfps` sets any cap (`0` removes it); the menu shows no choice for a cap it doesn't list. A minimized or hidden window draws at most 60 frames a second.
+
+**Variable Refresh Rate (after 0.15.0):** turn on **Settings → Display → Screen → Variable Refresh Rate** (`r_vrr 1`) on G-SYNC, FreeSync and Adaptive-Sync monitors. It applies at once on both Vulkan and OpenGL: openQ4 keeps V-Sync enabled and automatically caps presentation slightly below your display's active refresh rate (for example 138 FPS at 144 Hz or 224 FPS at 240 Hz, unless you set a lower `com_maxfps`), eliminating tearing without hitting the fixed-refresh V-Sync latency wall.
+
+**Low Latency (after 0.15.0, Vulkan):** choose **Settings → Display → Screen → Low Latency** (`r_lowLatency`) to minimize the CPU-to-GPU render queue on supported GPUs. On NVIDIA GPUs (`VK_NV_low_latency2`, NVIDIA Reflex), **On** (`1`) aligns frame start just before GPU completion and **On + Boost** (`2`) also requests higher GPU clocks. On AMD GPUs (`VK_AMD_anti_lag`, AMD Anti-Lag), **On** (`1`) enables driver input-to-present pacing. Changes take effect immediately; run `rendererLowLatencyInfo` in the console (or set `r_lowLatencyStats 1` on NVIDIA Reflex) to inspect driver-reported pipeline timings.
 
 On a Steam Deck, openQ4 applies a Deck-friendly cap while `com_maxfps` is still at its default of 240; any other value you set is kept. See the [Steam Deck guide](steam-deck.md#performance).
 
@@ -487,16 +499,19 @@ Set them on the main menu's **Multiplayer → Preferences** page, on the **Appea
 | Setting | Default | What it does |
 |---|---:|---|
 | `cl_player_outline_enemy` | `0` | Opponent outline strength (`0` to `1`). |
-| `cl_player_outline_team` | `0` | Teammate outline strength (`0` to `1`). Teammate outlines show through walls. |
+| `cl_player_outline_team` | `0` | Teammate outline strength (`0` to `1`). Teammate outlines show through walls (dimmed behind cover). |
 | `cl_player_outline_width` | `2.0` | Outline width in screen pixels (`0.5` to `6.0`). |
-| `cl_player_rimlight_enemy` | `0` | Opponent rim-light strength (`0` to `1`): a glow around the edge of the body. |
+| `cl_player_outline_through_walls` | `1` | Through-wall outlines: `0` never (line of sight only), `1` teammates and spectators, `2` spectators only. Not in the menus. |
+| `cl_player_outline_distance_fade` | `1` | Gently tapers wide outlines at long distance (`320`–`1600` units) down to at least `1` px so distant silhouettes stay crisp. Not in the menus. |
+| `cl_player_rimlight_enemy` | `0` | Opponent rim-light strength (`0` to `1`): a hue-preserving edge glow around the body. |
 | `cl_player_rimlight_team` | `0` | Teammate rim-light strength (`0` to `1`). |
-| `cl_player_visibility_enemy_color` | `1 0.12 0.05` | Opponent outline and rim-light colour (red, green, blue from `0` to `1`). |
-| `cl_player_visibility_team_color` | `0.1 0.85 0.25` | Teammate outline and rim-light colour. |
+| `cl_player_visibility_enemy_color` | `1 0.12 0.05` | Opponent outline and rim-light colour (`0`–`1` RGB, `0`–`255` RGB, `#hex`, or a colour name like `red` or `cyan`). |
+| `cl_player_visibility_team_color` | `0.1 0.85 0.25` | Teammate outline and rim-light colour (`0`–`1` RGB, `0`–`255` RGB, `#hex`, or a colour name). |
 | `cl_player_brightskin_enemy` | `0` | Opponent bright-skin strength (`0` to `1`). |
 | `cl_player_brightskin_team` | `0` | Teammate bright-skin strength (`0` to `1`). |
 | `cl_player_brightskin_enemy_color` | `1 0.05 0.02` | Opponent bright-skin colour. |
 | `cl_player_brightskin_team_color` | `0.05 1 0.22` | Teammate bright-skin colour. |
+| `r_playerOutlineOccludedAlpha` | `0.55` | Opacity multiplier for behind-wall segments of see-through outlines (`0` hides occluded segments, `1` matches visible strength). Not in the menus. |
 | `r_playerRimlightPower` | `2.0` | Rim-light falloff (`0.25` to `8.0`); higher keeps the glow tight to the outline. Not in the menus. |
 | `r_playerRimlightFloor` | `0` | Tints the whole body by this fraction of the rim strength (`0` to `1`), so a player facing you is still tinted. Not in the menus. |
 
@@ -510,8 +525,8 @@ seta cl_player_outline_width 2.0
 
 Notes:
 
-- The outline is a ring of constant width just outside the player's silhouette, at any distance and on any screen shape.
-- Only teammate outlines show through walls, so you can find allies anywhere on the map. Rim light and bright skins only appear where you can actually see the player.
+- The outline is a screen-space silhouette ring that holds its pixel width across any aspect ratio and smoothly tapers at long distance when `cl_player_outline_distance_fade 1` is enabled.
+- By default (`cl_player_outline_through_walls 1`), teammate and spectator outlines show through walls with occluded segments dimmed by `r_playerOutlineOccludedAlpha` (`0.55`), while visible opponent outlines always take priority over behind-wall allies. Rim light and bright skins stay depth-tested, and opponents carrying Invisibility are never highlighted.
 - The rim light needs GLSL shader support; without it the console says so once, and the outline and bright skin still work. Without GLSL the outline width is approximate.
 - Bots are treated like any other player.
 - `r_skipPlayerVisibilityEffects 1` turns all three effects off, for clean screenshots or comparisons. If a setting seems to do nothing, `g_showPlayerVisibilityEffects 1` prints whether the effects reached each player, or why they were skipped.
@@ -609,6 +624,12 @@ Settings ("console variables") can be typed in the console or added to your conf
 | Setting | Default | What it does |
 |---|---:|---|
 | `r_swapInterval` | `0` | V-Sync: `0` off, `1` on. |
+| `r_vrr` | `0` | Variable refresh rate pacing (after 0.15.0): `1` keeps V-Sync on and caps just below the display's active refresh rate for G-SYNC, FreeSync and Adaptive-Sync displays. |
+| `r_lowLatency` | `0` | Vulkan low-latency frame pacing (after 0.15.0): `0` off, `1` on (NVIDIA Reflex / AMD Anti-Lag), `2` on + boost (NVIDIA Reflex higher GPU clocks; acts as `1` on AMD Anti-Lag). |
+| `r_lowLatencyStats` | `0` | Diagnostic (Vulkan NVIDIA Reflex): `1` logs periodic driver pipeline latency timings (works with `r_lowLatency 0` for A/B comparison). |
+| `r_lowLatencyAvailable` | (read-only) | `1` when the active Vulkan device supports `VK_NV_low_latency2` or `VK_AMD_anti_lag`. |
+| `r_lowLatencyStatus` | (read-only) | Low-latency capability token: `reflex`, `antilag`, `requires_vulkan` or `unsupported`. |
+| `rendererLowLatencyInfo` | | Prints VRR state, active Vulkan low-latency backend and the latest driver latency report. |
 | `com_maxfps` | `240` | Frame-rate cap; `0` removes it. |
 | `com_steamDeckAutoFrameCap` | `1` | On a Steam Deck, applies a Deck-friendly cap while `com_maxfps` is still `240`. `0` turns this off. |
 | `com_steamDeckFrameCap` | `0` | The Steam Deck cap; `0` uses the display's refresh rate within a Deck-friendly range. |
@@ -617,6 +638,78 @@ Settings ("console variables") can be typed in the console or added to your conf
 | `g_presentationInterpolation` | `1` | Draws motion between game ticks; `0` returns to the 60 Hz tick. |
 | `in_presentationView` | `0` | `1` turns on late look. |
 | `com_latencyFlash` | `0` | Draws a white bar down the left edge on the first frame after you fire, for click-to-screen latency testers such as NVIDIA LDAT or OSLTT. Leave off for play. |
+
+### Lighting refinements
+
+All off (`0`) or neutral (`1.0`) by default; changes apply on the next frame (after 0.15.0).
+
+| Setting | Default | What it does |
+|---|---:|---|
+| `r_contactShadows` | `0` | Per-light screen-space contact shadows (`1` on, OpenGL and Vulkan; automatically bypassed when `r_rayTracing 1` RT shadows are active). |
+| `r_contactShadowsLength` | `12.0` | View-space ray march length in world units (`1.0` to `48.0`). |
+| `r_contactShadowsThickness` | `4.5` | Assumed occluder depth thickness in world units (`0.25` to `32.0`). |
+| `r_contactShadowsSteps` | `8` | Depth march samples per light interaction (`4` to `16`). |
+| `r_contactShadowsStrength` | `0.85` | Maximum contact-shadow darkening (`0.0` to `1.0`). |
+| `r_contactShadowsSoftness` | `0.35` | Soft occlusion ramp transition (`0.05` to `1.0`). |
+| `r_contactShadowsBias` | `0.35` | Grazing-angle start bias in world units (`0.0` to `4.0`). |
+| `r_contactShadowsFadeDist` | `768.0` | World-space distance fade-out end in units (`64.0` to `4096.0`). |
+| `r_shadowMapAlphaDensity` | `1.0` | Perforated cutout shadow-caster density (`0.0` to `1.0`). `1.0` keeps solid alpha-tested cutouts; lower values use ordered dithering so grates and fences cast tunable partial-opacity shadows through PCF. |
+| `r_skinSubsurface` | `0` | Analytical skin/flesh subsurface scattering on eligible character and organic Strogg materials (`1` on, OpenGL and Vulkan). |
+| `r_skinSubsurfaceWrap` | `0.42` | RGB wrapped-diffuse factor across the terminator (`0.0` to `1.0`). |
+| `r_skinSubsurfaceScatter` | `0.35` | Warm subsurface scattering intensity (`0.0` to `1.0`). |
+| `r_skinSubsurfaceShadowTint` | `0.45` | Warm red-shifted shadow-edge penumbra tint strength (`0.0` to `1.0`). |
+| `r_decalLitHighlights` | `0` | Modulates bright additive bullet-hole and cracked-glass decal highlights by the lit surface underneath (`1` on) so impacts stay dark in unlit areas. |
+| `r_decalSurfaceResponse` | `0` | Physically reactive surface-modifying decals (`1` on, OpenGL and Vulkan): wet blood gains shadow-gated Fresnel specular sheen, meniscus relief and glossy SSR response; matte scorch/grime/dirt roughen glossy surfaces, damp specular, mask PBR metalness and break up SSR. |
+| `r_decalBloodRoughness` | `0.12` | Dielectric clearcoat roughness (`0.04` to `0.50`) for reactive wet blood and slime decals. |
+| `r_decalBloodSheen` | `0.85` | Fresnel clearcoat specular sheen intensity (`0.0` to `2.0`) for reactive wet blood decals. |
+| `r_decalBloodRelief` | `0.35` | Film-edge meniscus normal relief strength (`0.0` to `1.0`) for reactive wet blood decals. |
+| `r_decalMatteRoughness` | `0.92` | Target surface roughness (`0.50` to `1.0`) applied over reactive matte grime, dirt and scorch decals. |
+| `r_decalMatteSpecDamp` | `0.85` | Underlying specular highlight suppression (`0.0` to `1.0`) over reactive matte grime, dirt and scorch decals. |
+| `r_emissiveFillLights` | `0` | Auto-synthesizes bounded dynamic projected fill lights from bright in-world GUI screens, emissive world/prop panels and glowing view weapons (`1` on, OpenGL and Vulkan; auto-bypassed when `r_rayTracing 2` path tracing is active). |
+| `r_emissiveFillMaxLights` | `8` | Maximum synthesized emissive fill lights per view (`1` to `32`), ranked by proximity, portal area and brightness. |
+| `r_emissiveFillRadius` | `128.0` | Forward reach soft cap in world units for console and surface fill lights (`24.0` to `384.0`; automatically clamped against facing walls). |
+| `r_emissiveFillCone` | `120.0` | Projected spotlight cone spread in degrees (`45.0` to `155.0`). |
+| `r_emissiveFillFalloff` | `2.0` | Forward distance falloff exponent (`0.5` to `4.0`; `1.0` linear, `2.0` quadratic). |
+| `r_emissiveFillIntensity` | `0.65` | Overall fill-light brightness scale (`0.0` to `2.0`). |
+| `r_emissiveFillSaturation` | `1.15` | Fill-light color saturation multiplier (`0.0` grayscale to `2.0` vivid). |
+| `r_emissiveFillSpecular` | `1` | `1` allows specular highlights from synthesized fill lights; `0` restricts them to diffuse-only local bounce. |
+| `r_emissiveFillGui` | `1` | `1` synthesizes fill lights from bright in-world GUI consoles and screens. |
+| `r_emissiveFillSurfaces` | `1` | `1` synthesizes fill lights from emissive world and prop surfaces. |
+| `r_emissiveFillWeapon` | `1` | `1` synthesizes short-range fill light from glowing view-weapon displays and coils. |
+| `r_emissiveFillWeaponRadius` | `56.0` | Reach soft cap in world units for view-weapon emissive fill (`16.0` to `160.0`). |
+| `r_emissiveFillMaxDist` | `768.0` | Maximum camera distance in world units for synthesized fill lights (`128.0` to `4096.0`, smoothly faded over the outer 30%). |
+| `r_showEmissiveFillLights` | `0` | Debug overlay drawing origins, forward normals and bounding volumes of active synthesized fill lights. |
+| `rendererEmissiveFillStatus` | | Console command printing active fill-light settings, candidate counts, linked receivers and CPU time (`verbose` lists each active light). |
+| `r_smokeLighting` | `0` | Environment-aware lit and absorbing raster smoke (`1` on, OpenGL and Vulkan; cooperates with `r_rtLitParticles` under Vulkan ray tracing so RT-lit alpha smoke is never double-lit). Attenuates self-lit smoke in dark halls, samples nearby colored lights into a 6-axis directional ambient cube plus dominant forward-scattering light, and darkens absorbing soot plumes while leaving fire, sparks, plasma and emissive FX untouched. |
+| `r_smokeDarknessFade` | `0.75` | Strength of background-luminance dark-corridor attenuation on lit raster smoke (`0.0` to `1.0`). |
+| `r_smokeDarknessFloor` | `0.18` | Minimum residual luminance floor for unlit smoke in pitch-dark corridors (`0.0` to `1.0`). |
+| `r_smokeLightStrength` | `1.0` | Local scene-light 6-axis directional cube and prime-light modulation strength (`0.0` to `2.0`). |
+| `r_smokeAbsorbDensity` | `0.65` | Absorbing soot core darkening and alpha-absorption density multiplier (`0.0` to `1.5`). |
+| `r_smokeForwardScatter` | `0.35` | Henyey-Greenstein forward-scattering anisotropy `g` for backlit smoke plumes (`0.0` to `0.85`). |
+| `rendererSmokeLightingStatus` | | Console command printing active smoke-lighting settings, lit/soot/additive/RT-bypassed/skipped-emissive surface counts and CPU time (`verbose` lists per-surface lighting samples). |
+
+### Tone mapping, color grading and dithering
+
+All off (`0`) or neutral by default; changes apply on the next frame across OpenGL and Vulkan (after 0.15.0).
+
+| Setting | Default | What it does |
+|---|---:|---|
+| `r_dither` | `0` | Opt-in 64×64 triangular-PDF blue-noise output dithering (`1` on) that removes 8-bit luminance banding in dark interiors, fog, and volumetric haze. Automatically bypassed when HDR10/scRGB display output (`r_hdrOutput`) is active. |
+| `r_ditherStrength` | `1.0` | Blue-noise dithering amplitude in 8-bit quantization steps (`0.0` to `2.0`; `1.0` = `±1/255` TPDF). |
+| `r_hdrToneMapCurve` | `0` | Filmic tone-mapping curve when `r_hdrToneMap 1`: `0` Stock (default), `1` ACES Filmic, `2` AgX, `3` Khronos PBR Neutral, `4` Extended Reinhard. |
+| `r_hdrHighlightKnee` | `0.5` | Highlight compression shoulder start (`0.1` to `0.95`), also aligned with Vulkan HDR10/scRGB shoulder expansion. |
+| `r_hdrOverbrightHeadroom` | `0.0` | Additive self-illumination/emissive overbright headroom (`0.0` to `1.0`) preserving detail in very bright plasma, fire and strobe peaks. |
+| `r_hdrScotopic` | `0` | Opt-in scotopic low-light eye-adaptation cues (`1` on): subtle cool Purkinje shadow desaturation and fine low-light blue-noise grain coupled to adapted exposure. |
+| `r_hdrScotopicStrength` | `0.35` | Maximum scotopic Purkinje shadow desaturation strength (`0.0` to `1.0`). |
+| `r_hdrScotopicGrain` | `0.018` | Low-light scotopic blue-noise grain amplitude (`0.0` to `0.15`). |
+| `r_hdrScotopicThreshold` | `0.12` | Adapted scene luminance threshold below which scotopic cues ramp in when `r_hdrAutoExposure 1` (`0.01` to `1.0`). |
+| `r_hdrColorGradeLut` | `0` | Opt-in CPU-baked 3D color-grading strip LUT: `0` Off, `1` Identity / Custom 3-Band, `2` Strogg Cold Steel, `3` Marine Warm Amber, `4` High-Contrast Filmic, `5` Bleach Bypass. |
+| `r_hdrLutStrength` | `1.0` | Blend factor for the active 3D color-grading LUT (`0.0` to `1.0`). |
+| `r_hdrLutBlackLevel` | `0.0` | Black-level lift/crush inside the baked 3D LUT (`-0.25` to `0.25`). |
+| `r_hdrLutShadows` | `"1.0 1.0 1.0"` | 3-band shadow RGB multiplier for the baked 3D LUT. |
+| `r_hdrLutMidtones` | `"1.0 1.0 1.0"` | 3-band midtone RGB multiplier for the baked 3D LUT. |
+| `r_hdrLutHighlights` | `"1.0 1.0 1.0"` | 3-band highlight RGB multiplier for the baked 3D LUT. |
+| `r_hdrLutBlendMode` | `0` | 3D LUT blend operator: `0` Normal, `1` Soft Light, `2` Overlay. |
 
 ### Renderer
 
@@ -631,10 +724,14 @@ Settings ("console variables") can be typed in the console or added to your conf
 | `r_vkRenderThread` | `0` | Experimental Vulkan render thread mode (`0` to `2`). |
 | `r_vkStaticGeometry` | `1` | Vulkan keeps level geometry on the graphics card instead of copying it every frame. `0` copies every frame, as before; the picture is the same either way. |
 | `r_vkStaticGeometryMegs` | `96` | MiB set aside for that geometry (8 to 512). Applies after **Restart Renderer** or `vid_restart`. |
+| `r_vkDiagnosticCheckpoints` | `0` | Diagnostic (Vulkan, NVIDIA `VK_NV_device_diagnostic_checkpoints`, after 0.15.0): `1` records command-buffer breadcrumbs and automatically dumps active GPU queue checkpoints on `VK_ERROR_DEVICE_LOST`. Applies on `vid_restart`. |
+| `r_vkPipelineExecutableInfo` | `0` | Diagnostic (Vulkan, `VK_KHR_pipeline_executable_properties`, after 0.15.0): `1` captures driver shader statistics (registers, spills, instructions, subgroup size); `2` also captures internal representations / ISA text. Pauses disk pipeline cache writes while non-zero (`vid_restart` to recapture existing pipelines). |
 | `rendererDevices` | | Lists graphics cards and their IDs. |
 | `gfxInfo` | | Prints the renderer, graphics card, anti-aliasing state and any fallback reason. |
 | `rendererMotionBlurStatus` | | Prints what motion blur did and why any views were skipped; `reset` clears the counts. |
 | `renderThreadStats` | | Reports render-thread overlap. |
+| `rendererVulkanCheckpoints` | | Prints `VK_NV_device_diagnostic_checkpoints` status, live queue checkpoints and recent command-buffer breadcrumbs (`rendererVulkanCheckpoints [count]`). |
+| `rendererVulkanPipelineStats` | | Prints `VK_KHR_pipeline_executable_properties` shader statistics (`rendererVulkanPipelineStats [filter]`), dumps captured text IR to `logs/` (`dump [filter]`), or clears snapshots (`reset`). |
 
 `r_renderApi` values:
 

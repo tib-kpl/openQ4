@@ -40,6 +40,7 @@ protected:
 	virtual bool			HordeHasRangedAttack( void ) const { return true; }
 
 private:
+	void					ApplyArmourSkin( void );
 	void					DestroyLauncher( void );
 	void					DestroyChest( void );
 	void					BreakPart( const char *surface, const char *jointName, const char *effectKey, const char *authoredEffectKey );
@@ -85,6 +86,20 @@ riMonsterTank::riMonsterTank( void ) {
 	launcherSmoking = false;
 }
 
+// Keep the mesh's original surface names for HideSurface. Older saves
+// have no custom skin, while mappers can still supply one of their own.
+void riMonsterTank::ApplyArmourSkin( void ) {
+	const idDeclModelDef *model = animator.ModelDef();
+	if ( gameLocal.isMultiplayer || !FS_AwakeningActive() || GetSkin() || spawnArgs.GetString( "skin" )[0] ||
+		 !model || idStr::Icmp( model->GetModelName(), "models/monsters/tank/tank.md5mesh" ) ) {
+		return;
+	}
+	const idDeclSkin *skin = declManager->FindSkin( "skins/openq4/awakening/tank", false );
+	if ( skin ) {
+		SetSkin( skin );
+	}
+}
+
 /*
 ================
 riMonsterTank::Spawn
@@ -98,6 +113,7 @@ void riMonsterTank::Spawn( void ) {
 	actionRailgunAttack.Init( spawnArgs, "action_railgunAttack", "Torso_RailgunAttack", AIACTIONF_ATTACK );
 	actionMachinegunAttack.Init( spawnArgs, "action_machinegunAttack", "Torso_MachinegunAttack", AIACTIONF_ATTACK );
 	actionRocketAttack.Init( spawnArgs, "action_rocketAttack", "Torso_RocketAttack", AIACTIONF_ATTACK );
+	ApplyArmourSkin();
 }
 
 /*
@@ -126,10 +142,7 @@ void riMonsterTank::Restore( idRestoreGame *savefile ) {
 	savefile->ReadInt( launcherHealth );
 	savefile->ReadInt( chestHealth );
 	savefile->ReadBool( launcherSmoking );
-
-	if ( launcherSmoking && launcherHealth > 0 ) {
-		PlayEffect( EffectKey( "fx_launchersmoke", "fx_railgun_burn" ), animator.GetJointHandle( "launcher_break" ), true );
-	}
+	ApplyArmourSkin();
 }
 
 /*
@@ -244,6 +257,7 @@ riMonsterTank::DestroyLauncher
 */
 void riMonsterTank::DestroyLauncher( void ) {
 	launcherHealth = -1;
+	launcherSmoking = false;
 	StopEffect( EffectKey( "fx_launchersmoke", "fx_railgun_burn" ) );
 	BreakPart( "models/monsters/tank/tank_launcherbreak", "launcher_break", "fx_launcherbreak", "fx_launcher_explode" );
 }

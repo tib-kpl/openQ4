@@ -2,6 +2,20 @@
 
 openQ4 now has the first GL-only foundation for the high-performance renderer redesign. This milestone does not replace the ARB2 renderer yet; it adds the capability, selection, telemetry, compatibility bridge, and opt-in modern-executor preparation path that later GL 3.3/4.x draw execution will use.
 
+## Checking the first legacy material scissor
+
+For a diagnostic build, immediately before the cache clear in
+`RB_STD_DrawShaderPasses`, set the cached scissor to match the first eligible
+full-screen receiver and set the hardware scissor to a 32 × 32 rectangle.
+Use an opaque GUI surface with visible pixels well outside that rectangle.
+Compare the same frame with the injection disabled, with only the cache
+clear bypassed, and with both the injection and the clear enabled.
+
+On an Intel Arc B580 the bypass confined the picture to the small rectangle.
+Restoring the clear restored full coverage, as in the uninjected control.
+The check exercises the first receiver after filtering. Later receivers
+can still reuse a matching rectangle.
+
 ## Runtime Tiers
 
 `r_glTier` selects the requested OpenGL tier:
@@ -160,6 +174,22 @@ contributing grid, and the modern pipeline binds one atlas set per draw. That
 proximity test deliberately omits the per-view visibility checks the backend
 uses, so it is conservative in the safe direction: a surface it clears never
 blends in any view.
+
+The OpenGL PBR environment pass already owns the surface's baked diffuse.
+It uses the visible, connected portal in the current view instead of the
+packet admission test. It keeps the local grid when the neighbor is absent
+and weights two additive draws when both grids are available. Their weights
+sum to one so the reflection appears once. To regression-test this path,
+open a door between two baked areas with a large PBR floor spanning the
+portal bounds. Points beyond the blend radius must retain their illumination
+with the door open and closed. Repeat with portal blending disabled and
+check that the local grid alone produces the same result at those points.
+
+First-person PBR weapons use the camera area's grid through the same
+receiver checks as classic weapons. The environment pass already runs
+with the weapon depth adjustment. Check a blaster in indirect light with
+PBR on and off. Both should retain surface detail without drawing the
+classic indirect pass on top of PBR. Scope masks remain excluded.
 
 The front end declares the light-grid pass unconditionally and filters eligible
 surfaces into it afterwards, so a pass with zero draws carries no work and is

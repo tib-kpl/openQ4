@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "snd_local.h"
 #include "SoundDialogue.h"
+#include "SoundRadioFilter.h"
 #include "../framework/declLipSync.h"
 
 idCVar s_singleEmitter( "s_singleEmitter", "0", CVAR_INTEGER, "mute all sounds but this emitter" );
@@ -653,7 +654,10 @@ static const rvDeclLipSync* SoundHelmetLipSync( const char* shaderName, const ch
 // status, when asked for, says why there is no text.
 static const char* SoundTranscriptText( const idSoundShader* shader, const idSoundSample* sample, bool leadin, SoundTranscript* status ) {
 	const bool single = shader->GetNumEntries() == 1 && leadin;
-	idStr key = sample->GetName(); key.StripFileExtension();
+	const std::string_view baseSample = SoundRadioFilter_StripSampleName( sample->GetName() );
+	idStr key;
+	key.Append( baseSample.data(), static_cast<int>( baseSample.size() ) );
+	key.StripFileExtension();
 	idStr authoredSample( "subtitle/" ); authoredSample += key;
 	idStr authoredShader( "subtitle/" ); authoredShader += shader->GetName();
 	const char* authoredNames[2] = { authoredSample.c_str(), single ? authoredShader.c_str() : NULL };
@@ -1244,6 +1248,10 @@ void idSoundEmitterLocal::Init( int i, idSoundWorldLocal* sw )
 	cachedPointAreaOrigin.Zero();
 	cachedPointArea = -1;
 	cachedPointAreaValid = false;
+	cachedLiquidTestFn = NULL;
+	cachedLiquidOrigin.Zero();
+	cachedLiquidSubmerged = false;
+	cachedLiquidValid = false;
 	spatializedDistance = 0.0f;
 	spatializedOrigin.Zero();
 	occludingPortalCount = 0;
@@ -1479,51 +1487,76 @@ void idSoundEmitterLocal::Update( int currentTime )
 	}
 	if( soundWorld->renderWorld != NULL )
 	{
-		// Retail Spatialize: every emitter in range keeps the area it is in, which
-		// the area reverb routing reads even when occlusion is off.
-		int soundInArea;
-		if( cachedPointAreaValid && cachedPointAreaWorld == soundWorld->renderWorld && cachedPointAreaOrigin == origin )
+		const int numAreas = soundWorld->renderWorld->NumAreas();
+		int soundInArea = -1;
+		if( numAreas <= 0 )
 		{
-			soundInArea = cachedPointArea;
+			// The shared renderWorld has no loaded map (e.g. menuSoundWorld after
+			// ReleaseLevelResources calls rw->InitFromMap( NULL )): drop any area
+			// cached from the previous level instead of querying invalid areas.
+			cachedPointAreaWorld = NULL;
+			cachedPointArea = -1;
+			cachedPointAreaValid = false;
+			lastValidPortalArea = -1;
 		}
 		else
 		{
-			soundInArea = soundWorld->renderWorld->PointInArea( origin );
-			if( soundInArea >= 0 )
+			// Retail Spatialize: every emitter in range keeps the area it is in, which
+			// the area reverb routing reads even when occlusion is off.
+			if( cachedPointAreaValid && cachedPointAreaWorld == soundWorld->renderWorld &&
+				cachedPointAreaOrigin == origin && cachedPointArea >= 0 && cachedPointArea < numAreas )
 			{
-				cachedPointAreaWorld = soundWorld->renderWorld;
-				cachedPointAreaOrigin = origin;
-				cachedPointArea = soundInArea;
-				cachedPointAreaValid = true;
+				soundInArea = cachedPointArea;
 			}
 			else
 			{
-				cachedPointAreaValid = false;
-			}
-		}
-		if( soundInArea == -1 )
-		{
-			soundInArea = lastValidPortalArea;
-		}
-		else
-		{
-			lastValidPortalArea = soundInArea;
-		}
-
-		// work out virtual origin and distance, which may be from a portal instead of the actual origin
-		if( ( useOcclusion || globalOcclusion ) && s_useOcclusion.GetBool() )
-		{
-			if( soundInArea != -1 && soundInArea != soundWorld->listener.area )
-			{
-				spatializedDistance = Max( maxDistance, occlusionDistance ) * METERS_TO_DOOM;
-				soundWorld->ResolveOrigin( 0, NULL, soundInArea, 0.0f, 0, origin, this );
-				spatializedDistance *= DOOM_TO_METERS;
-				if( !useOcclusion )
+				soundInArea = soundWorld->renderWorld->PointInArea( origin );
+				if( soundInArea >= 0 && soundInArea < numAreas )
 				{
-					// traced only for the global channels' occlusion; positional
-					// channels keep the direct path
-					spatializedDistance = directDistance;
-					spatializedOrigin = origin;
+					cachedPointAreaWorld = soundWorld->renderWorld;
+					cachedPointAreaOrigin = origin;
+					cachedPointArea = soundInArea;
+					cachedPointAreaValid = true;
+				}
+				else
+				{
+					soundInArea = -1;
+					cachedPointAreaValid = false;
+				}
+			}
+			if( soundInArea == -1 )
+			{
+				if( lastValidPortalArea >= 0 && lastValidPortalArea < numAreas )
+				{
+					soundInArea = lastValidPortalArea;
+				}
+				else
+				{
+					lastValidPortalArea = -1;
+				}
+			}
+			else
+			{
+				lastValidPortalArea = soundInArea;
+			}
+
+			// work out virtual origin and distance, which may be from a portal instead of the actual origin
+			if( ( useOcclusion || globalOcclusion ) && s_useOcclusion.GetBool() )
+			{
+				if( soundInArea >= 0 && soundInArea < numAreas &&
+					soundWorld->listener.area >= 0 && soundWorld->listener.area < numAreas &&
+					soundInArea != soundWorld->listener.area )
+				{
+					spatializedDistance = Max( maxDistance, occlusionDistance ) * METERS_TO_DOOM;
+					soundWorld->ResolveOrigin( 0, NULL, soundInArea, 0.0f, 0, origin, this );
+					spatializedDistance *= DOOM_TO_METERS;
+					if( !useOcclusion )
+					{
+						// traced only for the global channels' occlusion; positional
+						// channels keep the direct path
+						spatializedDistance = directDistance;
+						spatializedOrigin = origin;
+					}
 				}
 			}
 		}
@@ -1533,7 +1566,19 @@ void idSoundEmitterLocal::Update( int currentTime )
 			// because this is already the per-emitter geometry step, and it is the same thread.
 			if( soundWorld->liquidTest != NULL )
 			{
-				const bool emitterSubmerged = soundWorld->liquidTest( origin );
+				bool emitterSubmerged;
+				if( cachedLiquidValid && cachedLiquidTestFn == soundWorld->liquidTest && cachedLiquidOrigin == origin )
+				{
+					emitterSubmerged = cachedLiquidSubmerged;
+				}
+				else
+				{
+					emitterSubmerged = soundWorld->liquidTest( origin );
+					cachedLiquidTestFn = soundWorld->liquidTest;
+					cachedLiquidOrigin = origin;
+					cachedLiquidSubmerged = emitterSubmerged;
+					cachedLiquidValid = true;
+				}
 				crossesLiquidBoundary = ( emitterSubmerged != soundWorld->underwaterActive );
 			}
 			else
@@ -1647,6 +1692,7 @@ void idSoundEmitterLocal::UpdateEmitter( const idVec3& origin, const idVec3& vel
 	{
 		this->origin = origin;
 		cachedPointAreaValid = false;
+		cachedLiquidValid = false;
 	}
 	this->velocity = velocity;
 	this->emitterId = listenerId;
@@ -1686,7 +1732,9 @@ static void SoundLogSpeechStart( const idSoundChannel* chan )
 	const bool authored = ( flags & ( SSF_IS_VO | SSF_VO_FOR_PLAYER ) ) != 0;
 	const bool dialogue = SoundIsDialogue( music, authored, sample->GetName() );
 	const bool radio = IsRadioChatterChannel( chan );
-	idStr key = sample->GetName();
+	const std::string_view baseSample = SoundRadioFilter_StripSampleName( sample->GetName() );
+	idStr key;
+	key.Append( baseSample.data(), static_cast<int>( baseSample.size() ) );
 	key.StripFileExtension();
 	const bool declared = SoundDeclaredLipSync( shader->GetName() ) != NULL || SoundDeclaredLipSync( key.c_str() ) != NULL;
 	if( !dialogue && !authored && !radio && !declared && ( flags & SSF_VO ) == 0 )
@@ -1870,6 +1918,14 @@ int idSoundEmitterLocal::StartSound( const idSoundShader* shader, const s_channe
 	// explicit playback request; never substitute a permanently cached beep.
 	if( !leadinSample->IsLoaded() ) leadinSample->LoadResource();
 	if( !leadinSample->IsLoaded() ) return 0;
+	if( ( chanParms.soundShaderFlags & SSF_RADIO_VOICE ) != 0 && !leadinSample->IsDefault() && !leadinSample->IsStreamed() )
+	{
+		idSoundSample* radioSample = soundSystemLocal.LoadRadioSample( leadinSample );
+		if( radioSample != NULL )
+		{
+			leadinSample = radioSample;
+		}
+	}
 	// Wall-clock, like the low-memory trim that reads it: worlds keep their own clocks.
 	const int playedNow = Max( 1, Sys_Milliseconds() );
 	leadinSample->SetLastPlayedTime( playedNow );

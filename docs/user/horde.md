@@ -1,11 +1,10 @@
 # Horde
 
-Horde is a co-operative multiplayer mode. Everyone plays on the Marine side
-against waves of Quake 4's Strogg that the server sends in. Clear every wave
-to win the run. The run is lost when every fighter is out of lives.
+In Horde, you fight waves of Strogg as a Marine, alone or alongside friends
+and bots. Clear every wave to win. The run ends if everyone runs out of lives.
 
-Horde is new and still being finished (roadmap task MP-26). Expect rough
-edges, especially on maps it has not been tried on.
+Horde is playable in builds from the current source. It arrived after
+[0.15.0](release-status.md).
 
 ## Play
 
@@ -94,8 +93,8 @@ when needed.
   defeated bosses can drop timed powerups (`g_hordeBossPowerupChance`). Newly
   dropped supplies gently glide toward the nearest living fighter who can
   collect them with a clear line of sight (`g_hordeRewardMagnet`) so rewards
-  are easy to grab mid-fight. Horde is unranked co-op play (no player rating
-  updates and no PvP end-of-match awards reel).
+  are easy to grab mid-fight. Horde is unranked. Matches leave your rating
+  unchanged and skip the PvP awards reel.
 - **Combat, Audio & Modifiers.** Hitmarkers, damage numbers, hit tones, and
   server-side hitscan lag compensation work on Horde monsters just like on
   players, and remote clients hear full monster gunfire, shield loops, pain,
@@ -152,10 +151,13 @@ when needed.
   Shotgun Marine after 14, and the heavier Strogg grow more common each wave:
   by wave 10 Gladiators and Hover Tanks are about a fifth of a wave, from wave
   13 about a third. Over The Awakening its five Strogg join from waves 5 to 11.
-- **Champions** wear a glowing quad-damage shell. They are tougher, faster
-  (1.15x–1.35x movement and attack speed as waves climb), and hit harder: three
-  times their health, and at least 300 plus 10 a wave (that floor stops at
-  600). A run has up to two before wave 12, and occasional ones after.
+- **Champions** wear a glowing quad-damage shell. They are tougher (1.5x
+  health), faster (up to 1.2x movement and attack speed, fading for heavier
+  Strogg), and hit harder (up to 1.5x damage). A run has up to two before wave
+  12, and occasional ones after.
+- **Health Scaling.** Across regular Strogg, Champions, and Bosses, monster
+  health rises in equal +10% increments of baseline HP every 5 rounds (waves
+  1–5 at 1.0x, waves 6–10 at 1.1x, waves 11–15 at 1.2x, and so on).
 - **Powerups** work on the Strogg as on players: quad damage triples what you
   deal them, and invisibility hides you. A monster cannot see an invisible
   fighter unless it bumps into them, and for a second after they fire it only
@@ -167,9 +169,10 @@ when needed.
   Tank, the Network Guardian and the Makron. Boss selection avoids immediate
   repeats across recent boss waves, checks upfront which boss hulls fit the
   map's navigation, and interleaves regular escorts if a tight arena delays
-  boss placement past 6 seconds. Bosses gain +3% health per wave after first
-  appearance (up to +50%), scale damage smoothly past wave 12 (up to 1.4x), and
-  slowly regenerate health after a 3-second combat damage lull
+  boss placement past 6 seconds. Like other Strogg, bosses gain 10% health
+  every five waves. Each extra fighter adds another 15% to boss health.
+  After wave 12, bosses gradually deal more damage (up to 1.4×). They
+  slowly regenerate health after three seconds without taking damage
   (`g_hordeBossRegen`) so passive kiting cannot wear them down for free. A
   fighter who deals more than half of a boss's total damage and lands the
   killing blow earns an extra life for the wave (reviving immediately if downed

@@ -295,6 +295,10 @@ if not build_engine and not build_games
 endif
 
 if get_option('build_native_tests')
+  warning_summary_test = executable('openq4-warning-summary-test',
+    files('tools/tests/native/WarningSummaryTest.cpp'),
+    include_directories: root_include_dir, install: false)
+  test('openq4-warning-summary', warning_summary_test, timeout: 30)
   frame_work_profile_test = executable('openq4-frame-work-profile-test',
     files('tools/tests/native/FrameWorkProfileTest.cpp'),
     include_directories: root_include_dir, install: false)
@@ -495,6 +499,17 @@ if get_option('build_native_tests')
   )
   test('openq4-dict-identity', dict_identity_test, timeout: 30)
 
+  anim_frame_source = custom_target(
+    'openq4-anim-frame-source', input: files('src/game/anim/Anim.cpp', 'src/game/anim/Anim_Blend.cpp'),
+    output: 'AnimFrameUnderTest.inc',
+    command: [py, files('tools/tests/generate_anim_frame_test.py'), '@INPUT@', '@OUTPUT@'],
+  )
+  anim_frame_test = executable(
+    'openq4-anim-frame-test', [files('tools/tests/native/AnimFrameTest.cpp'), anim_frame_source],
+    include_directories: root_include_dir, install: false,
+  )
+  test('openq4-anim-frame', anim_frame_test, timeout: 30)
+
   openq4_capture_resample_under_test = custom_target(
     'openq4-capture-resample-under-test', input: files('src/renderer/RenderSystem.cpp'),
     output: 'CaptureResampleUnderTest.inc',
@@ -506,6 +521,13 @@ if get_option('build_native_tests')
     include_directories: root_include_dir, install: false,
   )
   test('openq4-capture-resample', openq4_capture_resample_test, timeout: 30)
+
+  openq4_startup_movie_test = executable(
+    'openq4-startup-movie-test', files('tools/tests/native/StartupMovieTest.cpp'),
+    include_directories: root_include_dir, install: false,
+  )
+  test('openq4-startup-movie', openq4_startup_movie_test, timeout: 30)
+
   openq4_checkpoint_preview_under_test = custom_target(
     'openq4-checkpoint-preview-source',
     input: files('src/framework/Session.cpp'), output: 'CheckpointPreviewUnderTest.inc',
@@ -548,6 +570,8 @@ if get_option('build_native_tests')
     include_directories: root_include_dir, install: false,
   )
   test('openq4-idlist', openq4_idlist_test, timeout: 30)
+  test('openq4-idstr-replace', py,
+    args: [files('tools/tests/idstr_input_safety.py'), '--replace-probe'], timeout: 90)
 
   openq4_cmdargs_under_test = custom_target(
     'openq4-cmdargs-under-test',
@@ -948,6 +972,8 @@ if get_option('build_native_tests')
     args: [files('tools/tests/presentation_clock_ownership.py')], timeout: 90)
   test('openq4-render-thread-contract', py,
     args: [files('tools/tests/renderer_render_thread_contract.py')], timeout: 30)
+  test('openq4-terrain-effects-contract', py,
+    args: [files('tools/tests/terrain_effects_contract.py')], timeout: 30)
   test('openq4-render-thread-runtime', py,
     args: [files('tools/tests/renderer_render_thread_runtime.py')], timeout: 90)
   test('openq4-render-input-latency', py,
@@ -958,6 +984,8 @@ if get_option('build_native_tests')
     args: [files('tools/tests/renderer_frame_ownership.py')], timeout: 90)
   test('openq4-render-snapshot-copy', py,
     args: [files('tools/tests/renderer_snapshot_copy.py')], timeout: 240)
+  test('openq4-render-gui-demo', py,
+    args: [files('tools/tests/renderer_gui_demo.py')], timeout: 90)
   test('openq4-render-overlap-benchmark', py,
     args: [files('tools/tests/renderer_overlap_benchmark_test.py')], timeout: 30)
   test('openq4-render-frame-identity', py,
@@ -1291,6 +1319,42 @@ if get_option('build_native_tests')
     timeout: 30,
   )
 
+  openq4_filmic_tonemap_core_test = executable(
+    'openq4-filmic-tonemap-core-test',
+    files('tools/tests/native/FilmicToneMapCoreTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test(
+    'openq4-filmic-tonemap-core',
+    openq4_filmic_tonemap_core_test,
+    timeout: 30,
+  )
+
+  openq4_emissive_fill_light_core_test = executable(
+    'openq4-emissive-fill-light-core-test',
+    files('tools/tests/native/EmissiveFillLightCoreTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test(
+    'openq4-emissive-fill-light-core',
+    openq4_emissive_fill_light_core_test,
+    timeout: 30,
+  )
+
+  openq4_raster_smoke_core_test = executable(
+    'openq4-raster-smoke-core-test',
+    files('tools/tests/native/RasterSmokeCoreTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test(
+    'openq4-raster-smoke-core',
+    openq4_raster_smoke_core_test,
+    timeout: 30,
+  )
+
   openq4_shadow_map_adaptive_core_test = executable(
     'openq4-shadow-map-adaptive-core-test',
     files('tools/tests/native/ShadowMapAdaptiveCoreTest.cpp'),
@@ -1300,6 +1364,18 @@ if get_option('build_native_tests')
   test(
     'openq4-shadow-map-adaptive-core',
     openq4_shadow_map_adaptive_core_test,
+    timeout: 30,
+  )
+
+  openq4_material_lighting_helpers_test = executable(
+    'openq4-material-lighting-helpers-test',
+    files('tools/tests/native/MaterialLightingHelpersTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test(
+    'openq4-material-lighting-helpers',
+    openq4_material_lighting_helpers_test,
     timeout: 30,
   )
 
@@ -1367,6 +1443,14 @@ if get_option('build_native_tests')
     install: false,
   )
   test('openq4-sound-dialogue', openq4_sound_dialogue_test, timeout: 30)
+
+  openq4_sound_radio_filter_test = executable(
+    'openq4-sound-radio-filter-test',
+    files('tools/tests/native/SoundRadioFilterTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test('openq4-sound-radio-filter', openq4_sound_radio_filter_test, timeout: 30)
 
   openq4_sound_output_recovery_test = executable(
     'openq4-sound-output-recovery-test',
@@ -1957,32 +2041,37 @@ if build_engine or get_option('build_native_tests')
       meson.project_source_root() / 'content/baseoq4/pak0/guis/menu/multiplayer.rui',
       meson.project_source_root() / 'content/baseoq4/pak0/guis/menu/createserver.rui',
       meson.project_source_root() / 'content/baseoq4/pak0/guis/menu/joingame.rui']
-    # The two full page matrices cost 43-57 s on the fastest hosted runner and
-    # 100-175 s on the slowest (macOS Intel, Windows) and under ASan+UBSan, at
-    # an unchanged case count, so their bound is a hang guard for every host.
+    # Start Server, Join Game and the multiplayer text scale matrix together
+    # exceeded 300 s on Linux and Windows ARM64. Run them independently so
+    # each has its own hang guard, including under ASan+UBSan.
     # 'menus' grew to 48-58 s on the fast runners with November's menu work and
     # overran 120 s on macOS Intel, so it shares the page matrices' bound.
     # 'pointer-reach' walks every control of every menu. The persisted Start
     # Server page (0f7fdf523) roughly tripled it: 33 s to 93 s on Linux and
     # 94 s to 161-240 s on Windows x64. Windows ARM64 and the macOS arm64
-    # lanes run it with no timeout multiplier and overran 120 s, so it has
-    # the longest bound.
+    # lanes run it with no timeout multiplier and overran 120 s.
+    # Join Game drives the same server browser through the whole session.
+    # Its stateful interaction sequence takes over four times as long as its
+    # safe-area probe, which nearly consumed the old 120 s on Windows ARM64.
     retained_screens_groups = {'menus': 300, 'pause': 120, 'strogg-pause': 120, 'loading-hud': 120, 'pages': 300, 'strogg-pages': 120, 'mp-pages': 300, 'mp-card': 120,
+      'mp-create': 300, 'mp-join': 900, 'mp-text': 300,
       'mp-vote-match': 120, 'mp-admin': 120, 'mp-settings-welcome': 120, 'pointer-reach': 420, 'optics': 240}
     foreach group, timeout : retained_screens_groups
       test('openq4-ui-retained-screens-' + group, openq4_ui_retained_screens_test,
         args: retained_screens_documents + [group], timeout: timeout)
     endforeach
     # The menus inside the window's safe area (ui-visual-design.md 13.3), in
-    # two groups that run side by side.
+    # independent groups. Join Game alone includes the full server list.
     test('openq4-ui-retained-safe-area-menus', openq4_ui_retained_screens_test,
       args: ['--safe-area', retained_screens_documents[0], retained_screens_documents[1], retained_screens_documents[2],
         retained_screens_documents[4], retained_screens_documents[12], retained_screens_documents[7],
         meson.project_source_root() / 'content/baseoq4/pak0/guis/menu/settings.rui'], timeout: 120)
     test('openq4-ui-retained-safe-area-pages', openq4_ui_retained_screens_test,
       args: ['--safe-area', retained_screens_documents[18], retained_screens_documents[21], retained_screens_documents[23],
-        retained_screens_documents[24], retained_screens_documents[27],
+        retained_screens_documents[24],
         meson.project_source_root() / 'content/baseoq4/pak0/guis/menu/settings/game.rui'], timeout: 120)
+    test('openq4-ui-retained-safe-area-join', openq4_ui_retained_screens_test,
+      args: ['--safe-area', retained_screens_documents[27]], timeout: 300)
     # Dedicated mobile/touch menus (AND-04.3, AND-04.4) across portrait phone,
     # landscape phone, tablet, and Awakening/Strogg families.
     test('openq4-ui-retained-touch', openq4_ui_retained_screens_test,

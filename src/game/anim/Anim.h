@@ -276,6 +276,7 @@ private:
 
 	bool					LoadGeneratedAnim( const char *filename );
 	void					WriteGeneratedAnim( const char *filename ) const;
+	void					ApplyFrameComponents( int framenum, idJointQuat *joints, const int *index, int numIndexes ) const;
 
 public:
 							idMD5Anim();
@@ -288,6 +289,14 @@ public:
 	bool					LoadAnim( const char *filename );
 	bool					TryLoadGeneratedAnim( const char *filename );
 	bool					ParseFromBuffer( const char *buffer, int length, const char *filename, idList<idStr> &outJointNames );
+	bool					ParseGeneratedAnimFromBuffer( const byte *diskBytes, int diskLength, const char *filename,
+								const char *expectedNormalizedSourcePath, int expectedContainerChecksum,
+								bool hasExactSourceInfo, int expectedSourceLength, ID_TIME_T expectedSourceTimestamp,
+								unsigned int expectedContentChecksum, idList<idStr> &outJointNames );
+	bool					SerializeGeneratedAnimBuffer( const idList<idStr> *jointNamesOverride,
+								const char *normalizedSourcePath, int sourceLength, ID_TIME_T sourceTimestamp,
+								int sourceContainerChecksum, unsigned int sourceContentChecksum,
+								idList<byte> &outBytes ) const;
 	void					FinalizeParsedJointNames( const idList<idStr> &jointNames );
 	void					WriteGeneratedAnimIfEnabled( const char *filename ) const;
 	bool					FromGeneratedCache( void ) const { return fromGeneratedCache; }
@@ -302,6 +311,7 @@ public:
 	int						Length( void ) const;
 	int						NumFrames( void ) const;
 	int						NumJoints( void ) const;
+	bool					HasSameFrameTimes( const idMD5Anim &other ) const { return numFrames == other.numFrames && frameRate == other.frameRate; }
 	const idVec3			&TotalMovementDelta( void ) const;
 	const char				*Name( void ) const;
 

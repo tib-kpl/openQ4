@@ -862,8 +862,13 @@ bool		idRenderWorldLocal::ProcessDemoCommand( idDemoFile *readDemo, renderView_t
 		if ( r_showDemo.GetBool() ) {
 			common->Printf( "DC_LOADMAP: %s\n", header.mapname );
 		}
-		// the writer dropped its joint history as it wrote this command
+		// A segment starts with fresh joint and HUD records. A repeat
+		// cannot refer to geometry from a previous map or playback.
 		ResetDemoJointHistory( -1 );
+		if ( tr.demoGuiModel != NULL ) {
+			idGuiModel empty;
+			tr.demoGuiModel->Swap( empty );
+		}
 		if ( !InitFromMap( header.mapname ) ) {
 			return R_RejectRenderDemo( readDemo, va( "map '%s' could not be loaded", header.mapname ) );
 		}
@@ -1101,9 +1106,10 @@ void	idRenderWorldLocal::WriteVisibleDefs( const viewDef_t *viewDef ) {
 	for ( viewLight_t *viewLight = viewDef->viewLights ; viewLight ; viewLight = viewLight->next ) {
 		idRenderLightLocal *light = viewLight->lightDef;
 
-		// the r_forceAmbient light belongs to the viewer's settings, not the
-		// scene: playback adds its own when that viewer has the setting on
-		if ( IsForcedAmbientLight( light ) ) {
+		// Viewer-only synthesized lights (r_forceAmbient and REN-25 emissive
+		// fill lights) belong to the viewer's settings, not the scene: playback
+		// adds its own when that viewer has the setting on.
+		if ( light == NULL || viewLight->isEmissiveFillLight || IsForcedAmbientLight( light ) ) {
 			continue;
 		}
 		if ( light->archived ) {

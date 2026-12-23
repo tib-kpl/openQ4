@@ -402,6 +402,7 @@ public:
 	idSoundChannel* 	AllocSoundChannel();
 	void				FreeSoundChannel( idSoundChannel* );
 	void				NoteFreeEmitterHint( int emitterIndex );
+	void				InvalidatePortalAreaCaches();
 
 private:
 	// Shared save/demo state decoder. demoFile is non-NULL only for the
@@ -525,6 +526,10 @@ public:
 	idVec3		cachedPointAreaOrigin;
 	int			cachedPointArea;
 	bool		cachedPointAreaValid;
+	idSoundWorld::liquidTest_t cachedLiquidTestFn;
+	idVec3		cachedLiquidOrigin;
+	bool		cachedLiquidSubmerged;
+	bool		cachedLiquidValid;
 	float		directDistance;
 	float		spatializedDistance;
 	idVec3		spatializedOrigin;
@@ -734,6 +739,7 @@ public:
 	void					FreeVoice( idSoundVoice* );
 
 	idSoundSample* 			LoadSample( const char* name );
+	idSoundSample* 			LoadRadioSample( const idSoundSample* drySample );
 
 	struct bufferContext_t
 	{

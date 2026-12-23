@@ -43,6 +43,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "VolumetricLighting.h"
 #include "ShadowMapArb2Parity.h"
 #include "BlueNoiseCore.h"
+#include "MaterialLightingHelpers.h"
 #include "ModernShadowPlanner.h"
 #include "ModernGLShaderLibrary.h"
 #include "ModernShadowMaps.h"
@@ -1899,6 +1900,21 @@ static void RB_ShadowMapSetDepthSamplingState( idImage *image, const GLenum targ
 }
 
 typedef struct {
+	GLint			depthMap;
+	GLint			lightView;
+	GLint			proj;
+	GLint			depth;
+	GLint			viewport;
+	GLint			depthRect;
+	GLint			params0;
+	GLint			params1;
+	GLint			sssParams;
+	GLint			decalMap;
+	GLint			decalViewport;
+	GLint			decalParams;
+} glInteractionEffectsUniforms_t;
+
+typedef struct {
 	GLhandleARB		programObject;
 	GLhandleARB		vertexShaderObject;
 	GLhandleARB		fragmentShaderObject;
@@ -1965,6 +1981,7 @@ typedef struct {
 	GLint			shadowBlueNoiseParams;
 	GLint			shadowFade;
 	GLint			celParams;
+	glInteractionEffectsUniforms_t fx;
 	bool			depthCompareMode;
 } shadowMapProgram_t;
 
@@ -1985,6 +2002,7 @@ typedef struct {
 	GLint			alphaScale;
 	GLint			alphaHashEnabled;
 	GLint			alphaHashStable;
+	GLint			alphaDensity;
 	GLint			modelMatrixRow0;
 	GLint			modelMatrixRow1;
 	GLint			modelMatrixRow2;
@@ -2083,6 +2101,7 @@ typedef struct {
 	GLint			shadowBlueNoiseParams;
 	GLint			shadowFade;
 	GLint			celParams;
+	glInteractionEffectsUniforms_t fx;
 	bool			depthCompareMode;
 } pointShadowMapProgram_t;
 
@@ -2122,6 +2141,7 @@ typedef struct {
 	GLint			diffuseMap;
 	GLint			specularMap;
 	GLint			celParams;
+	glInteractionEffectsUniforms_t fx;
 } materialInteractionProgram_t;
 
 typedef struct {
@@ -2144,6 +2164,7 @@ typedef struct {
 	GLint			alphaTestEnabled;
 	GLint			alphaHashEnabled;
 	GLint			alphaHashStable;
+	GLint			alphaDensity;
 	GLint			pointShadowDepthMode;
 	GLint			casterDepthOffset;
 	GLint			alphaMap;
@@ -3035,6 +3056,196 @@ static void RB_ShadowMapBindMomentTexture( const int unit, const GLenum target, 
 // Shared 64x64 Void-and-Cluster blue-noise tile on unit 11, clear of both
 // classic shadow units (0..8) and direct-light PBR units (9, 10, 14, 15).
 static const int SHADOWMAP_GL_BLUE_NOISE_UNIT = 11;
+// REN-19: scene depth (_currentDepth) on unit 12, free in all direct interaction programs.
+static const int INTERACTION_GL_CONTACT_SHADOW_DEPTH_UNIT = 12;
+// REN-26: reactive decal surface mask on unit 13, free in all direct interaction programs.
+static const int INTERACTION_GL_DECAL_SURFACE_UNIT = 13;
+
+static void RB_LookupInteractionEffectsUniforms( GLhandleARB programObject, glInteractionEffectsUniforms_t &fx ) {
+	fx.depthMap = glGetUniformLocationARB( programObject, "uContactShadowDepthMap" );
+	fx.lightView = glGetUniformLocationARB( programObject, "uContactShadowLightView" );
+	fx.proj = glGetUniformLocationARB( programObject, "uContactShadowProj" );
+	fx.depth = glGetUniformLocationARB( programObject, "uContactShadowDepth" );
+	fx.viewport = glGetUniformLocationARB( programObject, "uContactShadowViewport" );
+	fx.depthRect = glGetUniformLocationARB( programObject, "uContactShadowDepthRect" );
+	fx.params0 = glGetUniformLocationARB( programObject, "uContactShadowParams0" );
+	fx.params1 = glGetUniformLocationARB( programObject, "uContactShadowParams1" );
+	fx.sssParams = glGetUniformLocationARB( programObject, "uSkinSubsurfaceParams" );
+	fx.decalMap = glGetUniformLocationARB( programObject, "uDecalSurfaceMap" );
+	fx.decalViewport = glGetUniformLocationARB( programObject, "uDecalSurfaceViewport" );
+	fx.decalParams = glGetUniformLocationARB( programObject, "uDecalSurfaceParams" );
+}
+
+static bool RB_ContactShadowsActiveForCurrentLight( void ) {
+	const viewDef_t *viewDef = backEnd.viewDef;
+	const viewLight_t *vLight = backEnd.vLight;
+	if ( viewDef == NULL || vLight == NULL || vLight->lightShader == NULL ) {
+		return false;
+	}
+	if ( glConfig.maxTextureImageUnits <= INTERACTION_GL_CONTACT_SHADOW_DEPTH_UNIT ) {
+		return false;
+	}
+	if ( !backEnd.currentDepthCopied || globalImages == NULL || globalImages->currentDepthImage == NULL ) {
+		return false;
+	}
+	if ( !R_ContactShadowsViewActive( viewDef, false ) ) {
+		return false;
+	}
+	return !vLight->lightShader->IsAmbientLight()
+		&& vLight->lightShader->LightCastsShadows()
+		&& ( vLight->lightDef == NULL || !vLight->lightDef->parms.noShadows );
+}
+
+static bool RB_BindInteractionEffectsPass( const glInteractionEffectsUniforms_t &fx ) {
+	// REN-26: reactive decal surface mask on unit 13 (independent of contact shadows).
+	idImage *decalMaskImg = ( glConfig.maxTextureImageUnits > INTERACTION_GL_DECAL_SURFACE_UNIT )
+		? RB_ActiveDecalSurfaceMaskImage( backEnd.viewDef ) : NULL;
+	if ( fx.decalMap >= 0 && glConfig.maxTextureImageUnits > INTERACTION_GL_DECAL_SURFACE_UNIT ) {
+		idImage *bindDecal = decalMaskImg != NULL ? decalMaskImg
+			: ( globalImages != NULL ? globalImages->blackImage : NULL );
+		glUniform1iARB( fx.decalMap, INTERACTION_GL_DECAL_SURFACE_UNIT );
+		RB_ShadowMapBindMomentTexture( INTERACTION_GL_DECAL_SURFACE_UNIT, GL_TEXTURE_2D, bindDecal );
+	}
+	if ( decalMaskImg != NULL && backEnd.viewDef != NULL ) {
+		const int dVpW = Max( 1, backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1 );
+		const int dVpH = Max( 1, backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1 );
+		if ( fx.decalViewport >= 0 ) {
+			glUniform4fARB( fx.decalViewport,
+				(float)backEnd.viewDef->viewport.x1, (float)backEnd.viewDef->viewport.y1,
+				1.0f / (float)dVpW, 1.0f / (float)dVpH );
+		}
+		if ( fx.decalParams >= 0 ) {
+			glUniform4fARB( fx.decalParams, 1.0f,
+				idMath::ClampFloat( 0.50f, 1.0f, r_decalMatteRoughness.GetFloat() ),
+				idMath::ClampFloat( 0.0f, 1.0f, r_decalMatteSpecDamp.GetFloat() ),
+				idMath::ClampFloat( 0.04f, 0.50f, r_decalBloodRoughness.GetFloat() ) );
+		}
+	} else if ( fx.decalParams >= 0 ) {
+		glUniform4fARB( fx.decalParams, 0.0f, 0.0f, 0.0f, 0.0f );
+	}
+
+	const bool active = RB_ContactShadowsActiveForCurrentLight();
+	if ( fx.depthMap >= 0 && glConfig.maxTextureImageUnits > INTERACTION_GL_CONTACT_SHADOW_DEPTH_UNIT ) {
+		idImage *bindImg = active ? globalImages->currentDepthImage
+			: ( globalImages != NULL ? globalImages->whiteImage : NULL );
+		glUniform1iARB( fx.depthMap, INTERACTION_GL_CONTACT_SHADOW_DEPTH_UNIT );
+		RB_ShadowMapBindMomentTexture( INTERACTION_GL_CONTACT_SHADOW_DEPTH_UNIT, GL_TEXTURE_2D, bindImg );
+	}
+	if ( !active ) {
+		if ( fx.params0 >= 0 ) {
+			glUniform4fARB( fx.params0, 0.0f, 0.0f, 0.0f, 0.0f );
+		}
+		if ( fx.sssParams >= 0 ) {
+			glUniform4fARB( fx.sssParams, 0.0f, 0.0f, 0.0f, 0.0f );
+		}
+		return false;
+	}
+
+	const viewDef_t *viewDef = backEnd.viewDef;
+	const viewLight_t *vLight = backEnd.vLight;
+	idImage *depthImg = globalImages->currentDepthImage;
+	const int vpW = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+	const int vpH = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+	const int texW = depthImg->GetUploadWidth();
+	const int texH = depthImg->GetUploadHeight();
+	if ( vpW <= 0 || vpH <= 0 || texW <= 0 || texH <= 0 ) {
+		if ( fx.params0 >= 0 ) {
+			glUniform4fARB( fx.params0, 0.0f, 0.0f, 0.0f, 0.0f );
+		}
+		return false;
+	}
+
+	idVec3 lightPosOrDir = vLight->globalLightOrigin;
+	if ( vLight->parallel ) {
+		const idVec3 refOrigin = vLight->lightDef != NULL
+			? vLight->lightDef->parms.origin : viewDef->renderView.vieworg;
+		lightPosOrDir = vLight->globalLightOrigin - refOrigin;
+	}
+	float lightView[4];
+	openq4::material_lighting::ContactShadowsPackViewLight(
+		viewDef->worldSpace.modelViewMatrix,
+		lightPosOrDir.ToFloatPtr(),
+		vLight->parallel,
+		lightView );
+	if ( fx.lightView >= 0 ) {
+		glUniform4fvARB( fx.lightView, 1, lightView );
+	}
+	if ( fx.proj >= 0 ) {
+		glUniform4fARB( fx.proj,
+			viewDef->projectionMatrix[0], viewDef->projectionMatrix[5],
+			viewDef->projectionMatrix[8], viewDef->projectionMatrix[9] );
+	}
+	if ( fx.depth >= 0 ) {
+		glUniform4fARB( fx.depth,
+			viewDef->projectionMatrix[10], viewDef->projectionMatrix[14], 1.0f, 0.0f );
+	}
+	if ( fx.viewport >= 0 ) {
+		glUniform4fARB( fx.viewport,
+			(float)viewDef->viewport.x1, (float)viewDef->viewport.y1,
+			1.0f / (float)vpW, 1.0f / (float)vpH );
+	}
+	if ( fx.depthRect >= 0 ) {
+		glUniform4fARB( fx.depthRect,
+			(float)vpW / (float)texW, (float)vpH / (float)texH,
+			Max( 0.0f, ( (float)vpW - 0.5f ) / (float)texW ),
+			Max( 0.0f, ( (float)vpH - 0.5f ) / (float)texH ) );
+	}
+	if ( fx.params0 >= 0 ) {
+		glUniform4fARB( fx.params0,
+			idMath::ClampFloat( 0.0f, 1.0f, r_contactShadowsStrength.GetFloat() ),
+			idMath::ClampFloat( 1.0f, 64.0f, r_contactShadowsLength.GetFloat() ),
+			idMath::ClampFloat( 0.5f, 32.0f, r_contactShadowsThickness.GetFloat() ),
+			(float)idMath::ClampInt( 4, 16, r_contactShadowsSteps.GetInteger() ) );
+	}
+	if ( fx.params1 >= 0 ) {
+		glUniform4fARB( fx.params1,
+			idMath::ClampFloat( 0.0f, 1.0f, r_contactShadowsSoftness.GetFloat() ),
+			idMath::ClampFloat( 0.0f, 4.0f, r_contactShadowsBias.GetFloat() ),
+			1.0f / Max( 64.0f, r_contactShadowsFadeDist.GetFloat() ),
+			0.0f );
+	}
+	if ( fx.sssParams >= 0 ) {
+		glUniform4fARB( fx.sssParams, 0.0f, 0.0f, 0.0f, 0.0f );
+	}
+	return true;
+}
+
+static void RB_SetInteractionEffectsSurface( const glInteractionEffectsUniforms_t &fx,
+		const drawSurf_t *surf, bool contactShadowsActive ) {
+	if ( contactShadowsActive && fx.depth >= 0 && backEnd.viewDef != NULL ) {
+		const bool weaponHack = surf != NULL && surf->space != NULL
+			&& surf->space->weaponDepthHack && surf->space->modelDepthHack == 0.0f;
+		glUniform4fARB( fx.depth,
+			backEnd.viewDef->projectionMatrix[10],
+			backEnd.viewDef->projectionMatrix[14],
+			weaponHack ? 2.0f : 1.0f,
+			0.0f );
+	}
+	if ( fx.sssParams >= 0 ) {
+		const bool ambientLight = backEnd.vLight != NULL && backEnd.vLight->lightShader != NULL
+			&& backEnd.vLight->lightShader->IsAmbientLight();
+		const bool sss = !ambientLight && surf != NULL
+			&& R_SkinSubsurfaceActiveForMaterial( surf->material );
+		if ( sss ) {
+			glUniform4fARB( fx.sssParams,
+				1.0f,
+				idMath::ClampFloat( 0.0f, 1.0f, r_skinSubsurfaceWrap.GetFloat() ),
+				idMath::ClampFloat( 0.0f, 1.0f, r_skinSubsurfaceScatter.GetFloat() ),
+				idMath::ClampFloat( 0.0f, 1.0f, r_skinSubsurfaceShadowTint.GetFloat() ) );
+		} else {
+			glUniform4fARB( fx.sssParams, 0.0f, 0.0f, 0.0f, 0.0f );
+		}
+	}
+}
+
+static void RB_UnbindInteractionEffectsPass( void ) {
+	if ( glConfig.maxTextureImageUnits > INTERACTION_GL_CONTACT_SHADOW_DEPTH_UNIT ) {
+		RB_ShadowMapBindMomentTexture( INTERACTION_GL_CONTACT_SHADOW_DEPTH_UNIT, GL_TEXTURE_2D, NULL );
+	}
+	if ( glConfig.maxTextureImageUnits > INTERACTION_GL_DECAL_SURFACE_UNIT ) {
+		RB_ShadowMapBindMomentTexture( INTERACTION_GL_DECAL_SURFACE_UNIT, GL_TEXTURE_2D, NULL );
+	}
+}
 
 static void RB_ShadowMapBindBlueNoise( GLint samplerLocation, GLint paramsLocation, const viewDef_t *viewDef ) {
 	const bool canBind = glConfig.maxTextureImageUnits > SHADOWMAP_GL_BLUE_NOISE_UNIT
@@ -3783,6 +3994,7 @@ static int RB_ShadowMapBuildPassSignatureForView( const viewLight_t *vLight, con
 	hash = RB_ShadowMapHashInt( hash, cascadeCount );
 	hash = RB_ShadowMapHashInt( hash, RB_ShadowMapHashedAlphaEnabled() ? 1 : 0 );
 	hash = RB_ShadowMapHashInt( hash, r_shadowMapStableAlphaHash.GetBool() ? 1 : 0 );
+	hash = RB_ShadowMapHashFloat( hash, idMath::ClampFloat( 0.0f, 1.0f, r_shadowMapAlphaDensity.GetFloat() ) );
 	hash = RB_ShadowMapHashFloat( hash, RB_ShadowMapPolygonFactor() );
 	hash = RB_ShadowMapHashFloat( hash, RB_ShadowMapPolygonOffset() );
 	hash = RB_ShadowMapHashFloat( hash, static_cast<float>( R_ShadowMapCasterCullingMode() ) );
@@ -4143,20 +4355,35 @@ static void RB_ShadowMapPublishGLVramSample( void ) {
 	if ( !r_shadowMapAutoBudget.GetBool() ) {
 		return;
 	}
+	// Querying driver VRAM stats via glGetIntegerv on every frame can stall
+	// the OpenGL command stream; throttle to every 30 frames (plus first sample).
+	static int lastSampleFrame = -1000;
+	static int cachedTotalKBGen = -1;
+	static GLint cachedTotalKB = 0;
+	if ( cachedTotalKBGen == tr.glContextGeneration
+			&& backEnd.frameCount >= lastSampleFrame
+			&& ( backEnd.frameCount - lastSampleFrame ) < 30 ) {
+		return;
+	}
+	lastSampleFrame = backEnd.frameCount;
 	const double shadowResidentBytes = RB_ShadowMapResidentBytes();
 	double usageBytes = shadowResidentBytes;
 	double budgetBytes = 0.0;
 	if ( GLCapabilityProbe_HasExtension( "GL_NVX_gpu_memory_info" ) ) {
-		GLint totalKB = 0;
+		if ( cachedTotalKBGen != tr.glContextGeneration ) {
+			cachedTotalKB = 0;
+			glGetIntegerv( 0x9047 /* GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX */, &cachedTotalKB );
+			cachedTotalKBGen = tr.glContextGeneration;
+		}
 		GLint availKB = 0;
-		glGetIntegerv( 0x9047 /* GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX */, &totalKB );
 		glGetIntegerv( 0x9049 /* GL_GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX */, &availKB );
-		if ( totalKB > 0 && availKB >= 0 ) {
-			budgetBytes = static_cast<double>( totalKB ) * 1024.0;
-			const double usedKB = static_cast<double>( Max( 0, totalKB - availKB ) );
+		if ( cachedTotalKB > 0 && availKB >= 0 ) {
+			budgetBytes = static_cast<double>( cachedTotalKB ) * 1024.0;
+			const double usedKB = static_cast<double>( Max( 0, cachedTotalKB - availKB ) );
 			usageBytes = Max( shadowResidentBytes, usedKB * 1024.0 );
 		}
 	} else if ( GLCapabilityProbe_HasExtension( "GL_ATI_meminfo" ) ) {
+		cachedTotalKBGen = tr.glContextGeneration;
 		GLint texFree[4] = { 0, 0, 0, 0 };
 		glGetIntegerv( 0x87FC /* GL_TEXTURE_FREE_MEMORY_ATI */, texFree );
 		if ( glConfig.dedicatedVideoMemoryMB > 0 && texFree[0] >= 0 ) {
@@ -4165,6 +4392,8 @@ static void RB_ShadowMapPublishGLVramSample( void ) {
 			const double usedKB = Max( 0.0, totalKB - static_cast<double>( texFree[0] ) );
 			usageBytes = Max( shadowResidentBytes, usedKB * 1024.0 );
 		}
+	} else {
+		cachedTotalKBGen = tr.glContextGeneration;
 	}
 	if ( budgetBytes <= 0.0 ) {
 		const int configuredMegs = R_ShadowMapPointCacheBudgetMegsFor(
@@ -5876,6 +6105,7 @@ static bool RB_MaterialInteractionLoadProgram( void ) {
 	g_materialInteractionProgram.lightProjectionMap = glGetUniformLocationARB( programObject, "uLightProjectionMap" );
 	g_materialInteractionProgram.diffuseMap = glGetUniformLocationARB( programObject, "uDiffuseMap" );
 	g_materialInteractionProgram.specularMap = glGetUniformLocationARB( programObject, "uSpecularMap" );
+	RB_LookupInteractionEffectsUniforms( programObject, g_materialInteractionProgram.fx );
 
 	common->Printf( "Loaded GLSL program '%s'\n", programBaseName );
 	return true;
@@ -6135,6 +6365,7 @@ static const char *programBaseName = "glprogs/shadow_interaction";
 	g_shadowMapProgram.shadowBlueNoiseMap = glGetUniformLocationARB( programObject, "uShadowBlueNoiseMap" );
 	g_shadowMapProgram.shadowBlueNoiseParams = glGetUniformLocationARB( programObject, "uShadowBlueNoiseParams" );
 	g_shadowMapProgram.shadowFade = glGetUniformLocationARB( programObject, "uShadowFade" );
+	RB_LookupInteractionEffectsUniforms( programObject, g_shadowMapProgram.fx );
 
 	common->Printf( "Loaded GLSL program '%s'\n", programBaseName );
 	return true;
@@ -6269,6 +6500,7 @@ static const char *programBaseName = "glprogs/shadow_proj_caster";
 	g_shadowMapCasterProgram.alphaScale = glGetUniformLocationARB( programObject, "uAlphaScale" );
 	g_shadowMapCasterProgram.alphaHashEnabled = glGetUniformLocationARB( programObject, "uAlphaHashEnabled" );
 	g_shadowMapCasterProgram.alphaHashStable = glGetUniformLocationARB( programObject, "uAlphaHashStable" );
+	g_shadowMapCasterProgram.alphaDensity = glGetUniformLocationARB( programObject, "uAlphaDensity" );
 	g_shadowMapCasterProgram.modelMatrixRow0 = glGetUniformLocationARB( programObject, "uModelMatrixRow0" );
 	g_shadowMapCasterProgram.modelMatrixRow1 = glGetUniformLocationARB( programObject, "uModelMatrixRow1" );
 	g_shadowMapCasterProgram.modelMatrixRow2 = glGetUniformLocationARB( programObject, "uModelMatrixRow2" );
@@ -6628,6 +6860,7 @@ static const char *programBaseName = "glprogs/shadow_point_interaction";
 	g_pointShadowMapProgram.shadowBlueNoiseMap = glGetUniformLocationARB( programObject, "uShadowBlueNoiseMap" );
 	g_pointShadowMapProgram.shadowBlueNoiseParams = glGetUniformLocationARB( programObject, "uShadowBlueNoiseParams" );
 	g_pointShadowMapProgram.shadowFade = glGetUniformLocationARB( programObject, "uShadowFade" );
+	RB_LookupInteractionEffectsUniforms( programObject, g_pointShadowMapProgram.fx );
 
 	common->Printf( "Loaded GLSL program '%s'\n", programBaseName );
 	return true;
@@ -6839,6 +7072,7 @@ static const char *programBaseName = "glprogs/shadow_point_caster";
 	g_pointShadowCasterProgram.alphaTestEnabled = glGetUniformLocationARB( programObject, "uAlphaTestEnabled" );
 	g_pointShadowCasterProgram.alphaHashEnabled = glGetUniformLocationARB( programObject, "uAlphaHashEnabled" );
 	g_pointShadowCasterProgram.alphaHashStable = glGetUniformLocationARB( programObject, "uAlphaHashStable" );
+	g_pointShadowCasterProgram.alphaDensity = glGetUniformLocationARB( programObject, "uAlphaDensity" );
 	g_pointShadowCasterProgram.pointShadowDepthMode = glGetUniformLocationARB( programObject, "uPointShadowDepthMode" );
 	g_pointShadowCasterProgram.casterDepthOffset = glGetUniformLocationARB( programObject, "uShadowCasterDepthOffset" );
 	g_pointShadowCasterProgram.depthCompareMode = depthCompareMode;
@@ -8641,8 +8875,11 @@ static void RB_ShadowMapDrawPerforatedCasterProgram( const drawSurf_t *surf, con
 	if ( g_shadowMapCasterProgram.alphaHashStable >= 0 ) {
 		glUniform1fARB( g_shadowMapCasterProgram.alphaHashStable, r_shadowMapStableAlphaHash.GetBool() ? 1.0f : 0.0f );
 	}
+	if ( g_shadowMapCasterProgram.alphaDensity >= 0 ) {
+		glUniform1fARB( g_shadowMapCasterProgram.alphaDensity, idMath::ClampFloat( 0.0f, 1.0f, r_shadowMapAlphaDensity.GetFloat() ) );
+	}
 
-	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
+	GL_SelectTexture( 0 );
 	glTexCoordPointer( 2, GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, st ) ) );
 
 	const int stageCount = shader->GetNumStages();
@@ -8672,7 +8909,6 @@ static void RB_ShadowMapDrawPerforatedCasterProgram( const drawSurf_t *surf, con
 		RB_DrawElementsWithCounters( casterGeo );
 	}
 
-	glDisableClientState( GL_TEXTURE_COORD_ARRAY );
 	GL_SelectTexture( 0 );
 	RB_ShadowMapSetAlphaTexCoordIdentity();
 	RB_ShadowMapDisableCasterAlphaTest();
@@ -8762,6 +8998,7 @@ static bool RB_ShadowMapDrawCasterChain( const drawSurf_t *surf, const int casca
 
 		idDrawVert *ac = (idDrawVert *)vertexCache.Position( ambientCache );
 		glVertexPointer( 3, GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, xyz ) ) );
+		glTexCoordPointer( 2, GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, st ) ) );
 
 		const idMaterial *shader = surf->material;
 		if ( shader != NULL && shader->Coverage() == MC_PERFORATED ) {
@@ -9080,7 +9317,7 @@ static bool RB_PointShadowMapPrepareAlphaTestStage( const shaderStage_t *pStage,
 		return false;
 	}
 
-	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
+	GL_SelectTexture( 0 );
 	glTexCoordPointer( 2, GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, st ) ) );
 	RB_PointShadowMapSetAlphaTexCoordMatrix( regs, &pStage->texture );
 
@@ -9102,6 +9339,9 @@ static bool RB_PointShadowMapPrepareAlphaTestStage( const shaderStage_t *pStage,
 	if ( g_pointShadowCasterProgram.alphaHashStable >= 0 ) {
 		glUniform1fARB( g_pointShadowCasterProgram.alphaHashStable, r_shadowMapStableAlphaHash.GetBool() ? 1.0f : 0.0f );
 	}
+	if ( g_pointShadowCasterProgram.alphaDensity >= 0 ) {
+		glUniform1fARB( g_pointShadowCasterProgram.alphaDensity, idMath::ClampFloat( 0.0f, 1.0f, r_shadowMapAlphaDensity.GetFloat() ) );
+	}
 
 	RB_BindVariableStageImage( &pStage->texture, regs );
 	return true;
@@ -9109,7 +9349,6 @@ static bool RB_PointShadowMapPrepareAlphaTestStage( const shaderStage_t *pStage,
 
 static void RB_PointShadowMapFinishAlphaTestStage( void ) {
 	RB_PointShadowMapDisableAlphaTest();
-	glDisableClientState( GL_TEXTURE_COORD_ARRAY );
 	GL_SelectTexture( 0 );
 }
 
@@ -9150,7 +9389,6 @@ static void RB_PointShadowMapDrawPerforatedCaster( const drawSurf_t *surf, const
 	}
 
 	RB_PointShadowMapDisableAlphaTest();
-	glDisableClientState( GL_TEXTURE_COORD_ARRAY );
 	GL_SelectTexture( 0 );
 	RB_PointShadowMapSetAlphaTexCoordIdentity();
 
@@ -9212,6 +9450,7 @@ static bool RB_PointShadowMapDrawCasterChain( const drawSurf_t *surf, const floa
 
 		idDrawVert *ac = (idDrawVert *)vertexCache.Position( ambientCache );
 		glVertexPointer( 3, GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, xyz ) ) );
+		glTexCoordPointer( 2, GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, st ) ) );
 
 		const idMaterial *shader = surf->material;
 		if ( shader != NULL && shader->Coverage() == MC_PERFORATED ) {
@@ -9573,9 +9812,14 @@ static bool RB_RenderShadowMap( const drawSurf_t *primaryCasters, const drawSurf
 	GL_SelectTexture( 0 );
 	backEnd.glState.tmu[0].current2DMap = -1;
 	globalImages->whiteImage->Bind();
-	glUseProgramObjectARB( g_shadowMapCasterProgram.programObject );
+	// Disable legacy ARB assembly programs before binding the GLSL caster
+	// program so drivers never invalidate the active GLSL vertex stage, and
+	// keep unit 0's texcoord array enabled because shadow_proj_caster.vs
+	// unconditionally reads gl_MultiTexCoord0.
 	glDisable( GL_VERTEX_PROGRAM_ARB );
 	glDisable( GL_FRAGMENT_PROGRAM_ARB );
+	glUseProgramObjectARB( g_shadowMapCasterProgram.programObject );
+	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
 	RB_ShadowMapSetCasterDepthOffsetUniform( g_shadowMapCasterProgram.casterDepthOffset );
 	RB_ShadowMapDisableCasterAlphaTest();
 	if ( g_shadowMapCasterProgram.alphaMap >= 0 ) {
@@ -9684,6 +9928,8 @@ static bool RB_RenderShadowMap( const drawSurf_t *primaryCasters, const drawSurf
 
 	// a two-sided caster may have left face culling disabled; the state
 	// restore below cannot re-enable it from the invalidated cull cache
+	GL_SelectTexture( 0 );
+	glDisableClientState( GL_TEXTURE_COORD_ARRAY );
 	glEnable( GL_CULL_FACE );
 	glUseProgramObjectARB( 0 );
 
@@ -9859,9 +10105,10 @@ static bool RB_RenderPointShadowMap( const drawSurf_t *primaryCasters, const dra
 	GL_SelectTexture( 0 );
 	backEnd.glState.tmu[0].current2DMap = -1;
 	globalImages->whiteImage->Bind();
-	glUseProgramObjectARB( g_pointShadowCasterProgram.programObject );
 	glDisable( GL_VERTEX_PROGRAM_ARB );
 	glDisable( GL_FRAGMENT_PROGRAM_ARB );
+	glUseProgramObjectARB( g_pointShadowCasterProgram.programObject );
+	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
 	glUniform4fvARB( g_pointShadowCasterProgram.globalLightOrigin, 1, globalLightOrigin );
 	glUniform1fARB( g_pointShadowCasterProgram.pointShadowFar, farClip );
 	if ( g_pointShadowCasterProgram.pointShadowDepthMode >= 0 ) {
@@ -9887,6 +10134,9 @@ static bool RB_RenderPointShadowMap( const drawSurf_t *primaryCasters, const dra
 	}
 	if ( g_pointShadowCasterProgram.alphaHashStable >= 0 ) {
 		glUniform1fARB( g_pointShadowCasterProgram.alphaHashStable, r_shadowMapStableAlphaHash.GetBool() ? 1.0f : 0.0f );
+	}
+	if ( g_pointShadowCasterProgram.alphaDensity >= 0 ) {
+		glUniform1fARB( g_pointShadowCasterProgram.alphaDensity, idMath::ClampFloat( 0.0f, 1.0f, r_shadowMapAlphaDensity.GetFloat() ) );
 	}
 	RB_PointShadowMapSetAlphaTexCoordIdentity();
 
@@ -9968,6 +10218,8 @@ static bool RB_RenderPointShadowMap( const drawSurf_t *primaryCasters, const dra
 	}
 	// a two-sided caster may have left face culling disabled; the state
 	// restore below cannot re-enable it from the invalidated cull cache
+	GL_SelectTexture( 0 );
+	glDisableClientState( GL_TEXTURE_COORD_ARRAY );
 	glEnable( GL_CULL_FACE );
 	glUseProgramObjectARB( 0 );
 	glClearColor( clearColor[0], clearColor[1], clearColor[2], clearColor[3] );
@@ -10409,9 +10661,9 @@ static bool RB_RenderTranslucentShadowMap( const drawSurf_t *primaryCasters, con
 		RB_ShadowMapRestoreReceiverTarget();
 		return false;
 	}
-	glUseProgramObjectARB( g_translucentShadowCasterProgram.programObject );
 	glDisable( GL_VERTEX_PROGRAM_ARB );
 	glDisable( GL_FRAGMENT_PROGRAM_ARB );
+	glUseProgramObjectARB( g_translucentShadowCasterProgram.programObject );
 	if ( g_translucentShadowCasterProgram.alphaMap >= 0 ) {
 		glUniform1iARB( g_translucentShadowCasterProgram.alphaMap, 0 );
 	}
@@ -10542,9 +10794,9 @@ static bool RB_RenderPointTranslucentShadowMap( const drawSurf_t *primaryCasters
 	const int shadowMapWidth = g_pointTranslucentShadowMapRenderTexture->GetWidth();
 	const int shadowMapHeight = g_pointTranslucentShadowMapRenderTexture->GetHeight();
 
-	glUseProgramObjectARB( g_pointTranslucentShadowCasterProgram.programObject );
 	glDisable( GL_VERTEX_PROGRAM_ARB );
 	glDisable( GL_FRAGMENT_PROGRAM_ARB );
+	glUseProgramObjectARB( g_pointTranslucentShadowCasterProgram.programObject );
 	if ( g_pointTranslucentShadowCasterProgram.globalLightOrigin >= 0 ) {
 		glUniform4fvARB( g_pointTranslucentShadowCasterProgram.globalLightOrigin, 1, globalLightOrigin );
 	}
@@ -12466,6 +12718,7 @@ static bool RB_GLSLMaterial_CreateDrawInteractions( const drawSurf_t *surf, cons
 	if ( g_materialInteractionProgram.stockInteraction >= 0 ) {
 		glUniform1fARB( g_materialInteractionProgram.stockInteraction, forceNeutralEnhancements ? 1.0f : 0.0f );
 	}
+	const bool contactShadowsActive = RB_BindInteractionEffectsPass( g_materialInteractionProgram.fx );
 
 	glEnableVertexAttribArrayARB( 8 );
 	glEnableVertexAttribArrayARB( 9 );
@@ -12489,6 +12742,7 @@ static bool RB_GLSLMaterial_CreateDrawInteractions( const drawSurf_t *surf, cons
 		glVertexPointer( 3, GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, DRAWVERT_XYZ_OFFSET ) );
 
 		RB_SetCelInteractionUniform( g_materialInteractionProgram.celParams, surf );
+		RB_SetInteractionEffectsSurface( g_materialInteractionProgram.fx, surf, contactShadowsActive );
 		RB_CreateSingleDrawInteractions( surf, RB_GLSLMaterial_DrawInteraction );
 		submittedInteractions = true;
 	}
@@ -12500,6 +12754,7 @@ static bool RB_GLSLMaterial_CreateDrawInteractions( const drawSurf_t *surf, cons
 	glDisableVertexAttribArrayARB( 11 );
 	glDisableClientState( GL_COLOR_ARRAY );
 
+	RB_UnbindInteractionEffectsPass();
 	GL_SelectTextureNoClient( 4 );
 	globalImages->BindNull();
 
@@ -12589,12 +12844,37 @@ static void RB_DrawMaterialInteractions( const drawSurf_t *surf ) {
 	// unrelated custom/GPU-posed surface cannot force the entire light chain
 	// back to ARB and silently lose the item cue.
 	const bool enhanced = RB_EnhancedMaterialShadingActive();
-	if ( glConfig.GLSLProgramAvailable && RB_DrawSurfChainNeedsFlatDiffuseSweep( surf ) ) {
+	const bool contactShadowsLight = glConfig.GLSLProgramAvailable && RB_ContactShadowsActiveForCurrentLight();
+	const bool decalSurfaceActive = glConfig.GLSLProgramAvailable
+		&& glConfig.maxTextureImageUnits > INTERACTION_GL_DECAL_SURFACE_UNIT
+		&& RB_ActiveDecalSurfaceMaskImage( backEnd.viewDef ) != NULL;
+	auto chainNeedsSkinSSS = []( const drawSurf_t *chain ) -> bool {
+		if ( !r_skinSubsurface.GetBool() ) {
+			return false;
+		}
+		if ( backEnd.vLight != NULL && backEnd.vLight->lightShader != NULL
+				&& backEnd.vLight->lightShader->IsAmbientLight() ) {
+			return false;
+		}
+		for ( const drawSurf_t *s = chain; s != NULL; s = s->nextOnLight ) {
+			if ( R_SkinSubsurfaceActiveForMaterial( s->material ) ) {
+				return true;
+			}
+		}
+		return false;
+	};
+	const bool skinSSSChain = !enhanced && glConfig.GLSLProgramAvailable && chainNeedsSkinSSS( surf );
+	if ( glConfig.GLSLProgramAvailable
+		&& ( RB_DrawSurfChainNeedsFlatDiffuseSweep( surf ) || ( !contactShadowsLight && !decalSurfaceActive && skinSSSChain ) ) ) {
 		for ( const drawSurf_t *chainSurf = surf; chainSurf != NULL; chainSurf = chainSurf->nextOnLight ) {
 			drawSurf_t singleSurf = *chainSurf;
 			singleSurf.nextOnLight = NULL;
 			const bool celBandedSurface = !enhanced && R_CelShadingSurfaceActive( &singleSurf );
-			const bool needsGLSL = enhanced || celBandedSurface || RB_FlatDiffuseSweepActive( &singleSurf );
+			const bool sssSurface = !enhanced && r_skinSubsurface.GetBool()
+				&& !( backEnd.vLight != NULL && backEnd.vLight->lightShader != NULL && backEnd.vLight->lightShader->IsAmbientLight() )
+				&& R_SkinSubsurfaceActiveForMaterial( singleSurf.material );
+			const bool needsGLSL = enhanced || celBandedSurface || contactShadowsLight || decalSurfaceActive || sssSurface
+				|| RB_FlatDiffuseSweepActive( &singleSurf );
 			if ( !RB_SurfaceHasActiveCustomGLSLLighting( &singleSurf )
 				&& needsGLSL
 				&& RB_SurfaceEligibleForStockGLSLInteraction( &singleSurf )
@@ -12606,14 +12886,12 @@ static void RB_DrawMaterialInteractions( const drawSurf_t *surf ) {
 		return;
 	}
 
-	// Cel banding lives in the GLSL interaction shaders, and the stock ARB
-	// assembly programs ship with the game so they cannot carry it. A cel-shaded
-	// chain therefore borrows the GLSL path even when enhanced materials are
-	// off; forcing neutral enhancements keeps the stock lighting model, so the
-	// banding is the only visible difference.
+	// Cel banding, contact shadows, and reactive decals live in the GLSL interaction shaders;
+	// borrow the GLSL path in neutral stock mode when off enhanced materials so
+	// the requested effect is the only visible change.
 	const bool celBanded = !enhanced && glConfig.GLSLProgramAvailable && RB_DrawSurfChainNeedsCelBanding( surf );
 
-	if ( ( enhanced || celBanded )
+	if ( ( enhanced || celBanded || contactShadowsLight || decalSurfaceActive )
 		&& !RB_DrawSurfChainHasCustomGLSLLighting( surf )
 		&& RB_DrawSurfChainEligibleForStockGLSLInteractions( surf )
 		&& RB_GLSLMaterial_CreateDrawInteractions( surf, !enhanced ) ) {
@@ -12897,6 +13175,7 @@ static bool RB_GLSLShadowMap_CreateDrawInteractions( const drawSurf_t *surf ) {
 		g_shadowMapProgram.materialSpecularBoost,
 		g_shadowMapProgram.materialFresnel,
 		g_shadowMapProgram.materialEnhanced );
+	const bool contactShadowsActive = RB_BindInteractionEffectsPass( g_shadowMapProgram.fx );
 
 	glStencilMask( 255 );
 	glStencilOp( GL_KEEP, GL_KEEP, GL_KEEP );
@@ -12972,6 +13251,7 @@ static bool RB_GLSLShadowMap_CreateDrawInteractions( const drawSurf_t *surf ) {
 
 		const drawInteractionStageFilter_t stageFilter = ( receiverDebugMode && fallbackReason != SHADOWMAP_RECEIVER_FALLBACK_NONE ) ? NULL : RB_ShadowMapReceiverStageFilter;
 		RB_SetCelInteractionUniform( g_shadowMapProgram.celParams, surf );
+		RB_SetInteractionEffectsSurface( g_shadowMapProgram.fx, surf, contactShadowsActive );
 		RB_CreateSingleDrawInteractionsFiltered( surf, RB_GLSLShadowMap_DrawInteraction, stageFilter );
 	}
 	depthBounds.End();
@@ -12986,6 +13266,7 @@ static bool RB_GLSLShadowMap_CreateDrawInteractions( const drawSurf_t *surf ) {
 		RB_ShadowMapBindMomentTexture( 6 + i, GL_TEXTURE_2D, NULL );
 	}
 	RB_ShadowMapUnbindBlueNoise();
+	RB_UnbindInteractionEffectsPass();
 	GL_SelectTextureNoClient( 5 );
 	globalImages->BindNull();
 	// In compatibility profiles BindNull only disables fixed-function target
@@ -13177,6 +13458,7 @@ static bool RB_GLSLPointShadowMap_CreateDrawInteractions( const drawSurf_t *surf
 	}
 	RB_ShadowMapBindBlueNoise( g_pointShadowMapProgram.shadowBlueNoiseMap,
 		g_pointShadowMapProgram.shadowBlueNoiseParams, backEnd.viewDef );
+	const bool contactShadowsActive = RB_BindInteractionEffectsPass( g_pointShadowMapProgram.fx );
 
 	glStencilMask( 255 );
 	glStencilOp( GL_KEEP, GL_KEEP, GL_KEEP );
@@ -13286,6 +13568,7 @@ static bool RB_GLSLPointShadowMap_CreateDrawInteractions( const drawSurf_t *surf
 
 		const drawInteractionStageFilter_t stageFilter = ( pointReceiverDebugMode && fallbackReason != SHADOWMAP_RECEIVER_FALLBACK_NONE ) ? NULL : RB_ShadowMapReceiverStageFilter;
 		RB_SetCelInteractionUniform( g_pointShadowMapProgram.celParams, surf );
+		RB_SetInteractionEffectsSurface( g_pointShadowMapProgram.fx, surf, contactShadowsActive );
 		RB_CreateSingleDrawInteractionsFiltered( surf, RB_GLSLPointShadowMap_DrawInteraction, stageFilter );
 	}
 	depthBounds.End();
@@ -13300,6 +13583,7 @@ static bool RB_GLSLPointShadowMap_CreateDrawInteractions( const drawSurf_t *surf
 		RB_ShadowMapBindMomentTexture( 6 + i, GL_TEXTURE_CUBE_MAP, NULL );
 	}
 	RB_ShadowMapUnbindBlueNoise();
+	RB_UnbindInteractionEffectsPass();
 	GL_SelectTextureNoClient( 5 );
 	globalImages->BindNull();
 	// Detach the comparison-enabled depth cubemap from unit 5 so later GLSL
@@ -15924,6 +16208,9 @@ static void RB_SharedWorldInteractionGLSubmitMapCaster(
 	glVertexPointer( 3, GL_FLOAT, sizeof( idDrawVert ),
 		RB_DrawVertAttributePointer( caster.vertexPointer,
 			DRAWVERT_XYZ_OFFSET ) );
+	glTexCoordPointer( 2, GL_FLOAT, sizeof( idDrawVert ),
+		RB_DrawVertAttributePointer( caster.vertexPointer,
+			DRAWVERT_ST_OFFSET ) );
 	idVertexCache::BindIndexBuffer( caster.indexBuffer );
 	backEnd.pc.c_drawElements++;
 	backEnd.pc.c_drawIndexes += caster.indexCount;
@@ -15965,11 +16252,6 @@ static void RB_SharedWorldInteractionGLDrawProjectedMapCaster(
 		RB_SharedWorldInteractionGLSubmitMapCaster( preparedCaster );
 		return;
 	}
-	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
-	idVertexCache::BindArrayBuffer( preparedCaster.vertexBuffer );
-	glTexCoordPointer( 2, GL_FLOAT, sizeof( idDrawVert ),
-		RB_DrawVertAttributePointer( preparedCaster.vertexPointer,
-			DRAWVERT_ST_OFFSET ) );
 	if ( g_shadowMapCasterProgram.alphaTestEnabled >= 0 ) {
 		glUniform1fARB( g_shadowMapCasterProgram.alphaTestEnabled, 1.0f );
 	}
@@ -15980,6 +16262,10 @@ static void RB_SharedWorldInteractionGLDrawProjectedMapCaster(
 	if ( g_shadowMapCasterProgram.alphaHashStable >= 0 ) {
 		glUniform1fARB( g_shadowMapCasterProgram.alphaHashStable,
 			pass.stableAlphaHash ? 1.0f : 0.0f );
+	}
+	if ( g_shadowMapCasterProgram.alphaDensity >= 0 ) {
+		glUniform1fARB( g_shadowMapCasterProgram.alphaDensity,
+			idMath::ClampFloat( 0.0f, 1.0f, r_shadowMapAlphaDensity.GetFloat() ) );
 	}
 	for ( int i = 0; i < preparedCaster.alphaStageCount; ++i ) {
 		const rbSharedWorldInteractionGLPreparedShadowAlphaStage_t &preparedStage =
@@ -16010,7 +16296,6 @@ static void RB_SharedWorldInteractionGLDrawProjectedMapCaster(
 		preparedStage.image->Bind();
 		RB_SharedWorldInteractionGLSubmitMapCaster( preparedCaster );
 	}
-	glDisableClientState( GL_TEXTURE_COORD_ARRAY );
 	RB_ShadowMapDisableCasterAlphaTest();
 }
 
@@ -16046,11 +16331,6 @@ static void RB_SharedWorldInteractionGLDrawPointMapCaster(
 		RB_SharedWorldInteractionGLSubmitMapCaster( preparedCaster );
 		return;
 	}
-	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
-	idVertexCache::BindArrayBuffer( preparedCaster.vertexBuffer );
-	glTexCoordPointer( 2, GL_FLOAT, sizeof( idDrawVert ),
-		RB_DrawVertAttributePointer( preparedCaster.vertexPointer,
-			DRAWVERT_ST_OFFSET ) );
 	if ( g_pointShadowCasterProgram.alphaTestEnabled >= 0 ) {
 		glUniform1fARB( g_pointShadowCasterProgram.alphaTestEnabled, 1.0f );
 	}
@@ -16061,6 +16341,10 @@ static void RB_SharedWorldInteractionGLDrawPointMapCaster(
 	if ( g_pointShadowCasterProgram.alphaHashStable >= 0 ) {
 		glUniform1fARB( g_pointShadowCasterProgram.alphaHashStable,
 			pass.stableAlphaHash ? 1.0f : 0.0f );
+	}
+	if ( g_pointShadowCasterProgram.alphaDensity >= 0 ) {
+		glUniform1fARB( g_pointShadowCasterProgram.alphaDensity,
+			idMath::ClampFloat( 0.0f, 1.0f, r_shadowMapAlphaDensity.GetFloat() ) );
 	}
 	for ( int i = 0; i < preparedCaster.alphaStageCount; ++i ) {
 		const rbSharedWorldInteractionGLPreparedShadowAlphaStage_t &preparedStage =
@@ -16091,7 +16375,6 @@ static void RB_SharedWorldInteractionGLDrawPointMapCaster(
 		preparedStage.image->Bind();
 		RB_SharedWorldInteractionGLSubmitMapCaster( preparedCaster );
 	}
-	glDisableClientState( GL_TEXTURE_COORD_ARRAY );
 	if ( g_pointShadowCasterProgram.alphaTestEnabled >= 0 ) {
 		glUniform1fARB( g_pointShadowCasterProgram.alphaTestEnabled, 0.0f );
 	}
@@ -16138,9 +16421,10 @@ static bool RB_SharedWorldInteractionGLRenderProjectedMap(
 	globalImages->whiteImage->Bind();
 	backEnd.currentSpace = NULL;
 	RB_SetSurfaceWinding( backEnd.currentSpace );
-	glUseProgramObjectARB( g_shadowMapCasterProgram.programObject );
 	glDisable( GL_VERTEX_PROGRAM_ARB );
 	glDisable( GL_FRAGMENT_PROGRAM_ARB );
+	glUseProgramObjectARB( g_shadowMapCasterProgram.programObject );
+	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
 	const float oneDepthStep = 1.0f / 16777216.0f;
 	glUniform2fARB( g_shadowMapCasterProgram.casterDepthOffset,
 		pass.polygonFactor, pass.polygonOffset * oneDepthStep );
@@ -16194,6 +16478,8 @@ static bool RB_SharedWorldInteractionGLRenderProjectedMap(
 				pass, cascade, NULL );
 		}
 	}
+	GL_SelectTexture( 0 );
+	glDisableClientState( GL_TEXTURE_COORD_ARRAY );
 	glEnable( GL_CULL_FACE );
 	glUseProgramObjectARB( 0 );
 	g_shadowMapStats.shadowMapUpdates++;
@@ -16223,9 +16509,10 @@ static bool RB_SharedWorldInteractionGLRenderPointMap(
 	globalImages->whiteImage->Bind();
 	backEnd.currentSpace = NULL;
 	RB_SetSurfaceWinding( backEnd.currentSpace );
-	glUseProgramObjectARB( g_pointShadowCasterProgram.programObject );
 	glDisable( GL_VERTEX_PROGRAM_ARB );
 	glDisable( GL_FRAGMENT_PROGRAM_ARB );
+	glUseProgramObjectARB( g_pointShadowCasterProgram.programObject );
+	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
 	if ( g_pointShadowCasterProgram.pointShadowLayer >= 0 ) {
 		glUniform1iARB( g_pointShadowCasterProgram.pointShadowLayer, 0 );
 	}
@@ -16270,6 +16557,8 @@ static bool RB_SharedWorldInteractionGLRenderPointMap(
 			if ( depthClamp ) {
 				glDisable( GL_DEPTH_CLAMP_NV );
 			}
+			GL_SelectTexture( 0 );
+			glDisableClientState( GL_TEXTURE_COORD_ARRAY );
 			glEnable( GL_CULL_FACE );
 			glUseProgramObjectARB( 0 );
 			RB_SharedWorldInteractionGLAbortMapTransaction( prepared.viewDef );
@@ -16300,6 +16589,8 @@ static bool RB_SharedWorldInteractionGLRenderPointMap(
 	if ( depthClamp ) {
 		glDisable( GL_DEPTH_CLAMP_NV );
 	}
+	GL_SelectTexture( 0 );
+	glDisableClientState( GL_TEXTURE_COORD_ARRAY );
 	glEnable( GL_CULL_FACE );
 	glUseProgramObjectARB( 0 );
 	g_shadowMapStats.shadowMapUpdates++;
@@ -16659,6 +16950,9 @@ static bool RB_ARB2_SharedInteractionPreflight( const viewDef_t *viewDef,
 				&& !r_useShadowMap.GetBool() )
 			|| ( view.shadowCasterCount > 0 && !r_shadows.GetBool() )
 			|| r_celShading.GetBool() || r_celShadingWorld.GetBool()
+			|| r_contactShadows.GetBool() || r_skinSubsurface.GetBool()
+			|| r_decalSurfaceResponse.GetBool()
+			|| r_shadowMapAlphaDensity.GetFloat() < 0.999f
 			|| RB_EnhancedMaterialShadingActive()
 			|| RB_AppleGL21AutomaticInteractionPath()
 			|| RB_UseSimpleInteractionShader() || r_testARBProgram.GetBool()
@@ -17950,18 +18244,31 @@ static void RB_SharedWorldInteractionGLBeginMappedReceiver(
 			g_shadowMapProgram.shadowBlueNoiseParams, backEnd.viewDef );
 	}
 	const float neutralCel[4] = { 0.0f, 1.0f, 0.0f, 0.0f };
+	const float zeroFx[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 	if ( pointLight ) {
 		glUniform1fARB( g_pointShadowMapProgram.materialEnhanced, 0.0f );
 		glUniform1fARB( g_pointShadowMapProgram.materialNormalScale, 1.0f );
 		glUniform1fARB( g_pointShadowMapProgram.materialSpecularBoost, 1.0f );
 		glUniform1fARB( g_pointShadowMapProgram.materialFresnel, 0.0f );
 		glUniform4fvARB( g_pointShadowMapProgram.celParams, 1, neutralCel );
+		if ( g_pointShadowMapProgram.fx.params0 >= 0 ) {
+			glUniform4fvARB( g_pointShadowMapProgram.fx.params0, 1, zeroFx );
+		}
+		if ( g_pointShadowMapProgram.fx.sssParams >= 0 ) {
+			glUniform4fvARB( g_pointShadowMapProgram.fx.sssParams, 1, zeroFx );
+		}
 	} else {
 		glUniform1fARB( g_shadowMapProgram.materialEnhanced, 0.0f );
 		glUniform1fARB( g_shadowMapProgram.materialNormalScale, 1.0f );
 		glUniform1fARB( g_shadowMapProgram.materialSpecularBoost, 1.0f );
 		glUniform1fARB( g_shadowMapProgram.materialFresnel, 0.0f );
 		glUniform4fvARB( g_shadowMapProgram.celParams, 1, neutralCel );
+		if ( g_shadowMapProgram.fx.params0 >= 0 ) {
+			glUniform4fvARB( g_shadowMapProgram.fx.params0, 1, zeroFx );
+		}
+		if ( g_shadowMapProgram.fx.sssParams >= 0 ) {
+			glUniform4fvARB( g_shadowMapProgram.fx.sssParams, 1, zeroFx );
+		}
 	}
 	glStencilMask( 255 );
 	glStencilOp( GL_KEEP, GL_KEEP, GL_KEEP );
@@ -20099,6 +20406,12 @@ void R_PrecacheLevelMaterialPrograms( void ) {
 	if ( r_useShadowMap.GetBool() ) {
 		RB_ShadowMapLoadProgram();
 		common->LoadingCheckpoint();
+		// The first projected light may be the player's flashlight. Its PBR
+		// receiver links separately from the classic program above.
+		if ( r_shadows.GetBool() && !r_skipInteractions.GetBool() && RB_GLPBR_PrecacheLevel() ) {
+			RB_ShadowMapLoadPBRVariant( false );
+			common->LoadingCheckpoint();
+		}
 		RB_ShadowMapLoadCasterProgram();
 		common->LoadingCheckpoint();
 		if ( glConfig.cubeMapAvailable ) {
@@ -20115,6 +20428,33 @@ void R_PrecacheLevelMaterialPrograms( void ) {
 				common->LoadingCheckpoint();
 			}
 		}
+	}
+	// Precompile retained-UI scope blur and masked-resolve GLSL programs behind
+	// the loading screen into the shared GLSL program table so retained blur
+	// materials reuse the linked program handles without recompiling on cold zoom.
+	{
+		static newShaderStage_t precachedRetainedStages[2] = {};
+		auto precacheRetainedGLSL = []( newShaderStage_t &stage, const char *progName, const char *parmName, const char *tex0, const char *tex1 ) {
+			if ( stage.glslProgramLoaded && stage.glslProgramGeneration == tr.glContextGeneration ) {
+				return;
+			}
+			R_FreeGLSLProgram( &stage );
+			memset( &stage, 0, sizeof( stage ) );
+			stage.glslProgram = true;
+			stage.glslProgramShareable = true;
+			idStr::Copynz( stage.glslProgramName, progName, sizeof( stage.glslProgramName ) );
+			stage.numShaderParms = 1;
+			idStr::Copynz( stage.shaderParmNames[0], parmName, sizeof( stage.shaderParmNames[0] ) );
+			stage.shaderParmNumRegisters[0] = 4;
+			stage.numShaderTextures = tex1 != NULL ? 2 : 1;
+			idStr::Copynz( stage.shaderTextureNames[0], tex0, sizeof( stage.shaderTextureNames[0] ) );
+			if ( tex1 != NULL ) {
+				idStr::Copynz( stage.shaderTextureNames[1], tex1, sizeof( stage.shaderTextureNames[1] ) );
+			}
+			R_ValidateGLSLProgram( &stage );
+		};
+		precacheRetainedGLSL( precachedRetainedStages[0], "glsl/retained_blur.glsl", "blur", "Source", NULL );
+		precacheRetainedGLSL( precachedRetainedStages[1], "_retained/blurMaskedResolve", "resolveParams", "Source", "Mask" );
 	}
 	R_GLProgramAsyncCompile_End();
 }

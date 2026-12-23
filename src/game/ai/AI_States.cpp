@@ -206,6 +206,11 @@ stateResult_t idAI::State_WakeUp ( const stateParms_t& parms ) {
 	// actor on (Awakening_RepairPrisonerPose, Awakening_RestoreActivationPose).
 	} else if ( !gameLocal.isMultiplayer && spawnArgs.GetString ( "oq4_activatePose", "", &triggerAnim ) && *triggerAnim && HasAnim ( ANIMCHANNEL_TORSO, triggerAnim ) ) {
 		ScriptedAnim ( triggerAnim, 4, true, false );
+		// The whole cellblock wakes in one tic. Stagger the first calls.
+		const int delay = spawnArgs.GetInt( "oq4_prisonerCallDelay" );
+		if ( delay > 0 ) {
+			chatterTime = gameLocal.time + delay;
+		}
 		return SRESULT_DONE;
 	} else {	
 		// Either wait to be triggered or wait until they have an enemy
@@ -1816,7 +1821,7 @@ bool idAI::UpdateTactical ( int delay ) {
 	}
 
 	// AI Speeds
-	if ( ai_speeds.GetBool ( ) ) {
+	if ( ai_speeds.GetBool( ) || gameDebug.IsHudActive( DBGHUD_AI_PERFORM ) ) {
 		aiManager.timerFindEnemy.Start ( );
 	}
 
@@ -1838,7 +1843,7 @@ bool idAI::UpdateTactical ( int delay ) {
 	}
 
 	// AI Speeds
-	if ( ai_speeds.GetBool ( ) ) {
+	if ( ai_speeds.GetBool( ) || gameDebug.IsHudActive( DBGHUD_AI_PERFORM ) ) {
 		aiManager.timerFindEnemy.Stop ( );
 	}
 
@@ -1875,7 +1880,7 @@ bool idAI::UpdateTactical ( int delay ) {
 	}
 
 	// AI Speeds
-	if ( ai_speeds.GetBool ( ) ) {
+	if ( ai_speeds.GetBool( ) || gameDebug.IsHudActive( DBGHUD_AI_PERFORM ) ) {
 		aiManager.timerTactical.Start ( );
 	}
 
@@ -1883,10 +1888,10 @@ bool idAI::UpdateTactical ( int delay ) {
 	bool result = UpdateTactical_r ( );
 
 	// AI Speeds
-	if ( ai_speeds.GetBool ( ) ) {
+	if ( ai_speeds.GetBool( ) || gameDebug.IsHudActive( DBGHUD_AI_PERFORM ) ) {
 		aiManager.timerTactical.Stop ( );
 	}
-	
+
 	return result;
 }
 
@@ -2049,10 +2054,13 @@ bool idAI::UpdateTactical_r ( void ) {
 		PostState ( tacticalState [ newTactical ] );
 		return true;
 	} else if ( newTactical == combat.tacticalCurrent ) {
-		// We are staying here, so update the time so the AI doesnt constantly keep checking
+		// We are staying here, so update the time so the AI doesnt constantly keep checking.
+		// Preserve accumulated pain/flinch counters unless pain already triggered the threshold
+		// so sustained chip damage and flinches still accumulate like stock Quake 4.
 		combat.tacticalUpdateTime = gameLocal.time;
-		combat.tacticalPainTaken  = 0;
-		combat.tacticalFlinches   = 0;
+		if ( combat.tacticalPainThreshold && combat.tacticalPainTaken >= combat.tacticalPainThreshold ) {
+			combat.tacticalPainTaken = 0;
+		}
 		combat.tacticalMaskUpdate = 0;
 		return false;
 	} else {
@@ -2335,9 +2343,15 @@ aiCTResult_t idAI::CheckTactical ( aiTactical_t tactical ) {
 			return AICTRESULT_NOMOVE;
 			
 		case AITACTICAL_MELEE:
-			// Already walking to a Horde jump pad / teleporter link entry? Keep moving cleanly.
-			if ( hordeTargeting && hordeRoutingLink && move.fl.moving && move.moveCommand == MOVE_TO_POSITION ) {
-				return AICTRESULT_NOMOVE;
+			// Already walking to a Horde jump pad / teleporter link entry or cooperative yield step? Keep moving cleanly,
+			// unless the link route is stale (>4s) or the enemy is now right beside us in direct view.
+			if ( hordeTargeting && move.fl.moving && move.moveCommand == MOVE_TO_POSITION ) {
+				const bool keepLink = hordeRoutingLink &&
+					( gameLocal.time - hordeLinkEntryTime ) < 4000 &&
+					!( IsEnemyVisible() && enemy.ent && ( enemy.ent->GetPhysics()->GetOrigin() - physicsObj.GetOrigin() ).LengthSqr() < Square( 256.0f ) );
+				if ( keepLink || gameLocal.time < hordeNextYieldTime ) {
+					return AICTRESULT_NOMOVE;
+				}
 			}
 			// IF we are already moving towards our enemy then we dont need a state change
 			if ( move.fl.moving && move.moveCommand == MOVE_TO_ENEMY && move.goalEntity == enemy.ent ) {
@@ -2350,6 +2364,10 @@ aiCTResult_t idAI::CheckTactical ( aiTactical_t tactical ) {
 		case AITACTICAL_COVER_ADVANCE:
 		case AITACTICAL_COVER_RETREAT:
 		case AITACTICAL_COVER_AMBUSH:
+			// Retreat cover must actually relocate rather than returning NOMOVE at current cover.
+			if ( tactical == AITACTICAL_COVER_RETREAT && combat.tacticalCurrent != AITACTICAL_COVER_RETREAT ) {
+				return AICTRESULT_OK;
+			}
 			// If set to zero a tactical update was forced so lets force a move too
 			if ( !combat.tacticalUpdateTime ) {
 				return AICTRESULT_OK;

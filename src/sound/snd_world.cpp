@@ -29,6 +29,8 @@ If you have questions concerning this license or the applicable additional terms
 */
 #include "snd_local.h"
 
+static int debugPortalChecks = 0;
+
 static const int SOUND_SAVEGAME_MAX_EMITTERS = 8192;
 static const int SOUND_SAVEGAME_MAX_TOTAL_CHANNELS = 8192;
 static const int SOUND_DEMO_MAX_CACHED_SOUNDS = 4096;
@@ -734,6 +736,7 @@ void idSoundWorldLocal::Update()
 	const bool computeShake = ( s_constantAmplitude.GetFloat() < 0.0f );
 	float accumulatedShakeAmp = 0.0f;
 
+	debugPortalChecks = 0;
 	int currentTime = GetSoundTime();
 	for( int e = emitters.Num() - 1; e >= 0; e-- )
 	{
@@ -860,6 +863,22 @@ void idSoundWorldLocal::Update()
 	const int cushionFadeChannels = Max( 0, s_cushionFadeChannels.GetInteger() );
 	const int availableEmitterChannels = Max( 0, maxEmitterChannels - silentUnmutableChannels.Num() );
 	const int uncushionedChannels = idMath::ClampInt( 0, availableEmitterChannels, availableEmitterChannels - cushionFadeChannels );
+	if ( game && cvarSystem->GetCVarInteger( "g_showDebugHud" ) == 10 ) {
+		int	  loaded		= 0;
+		int64 residentBytes = 0;
+		for ( int i = 0; i < soundSystemLocal.samples.Num( ); ++i ) {
+			const idSoundSample *sample = soundSystemLocal.samples[ i ];
+			if ( sample->IsLoaded( ) ) {
+				++loaded;
+				residentBytes += sample->ResidentBufferSize( );
+			}
+		}
+		game->DebugSetInt( "snd_active_sounds", activeEmitterChannels.Num( ) );
+		game->DebugSetInt( "snd_num_portal_checks", debugPortalChecks );
+		game->DebugSetInt( "snd_num_loaded_sounds", loaded );
+		game->DebugSetString( "snd_sound_memory", va( "%.2f MiB", residentBytes / ( 1024.0 * 1024.0 ) ) );
+	}
+
 	currentCushionDB = AdjustForCushionChannels( activeEmitterChannels, uncushionedChannels,
 					   currentCushionDB, s_cushionFadeRate.GetFloat() * secondsPerFrame );
 
@@ -1106,6 +1125,24 @@ void idSoundWorldLocal::StopAllSounds()
 	firstFreeEmitterHint = 1;
 }
 
+void idSoundWorldLocal::InvalidatePortalAreaCaches()
+{
+	listener.area = 0;
+	for( int i = 0; i < emitters.Num(); i++ )
+	{
+		idSoundEmitterLocal* emitter = emitters[i];
+		if( emitter == NULL )
+		{
+			continue;
+		}
+		emitter->lastValidPortalArea = -1;
+		emitter->cachedPointAreaWorld = NULL;
+		emitter->cachedPointArea = -1;
+		emitter->cachedPointAreaValid = false;
+		emitter->cachedLiquidValid = false;
+	}
+}
+
 /*
 ========================
 idSoundWorldLocal::PlayShaderDirectly
@@ -1126,7 +1163,9 @@ int idSoundWorldLocal::PlayShaderDirectly( const char* name, int channel )
 	}
 	else
 	{
-		return localSound->StartSound( shader, channel, soundSystemLocal.random.RandomFloat(), SSF_GLOBAL, true );
+		// Direct 2D sounds (menu music, UI cues, loading sounds) play on localSound
+		// at (0,0,0) and must not trace world portals from world origin.
+		return localSound->StartSound( shader, channel, soundSystemLocal.random.RandomFloat(), SSF_GLOBAL | SSF_NO_OCCLUSION, true );
 	}
 }
 
@@ -1287,11 +1326,22 @@ void idSoundWorldLocal::ResolveOrigin( const int stackDepth, const soundPortalTr
 		return;
 	}
 
+	if( renderWorld == NULL )
+	{
+		return;
+	}
+	const int numAreas = renderWorld->NumAreas();
+	if( soundArea < 0 || soundArea >= numAreas )
+	{
+		return;
+	}
+
 	soundPortalTrace_t newStack;
 	newStack.portalArea = soundArea;
 	newStack.prevStack = prevStack;
 
 	int numPortals = renderWorld->NumPortalsInArea( soundArea );
+	debugPortalChecks += numPortals;
 	for( int p = 0; p < numPortals; p++ )
 	{
 		exitPortal_t re = renderWorld->GetPortal( soundArea, p );
@@ -1316,6 +1366,10 @@ void idSoundWorldLocal::ResolveOrigin( const int stackDepth, const soundPortalTr
 		if( re.areas[0] == soundArea )
 		{
 			otherArea = re.areas[1];
+		}
+		if( otherArea < 0 || otherArea >= numAreas )
+		{
+			continue;
 		}
 
 		// if this area is already in our portal chain, don't bother looking into it

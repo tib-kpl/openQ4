@@ -62,6 +62,7 @@
 #pragma hdrstop
 
 #include "../tr_local.h"
+#include "../MaterialLightingHelpers.h"
 #include <atomic>
 #include <chrono>
 #include "../RenderWorld_local.h"
@@ -1515,6 +1516,11 @@ static void VK_ShadowMap_PublishLiveVramSample( void ) {
 	if ( !r_shadowMapAutoBudget.GetBool() ) {
 		return;
 	}
+	// Budget hysteresis only reacts over multiple frames; sampling every 30
+	// frames avoids calling vkGetPhysicalDeviceMemoryProperties2 on every frame.
+	if ( vkShadow.frameSerial > 1 && ( vkShadow.frameSerial % 30 ) != 0 ) {
+		return;
+	}
 	VkDeviceSize usage = 0, limit = 0, budget = 0;
 	bool explicitLimit = false;
 	if ( VK_Image_GetDeviceLocalBudget( usage, limit, budget, explicitLimit ) ) {
@@ -2174,6 +2180,8 @@ static int VK_ShadowMap_BuildPassSignatureForView(
 	hash = VK_ShadowMap_HashInt( hash, cascadeCount );
 	hash = VK_ShadowMap_HashInt( hash,
 			r_shadowMapStableAlphaHash.GetBool() ? 1 : 0 );
+	hash = VK_ShadowMap_HashFloat( hash,
+			idMath::ClampFloat( 0.0f, 1.0f, r_shadowMapAlphaDensity.GetFloat() ) );
 	// The offsets the casters are drawn with, as OpenGL hashes them:
 	// r_shadowMapDebugMode 10 draws with none, and a map cached before the
 	// mode was switched kept its offset beside fresh ones drawn without.
@@ -5625,6 +5633,8 @@ static bool VK_ShadowMap_DrawResolvedCaster( vkCasterPassCtx_t &ctx,
 						"unsupported-alpha-mode" );
 				return false;
 			}
+			push.params[ 0 ] = openq4::material_lighting::ShadowMapPackAlphaDensityMode(
+					static_cast<int>( push.params[ 0 ] ), r_shadowMapAlphaDensity.GetFloat() );
 			push.params[ 1 ] = regs[ pStage->alphaTestRegister ];
 			push.params[ 2 ] = alphaScale;
 			push.params[ 3 ] = VK_ShadowMap_AlphaHashMode( surf );
@@ -6564,6 +6574,8 @@ static void VK_ClassicShadow_DrawCaster(
 			push.alphaT[ 3 ] = stage.textureMatrix[ 1 ][ 3 ];
 			VK_ShadowMap_AlphaTestModeValue( stage.alphaTestMode,
 				push.params[ 0 ] );
+			push.params[ 0 ] = openq4::material_lighting::ShadowMapPackAlphaDensityMode(
+				static_cast<int>( push.params[ 0 ] ), r_shadowMapAlphaDensity.GetFloat() );
 			push.params[ 1 ] = stage.alphaTestValue;
 			push.params[ 2 ] = stage.alphaScale;
 			push.params[ 3 ] = stage.alphaHashMode;

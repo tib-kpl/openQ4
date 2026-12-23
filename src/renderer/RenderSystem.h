@@ -8,6 +8,24 @@
 class idImage;
 class idRenderTexture;
 
+struct renderDebugHudStats_t {
+	int	  gameMsec		  = 0;
+	int	  waitingMsec	  = 0;
+	int	  frame			  = 0;
+	int	  totalMsec		  = 0;
+	int	  frontendMsec	  = 0;
+	int	  backendMsec	  = 0;
+	int	  views			  = 0;
+	int	  draws			  = 0;
+	int	  vertices		  = 0;
+	int	  triangles		  = 0;
+	int	  shadowTriangles = 0;
+	int	  visibleEntities = 0;
+	int	  shadowEntities  = 0;
+	int	  visibleLights	  = 0;
+	float textureMiB	  = 0;
+};
+
 #include "ImageOpts.h"
 #include "RendererCaps.h"
 #include "RendererHardware.h"
@@ -933,6 +951,18 @@ public:
 	// caller should fall back to its own treatment: the player's Depth of Field
 	// setting (r_depthOfField) is off, or the backend cannot draw it.
 	virtual bool SetViewDepthOfField( const renderViewDepthOfField_t &dof ) { (void)dof; return false; }
+
+	// Appended slot, render API 43. Low-latency frame pacing hook invoked at
+	// the start of each visible presentation frame, immediately before
+	// Sys_GenerateEvents polls input. On Vulkan this drives VK_NV_low_latency2
+	// sleep + simulation/input markers or VK_AMD_anti_lag input updates; other
+	// backends and test doubles keep the no-op default.
+	virtual void BeginLowLatencyFrame( void ) {}
+
+	// Submit game timing before EndFrame. Read only the last retired sample.
+	virtual void SetDebugHudTimings( int gameMsec, int waitingMsec ) {
+	}
+	virtual void GetDebugHudStats( renderDebugHudStats_t &stats ) const { stats = {}; }
 };
 
 

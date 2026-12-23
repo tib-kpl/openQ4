@@ -2779,6 +2779,10 @@ bool idEntity::StartSoundShader( const idSoundShader *shader, const s_channelTyp
 	// set a random value for diversity unless one was parsed from the entity
 	if ( refSound.diversity < 0.0f ) {
 		diversity = gameLocal.random.RandomFloat();
+		// Both the initial auto-start and the speaker timer come through here.
+		if ( shader == refSound.shader && !gameLocal.isMultiplayer && spawnArgs.GetBool( "oq4_prisonAmbience" ) && FS_AwakeningActive() ) {
+			diversity = Awakening_PrisonCryDiversity( spawnArgs, shader->GetNumEntries(), diversity );
+		}
 	} else {
 		diversity = refSound.diversity;
 	}
@@ -5538,14 +5542,18 @@ bool idEntity::TouchTriggers( const idTypeInfo* ownerType ) const {
 	idEntity *		ent;
 	trace_t			trace;
 
-	memset( &trace, 0, sizeof( trace ) );
-	trace.endpos = GetPhysics()->GetOrigin();
-	trace.endAxis = GetPhysics()->GetAxis();
-
 // RAVEN BEGIN
 // ddynerman: multiple clip worlds
 	numClipModels = gameLocal.ClipModelsTouchingBounds( this, GetPhysics()->GetAbsBounds(), CONTENTS_TRIGGER, clipModels, MAX_GENTITIES );
 // RAVEN END
+	if ( numClipModels <= 0 ) {
+		return 0;
+	}
+
+	memset( &trace, 0, sizeof( trace ) );
+	trace.endpos = GetPhysics()->GetOrigin();
+	trace.endAxis = GetPhysics()->GetAxis();
+
 	numEntities = 0;
 
 	// RAVEN abahr's tram-car switch, read once rather than for every contact

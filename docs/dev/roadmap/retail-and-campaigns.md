@@ -201,6 +201,25 @@ Completion substeps must keep three forms of evidence distinct:
   cycle (overheat after 5.3 s of fire, 2.0 s vent), the 40/15/20 damage, one
   hot-gun save/reload and both HUD layouts; a sustained wave defence and
   audio listening remain.
+
+  Turret art, 19 December. The [skin builder](../../../tools/assets/awakening_turret/README.md)
+  follows the folded shield, receiver, drum and pedestal. The three height
+  maps combine with the installed normals. M01 on OpenGL and M04 on Vulkan
+  show the final skin from eight exterior angles per map, from the gunner’s
+  seat and during a short burst of fire. The 24 drum openings retain their
+  original cut-outs. The skin contract checks the material inputs, height
+  sizes, drum alpha tests and six recessed barrel crowns.
+
+  The socket and rotating cage attach to the muzzle joint. The M04 Vulkan
+  and OpenAL stereo run covered a short tap without firing, a cold burst,
+  re-engagement during rundown, 84 rounds to overheat, recovery in 2 s and
+  dismount under power. The motor reaches full speed in 320 ms and coasts
+  for 1.12 s from full speed. Re-engagement kept the live loop and skipped
+  the clutch. The OpenGL occupied save, load, second burst, reload and exit
+  passed in fresh clients with sound enabled. Restoring the seat clears
+  the saved loop and stale trigger command. The save format, hitscan origin,
+  sustained fire interval and damage are unchanged.
+
   Arena was covered only as `game_mp` on `baseoq4`, not as a switch from the
   Awakening menu. Full playthroughs remain.
   M01/M02 scrutiny, 4 November: fire volumes now use projectile/touch collision
@@ -217,6 +236,21 @@ Completion substeps must keep three forms of evidence distinct:
   the repeated boss console and the extraction actor. God mode and ammunition
   refills exclude balance qualification; uninterrupted and other-platform
   campaign playthroughs remain part of this gate.
+
+  **M02 Tank armour (19 December 2026).** The default Awakening campaign
+  Tank now wears olive armour with steel braces, striped launcher trim and
+  a lit breakaway chest window. `tools/assets/awakening_tank.py` generates
+  the 2048² paint layer, 1024² height and specular maps, mask and lights
+  without source artwork. The material keeps the installed face, tissue,
+  hoses and normal detail. The opt-in `addBilinear` image operation filters
+  the smaller layers during composition. Existing `add` behaviour, explicit
+  skins, Horde, save and network formats are unchanged.
+
+  Staged Windows M02 runs covered the scripted entrance, matched close-ups
+  and both armour breaks on OpenGL and Vulkan. Each targeted break left
+  the Tank at 1,700 health. An OpenGL reload of a Vulkan save retained the
+  skin. The gameplay contract checks the skin and packaged image formats,
+  and the image reduction test checks interpolation and saturation.
 
   **M01 interior dramatic-feedback pass (implemented, 4 November).** Revision 3
   preserves Tak's repair face fill, exact dialogue sequence and 132.912-second
@@ -280,6 +314,11 @@ Completion substeps must keep three forms of evidence distinct:
   per destroyed flyer, safe paired-shot cancellation, assembly and temporary
   aim cleanup, and completion of mover-waiting attack threads. Existing v1/v2 script
   programs remain unchanged for restore compatibility.
+  The [fourth review](../awakening-m07.md#race-scenes-and-encounters) checks all
+  three maps against the recovered cast, routes and radio cues. It reconnects
+  the bay ambushes, Tak's middle pass and the next trench fighter, restores two
+  checkpoints and holds the arrival shot through Dekard's landing. The staged
+  tests cover triggered encounters, gate outcomes and the Cryofac handoff.
   Full driven traversal and race balance remain open under this item.
 
   M08/M09 scrutiny, 4 November: versioned mission corrections address the
@@ -480,6 +519,15 @@ Completion substeps must keep three forms of evidence distinct:
   Each bolt does 35 (her shockwave's figure, at the user's choice, as a
   scale on the stock bolt); seen only in captures. See
   [The Valkaryne's blast wave](../awakening-missions.md#the-valkarynes-blast-wave--28-november-2026).
+  On 19 December the guardian gained moving armour, distinct charge
+  colours and her third standing attack. A pre-change M09 checkpoint
+  exercised the charge and close-range brace. See
+  [The Valkaryne's armour and attacks](../awakening-missions.md#the-valkarynes-armour-and-attacks).
+  The [six power nodes](../awakening-missions.md#the-valkarynes-six-power-nodes)
+  give the mobile phase destructible weak points on the chest and forehead.
+  Their numbered reactions follow the recovered motion. Each rupture
+  costs a claw, a launcher, the blast wave or accurate rail tracking.
+  M09 checks cover all six staggers and a mid-recoil restore through victory.
   M08 revision 5, 28 November: the same cross-check of Cryofac found two
   gaps; fresh starts now complete "Cryogenic Security Station and Deep
   Freeze Laboratory" at the cooling shutdown and arm the level's exit marker
@@ -510,9 +558,44 @@ Completion substeps must keep three forms of evidence distinct:
   exchanger, play Markswell's three recorded urgings and the Viper Mitchell's
   lift warning, release each cellblock's seventh prisoner, and hold the
   prisoners' and tube marines' authored poses (a Doom 3 `on_activate` key no
-  Quake 4 code reads). Fresh and original saves restore. Fox Squad's five
-  combat calls and the abandoned ending cinematic are listed, not placed. See
+  Quake 4 code reads). Fresh and original saves restore. See
   [M04 revision 4](../awakening-missions.md#m04-revision-4--28-november-2026).
+  The [M04 cellblock cast](../awakening-missions.md#m04-cellblock-cast)
+  now covers all 25 survivors and 13 cell casualties with five living and
+  five dead variants. The content and voice checks cover the placements,
+  asymmetric wounds, 70 voiced reactions and three barefoot steps. Windows
+  x64 OpenGL restored a mid-dialogue save and passed the six-person
+  Cellblock 1 rescue on 19 December. Vulkan verified all 70 dialogue
+  routes and the five voices' call rotations across a save and reload.
+  The [cellblock interaction and rescue probes](../awakening-missions.md#cellblock-interactions-and-evacuation)
+  verified all 25 activations, replies through the grids, pain reactions,
+  the evacuation and both exit locks. Only the evacuated block goes quiet.
+  [Prisoner cries](../awakening-missions.md#prisoner-cries-in-m04) now
+  vary by room. The staged M04 probe checks the seven rotations and the
+  scientist cue on the lowest sound setting. Both old and new saves were
+  checked in separate clients.
+  The [Cellblock 2 scientist](../awakening-missions.md#cellblock-2-scientist)
+  now takes the original post-turret procedure cue at the surviving gurney.
+  Windows x64 OpenGL passed the corridor trigger and mid-procedure reload
+  checks on 19 December.
+  [Prison revision 5](../awakening-missions.md#m04-revision-5) restores the
+  bridge flights and drag, damaged gallery effects, transfer-room guard,
+  Strauss's reply, exit tank fight and lift cinematic. The 19 December
+  Windows x64 OpenGL run reached Bio-Processing with all three marines aboard.
+  Vulkan passed the scene checks, mid-ascent save and reload, Bio-Processing
+  transition and a separate revision 4 save load.
+  [Bio-Processing revision 5](../awakening-m05-m06.md#m05-revision-5)
+  restores the missing opening reinforcement, Viper encounter, Strauss
+  sightings, scanner ambush, processing and boarding cues. The Windows x64
+  Vulkan probes passed fresh and restored conveyor runs, a revision 4 load,
+  a rescue mid-rotation and the MCC transition on 19 December.
+  The [Bio-Processing prisoner review](../awakening-m05-m06.md#bio-processing-prisoners)
+  covers all ten anonymous pod passengers, five background speakers and
+  three missing Pain Lord screams. Both Strauss actors keep their own models.
+  The [MCC and Invasion review](../awakening-m05-m06.md#mcc-arrival-revision-3-and-invasion-revision-4)
+  covered both maps, their retail callbacks and the five fighter routes.
+  Windows x64 Vulkan probes checked the landing, briefings, medical bay,
+  corridor, Sci-Tech evacuation, cannon, escape and both level transitions.
   The same key in M05 and M07, 28 November: M05's tube marines already float
   (their script loops the pose). `m07_race1`'s Tak and Darnell, never named by
   their race's script, rode upright; riders bound with `speeder_idle` now

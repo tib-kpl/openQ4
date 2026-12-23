@@ -19,6 +19,8 @@
 #include <vector>
 
 #include "tr_local.h"
+#include "LightGridPortal.h"
+#include "MaterialLightingHelpers.h"
 #include "draw_pbr.h"
 #include "PBRMath.h"
 #include "ParallaxOcclusion.h"
@@ -376,10 +378,11 @@ static void RB_GLPBR_BuildFragmentLibrary( void ) {
 		"	vec3 albedo = PBRSampleAlbedo( vDiffuseTexCoord, blendW );\n"
 		"	vec3 data = PBRMaterialData( vSpecularTexCoord, blendW );\n"
 		"	float metallic = data.x;\n"
-		"	vec3 radiance = PBRClassicLightIrradianceColor(\n"
+		"	vec3 baseRadiance = PBRClassicLightIrradianceColor(\n"
 		"		texture2DProj( uLightFalloffMap, vLightFalloffTexCoord ).rgb\n"
 		"		* texture2DProj( uLightProjectionMap, vLightProjectionTexCoord ).rgb\n"
-		"		* uDiffuseColor.rgb ) * shadow;\n"
+		"		* uDiffuseColor.rgb );\n"
+		"	vec3 radiance = baseRadiance * shadow;\n"
 		"	float roughness = PBRRoughness( data.y );\n"
 		// A flat tangent-space normal still varies across a curved surface:
 		// measure the final normal in object space for specular AA.
@@ -390,6 +393,20 @@ static void RB_GLPBR_BuildFragmentLibrary( void ) {
 		"		roughness = PBRFilteredRoughness( roughness, 0.5 * ( dot( normalDx, normalDx ) + dot( normalDy, normalDy ) ) );\n"
 		"		roughness = PBRToksvigRoughness( roughness, gPBRNormalLength );\n"
 		"	}\n"
+		"#ifdef OPENQ4_PBR_DECAL_SURFACE\n"
+		"	if ( uDecalSurfaceParams.x > 0.5 ) {\n"
+		"		vec2 decalWM = SampleDecalSurfaceClass();\n"
+		"		if ( decalWM.y > 0.001 ) {\n"
+		"			roughness = mix( roughness, max( roughness, clamp( uDecalSurfaceParams.y, 0.5, 1.0 ) ), decalWM.y );\n"
+		"			metallic *= ( 1.0 - decalWM.y * 0.95 );\n"
+		"		}\n"
+		"		if ( decalWM.x > 0.001 ) {\n"
+		"			metallic *= ( 1.0 - decalWM.x * 0.90 );\n"
+		"			roughness = mix( roughness, max( roughness, 0.65 ), decalWM.x * 0.5 );\n"
+		"			albedo *= mix( 1.0, 0.90, decalWM.x );\n"
+		"		}\n"
+		"	}\n"
+		"#endif\n"
 		"	vec3 viewDir = PBRSafeNormalize( vViewVector );\n"
 		"	if ( uPBRMode.w > 0.5 ) {\n"
 		"		return PBRDisplayOutput( PBRUniformEnvironmentLight( radiance, albedo, metallic, roughness, PBRScreenAO( data.z ),\n"
@@ -397,15 +414,23 @@ static void RB_GLPBR_BuildFragmentLibrary( void ) {
 		"	}\n"
 		"	vec3 lightDir = PBRSafeNormalize( vLightVector );\n"
 		"	vec3 halfDir = PBRSafeNormalize( lightDir + viewDir );\n"
-		"	float ndotl = max( dot( objectNormal, lightDir ), 0.0 );\n"
+		"	float rawNdotL = dot( objectNormal, lightDir );\n"
+		"	float ndotl = max( rawNdotL, 0.0 );\n"
 		"	float ndotv = PBRShadingNoV( dot( objectNormal, viewDir ) );\n"
 		"	float ndoth = max( dot( objectNormal, halfDir ), 0.0 );\n"
 		"	float vdoth = max( dot( viewDir, halfDir ), 0.0 );\n"
+		"#ifdef OPENQ4_PBR_SKIN_SSS\n"
+		"	bool sssOn = uSkinSubsurfaceParams.x > 0.001;\n"
+		"	if ( ( !sssOn && ndotl <= 0.0 ) || dot( lightDir + viewDir, lightDir + viewDir ) <= 1.0e-8 ) {\n"
+		"		return vec3( 0.0 );\n"
+		"	}\n"
+		"#else\n"
 		"	if ( ndotl <= 0.0 || dot( lightDir + viewDir, lightDir + viewDir ) <= 1.0e-8 ) {\n"
 		"		return vec3( 0.0 );\n"
 		"	}\n"
+		"#endif\n"
 		"	float distribution = PBRDistributionGGX( ndoth, roughness );\n"
-		"	float visibility = PBRVisibilitySmithGGX( ndotv, ndotl, roughness );\n"
+		"	float visibility = PBRVisibilitySmithGGX( ndotv, max( ndotl, 1.0e-4 ), roughness );\n"
 		"	vec3 f0 = mix( vec3( 0.04 ), albedo, metallic );\n"
 		"	vec3 fresnel = f0 + ( vec3( 1.0 ) - f0 ) * PBRFresnelWeight( vdoth );\n"
 		// Single scattering loses up to 69% of a rough conductor's energy; no
@@ -413,16 +438,21 @@ static void RB_GLPBR_BuildFragmentLibrary( void ) {
 		"	vec3 specular = distribution * visibility * fresnel\n"
 		"		* PBREnergyCompensationColor( f0, PBRSpecularAlbedo( ndotv, roughness ) );\n"
 		"	vec3 diffuse = ( vec3( 1.0 ) - fresnel ) * ( 1.0 - metallic ) * albedo * ( 1.0 / 3.14159265 );\n"
-		// Authored AO modulates indirect irradiance, never this direct light.
-		// The parallax self-shadow is direct visibility, like the shadow factor.
+		"	float parallaxVis = 1.0;\n"
 		"#ifdef OPENQ4_PBR_PARALLAX\n"
 		"	if ( gPBRParallax ) {\n"
-		"		return PBRDisplayOutput( ( diffuse + specular ) * radiance * ndotl * vertexTint\n"
-		"			* OpenQ4ParallaxShadow( vSpecularTexCoord, gPBRParallaxHit, PBRParallaxTangent( vLightVector ),\n"
-		"				gPBRParallaxEffective, gPBRDataDx, gPBRDataDy ) );\n"
+		"		parallaxVis = OpenQ4ParallaxShadow( vSpecularTexCoord, gPBRParallaxHit, PBRParallaxTangent( vLightVector ),\n"
+		"			gPBRParallaxEffective, gPBRDataDx, gPBRDataDy );\n"
 		"	}\n"
 		"#endif\n"
-		"	return PBRDisplayOutput( ( diffuse + specular ) * radiance * ndotl * vertexTint );\n"
+		"#ifdef OPENQ4_PBR_SKIN_SSS\n"
+		"	if ( sssOn ) {\n"
+		"		float shadowScalar = clamp( max( shadow.r, max( shadow.g, shadow.b ) ) * parallaxVis, 0.0, 1.0 );\n"
+		"		vec3 sssDiff = EvaluateSkinSubsurfaceDiffuse( rawNdotL ) * EvaluateSkinSubsurfaceShadow( shadowScalar );\n"
+		"		return PBRDisplayOutput( ( diffuse * sssDiff + specular * ( ndotl * shadow * parallaxVis ) ) * baseRadiance * vertexTint );\n"
+		"	}\n"
+		"#endif\n"
+		"	return PBRDisplayOutput( ( diffuse + specular ) * radiance * ndotl * vertexTint * parallaxVis );\n"
 		"}\n";
 }
 
@@ -552,6 +582,18 @@ typedef struct {
 	GLint		modelMatrixRow[3];
 	GLint		probeHeader;
 	GLint		bakedGrid;
+	GLint		bakedPortal;
+	// direct-light contact shadows (REN-19) and analytical skin SSS (REN-22)
+	GLint		csLightView;
+	GLint		csProj;
+	GLint		csDepth;
+	GLint		csViewport;
+	GLint		csDepthRect;
+	GLint		csParams0;
+	GLint		csParams1;
+	GLint		sssParams;
+	GLint		decalViewport;
+	GLint		decalParams;
 } glPBRProgram_t;
 
 static glPBRProgram_t g_glPBRUnshadowed;
@@ -746,7 +788,18 @@ static void RB_GLPBR_LookupInteractionUniforms( glPBRProgram_t &program ) {
 	program.modelMatrixRow[1] = glGetUniformLocationARB( object, "uModelMatrixRow1" );
 	program.modelMatrixRow[2] = glGetUniformLocationARB( object, "uModelMatrixRow2" );
 	program.probeHeader = glGetUniformLocationARB( object, "uProbeHeader[0]" );
+	program.bakedPortal		  = glGetUniformLocationARB( object, "uBakedPortal[0]" );
 	program.bakedGrid = glGetUniformLocationARB( object, "uBakedGrid[0]" );
+	program.csLightView = glGetUniformLocationARB( object, "uContactShadowLightView" );
+	program.csProj = glGetUniformLocationARB( object, "uContactShadowProj" );
+	program.csDepth = glGetUniformLocationARB( object, "uContactShadowDepth" );
+	program.csViewport = glGetUniformLocationARB( object, "uContactShadowViewport" );
+	program.csDepthRect = glGetUniformLocationARB( object, "uContactShadowDepthRect" );
+	program.csParams0 = glGetUniformLocationARB( object, "uContactShadowParams0" );
+	program.csParams1 = glGetUniformLocationARB( object, "uContactShadowParams1" );
+	program.sssParams = glGetUniformLocationARB( object, "uSkinSubsurfaceParams" );
+	program.decalViewport = glGetUniformLocationARB( object, "uDecalSurfaceViewport" );
+	program.decalParams = glGetUniformLocationARB( object, "uDecalSurfaceParams" );
 	RB_GLPBR_LookupReceiverUniforms( object, program.pbr );
 
 	static const struct { const char *name; int unit; } samplers[] = {
@@ -759,6 +812,7 @@ static void RB_GLPBR_LookupInteractionUniforms( glPBRProgram_t &program ) {
 		// distinct units keep sampler types from colliding.
 		{ "uShadowMap", 5 }, { "uTranslucentShadowMapR", 6 }, { "uTranslucentShadowMapG", 7 },
 		{ "uTranslucentShadowMapB", 8 }, { "uShadowBlueNoiseMap", 11 },
+		{ "uContactShadowDepthMap", 12 }, { "uDecalSurfaceMap", 13 },
 		// The environment program has no shadow maps: its baked light-grid
 		// atlases take those units.
 		{ "uBakedIrradiance", GL_PBR_UNIT_BAKED_IRRADIANCE }, { "uBakedVisibility", GL_PBR_UNIT_BAKED_VISIBILITY },
@@ -887,7 +941,8 @@ static const char *RB_GLPBR_EnvironmentFragment( void ) {
 		"uniform vec3 uObjectToWorld0;\n"
 		"uniform vec3 uObjectToWorld1;\n"
 		"uniform vec3 uObjectToWorld2;\n"
-		"uniform vec4 uPBREnvironment;\n"	// intensity, diagnostic mode, atlas ready, analytic weight
+		"uniform vec4 uBakedPortal[3];\n" // plane, expanded bounds and signed blend radius
+		"uniform vec4 uPBREnvironment;\n" // intensity, diagnostic mode, atlas ready, analytic weight
 		"varying vec2 vBumpTexCoord;\n"
 		"varying vec2 vDiffuseTexCoord;\n"
 		"varying vec2 vSpecularTexCoord;\n"
@@ -1129,11 +1184,25 @@ static const char *RB_GLPBR_EnvironmentFragment( void ) {
 		// irradiance and keeps the reflections (pbr_environment.glsl).
 		"	vec4 baked = ModernBakedIrradiance( vWorldPosition, n, true );\n"
 		"	if ( baked.x >= 0.0 ) {\n"
-		"		diffuse = ModernBakedClamp( ( 1.0 - fresnel ) * diffuseColor * baked.rgb * diffuseAO * vertexTint, baked.w );\n"
-		"		gl_FragColor = vec4( PBRDisplayOutput( diffuse + specular * uPBREnvironment.x * vertexTint ), alpha );\n"
+		"		diffuse = ModernBakedClamp( ( 1.0 - fresnel ) * diffuseColor * baked.rgb * diffuseAO * vertexTint, "
+		"baked.w );\n"
+		// Match lightgrid_indirect.fs. Split the whole additive environment
+		// contribution so reflections are counted exactly once at the seam.
+		"		float radius = uBakedPortal[1].w;\n"
+		"		float weight = 1.0;\n"
+		"		if ( radius != 0.0 ) {\n"
+		"			float planeDist = abs( dot( vec4( vWorldPosition, 1.0 ), uBakedPortal[0] ) );\n"
+		"			vec3 nearest = clamp( vWorldPosition, uBakedPortal[1].xyz, uBakedPortal[2].xyz );\n"
+		"			float neighbor = 0.5 * ( 1.0 - smoothstep( 0.0, abs( radius ), planeDist ) )\n"
+		"				* ( 1.0 - smoothstep( 0.0, abs( radius ), length( vWorldPosition - nearest ) ) );\n"
+		"			weight = radius > 0.0 ? neighbor : 1.0 - neighbor;\n"
+		"		}\n"
+		"		gl_FragColor = vec4( weight * PBRDisplayOutput( diffuse + specular * uPBREnvironment.x * vertexTint ), "
+		"alpha );\n"
 		"		return;\n"
 		"	}\n"
-		"	gl_FragColor = vec4( PBRDisplayOutput( ( diffuse + specular ) * uPBREnvironment.x * vertexTint ), alpha );\n"
+		"	gl_FragColor = vec4( PBRDisplayOutput( ( diffuse + specular ) * uPBREnvironment.x * vertexTint ), alpha "
+		");\n"
 		"}\n";
 	return glPBREnvironmentFragment.c_str();
 }
@@ -1481,6 +1550,20 @@ static bool RB_GLPBR_ResourcesAvailable( void ) {
 		&& RB_GLPBR_LoadUnshadowedProgram();
 }
 
+bool RB_GLPBR_PrecacheLevel( void ) {
+	if ( !r_rendererModernQuality.GetBool() || !r_pbrMaterials.GetBool() || !r_glPBR.GetBool() ) {
+		return false;
+	}
+	const int count = declManager->GetNumDecls( DECL_MATERIAL );
+	for ( int i = 0; i < count; ++i ) {
+		const idDecl *decl = declManager->DeclByIndex( DECL_MATERIAL, i, false );
+		if ( decl != NULL && decl->GetState() == DS_PARSED && static_cast<const idMaterial *>( decl )->HasPBR() ) {
+			return RB_GLPBR_ResourcesAvailable();
+		}
+	}
+	return false;
+}
+
 static bool RB_GLPBR_Translucent( const drawSurf_t *surf ) {
 	return surf != NULL && surf->material != NULL && surf->material->Coverage() == MC_TRANSLUCENT;
 }
@@ -1815,6 +1898,94 @@ void RB_GLPBR_DrawInteractionChain( const drawSurf_t *chain ) {
 	glUseProgramObjectARB( program.program );
 	RB_GLPBR_EnableVertexArrays( true );
 	RB_GLPBR_BeginNativePass();
+	const viewDef_t *viewDef = backEnd.viewDef;
+	const viewLight_t *vLight = backEnd.vLight;
+	bool contactShadowsActive = viewDef != NULL && vLight != NULL && vLight->lightShader != NULL
+		&& !vLight->lightShader->IsAmbientLight() && vLight->lightShader->LightCastsShadows()
+		&& ( vLight->lightDef == NULL || !vLight->lightDef->parms.noShadows )
+		&& glConfig.maxTextureImageUnits > 12 && backEnd.currentDepthCopied
+		&& globalImages != NULL && globalImages->currentDepthImage != NULL
+		&& R_ContactShadowsViewActive( viewDef, false );
+	if ( glConfig.maxTextureImageUnits > 12 && globalImages != NULL ) {
+		idImage *bindImg = contactShadowsActive ? globalImages->currentDepthImage : globalImages->whiteImage;
+		RB_GLPBR_BindRawUnit( 12, GL_TEXTURE_2D, bindImg != NULL ? bindImg->GetDeviceHandle() : 0 );
+	}
+	if ( contactShadowsActive ) {
+		idImage *depthImg = globalImages->currentDepthImage;
+		const int vpW = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+		const int vpH = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+		const int texW = depthImg->GetUploadWidth();
+		const int texH = depthImg->GetUploadHeight();
+		if ( vpW > 0 && vpH > 0 && texW > 0 && texH > 0 ) {
+			idVec3 lightPosOrDir = vLight->globalLightOrigin;
+			if ( vLight->parallel ) {
+				const idVec3 refOrigin = vLight->lightDef != NULL
+					? vLight->lightDef->parms.origin : viewDef->renderView.vieworg;
+				lightPosOrDir = vLight->globalLightOrigin - refOrigin;
+			}
+			float lightView[4];
+			openq4::material_lighting::ContactShadowsPackViewLight(
+				viewDef->worldSpace.modelViewMatrix, lightPosOrDir.ToFloatPtr(),
+				vLight->parallel, lightView );
+			if ( program.csLightView >= 0 ) { glUniform4fvARB( program.csLightView, 1, lightView ); }
+			if ( program.csProj >= 0 ) {
+				glUniform4fARB( program.csProj, viewDef->projectionMatrix[0], viewDef->projectionMatrix[5],
+					viewDef->projectionMatrix[8], viewDef->projectionMatrix[9] );
+			}
+			if ( program.csDepth >= 0 ) {
+				glUniform4fARB( program.csDepth, viewDef->projectionMatrix[10], viewDef->projectionMatrix[14], 1.0f, 0.0f );
+			}
+			if ( program.csViewport >= 0 ) {
+				glUniform4fARB( program.csViewport, (float)viewDef->viewport.x1, (float)viewDef->viewport.y1,
+					1.0f / (float)vpW, 1.0f / (float)vpH );
+			}
+			if ( program.csDepthRect >= 0 ) {
+				glUniform4fARB( program.csDepthRect, (float)vpW / (float)texW, (float)vpH / (float)texH,
+					Max( 0.0f, ( (float)vpW - 0.5f ) / (float)texW ), Max( 0.0f, ( (float)vpH - 0.5f ) / (float)texH ) );
+			}
+			if ( program.csParams0 >= 0 ) {
+				glUniform4fARB( program.csParams0,
+					idMath::ClampFloat( 0.0f, 1.0f, r_contactShadowsStrength.GetFloat() ),
+					idMath::ClampFloat( 1.0f, 64.0f, r_contactShadowsLength.GetFloat() ),
+					idMath::ClampFloat( 0.5f, 32.0f, r_contactShadowsThickness.GetFloat() ),
+					(float)idMath::ClampInt( 4, 16, r_contactShadowsSteps.GetInteger() ) );
+			}
+			if ( program.csParams1 >= 0 ) {
+				glUniform4fARB( program.csParams1,
+					idMath::ClampFloat( 0.0f, 1.0f, r_contactShadowsSoftness.GetFloat() ),
+					idMath::ClampFloat( 0.0f, 4.0f, r_contactShadowsBias.GetFloat() ),
+					1.0f / Max( 64.0f, r_contactShadowsFadeDist.GetFloat() ), 0.0f );
+			}
+		} else {
+			contactShadowsActive = false;
+		}
+	}
+	if ( !contactShadowsActive && program.csParams0 >= 0 ) {
+		glUniform4fARB( program.csParams0, 0.0f, 0.0f, 0.0f, 0.0f );
+	}
+	idImage *decalMaskImg = ( glConfig.maxTextureImageUnits > 13 )
+		? RB_ActiveDecalSurfaceMaskImage( viewDef ) : NULL;
+	if ( glConfig.maxTextureImageUnits > 13 ) {
+		idImage *bindDecal = decalMaskImg != NULL ? decalMaskImg
+			: ( globalImages != NULL ? globalImages->blackImage : NULL );
+		RB_GLPBR_BindRawUnit( 13, GL_TEXTURE_2D, bindDecal != NULL ? bindDecal->GetDeviceHandle() : 0 );
+	}
+	if ( decalMaskImg != NULL && viewDef != NULL ) {
+		const int dVpW = Max( 1, viewDef->viewport.x2 - viewDef->viewport.x1 + 1 );
+		const int dVpH = Max( 1, viewDef->viewport.y2 - viewDef->viewport.y1 + 1 );
+		if ( program.decalViewport >= 0 ) {
+			glUniform4fARB( program.decalViewport, (float)viewDef->viewport.x1, (float)viewDef->viewport.y1,
+				1.0f / (float)dVpW, 1.0f / (float)dVpH );
+		}
+		if ( program.decalParams >= 0 ) {
+			glUniform4fARB( program.decalParams, 1.0f,
+				idMath::ClampFloat( 0.50f, 1.0f, r_decalMatteRoughness.GetFloat() ),
+				idMath::ClampFloat( 0.0f, 1.0f, r_decalMatteSpecDamp.GetFloat() ),
+				idMath::ClampFloat( 0.04f, 0.50f, r_decalBloodRoughness.GetFloat() ) );
+		}
+	} else if ( program.decalParams >= 0 ) {
+		glUniform4fARB( program.decalParams, 0.0f, 0.0f, 0.0f, 0.0f );
+	}
 	for ( const drawSurf_t *surf = chain; surf != NULL; surf = surf->nextOnLight ) {
 		if ( !RB_GLPBR_SurfaceOwned( surf ) ) {
 			continue;
@@ -1823,8 +1994,32 @@ void RB_GLPBR_DrawInteractionChain( const drawSurf_t *chain ) {
 		if ( !RB_GLSLInteractionVertexCache( surf, ac ) ) {
 			continue;
 		}
+		if ( contactShadowsActive && program.csDepth >= 0 && viewDef != NULL ) {
+			const bool weaponHack = surf->space != NULL && surf->space->weaponDepthHack
+				&& surf->space->modelDepthHack == 0.0f;
+			glUniform4fARB( program.csDepth, viewDef->projectionMatrix[10], viewDef->projectionMatrix[14],
+				weaponHack ? 2.0f : 1.0f, 0.0f );
+		}
+		if ( program.sssParams >= 0 ) {
+			const bool sss = ( vLight == NULL || vLight->lightShader == NULL || !vLight->lightShader->IsAmbientLight() )
+				&& R_SkinSubsurfaceActiveForMaterial( surf->material );
+			if ( sss ) {
+				glUniform4fARB( program.sssParams, 1.0f,
+					idMath::ClampFloat( 0.0f, 1.0f, r_skinSubsurfaceWrap.GetFloat() ),
+					idMath::ClampFloat( 0.0f, 1.0f, r_skinSubsurfaceScatter.GetFloat() ),
+					idMath::ClampFloat( 0.0f, 1.0f, r_skinSubsurfaceShadowTint.GetFloat() ) );
+			} else {
+				glUniform4fARB( program.sssParams, 0.0f, 0.0f, 0.0f, 0.0f );
+			}
+		}
 		RB_GLPBR_SetSurfaceVertexPointers( ac );
 		RB_CreateSingleDrawInteractions( surf, RB_GLPBR_DrawUnshadowedInteraction );
+	}
+	if ( glConfig.maxTextureImageUnits > 12 ) {
+		RB_GLPBR_BindRawUnit( 12, GL_TEXTURE_2D, 0 );
+	}
+	if ( glConfig.maxTextureImageUnits > 13 ) {
+		RB_GLPBR_BindRawUnit( 13, GL_TEXTURE_2D, 0 );
 	}
 	RB_GLPBR_EndNativePass();
 	RB_GLPBR_EnableVertexArrays( false );
@@ -1902,17 +2097,6 @@ static bool RB_GLPBR_Illuminated( void ) {
 		&& ( r_pbrAnalyticEnvironment.GetBool() || RB_GLPBR_ProbeView( backEnd.viewDef ) != NULL );
 }
 
-static const LightGrid *RB_GLPBR_SurfaceGrid( const drawSurf_t *surf ) {
-	if ( !r_useLightGrid.GetBool() || r_skipDiffuse.GetBool() || r_pbrDebug.GetInteger() != 0 ) {
-		return NULL;
-	}
-	// The modern receiver contract: no grid (or a rejected one, such as a
-	// surface beside a blending portal or a depth-hacked weapon) leaves the
-	// environment diffuse, never the classic grid pass.
-	const LightGrid *grid = NULL;
-	return RB_PrepareModernLightGrid( surf, backEnd.viewDef, grid ) ? grid : NULL;
-}
-
 /*
 One draw of the environment program over the surface's ambient geometry: the
 environment term, a material diagnostic (diagnostic != 0) or, for a
@@ -1920,7 +2104,8 @@ translucent surface, its coverage alone. alphaScale > 0 composites through the
 authored coverage under the given blend; zero keeps the additive contract.
 */
 static void RB_GLPBR_EnvironmentPass( const drawSurf_t *surf, const pbrNativeMaterial_t &material, idDrawVert *ac,
-		int diagnostic, bool coverageOnly, float alphaScale, int stateBits, const LightGrid *grid = NULL ) {
+									  int diagnostic, bool coverageOnly, float alphaScale, int stateBits,
+									  const LightGrid *grid = NULL, const rbLightGridPortalBlend_t *blend = NULL ) {
 	const glPBRProgram_t &program = g_glPBREnvironment;
 	const bool diagnosticView = diagnostic != 0;
 	const bool lit = !diagnosticView && !coverageOnly;
@@ -2010,6 +2195,16 @@ static void RB_GLPBR_EnvironmentPass( const drawSurf_t *surf, const pbrNativeMat
 		RB_GLPBR_BindImage( GL_PBR_UNIT_BAKED_VISIBILITY, grid->visibilityImage );
 		RB_GLPBR_BindImage( GL_PBR_UNIT_BAKED_RELOCATION, grid->probeImage );
 	}
+	if ( program.bakedPortal >= 0 && grid != NULL ) {
+		float portal[ 3 ][ 4 ] = { };
+		if ( blend != NULL ) {
+			memcpy( portal[ 0 ], blend->portalPlane.ToFloatPtr( ), sizeof( portal[ 0 ] ) );
+			memcpy( portal[ 1 ], blend->portalBounds[ 0 ].ToFloatPtr( ), sizeof( float ) * 3 );
+			memcpy( portal[ 2 ], blend->portalBounds[ 1 ].ToFloatPtr( ), sizeof( float ) * 3 );
+			portal[ 1 ][ 3 ] = grid == blend->neighborLightGrid ? blend->blendDistance : -blend->blendDistance;
+		}
+		glUniform4fvARB( program.bakedPortal, 3, portal[ 0 ] );
+	}
 	if ( program.bakedGrid >= 0 ) {
 		// Program state persists: a draw without a grid disables it.
 		glUniform4fvARB( program.bakedGrid, 7, bakedGrid[0] );
@@ -2051,7 +2246,11 @@ void RB_GLPBR_DrawEnvironment( const drawSurf_t *surf ) {
 		return;
 	}
 	const bool illuminated = diagnostic == 0 && RB_GLPBR_Illuminated();
-	const LightGrid *grid = diagnostic == 0 ? RB_GLPBR_SurfaceGrid( surf ) : NULL;
+	rbLightGridPortalBlend_t		portal;
+	const LightGrid				   *grid  = diagnostic == 0 && r_useLightGrid.GetBool( ) && !r_skipDiffuse.GetBool( )
+												? RB_PrepareEnvironmentLightGrid( surf, portal )
+												: NULL;
+	const rbLightGridPortalBlend_t *blend = grid && portal.neighborLightGrid ? &portal : NULL;
 	if ( diagnostic == 0 && !illuminated && grid == NULL ) {
 		return;
 	}
@@ -2075,8 +2274,12 @@ void RB_GLPBR_DrawEnvironment( const drawSurf_t *surf ) {
 	if ( alphaToCoverage ) {
 		glDisable( GL_SAMPLE_ALPHA_TO_COVERAGE );
 	}
-	RB_GLPBR_EnvironmentPass( surf, material, ac, diagnostic, false, 0.0f,
-		GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL, grid );
+	const int stateBits = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL;
+	RB_GLPBR_EnvironmentPass( surf, material, ac, diagnostic, false, 0.0f, stateBits, grid, blend );
+	if ( blend ) {
+		RB_GLPBR_EnvironmentPass( surf, material, ac, diagnostic, false, 0.0f, stateBits, blend->neighborLightGrid,
+								  blend );
+	}
 	if ( alphaToCoverage ) {
 		glEnable( GL_SAMPLE_ALPHA_TO_COVERAGE );
 	}

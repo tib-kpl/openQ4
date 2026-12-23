@@ -84,6 +84,47 @@ def require_order(text: str, needles: tuple[str, ...], context: str) -> None:
 
 def check_valkaryne() -> None:
     source = read("src/game/awakening/ai/Monster_Valkaryne.cpp")
+    # Legacy checkpoints contain no nodes. Each node starts at nodeHealth
+    # and spends its own pool without appending to the actor's save record.
+    node_init = function_body(source, "void riMonsterValkaryne::InitNodes(", "Monster_Valkaryne.cpp")
+    require_order(node_init, ('guardianModel ? spawnArgs.GetInt( "nodeHealth" ) : 0',
+                              '"openq4_valkNode%d"', ': nodeHealth;'), "node restore")
+    exposed = function_body(source, "bool riMonsterValkaryne::NodesExposed(", "Monster_Valkaryne.cpp")
+    require_order(exposed, ('health > 0', '!DamageProtected()', '"openq4_dockingComplete"'), "sphere protection")
+    require_order(source, ('"r_top_overplate"', '"r_top_underplate"', '"l_top_overplate"', '"l_top_underplate"',
+                           '"spine"', '"r_bottom_overplate"', '"r_bottom_underplate"', '"l_bottom_overplate"',
+                           '"l_bottom_underplate"', '"head_plate"'), "six Valkaryne damage zones")
+    node_damage = function_body(source, "int riMonsterValkaryne::GetDamageForLocation(", "Monster_Valkaryne.cpp")
+    require_order(node_damage, ('idAI::GetDamageForLocation', '!nodes[index].remaining', 'return base;',
+                                'old - base', '"openq4_valkNode%d"', 'node.remaining ? 0 : nodeHealth',
+                                'if ( bonus )', 'ApplyNodeLosses();', '"openq4_valkRecoil", index + 1',
+                                'return base + bonus;'), "one bonus and reaction per node")
+    losses = function_body(source, "void riMonsterValkaryne::ApplyNodeLosses(", "Monster_Valkaryne.cpp")
+    require_order(losses, ('NodeBroken( RIGHT_CLAW ) && NodeBroken( LEFT_CLAW )',
+                           'actionMeleeAttack.fl.disabled = true', 'actionLeapAttack.fl.disabled = true',
+                           'actionRangedAttack.minRange = 0.0f',
+                           'NodeBroken( RIGHT_LAUNCHER ) && NodeBroken( LEFT_LAUNCHER )',
+                           'FindIndex( "range_attack1" )', 'Remove( "range_attack2" )', 'Remove( "range_attack3" )',
+                           'Remove( "range_attack4" )', 'cachedAnimNums.Clear()', 'NodeBroken( SIGHT )',
+                           '"attack_railgun_predict", 0.0f', '"attack_railgun_accuracy", Max( 5.0f'),
+                  "losses preserve a usable rail attack at any distance")
+    claw = function_body(source, "bool riMonsterValkaryne::AttackMelee(", "Monster_Valkaryne.cpp")
+    require_order(claw, ('"melee_attack1"', 'RIGHT_CLAW : LEFT_CLAW', '"melee_attack2"',
+                         'doubleStrikeTime == gameLocal.time', '"leap_attack"', 'LEFT_CLAW : RIGHT_CLAW',
+                         'if ( NodeBroken( claw ) )', 'return false;', 'idAI::AttackMelee('), "claw contacts")
+    mounts = function_body(source, "int riMonsterValkaryne::BrokenLauncher(", "Monster_Valkaryne.cpp")
+    require_order(mounts, ('RIGHT_LAUNCHER', '"r_ranged_barrell_middle"', 'LEFT_LAUNCHER', '"l_ranged_barrell_middle"'),
+                  "middle barrels feed explosives")
+    barrel = function_body(source, "bool riMonsterValkaryne::Attack(", "Monster_Valkaryne.cpp")
+    require_order(barrel, ('"rocket"', '"grenade"', 'BrokenLauncher( joint )', 'return false;', 'idAI::Attack('),
+                  "independent launchers")
+    misfire = function_body(source, "const idDecl *Awakening_MisfireEffect(", "Monster_Valkaryne.cpp")
+    require_order(misfire, ('"fx_grenade_flash"', 'BrokenLauncher( joint )', 'ValkaryneNodeEffect( node, 2 )'),
+                  "a broken launcher sparks instead of flashing")
+    recoil = function_body(source, "stateResult_t riMonsterValkaryne::State_Torso_NodePain(", "Monster_Valkaryne.cpp")
+    require_order(recoil, ('Delete( "openq4_valkRecoil" )', 'NodesExposed()', '"pain%d", slot',
+                           'PlayAnim( ANIMCHANNEL_TORSO, clip', '"pain6"', '>= 21',
+                           'PlayCycle( ANIMCHANNEL_TORSO, "idle"'), "leave the death take before the fall")
     actions = function_body(source, "bool riMonsterValkaryne::CheckActions(", "Monster_Valkaryne.cpp")
     require(actions, "RequestDocking()", "riMonsterValkaryne::CheckActions")
     request = function_body(source, "bool riMonsterValkaryne::RequestDocking(", "Monster_Valkaryne.cpp")
@@ -111,14 +152,15 @@ def check_valkaryne() -> None:
                   "riMonsterValkaryne::CheckActions")
     shock = function_body(source, "stateResult_t riMonsterValkaryne::State_Torso_PluginShockwave(",
                           "Monster_Valkaryne.cpp")
-    require_order(shock, ('"snd_shockwave"', "VALKARYNE_SHOCKWAVE_WINDUP", '"fx_stomp_wave"',
+    require_order(shock, ('PlayAnim( ANIMCHANNEL_TORSO, "plugin_shockwave_attack"', '"snd_shockwave"',
+                          "VALKARYNE_SHOCKWAVE_WINDUP", '"fx_stomp_wave"',
                           "PostEventMS( &EV_Valkaryne_Shockwave, 0, origin, VALKARYNE_SHOCKWAVE_START );"),
                   "riMonsterValkaryne::State_Torso_PluginShockwave")
     ring = function_body(source, "void riMonsterValkaryne::Event_Shockwave(", "Monster_Valkaryne.cpp")
     require_order(ring, ("radius > combat.attackRange[1]", '"def_valkarye_shockwave_damage"', "->team == team",
                          "VALKARYNE_SHOCKWAVE_BELOW", "VALKARYNE_SHOCKWAVE_WIDTH", "FastWorldTrace(",
                          "ent->Damage( this, this, dir, damageDef, 1.0f, 0 );",
-                         "radius + VALKARYNE_SHOCKWAVE_STEP"),
+                         "VALKARYNE_SHOCKWAVE_STEP", "radius + Max( 1.0f, stepRadius )"),
                   "riMonsterValkaryne::Event_Shockwave")
 
     # Undocked: she faces the enemy she last saw, turns in the clips' 45 degree
@@ -168,8 +210,46 @@ def check_valkaryne() -> None:
                             '"plugin_wave_attack", "models/monsters/valkaryne/plugin_wave_attack.md5anim"',
                             "frame 1 sound_weapon snd_projectilespread", "frame 96 object_call Frame_BlastWave",
                             '"ranged_wave_attack", "models/monsters/valkaryne/ranged_wave_attack.md5anim"',
-                            "frame 97 object_call Frame_BlastWave", '"model_monster_q4x_valkaryne"'),
+                            "frame 97 object_call Frame_BlastWave",
+                            '"idle_ambient", "models/monsters/valkaryne/idle_ambient.md5anim"',
+                            '"rocket_salvo", "models/monsters/valkaryne/ranged03.md5anim"',
+                            'frame 23 ai_attack rocket l_ranged_barrell_middle',
+                            'frame 24 ai_attack rocket r_ranged_barrell_middle',
+                            '"plugin_shockwave_attack", "models/monsters/valkaryne/plugin_pain02.md5anim"',
+                            '"model_monster_q4x_valkaryne"'),
                   "Awakening_AuthoredAnims")
+    init = function_body(source, "void riMonsterValkaryne::InitTransientCaches(", "Monster_Valkaryne.cpp")
+    require_order(init, ('InitNodes();', 'ValkaryneExpandAction( actionRangedAttack', 'ApplyNodeLosses();'),
+                  "reapply disabled abilities on restore")
+    require_order(init, ("!gameLocal.isMultiplayer && FS_AwakeningActive()", '"model_monster_q4x_valkaryne"',
+                         'actionPluginAttackBig, *model, "plugin_range_attack", 2',
+                         'actionMeleeAttack, *model, "melee_attack", 2',
+                         'actionRangedAttack, *model, "range_attack", 4',
+                         '"models/monsters/valkaryne/ranged02.md5anim"', '!spawnArgs.FindKey( "anim range_attack3" )',
+                         'spawnArgs.Set( "anim range_attack3", "rocket_salvo" )',
+                         '!GetSkin()', 'declManager->FindSkin( VALKARYNE_SKIN, false )'), "campaign Guardian")
+    skin = read("content/baseoq4/pak3/skins/openq4_awakening_valkaryne.skin")
+    materials = read("content/baseoq4/pak3/materials/openq4_awakening_valkaryne.mtr")
+    for name in ("node", "node_hot", "node_burnt"):
+        path = "models/openq4/awakening/valkaryne/" + name
+        require(materials, "map " + path + ".tga", "socket damage stage")
+        if not (ROOT / "content/baseoq4/pak3" / (path + ".tga")).is_file():
+            raise AssertionError(f"missing {path}.tga")
+    for surface in ("body", "leg", "upperarm", "lowerarm", "plate"):
+        old = "models/monsters/valkaryne/valkaryne_" + surface
+        new = "models/openq4/awakening/valkaryne/" + surface
+        require(skin, old + "\t" + new, "Valkaryne skin remap")
+        material = function_body(materials, new + "\n", "Valkaryne material")
+        if surface == "plate":
+            require(material, "translucent", "face glass")
+            continue
+        for suffix in ("_d.tga", "_local.tga", "_s.tga", "_glowpass.tga"):
+            require(material, old + suffix, "installed material component")
+        require(material, "parm9", "charge from the torso clip")
+        layer = new + "_alloy.jpg"
+        require(material, layer, "Valkaryne alloy")
+        if not (ROOT / "content/baseoq4/pak3" / layer).is_file():
+            raise AssertionError(f"missing {layer}")
     blend = read("src/game/anim/Anim_Blend.cpp")     # its braces in string literals defeat function_body
     parse = blend[blend.index("bool idDeclModelDef::Parse("):blend.index("idDeclModelDef::Validate")]
     require_order(parse, ("Awakening_AuthoredAnims( GetName(), numAuthored )", "HasAnim( authored[ i ].name )",
@@ -187,7 +267,10 @@ def check_valkaryne() -> None:
     wave = function_body(source, "stateResult_t riMonsterValkaryne::State_Torso_BlastWave(", "Monster_Valkaryne.cpp")
     require(wave, 'docked ? "plugin_wave_attack" : "ranged_wave_attack"', "the clip for her stance")
     fire = function_body(source, "void riMonsterValkaryne::FireBlastWave(", "Monster_Valkaryne.cpp")
-    require_order(fire, ("gameLocal.FindEntityDefDict( VALKARYNE_BLASTWAVE_BOLT, false )", "idDict bolt = *base;",
+    for check in (ready, fire):
+        require(check, "NodeBroken( CORE )", "broken core also blocks an already charging wave")
+    require_order(fire, ('mpMode ? "projectile_blaster" : VALKARYNE_BLASTWAVE_BOLT',
+                         "gameLocal.FindEntityDefDict( boltDefName, false )", "idDict bolt = *base;",
                          'bolt.Set( "fx_fly", VALKARYNE_BLASTWAVE_FLY );', 'bolt.Set( "fx_impact", VALKARYNE_BLASTWAVE_IMPACT );',
                          '"l_ranged_barrell_top"', '"r_ranged_barrell_top"', "VALKARYNE_BLASTWAVE_KNEE",
                          "gameLocal.TracePoint( this, tr, muzzle, target, MASK_SHOT_RENDERMODEL, this );",
@@ -206,7 +289,8 @@ def check_valkaryne() -> None:
     require(source, 'static const char * const	VALKARYNE_BLASTWAVE_BOLT	= "projectile_blaster_base";', "the stock bolt")
     require_order(actions, ('"Torso_PluginShockwave"', "BlastWaveReady()", "StartBlastWave();",
                             "PerformAction( &actionPluginAttackBig,"), "the wave takes a plugged-in volley's turn")
-    require_order(mobile, ("actionTime - quietActionTime > VALKARYNE_QUIET_TIME", "!move.fl.moving && BlastWaveReady()",
+    require_order(mobile, ("actionTime - quietActionTime > VALKARYNE_QUIET_TIME",
+                           "!move.fl.moving && !HordeRangedFireBlocked() && BlastWaveReady()",
                            "StartBlastWave();", "const bool acted = idAI::CheckActions();"), "the wave on foot")
     # ai_debugActions also traces movement, the tool these were found with
     require(read("src/game/ai/AI_Actions.cpp"), "void idAI::DebugMoveTrace ( const char* note ) {", "AI_Actions.cpp")
@@ -267,6 +351,41 @@ def check_retch() -> None:
 
 def check_tank() -> None:
     source = read("src/game/awakening/ai/Monster_Tank.cpp")
+    for event in ("Spawn", "Restore"):
+        require(function_body(source, f"void riMonsterTank::{event}(", "Monster_Tank.cpp"),
+                "ApplyArmourSkin();", f"riMonsterTank::{event}")
+    skin = function_body(source, "void riMonsterTank::ApplyArmourSkin(", "Monster_Tank.cpp")
+    for guard in ("gameLocal.isMultiplayer", "!FS_AwakeningActive()", "GetSkin()", 'spawnArgs.GetString( "skin" )',
+                  '"models/monsters/tank/tank.md5mesh"'):
+        require(skin, guard, "Tank skin scope")
+    # HideSurface looks up the original mesh shaders, even after skinning.
+    pack = "content/baseoq4/pak3/"
+    remap = read(pack + "skins/openq4_awakening_tank.skin")
+    material = read(pack + "materials/openq4_awakening_tank.mtr")
+    require(skin, 'FindSkin( "skins/openq4/awakening/tank", false )', "Tank skin")
+    require(remap, "skin skins/openq4/awakening/tank", "Tank skin")
+    # Keep the full-size sheets first. The installed face and chest would
+    # otherwise resolve to the smaller map or show nearest-neighbour blocks.
+    for layer in ("armour_d", "armour_s"):
+        require(material, f"addBilinear( models/openq4/awakening/tank/{layer}.jpg,", "Tank layer filtering")
+    pairs = [line.split() for line in remap.splitlines()]
+    for part in ("tank", "tank_chestbreak", "tank_launcherbreak", "tank_skull"):
+        shader = f"models/monsters/tank/{part}"
+        target = "models/openq4/awakening/tank/" + ("window" if part == "tank_skull" else "armour")
+        if [shader, target] not in pairs:
+            raise AssertionError(f"Tank skin lost {shader}")
+        require(material, target + "\n{", "Tank material")
+        if part != "tank":
+            require(source, f'"{shader}"', "Tank break surface")
+    for name, size in (("armour_d", 2048), ("armour_h", 1024), ("armour_s", 1024),
+                       ("mask", 512), ("lamps", 512), ("window", 128)):
+        image = f"models/openq4/awakening/tank/{name}.jpg"
+        require(material, image, "Tank material")
+        # Baseline JPEG frame, 8-bit, three components. A one-channel JPEG
+        # aborts level loading in the game's jpeg-6 decoder.
+        frame = b"\xff\xc0\x00\x11\x08" + size.to_bytes(2, "big") * 2 + b"\x03"
+        if frame not in (ROOT / pack / image).read_bytes():
+            raise AssertionError(f"{image}: expected a {size}x{size} colour JPEG")
     require(source, "TANK_DAMAGED_ROCKET_ACCURACY = 10.0f;", "Monster_Tank.cpp")
     breaks = function_body(source, "void riMonsterTank::BreakPart(", "Monster_Tank.cpp")
     require_order(breaks, ("HideSurface( surface );", '"fx_railgun_explode"', "actionRocketAttack.fl.disabled = true;"),
@@ -302,8 +421,9 @@ def check_flyers() -> None:
     require(flyer, 'canTurn					= spawnArgs.GetBool ( "canturn", "1" );', "Monster_StroggFlyer.cpp")
     require(function_body(flyer, "bool rvMonsterStroggFlyer::CanTurn (", "Monster_StroggFlyer.cpp"),
             "canTurn && idAI::CanTurn ( )", "rvMonsterStroggFlyer::CanTurn")
-    require(read("src/game/ai/AI_Move.cpp"), 'faceTargets = !spawnArgs.GetBool( "noFaceEnemy" );', "AI_Move.cpp")
+    require(read("src/game/ai/AI_Move.cpp"), 'faceTargets = !cachedNoFaceEnemy;', "AI_Move.cpp")
     ai_cpp = read("src/game/ai/AI.cpp")
+    require(ai_cpp, 'cachedNoFaceEnemy = spawnArgs.GetBool( "noFaceEnemy" );', "AI.cpp")
     require(ai_cpp, 'cachedUseMasterPitch = spawnArgs.GetBool( "useMasterPitch" );', "AI.cpp")
     require(ai_cpp, 'cachedUseMasterRoll = spawnArgs.GetBool( "useMasterRoll" );', "AI.cpp")
     think = function_body(ai_cpp, "void idAI::Think(", "AI.cpp")
@@ -455,9 +575,10 @@ def check_harvester_turn() -> None:
 def check_scripts_and_triggers() -> None:
     thread = read("src/game/script/Script_Thread.cpp")
     require_order(thread, ('!gameLocal.isMultiplayer && !idStr::Icmp( name, "g_fov" )',
-                           '"openq4_scriptFovOffset", atof( value ) - 90.0f'), "Script_Thread.cpp")
+                           'const float offset = atof( value ) - 90.0f;',
+                           '"openq4_scriptFovOffset", offset', 'player->SetScriptFovOffset( offset )'), "Script_Thread.cpp")
     require(function_body(read("src/game/Player.cpp"), "float idPlayer::DefaultFov(", "Player.cpp"),
-            '"openq4_scriptFovOffset"', "idPlayer::DefaultFov")
+            'fov += cachedScriptFovOffset;', "idPlayer::DefaultFov")
     hurt = function_body(read("src/game/Trigger.cpp"), "void idTrigger_Hurt::Event_Touch(", "Trigger.cpp")
     require_order(hurt, ('spawnArgs.GetFloat( "velscale", "1" )', "SetLinearVelocity("), "idTrigger_Hurt::Event_Touch")
 

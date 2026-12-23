@@ -2,6 +2,7 @@
 #pragma hdrstop
 
 #include "Game_local.h"
+#include "gamesys/RetainedScope.h"
 #include "physics/PhysicsTelemetry.h"
 
 #include "../idlib/NumericString.h"
@@ -2655,8 +2656,10 @@ void idGameLocal::MapRestart( int instance ) {
 			MPModFloodReset( modChatFlood[ slot ] );
 		}
 
-		if ( mpGame.PickMap( "", true ) ) {
-			common->Warning( "map %s and gametype %s are incompatible, aborting map change", si_map.GetString(), si_gameType.GetString() );
+		const char *pendingCycleType = mpMapHost.PendingGameType();
+		if ( mpGame.PickMap( pendingCycleType != NULL ? pendingCycleType : "", true ) ) {
+			common->Warning( "map %s and gametype %s are incompatible, aborting map change", si_map.GetString(),
+				pendingCycleType != NULL ? pendingCycleType : si_gameType.GetString() );
 			// openQ4: the restart a rules change queued is not going to happen; its
 			// latch stayed set and later modifier changes never restarted the match
 			mpGame.RulesRestartRefused();
@@ -2711,7 +2714,7 @@ void idGameLocal::MapRestart( int instance ) {
 
 		mpGame.isBuyingAllowedRightNow = false;
 
-		if ( i != newInfo.GetNumKeyVals() || rulesetChanged ) {
+		if ( i != newInfo.GetNumKeyVals() || rulesetChanged || mpMapHost.HasPendingCycleChange() ) {
 			gameLocal.sessionCommand = "nextMap";
 		} else {
 			outMsg.Init( msgBuf, sizeof( msgBuf ) );
@@ -3247,6 +3250,7 @@ void idGameLocal::InitFromNewMap( const char *mapName, idRenderWorld *renderWorl
 		} else {
 			mpMapHost.NonServerMapStarted();
 		}
+		botManager.OnMapStart();
 	}
 
 	mpGame.Precache();
@@ -4424,13 +4428,16 @@ void idGameLocal::CacheDictionaryMedia( const idDict *dict ) {
 				|| !idStr::Icmp( kv->GetKey(), "gui_inventory" ) ) {
 				// unfortunate flag names, they aren't actually a gui
 			} else {
-				if ( RememberMapMediaPrecache( "gui", kv->GetValue() ) ) {
+				const char *guiPath = !idStr::Icmp( kv->GetKey(), "gui_zoom" )
+					? OpenQ4_ResolveScopePrecachePath( kv->GetValue().c_str() )
+					: kv->GetValue().c_str();
+				if ( RememberMapMediaPrecache( "gui", guiPath ) ) {
 					continue;
 				}
 				const double mediaProfileStart = OpenQ4_BeginMapMediaPrecacheCall();
-				declManager->MediaPrint( "Precaching gui %s\n", kv->GetValue().c_str() );
+				declManager->MediaPrint( "Precaching gui %s\n", guiPath );
 				// Media discovery must not orphan interactive/menu GUI instances.
-				uiManager->FindGui( kv->GetValue().c_str(), true, false, true );
+				uiManager->FindGui( guiPath, true, false, true );
 				OpenQ4_EndMapMediaPrecacheCall( MAP_MEDIA_GUI, mediaProfileStart );
 			}
 		} else if ( MATCH( "texture" ) ) {
@@ -5150,6 +5157,13 @@ void idGameLocal::UpdateGravity( void ) {
 				idPhysics *phys = ent->GetPhysics();
 				if ( phys ) {
 					phys->SetGravity( gravity );
+				}
+			} else if ( ent->IsType( idAI::GetClassType() ) ) {
+				idPhysics *phys = ent->GetPhysics();
+				if ( phys ) {
+					idVec3 aiGravity = ent->spawnArgs.GetVector( "gravityDir", "0 0 -1" );
+					aiGravity *= gravityCVar->GetFloat();
+					phys->SetGravity( aiGravity );
 				}
 // RAVEN BEGIN
 // ddynerman: jump pads
@@ -8476,6 +8490,7 @@ void idGameLocal::SpawnMapEntities( int instance, unsigned short* entityNumIn, u
 	}
 
 	Awakening_StartCampaignRepairs( awakeningChapter );
+	Awakening_StartBioProcessing();
 	Awakening_StartLateMissionDetails();
 	Printf( "...%i entities spawned, %i inhibited\n\n", num, inhibit );
 	if ( profileMapSpawn ) {
@@ -11023,8 +11038,9 @@ bool idGameLocal::ValidateServerSettings( const char* map, const char* gametype 
 	// PickMap uses si_map directly
 	// PickMap returns wether we would have to change the maps, which means settings are invalid
 	assert( !idStr::Icmp( si_map.GetString(), map ) );
-	if ( mpGame.PickMap( gametype, true ) ) {
-		common->Printf( "map '%s' and gametype '%s' are not compatible\n", map, gametype );
+	const char *effectiveGameType = ( IsMultiplayerMode() && si_gameType.GetString()[ 0 ] != '\0' ) ? si_gameType.GetString() : gametype;
+	if ( mpGame.PickMap( effectiveGameType, true ) ) {
+		common->Printf( "map '%s' and gametype '%s' are not compatible\n", map, effectiveGameType );
 		return false;
 	}
 	return true;
@@ -11080,7 +11096,7 @@ idGameLocal::GetEffect
 Get the handle of the effect with the given name
 ================
 */
-const idDecl *idGameLocal::GetEffect ( const idDict& args, const char* effectName, const rvDeclMatType* materialType ) {
+const idDecl *idGameLocal::GetEffect ( const idDict& args, const char* effectName, const rvDeclMatType* materialType, const idMaterial* material ) {
 	const char *effectFile = NULL;
 	const idDecl* effectDecl = NULL;
 
@@ -11120,7 +11136,12 @@ const idDecl *idGameLocal::GetEffect ( const idDict& args, const char* effectNam
 			// implicit decls; in multiplayer one cannot go on the wire, so fall
 			// back to the plain impact as the material had no effect of its own.
 			if ( effectDecl && !( isMultiplayer && effectDecl->IsImplicit() ) ) {
-				return effectDecl;
+				// openQ4: preserve explicit sand/dirt/gravel keys authored on the entity def itself;
+				// map rock/concrete fallbacks on sand/terrain surfaces through terrain_effects_openq4.
+				if ( G_IsExplicitLooseTerrainTypeName( materialType->GetName() ) ) {
+					return effectDecl;
+				}
+				return G_ResolveTerrainEffectVariant( args, effectName, effectDecl, materialType, material );
 			}
 		}
 	}
@@ -11156,7 +11177,7 @@ const idDecl *idGameLocal::GetEffect ( const idDict& args, const char* effectNam
 		if ( effectFile && *effectFile ) {
 			effectDecl = ( const idDecl * )declManager->FindEffect( effectFile, false );
 			if ( effectDecl ) {
-				return effectDecl;
+				return G_ResolveTerrainEffectVariant( args, effectName, effectDecl, materialType, material );
 			}
 		}
 	}
@@ -11166,7 +11187,7 @@ const idDecl *idGameLocal::GetEffect ( const idDict& args, const char* effectNam
 		if ( effectFile && *effectFile ) {
 			effectDecl = ( const idDecl * )declManager->FindEffect( effectFile, false );
 			if ( effectDecl ) {
-				return effectDecl;
+				return G_ResolveTerrainEffectVariant( args, effectName, effectDecl, materialType, material );
 			}
 		}
 
@@ -11189,7 +11210,8 @@ const idDecl *idGameLocal::GetEffect ( const idDict& args, const char* effectNam
 	}
 
 	// game_mp lets the decl manager default a missing effect; game_sp does not
-	return ( const idDecl * )declManager->FindEffect( effectFile, isMultiplayer );
+	effectDecl = ( const idDecl * )declManager->FindEffect( effectFile, isMultiplayer );
+	return G_ResolveTerrainEffectVariant( args, effectName, effectDecl, materialType, material );
 }
 
 // openQ4 BEGIN
@@ -12816,9 +12838,9 @@ idEntity* idGameLocal::HitScan(
 			if ( ( actorImpact ? drawActorImpacts : drawShotEffects ) && !g_perfTest_weaponNoFX.GetBool() ) {
 				if ( ent->CanPlayImpactEffect( owner, ent ) ) {
 					if ( ent->IsType( idMover::GetClassType( ) ) ) {
-						ent->PlayEffect( GetEffect( hitscanDict, "fx_impact", tr.c.materialType ), collisionPoint, axis, false, vec3_origin, false, false, EC_IMPACT, hitscanTint );
+						ent->PlayEffect( GetEffect( hitscanDict, "fx_impact", tr.c.materialType, tr.c.material ), collisionPoint, axis, false, vec3_origin, false, false, EC_IMPACT, hitscanTint );
 					} else {
-						gameLocal.PlayEffect( GetEffect( hitscanDict, "fx_impact", tr.c.materialType ), collisionPoint, axis, false, vec3_origin, false, false, EC_IMPACT, hitscanTint );
+						gameLocal.PlayEffect( GetEffect( hitscanDict, "fx_impact", tr.c.materialType, tr.c.material ), collisionPoint, axis, false, vec3_origin, false, false, EC_IMPACT, hitscanTint );
 					}
 				}
 			}

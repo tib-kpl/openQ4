@@ -1483,6 +1483,37 @@ def validate_shadow_depth_format_selection() -> None:
         )
 
 
+def validate_projected_pbr_warmup() -> None:
+    """The flashlight can be the first projected light on a blended surface."""
+    precache = braced_body(
+        read("src/renderer/Vulkan/vk_Backend.cpp"), "void R_PrecacheLevelMaterialPrograms(",
+        "Vulkan level precache",
+    )
+    require_order(precache, (
+        "decl->GetState() != DS_PARSED", "material->HasPBR()",
+        "material->GetPBRInfo().blendLayer.enabled",
+        "VK_GuiExecutor_QueuePBRShadowWarmup( hasPBR, hasBlend );",
+    ), "discover PBR layers without forcing new material loads")
+    executor = read("src/renderer/Vulkan/vk_GuiExecutor.cpp")
+    draw = braced_body(executor, "void VK_GuiExecutor_Draw3DView(", "world view")
+    require_order(draw, (
+        "VK_ClassicInteraction_DrawOwnedView( viewDef );", "VK_HDRScene_BeginView(",
+        "vkExec.warmPBRShadows && profileMainView", "VK_Exec_WarmPBRShadows( viewDef );",
+        "VK_Interactions_DrawLights( viewDef );",
+    ), "warm the actual world target after HDR selection")
+    warm = braced_body(executor, "static void VK_Exec_WarmPBRShadows(", "projected PBR warm-up")
+    require_order(warm, (
+        "vkExec.warmPBRShadows = false;", "!r_pbrMaterials.GetBool()", "!r_useShadowMap.GetBool()",
+        "VK_Exec_ShadowInteractionPipeline()", "if ( vkExec.warmPBRBlendShadows )",
+        "VK_Exec_PBRBlendInteractionPipeline( 1 )",
+    ), "one-shot projected receiver warm-up")
+    gl = braced_body(read("src/renderer/draw_arb2.cpp"), "void R_PrecacheLevelMaterialPrograms(",
+                     "OpenGL level precache")
+    require_order(gl, (
+        "r_useShadowMap.GetBool()", "RB_GLPBR_PrecacheLevel()", "RB_ShadowMapLoadPBRVariant( false )",
+    ), "prelink the separate OpenGL PBR projected receiver")
+
+
 def validate_csm_atlas_and_receiver_contract() -> None:
     header = read("src/renderer/Vulkan/vk_ShadowMap.h")
     require(header, '#include "../ShadowMapProjected.h"', "Vulkan CSM shared state")
@@ -1831,27 +1862,51 @@ def validate_csm_atlas_and_receiver_contract() -> None:
         "view-depth cascade selection",
     )
 
-    shadow_factor = braced_body(
+    interior_blend = braced_body(
         fragment_shader,
-        "float SampleShadowFactor()",
+        "float InteriorCascadeBlend(",
         "cascade split-band blending",
+    )
+    require_order(
+        interior_blend,
+        (
+            "int lastInteriorIndex = ShadowCascadeCount() - 2;",
+            "float cascadeBlend = shadow.biasParams.z;",
+            "cascadeIndex + 1 == wholeLight",
+            "float previousSplit = cascadeIndex == 0 ? 0.0",
+            "float currentSplit = CascadeComponent(shadow.splitDepths, cascadeIndex);",
+            "(currentSplit - previousSplit) * cascadeBlend",
+            "float blendStart = currentSplit - blendWidth;",
+            "return clamp((vViewDepth - blendStart) / blendWidth, 0.0, 1.0);",
+        ),
+        "cascade split-band blending",
+    )
+    shadow_factor = braced_body(
+        fragment_shader, "float SampleShadowFactor()", "projected shadow filter"
     )
     require_order(
         shadow_factor,
         (
             "int cascadeIndex = SelectShadowCascade(vViewDepth);",
-            "float shadowFactor = SampleCascadeByIndex(cascadeIndex);",
-            "int lastInteriorIndex = ShadowCascadeCount() - 2;",
-            "float cascadeBlend = shadow.biasParams.z;",
-            "float previousSplit = cascadeIndex == 0 ? 0.0",
-            "float currentSplit = CascadeComponent(shadow.splitDepths, cascadeIndex);",
-            "(currentSplit - previousSplit) * cascadeBlend",
-            "float blendStart = currentSplit - blendWidth;",
-            "float blend = clamp((vViewDepth - blendStart) / blendWidth, 0.0, 1.0);",
-            "return mix(shadowFactor, SampleCascadeByIndex(cascadeIndex + 1), blend);",
+            "int nextIndex = cascadeIndex + 1;",
+            "float held = WholeLightHeld(wholeLight);",
+            "cascadeIndex = wholeLight;",
+            "nextIndex = wholeLight - 1;",
+            "if (held >= 1.0)",
+            "cascadeIndex = nextIndex;",
+            "blend = held;",
+            "blend = InteriorCascadeBlend(cascadeIndex, wholeLight);",
+            "if (blend <= 0.02)",
+            "blend = 0.0;",
+            "int count = blend > 0.0 ? 2 : 1;",
+            "[[dont_unroll]] for (int i = 0; i < count; ++i)",
+            "SampleCascadeByIndex(i == 0 ? cascadeIndex : nextIndex);",
+            "mix(shadowFactor, factor, blend)",
         ),
-        "cascade split-band blending",
+        "one filter body for single, split and whole-light cascades",
     )
+    if shadow_factor.count("SampleCascadeByIndex(") != 1:
+        raise AssertionError("Projected lights must not inline a filter per cascade exit")
 
 
 def validate_shadow_descriptor_abi() -> None:
@@ -1880,10 +1935,13 @@ def validate_shadow_descriptor_abi() -> None:
             "shadowBindings[ 6 ].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;",
             "dslci.bindingCount = 7;",
             # six samplers a shadow set (compare, raw, three moment maps, blue noise),
-            # plus the HDR output pass's one-sampler composition set of each frame slot (5579220b5)
-            "VK_MAX_DESCRIPTOR_SETS + 6 * shadowSetBudget + retiredSetBudget + VK_FRAMES_IN_FLIGHT;",
+            # plus HDR output and two post-composite samplers per frame slot
+            "VK_MAX_DESCRIPTOR_SETS + 6 * shadowSetBudget + retiredSetBudget + 3 * VK_FRAMES_IN_FLIGHT;",
+            "poolSizes[ 0 ].descriptorCount += 6 * composeSetBudget;",
             "poolSizes[ 1 ].descriptorCount = VK_FRAMES_IN_FLIGHT + shadowSetBudget;",
-            "dpci.maxSets = VK_MAX_DESCRIPTOR_SETS + 3 * VK_FRAMES_IN_FLIGHT + shadowSetBudget + retiredSetBudget;",
+            "poolSizes[ 1 ].descriptorCount += composeSetBudget;",
+            "dpci.maxSets = VK_MAX_DESCRIPTOR_SETS + 4 * VK_FRAMES_IN_FLIGHT + shadowSetBudget + retiredSetBudget;",
+            "dpci.maxSets += composeSetBudget;",
             "interactionSetLayouts[ 7 ] = vkExec.shadowSetLayout;",
             "bufferInfo.range = VK_SHADOW_UNIFORM_SLICE_BYTES;",
             "write.dstBinding = 1;",
@@ -2638,7 +2696,7 @@ def validate_shadow_filtering_contract() -> None:
             "gShadowDepthGradients.z = abs(dFdx(vShadowCoord2.z)) + abs(dFdy(vShadowCoord2.z));",
             "if (shadow.biasParams.w > 3.5)",
             "gShadowDepthGradients.w = abs(dFdx(vShadowCoord3.z)) + abs(dFdy(vShadowCoord3.z));",
-            "light *= SampleShadowFactor();",
+            "shadowVis = SampleShadowFactor();",
         ),
         "projected derivative calculation before divergent cascade sampling",
     )
@@ -7495,7 +7553,7 @@ def validate_shadow_debug_mode_contract() -> None:
             # the classic path asks once; a debug view samples every fragment
             "bool debugView = ShadowVisualDebugMode();",
             "if (lit || debugView) {",
-            "light *= SampleShadowFactor();",
+            "shadowVis = SampleShadowFactor();",
             "if (debugView) {",
             "outColor = ShadowDebugOutput();",
         ),
@@ -7511,7 +7569,7 @@ def validate_shadow_debug_mode_contract() -> None:
             # the classic path asks once; a debug view samples every fragment
             "bool debugView = ShadowVisualDebugMode();",
             "if (lit || debugView) {",
-            "light *= SampleShadowFactor();",
+            "shadowVis = SampleShadowFactor();",
             "if (debugView) {",
             "outColor = PointShadowDebugOutput();",
         ),
@@ -8628,7 +8686,12 @@ def validate_vulkan_receiver_scan_contract() -> None:
     # see. One still waiting for its visible entity's turn is answered by that
     # entity's model: the model itself when static, the remembered verdict of
     # the model it last drew when it animates.
-    require_order(scan, ("vLight->shadowMapReceiverScanValid", "return vLight->shadowMapReceiverScanAllowsMaps;",
+    live = braced_body(light, "static viewLight_t *R_CurrentReceiverViewLight(", "receiver frame ownership")
+    require_order(live, ("tr.viewDef == NULL", "lightDef->referencedFrameNum != tr.frameCount",
+                         "lightDef->viewCount != tr.viewCount", "return NULL;", "return lightDef->viewLight;"),
+                  "GUI frames recycle view lights without advancing the 3D view count")
+    require_order(scan, ("R_CurrentReceiverViewLight( lightDef )",
+                         "vLight->shadowMapReceiverScanValid", "return vLight->shadowMapReceiverScanAllowsMaps;",
                          "VK_MaterialPrograms_NeedsStencilGeneration()",
                          "const idInteraction *blocker = R_ShadowMapReceiverScanBlocker( lightDef, generation );",
                          "const bool allowsMaps = blocker == NULL;",
@@ -8658,8 +8721,10 @@ def validate_vulkan_receiver_scan_contract() -> None:
     # blocks, and is given up (never guessed) once it does not, or when the
     # blocker leaves the list. Outside a view's front end it is simply dropped.
     changed = braced_body(light, "void R_ShadowMapReceiverScanChanged(", "receiver scan correction")
-    require_order(changed, ("lightDef->viewCount != tr.viewCount", "#ifdef OPENQ4_RENDERER_VK_MODULE",
-                            "if ( tr.viewDef == NULL || inter == NULL || r_shadowMapReceiverScanIncremental.GetInteger() == 0 ) {",
+    require_order(changed, ("R_ShadowMapReceiverCleanChanged( lightDef, inter, leavingList );",
+                            "R_CurrentReceiverViewLight( lightDef )", "if ( vLight == NULL )", "return;",
+                            "#ifdef OPENQ4_RENDERER_VK_MODULE", "vLight->shadowMapReceiverScanReferenceValid = false;",
+                            "if ( inter == NULL || r_shadowMapReceiverScanIncremental.GetInteger() == 0 ) {",
                             "vLight->shadowMapReceiverScanValid = false;",
                             "const bool listed = !leavingList && ( inter->lightPrev != NULL || lightDef->firstInteraction == inter );",
                             "if ( vLight->shadowMapReceiverScanAllowsMaps ) {",
@@ -8887,10 +8952,12 @@ def validate_translucent_moment_contract() -> None:
     projected = read("src/renderer/Vulkan/shaders/interaction_shadow.frag")
     point = read("src/renderer/Vulkan/shaders/interaction_shadow_point.frag")
     require(projected, "layout(set = 7, binding = 5) uniform sampler2D shadowMomentMapB;", "projected moments")
-    require(projected, "light *= SampleTranslucentShadow();", "projected classic receiver")
+    require_order(projected, ("translucentVis = SampleTranslucentShadow();", "light *= directVis * translucentVis;"),
+                  "projected classic receiver")
     require(projected, "packed *= SampleTranslucentShadow();", "projected PBR receiver")
     require(point, "layout(set = 7, binding = 5) uniform sampler2D shadowMomentMapB;", "point moments")
-    require(point, "light *= SamplePointTranslucentShadow();", "point classic receiver")
+    require_order(point, ("translucentVis = SamplePointTranslucentShadow();", "light *= directVis * translucentVis;"),
+                  "point classic receiver")
     require(point, "packed *= SamplePointTranslucentShadow();", "point PBR receiver")
 
 
@@ -9182,7 +9249,7 @@ def validate_point_cache_parity_and_receiver_cost_contract() -> None:
             "return SamplePointShadowGrid( direction, depth );",
             # PBR: only the reached fragments (or a debug view) filter
             "bool pbrLit = max( pbrReach.r, max( pbrReach.g, pbrReach.b ) ) > 0.0 || ShadowVisualDebugMode();",
-            "pbrShadow = vec3( 1.0 ) * SamplePointShadow() * SamplePointTranslucentShadow();",
+            "pbrShadow = vec3( 1.0 ) * ( SamplePointShadow() * pbrContactShadow ) * SamplePointTranslucentShadow();",
             # classic: unlit fragments leave before any shadow work, and a
             # debug view shows every fragment from the cube itself
             "bool debugView = ShadowVisualDebugMode();",
@@ -9193,7 +9260,7 @@ def validate_point_cache_parity_and_receiver_cost_contract() -> None:
             "discard;",
             "if ( debugView ) {",
             "gl_FragColor = PointShadowDebugOutput();",
-            "light *= SamplePointShadow();",
+            "float shadowVis = SamplePointShadow() * contactShadow;",
         ),
         "GL point receiver grid kernel and unlit early-out",
     )
@@ -9215,11 +9282,11 @@ def validate_point_cache_parity_and_receiver_cost_contract() -> None:
             "PointShadowPlaneCompare(texel, depth, bias, texelScale);",
             "return SamplePointShadowGrid(direction, depth);",
             "bool lit = max(reach.r, max(reach.g, reach.b)) > 0.0 || ShadowVisualDebugMode();",
-            "shadowFactor = SampleShadowFactor();",
+            "shadowFactor = SampleShadowFactor() * contactShadow;",
             "bool debugView = ShadowVisualDebugMode();",
             "bool lit = max(light.r, max(light.g, light.b)) > 0.0;",
             "if (lit || debugView) {",
-            "light *= SampleShadowFactor();",
+            "shadowVis = SampleShadowFactor();",
         ),
         "Vulkan point receiver grid kernel and unlit early-out",
     )
@@ -9243,11 +9310,11 @@ def validate_point_cache_parity_and_receiver_cost_contract() -> None:
         vk_projected,
         (
             "bool lit = max(reach.r, max(reach.g, reach.b)) > 0.0 || ShadowVisualDebugMode();",
-            "shadowFactor = SampleShadowFactor();",
+            "shadowFactor = SampleShadowFactor() * contactShadow;",
             "bool debugView = ShadowVisualDebugMode();",
             "bool lit = max(light.r, max(light.g, light.b)) > 0.0;",
             "if (lit || debugView) {",
-            "light *= SampleShadowFactor();",
+            "shadowVis = SampleShadowFactor();",
         ),
         "Vulkan projected receiver unlit early-out",
     )
@@ -10486,7 +10553,7 @@ def validate_pbr_receiver_reach_contract() -> None:
     for path, sampler in (
         ("content/baseoq4/pak0/glprogs/shadow_interaction.fs", "pbrShadowInfo = SampleShadow();"),
         ("content/baseoq4/pak0/glprogs/shadow_point_interaction.fs",
-         "pbrShadow = vec3( 1.0 ) * SamplePointShadow() * SamplePointTranslucentShadow();"),
+         "pbrShadow = vec3( 1.0 ) * ( SamplePointShadow() * pbrContactShadow ) * SamplePointTranslucentShadow();"),
     ):
         require_order(
             read(path),
@@ -10512,7 +10579,7 @@ def validate_pbr_receiver_reach_contract() -> None:
                 "bool lit = max(reach.r, max(reach.g, reach.b)) > 0.0 || ShadowVisualDebugMode();",
                 "float shadowFactor = 1.0;",
                 "if (lit) {",
-                "shadowFactor = SampleShadowFactor();",
+                "shadowFactor = SampleShadowFactor() * contactShadow;",
                 "diffuseTexCoord, specularTexCoord, shadowFactor);",
                 "if (lit) {",
                 translucent,
@@ -10523,20 +10590,22 @@ def validate_pbr_receiver_reach_contract() -> None:
     require_order(
         read("src/renderer/Vulkan/shaders/pbr_direct.glsl"),
         (
-            "vec3 radiance = PBRClassicLightIrradianceColor(",
+            "vec3 baseRadiance = PBRClassicLightIrradianceColor(",
             "textureProj(lightFalloffMap, vLightFalloffTexCoord).rgb",
             "* textureProj(lightProjectionMap, vLightProjectionTexCoord).rgb",
-            "* inter.diffuseColor.rgb) * shadowFactor;",
+            "* inter.diffuseColor.rgb);",
+            "vec3 radiance = baseRadiance * shadowFactor;",
         ),
         "Vulkan PBR radiance is the light's falloff and projection times the shadow",
     )
     require_order(
         read("src/renderer/draw_pbr.cpp"),
         (
-            "vec3 radiance = PBRClassicLightIrradianceColor(",
+            "vec3 baseRadiance = PBRClassicLightIrradianceColor(",
             "texture2DProj( uLightFalloffMap, vLightFalloffTexCoord ).rgb",
             "* texture2DProj( uLightProjectionMap, vLightProjectionTexCoord ).rgb",
-            "* uDiffuseColor.rgb ) * shadow;",
+            "* uDiffuseColor.rgb );",
+            "vec3 radiance = baseRadiance * shadow;",
         ),
         "OpenGL PBR radiance is the light's falloff and projection times the shadow",
     )
@@ -12335,6 +12404,7 @@ def main() -> None:
     validate_runtime_failure_gates()
     validate_receiver_ownership_split()
     validate_shadow_depth_format_selection()
+    validate_projected_pbr_warmup()
     validate_csm_atlas_and_receiver_contract()
     validate_shadow_descriptor_abi()
     validate_shadow_filtering_contract()

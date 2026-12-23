@@ -251,6 +251,21 @@ typedef struct vkDeviceContext_s {
 	// lists its HDR10 and scRGB formats; VK_EXT_hdr_metadata on the device.
 	bool				swapchainColorspace;
 	bool				hdrMetadata;
+	// --- Low-latency frame pacing (VK_NV_low_latency2 / VK_AMD_anti_lag) ---
+	bool				presentIdEnabled;
+	bool				lowLatency2Supported;
+	bool				antiLagSupported;
+	bool				lowLatencySwapchainActive;
+	int					lowLatencyAppliedMode;		// 0=off, 1=on, 2=on+boost (applied to active swapchain)
+	bool				antiLagActive;				// true after an ON update; cleared after OFF update
+	VkSemaphore			latencySleepSemaphore;		// Vulkan 1.2 timeline semaphore for vkLatencySleepNV
+	// --- Diagnostic telemetry (VK_NV_device_diagnostic_checkpoints / VK_KHR_pipeline_executable_properties) ---
+	bool				diagnosticCheckpointsSupported;
+	bool				diagnosticCheckpointsEnabled;
+	uint64_t			graphicsCheckpointStageMask;
+	uint64_t			transferCheckpointStageMask;
+	bool				pipelineExecutablePropertiesSupported;
+	bool				pipelineExecutablePropertiesEnabled;
 	// The swapchain's own format and colour space. They differ from
 	// swapchainFormat only while hdrOutput is set: frames then compose into
 	// this slot's SDR composition image exactly as they compose into an SDR
@@ -309,6 +324,7 @@ typedef struct vkDeviceContext_s {
 	bool				strictSwapInterval;
 	int					strictSwapIntervalValue;
 	int					strictSwapIntervalCvar;
+	bool				strictVrrCvar;
 
 	// Driver-owned pipeline blob, seeded from and written back to a
 	// disposable fs_savepath cache so a session does not re-compile every
@@ -460,6 +476,27 @@ void	VK_Device_PrintPipelineInfo( void );
 uint64_t	VK_PresentTiming_NextId( void );
 void		VK_PresentTiming_Presented( uint64_t id );
 
+// Low-latency frame pacing (VK_NV_low_latency2 / VK_AMD_anti_lag).
+// Safe no-ops whenever disabled or unsupported on the active device.
+void		VK_Device_LockSwapchainUse( void );
+void		VK_Device_UnlockSwapchainUse( void );
+struct vkSwapchainUseLock_t {
+	vkSwapchainUseLock_t() { VK_Device_LockSwapchainUse(); }
+	~vkSwapchainUseLock_t() { VK_Device_UnlockSwapchainUse(); }
+	vkSwapchainUseLock_t( const vkSwapchainUseLock_t & ) = delete;
+	vkSwapchainUseLock_t &operator=( const vkSwapchainUseLock_t & ) = delete;
+};
+void		VK_LowLatency_PublishAvailabilityCVars( void );
+bool		VK_Device_LowLatencySwapchainChanged( void );
+void		VK_LowLatency_BeginFrame( void );
+void		VK_LowLatency_MarkSimulationEnd( void );
+void		VK_LowLatency_PrepareSubmit( void );
+uint64_t	VK_LowLatency_BeginRenderSubmit( void );
+void		VK_LowLatency_EndRenderSubmit( uint64_t presentId );
+void		VK_LowLatency_BeginPresent( uint64_t presentId );
+void		VK_LowLatency_EndPresent( uint64_t presentId, bool succeeded );
+void		VK_LowLatency_PrintInfo( void );
+
 // Called before each frame's acquisition. r_vkPresentationFailureTest 3 takes
 // every swapchain image the presentation engine would hand out, as a display
 // that is off withholds them; clearing the drill rebuilds the swapchain to
@@ -527,13 +564,45 @@ void	VK_Debug_InsertLabel( VkCommandBuffer cmd, const char *name,
 			float r = 0.55f, float g = 0.55f, float b = 0.55f, float a = 1.0f );
 void	VK_Debug_CloseOpenLabels( VkCommandBuffer cmd );
 
+// Opt-in GPU diagnostic checkpoints (VK_NV_device_diagnostic_checkpoints) and
+// pipeline executable introspection (VK_KHR_pipeline_executable_properties).
+// All calls are safe zero-cost no-ops whenever disabled or unsupported.
+void					VK_Checkpoint_Set( VkCommandBuffer cmd, const char *label,
+							bool isEnd = false, int phase = -1, bool isTransferQueue = false );
+void					VK_Checkpoint_DumpQueues( const char *reason );
+void					VK_Checkpoint_PrintInfo( int recentCount = 16 );
+VkPipelineCreateFlags	VK_PipelineExec_CreateFlags( bool isWarmup = false );
+bool					VK_PipelineExec_ShouldBypassCache( void );
+void					VK_PipelineExec_Capture( VkPipeline pipeline, const char *name,
+							bool isCompute, uint64 createUs, VkPipelineCreateFlags usedFlags );
+void					VK_PipelineExec_PrintStats( const char *filter, bool dumpIR );
+void					VK_PipelineExec_Reset( void );
+void					VK_Diagnostics_PrintSummary( void );
+
 class vkDebugLabelScope {
 public:
 	vkDebugLabelScope( VkCommandBuffer cmd, const char *name,
 			float r = 0.25f, float g = 0.55f, float b = 0.85f, float a = 1.0f )
-		: buffer( cmd ), active( vkCtx.debugUtilsEnabled && VK_Debug_BeginLabel( cmd, name, r, g, b, a ) ) {}
+		: buffer( cmd ),
+		  active( vkCtx.debugUtilsEnabled && VK_Debug_BeginLabel( cmd, name, r, g, b, a ) ),
+		  checkpointActive( false ) {
+		if ( vkCtx.diagnosticCheckpointsEnabled && cmd != VK_NULL_HANDLE
+				&& name != NULL && name[ 0 ] != '\0' ) {
+			size_t i = 0;
+			for ( ; i + 1 < sizeof( checkpointLabel ) && name[ i ] != '\0'; ++i ) {
+				checkpointLabel[ i ] = name[ i ];
+			}
+			checkpointLabel[ i ] = '\0';
+			VK_Checkpoint_Set( cmd, checkpointLabel, false, -1, false );
+			checkpointActive = true;
+		}
+	}
 	~vkDebugLabelScope() { End(); }
 	void End() {
+		if ( checkpointActive ) {
+			VK_Checkpoint_Set( buffer, checkpointLabel, true, -1, false );
+			checkpointActive = false;
+		}
 		if ( active ) {
 			VK_Debug_EndLabel( buffer );
 			active = false;
@@ -544,6 +613,8 @@ public:
 private:
 	VkCommandBuffer buffer;
 	bool active;
+	bool checkpointActive;
+	char checkpointLabel[ 48 ];
 };
 
 #endif /* !__VULKANDEVICE_H__ */

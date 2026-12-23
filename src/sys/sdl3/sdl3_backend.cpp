@@ -1299,10 +1299,17 @@ static void SDL3_QueueRetainedCancel(int time) {
 	retainedUIInput_t event; event.kind = retainedUIInput_t::CANCEL;
 	RetainedUI_QueueInput(event,time);
 }
+static bool SDL3_IsLoadingOrInitScreen(void) {
+	return Session_IsLoadingOrInitScreen();
+}
+
 static bool SDL3_ShouldRouteMenuMouse(void) {
 	// Disabled input and hidden batch-render windows must never synchronize or
 	// warp the host cursor when a GUI becomes active.
 	if (!s_sdlWindow || !win32.in_mouse.GetBool() || (SDL_GetWindowFlags(s_sdlWindow) & SDL_WINDOW_HIDDEN)) {
+		return false;
+	}
+	if (SDL3_IsLoadingOrInitScreen()) {
 		return false;
 	}
 	return ( session != NULL && session->IsGUIActive() ) || ( console != NULL && console->Active() );
@@ -1335,6 +1342,25 @@ static bool SDL3_OwnsSystemPointer(void) {
 	}
 	const SDL_WindowFlags flags = SDL_GetWindowFlags(s_sdlWindow);
 	return (flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) == 0;
+}
+
+static bool s_sdlLoadingContinueClickthrough = false;
+
+static void SDL3_UpdateLoadingContinueClickthrough(void) {
+#ifndef ID_DEDICATED
+	const bool wantClickthrough = openQ4_AcceptingLoadingContinueInput();
+	if (wantClickthrough == s_sdlLoadingContinueClickthrough) {
+		return;
+	}
+	s_sdlLoadingContinueClickthrough = wantClickthrough;
+	if (wantClickthrough) {
+		// Mouse grab is disabled during level loads; allow a click that refocuses
+		// the game window on "press any key to continue" to dismiss the gate in one click.
+		(void)SDL_SetHintWithPriority(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1", SDL_HINT_NORMAL);
+	} else {
+		(void)SDL_ResetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH);
+	}
+#endif
 }
 
 static void SDL3_SetMouseHintDefaults(void) {
@@ -1404,12 +1430,28 @@ static void SDL3_InvalidateMenuMouseRouting(void) {
 	s_menuMouseRouteActive = false;
 }
 
+static bool SDL3_ShouldHideCursorForLoadingOrInit(void) {
+	if (!s_sdlWindow || !SDL3_IsLoadingOrInitScreen()) {
+		return false;
+	}
+	const SDL_WindowFlags flags = SDL_GetWindowFlags(s_sdlWindow);
+	if ((flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) != 0) {
+		return false;
+	}
+	return win32.activeApp && (win32.cdsFullscreen || s_menuMouseInsideWindow);
+}
+
 static void SDL3_UpdateCursorVisibility(void) {
 	if (!s_sdlWindow) {
 		return;
 	}
 
 	if (SDL3_IsMouseCaptured()) {
+		(void)SDL_HideCursor();
+		return;
+	}
+
+	if (SDL3_ShouldHideCursorForLoadingOrInit()) {
 		(void)SDL_HideCursor();
 		return;
 	}
@@ -6885,6 +6927,7 @@ static bool SDL3_ApplyScreenParms(glimpParms_t parms) {
 	}
 	s_screenParmTransitionActive = false;
 	SDL3_RefreshWindowPlacement();
+	SDL3_UpdateCursorVisibility();
 	SDL3_PrintWaylandWindowState(parms.fullScreen ? "fullscreen change" : "windowed change");
 
 	return true;
@@ -7440,6 +7483,7 @@ bool Sys_SDL_PumpEvents(void) {
 		in_joystickUpAxisNegative.ClearModified();
 	}
 
+	SDL3_UpdateLoadingContinueClickthrough();
 	bool sawResizeEvent = false;
 	// The first SDL_PollEvent below pumps the devices for this cycle (HF-09);
 	// for the iOS and visionOS engine thread the UIKit thread has pumped them.
@@ -8214,6 +8258,7 @@ void IN_Frame(void) {
 	win32.mouseGrabbed = SDL3_IsMouseCaptured();
 
 	bool shouldGrab = true;
+	const bool loadingOrInitScreen = SDL3_IsLoadingOrInitScreen();
 	const bool routeMenuMouse = SDL3_ShouldRouteMenuMouse();
 	const bool consoleActive = console != NULL && console->Active();
 	idUserInterface *activeMenuGui = routeMenuMouse ? SDL3_GetActiveMenuGui() : NULL;
@@ -8242,7 +8287,7 @@ void IN_Frame(void) {
 		// that is hidden or minimized and therefore has no pointer to confine.
 		shouldGrab = false;
 	}
-	if (routeMenuMouse) {
+	if (loadingOrInitScreen || routeMenuMouse || openQ4_IsAnyToolActive()) {
 		shouldGrab = false;
 	}
 	if (!win32.activeApp) {
@@ -8282,6 +8327,7 @@ void IN_Frame(void) {
 	SDL3_UpdateCursorVisibility();
 	SDL3_UpdateKeyboardGrab();
 	SDL3_UpdateTextInputState();
+	SDL3_UpdateLoadingContinueClickthrough();
 }
 
 void Sys_GrabMouseCursor(bool grabIt) {
@@ -8299,6 +8345,7 @@ void Sys_GrabMouseCursor(bool grabIt) {
 		// normal fullscreen gameplay captured, but focus/background transitions
 		// use this API specifically to hand the pointer back to the compositor.
 		IN_DeactivateMouse();
+		SDL3_UpdateCursorVisibility();
 		return;
 	}
 	if (wasMouseReleased != win32.mouseReleased) {
@@ -8376,6 +8423,7 @@ void Sys_ShutdownInput(void) {
 
 void Sys_ClearInputEvents(void) {
 	SDL3_ClearInputQueues();
+	SDL3_UpdateLoadingContinueClickthrough();
 }
 
 // All checked methods acquire SDL storage first, then observe the disposition
@@ -9393,6 +9441,7 @@ static void SDL3_WindowServices_NotifyWindowReady(void) {
 	win32.activeApp = true;
 	s_sdlFocusInputReleased = false;
 	win32.wglErrors = 0;
+	SDL3_UpdateCursorVisibility();
 }
 
 static void SDL3_WindowServices_BeginWindowTeardown(void) {
@@ -10025,6 +10074,7 @@ static bool SDL3_WindowServices_ApplyScreenParmsStrict(const renderWindowRequest
 	}
 	if (error && errorSize > 0) error[0] = '\0';
 	*outState = actual;
+	SDL3_UpdateCursorVisibility();
 	return true;
 }
 

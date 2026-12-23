@@ -330,13 +330,13 @@ idAsyncNetwork::RunFrame
 ==================
 */
 void idAsyncNetwork::RunFrame( void ) {
-	if ( console->Active() ) {
+	const bool consoleActive = console->Active();
+	if ( consoleActive || Session_IsLoadingOrInitScreen() ) {
 		Sys_GrabMouseCursor( false );
-		usercmdGen->InhibitUsercmd( INHIBIT_ASYNC, true );
 	} else {
 		Sys_GrabMouseCursor( true );
-		usercmdGen->InhibitUsercmd( INHIBIT_ASYNC, false );
 	}
+	usercmdGen->InhibitUsercmd( INHIBIT_ASYNC, consoleActive );
 
 	// Phase 2 decouples presentation from the 60 Hz net game frames in foreground play.
 	// Dedicated-style paths can keep blocking until the next game frame because they are not
@@ -578,7 +578,8 @@ static void Net_CaptureServerReloadCVars( bool preservePure ) {
 		"si_map", "si_gameType", "si_hordeWaves", "si_hordeStartWave",
 		"si_hordeDifficulty", "si_hordeLives", "si_hordeAwakening",
 		"bot_minPlayers", "bot_skill", "g_matchProfile", "g_mapRotation",
-		"g_mapQueue", "g_mapCycle", "g_allowVoting", "g_votePercent",
+		"g_mapQueue", "g_mapPick", "g_mapCycleFile", "g_mapCycle", "si_mapCycle",
+		"g_allowVoting", "g_votePercent",
 		"g_voteLimit", "g_spectatorChat", "g_casterAccess", "g_hitFeedback",
 		"g_inactivity", "g_pauseOnDisconnect", "g_reconnectRestore",
 		"g_teamLock", "g_identity", "g_ranking", "g_matchLog",

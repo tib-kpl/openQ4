@@ -452,6 +452,13 @@ static void TestCyrusBeckAndWalls() {
 	Check( LineIntersectsWall( obs, 2, { 0.0f, 0.0f }, { 30.0f, 0.0f } ), "LineIntersectsWall: detects wall" );
 	Check( !LineIntersectsWall( obs, 2, { 25.0f, 0.0f }, { 35.0f, 0.0f } ), "LineIntersectsWall: segment away from wall" );
 	Check( !LineIntersectsWall( obs, 2, { 45.0f, 0.0f }, { 65.0f, 0.0f } ), "LineIntersectsWall: ignores entity obstacle" );
+
+	// Tangent skim along an exterior face (y = 5.0) and single-point vertex graze at (10, 5)
+	// must NOT count as blocking intersections.
+	Check( !SegmentIntersectsWinding2D( quad, { 0.0f, 5.0f }, { 30.0f, 0.0f }, s1, s2, edges ),
+		"SegmentIntersectsWinding2D: tangent exterior edge skim ignored" );
+	Check( !SegmentIntersectsWinding2D( quad, { 0.0f, -5.0f }, { 20.0f, 20.0f }, s1, s2, edges ),
+		"SegmentIntersectsWinding2D: single-point corner graze ignored" );
 }
 
 static void TestSaturatingTravelTime() {
@@ -625,6 +632,14 @@ static void TestPredictPathStepUps() {
 
 	Check( gPathStartSolid == 0, "PredictPath: no test trace starts inside a solid" );
 	gPathWorld.clear();
+
+	// Both times fit in an int, but adding them to round up would overflow.
+	idEntity weightless;
+	weightless.entityPhysics.gravity.Zero();
+	stopped = idAI::PredictPath( &weightless, nullptr, idVec3( 0, 0, 0 ), idVec3( 0.00001f, 0, 0 ),
+		1500000000, 1000000000, SE_BLOCKED, path );
+	Check( !stopped && path.endTime == 1500000000 && NearlyAt( path.endPos, 15.0f, 0, 0 ),
+		"PredictPath: long durations include the final partial frame" );
 }
 
 int main() {
