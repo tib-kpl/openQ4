@@ -170,4 +170,11 @@
         <item>Teléfono</item>
         <item>Tableta</item>
     </string-array>
+    <string name="setup_awakening">Importar The Awakening</string>
+    <string name="setup_awakening_help">Elija la carpeta que contiene la carpeta q4xbase de la expansión (o q4xbase misma). Se copia junto a q4base. Elegir arriba su carpeta de Quake 4 también lo hace.</string>
+    <string name="setup_awakening_copying">Copiando The Awakening: %1$d archivos listos, %2$s</string>
+    <string name="setup_awakening_done">The Awakening importado: %1$d archivos copiados, %2$d ya estaban. Abra Un jugador, Campaña, The Awakening.</string>
+    <string name="setup_awakening_none">No se encontró ninguna carpeta q4xbase en la carpeta elegida.</string>
+    <string name="setup_awakening_failed">Falló la importación de The Awakening (%1$s). Compruebe la carpeta y reintente.</string>
+    <string name="setup_awakening_no_space">No hay espacio suficiente para The Awakening. Libere espacio y reintente.</string>
 </resources>

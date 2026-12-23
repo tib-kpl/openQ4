@@ -38,7 +38,7 @@ import java.util.Locale;
 
 /** Setup runs before SDL loads. Every game launch remains an explicit player action. */
 public final class LauncherActivity extends Activity implements SetupTask.Observer<RetailData.Report> {
-    private static final int PICK_FOLDER = 1, EXPORT_SAVES = 2, EXPORT_LOGS = 3;
+    private static final int PICK_FOLDER = 1, EXPORT_SAVES = 2, EXPORT_LOGS = 3, PICK_AWAKENING = 4;
     static final String EXTRA_PAGE = "setup_page", PAGE_TOUCH_LAYOUT = "touch_layout";
     /** Set when the player asks for setup (from the game); otherwise verified data starts the game directly. */
     static final String EXTRA_SHOW_MENU = "show_menu";
@@ -71,7 +71,10 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
     private ScrollView scroll;
     private TextView status, detail, amount, sourceNotice;
     private ProgressBar progress;
-    private Button storage, choose, check, retry, cancel, sp, mp, returnGame, saves, logs;
+    private static volatile boolean awakeningBusy;
+    private static volatile String awakeningMessage = "";
+    private TextView awakeningStatus;
+    private Button awakening, storage, choose, check, retry, cancel, sp, mp, returnGame, saves, logs;
     private boolean started;
     private Boolean trustedCache;
     private RetailData.Report recordedResult;
@@ -336,6 +339,9 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         sourceNotice = theme.text(R.string.setup_idle, false); column.addView(sourceNotice);
         storage = theme.button(R.string.setup_storage, this::chooseStorage); addButton(column, storage);
         choose = theme.button(R.string.setup_choose, this::chooseFolder); addButton(column, choose);
+        column.addView(theme.text(R.string.setup_awakening_help, false));
+        awakening = theme.button(R.string.setup_awakening, this::chooseAwakening); addButton(column, awakening);
+        awakeningStatus = theme.text(R.string.setup_idle, false); column.addView(awakeningStatus);
         check = theme.button(R.string.setup_check, () -> run(false)); addButton(column, check);
         retry = theme.button(R.string.setup_retry, () -> {
             if (session.exporting) chooseExport(session.exportKind);
@@ -364,7 +370,7 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
     }
 
     private boolean available() {
-        return !session.task.state().busy() && !session.export.state().busy() && session.picking == 0 && !StorageSession.INSTANCE.gameActive();
+        return !session.task.state().busy() && !session.export.state().busy() && session.picking == 0 && !awakeningBusy && !StorageSession.INSTANCE.gameActive();
     }
 
     private void run(boolean importing) {
@@ -426,6 +432,52 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
     }
 
     @SuppressWarnings("deprecation")
+    private void chooseAwakening() {
+        if (!available()) return;
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            session.picking = PICK_AWAKENING;
+            startActivityForResult(picker, PICK_AWAKENING);
+        } catch (ActivityNotFoundException unavailable) {
+            session.picking = 0; session.notice = R.string.setup_no_picker;
+        }
+        changed(session.task.state());
+    }
+
+    /** Copies q4xbase from the picked folder into the game data folder; quiet ignores a folder without it. */
+    private void startAwakening(Uri tree, boolean quiet) {
+        if (awakeningBusy) return;
+        final Context app = getApplicationContext();
+        final File root = GameStorage.root(getFilesDir(), getExternalFilesDir(null));
+        awakeningBusy = true;
+        awakeningMessage = getString(R.string.setup_awakening_copying, 0, "0");
+        changed(session.task.state());
+        Handler ui = new Handler(Looper.getMainLooper());
+        new Thread(() -> {
+            String message;
+            try {
+                AwakeningImport.Result result = AwakeningImport.run(app.getContentResolver(), tree, root, (done, files, bytes) -> {
+                    awakeningMessage = app.getString(R.string.setup_awakening_copying, done, Formatter.formatFileSize(app, bytes));
+                    ui.post(() -> changed(session.task.state()));
+                });
+                message = app.getString(R.string.setup_awakening_done, result.copied, result.reused);
+            } catch (AwakeningImport.Failure failure) {
+                if (quiet && failure.code == AwakeningImport.Code.NOT_FOUND) message = "";
+                else message = app.getString(failure.code == AwakeningImport.Code.NOT_FOUND ? R.string.setup_awakening_none
+                    : failure.code == AwakeningImport.Code.NO_SPACE ? R.string.setup_awakening_no_space
+                    : R.string.setup_awakening_failed, failure.name);
+                Log.w("openQ4", "Awakening import failed", failure);
+            } catch (java.io.IOException | RuntimeException error) {
+                message = app.getString(R.string.setup_awakening_failed, "");
+                Log.w("openQ4", "Awakening import failed", error);
+            }
+            awakeningMessage = message;
+            awakeningBusy = false;
+            ui.post(() -> changed(session.task.state()));
+        }, "openq4-awakening-import").start();
+    }
+
+    @SuppressWarnings("deprecation")
     private void chooseExport(PrivateExport.Kind kind) {
         if (!available()) return;
         Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
@@ -457,8 +509,16 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != session.picking || request < PICK_FOLDER || request > EXPORT_LOGS) return;
+        if (request != session.picking || request < PICK_FOLDER || request > PICK_AWAKENING) return;
         session.picking = 0;
+        if (request == PICK_AWAKENING) {
+            Uri tree = data == null ? null : data.getData();
+            if (result != RESULT_OK || tree == null || !DocumentsContract.isTreeUri(tree)) {
+                session.notice = R.string.setup_picker_cancelled; changed(session.task.state()); return;
+            }
+            startAwakening(tree, false);
+            return;
+        }
         if (request != PICK_FOLDER) { exportResult(request, result, data); return; }
         if (result != RESULT_OK) { session.notice = R.string.setup_picker_cancelled; changed(session.task.state()); return; }
         Uri uri = data == null ? null : data.getData();
@@ -481,6 +541,8 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
             catch (SecurityException alreadyRevoked) { /* No remaining access to release. */ }
         }
         run(true);
+        // The same folder often holds the expansion too: copy it after q4base when it is there.
+        startAwakening(uri, true);
         session.notice = persistent ? 0 : R.string.setup_temporary_grant;
         changed(session.task.state());
     }
@@ -537,8 +599,10 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         boolean ready = !session.consumed && dataReady(state);
         if (!busy && operation.status != SetupTask.Status.IDLE && session.prefs.getBoolean("pending", false))
             session.prefs.edit().putBoolean("pending", false).apply();
-        storage.setEnabled(available()); choose.setEnabled(available()); check.setEnabled(available()); retry.setEnabled(available());
+        storage.setEnabled(available()); awakening.setEnabled(available()); choose.setEnabled(available()); check.setEnabled(available()); retry.setEnabled(available());
         saves.setEnabled(available()); logs.setEnabled(available());
+        awakeningStatus.setText(awakeningMessage);
+        awakeningStatus.setVisibility(awakeningMessage.isEmpty() ? View.GONE : View.VISIBLE);
         retry.setVisibility(operation.status == SetupTask.Status.IDLE && !session.prefs.getBoolean("pending", false) ? View.GONE : View.VISIBLE);
         cancel.setVisibility(busy ? View.VISIBLE : View.GONE);
         cancel.setEnabled(operation.status == SetupTask.Status.RUNNING);

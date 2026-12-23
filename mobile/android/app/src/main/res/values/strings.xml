@@ -177,4 +177,11 @@
         <item>Phone</item>
         <item>Tablet</item>
     </string-array>
+    <string name="setup_awakening">Import The Awakening</string>
+    <string name="setup_awakening_help">Choose the folder that contains the expansion's q4xbase folder (or q4xbase itself). It is copied next to q4base. Picking your Quake 4 folder above does this too.</string>
+    <string name="setup_awakening_copying">Copying The Awakening: %1$d files done, %2$s</string>
+    <string name="setup_awakening_done">The Awakening imported: %1$d files copied, %2$d already there. Open Single Player, Campaign, The Awakening.</string>
+    <string name="setup_awakening_none">No q4xbase folder found in the folder you picked.</string>
+    <string name="setup_awakening_failed">The Awakening import failed (%1$s). Check the folder and retry.</string>
+    <string name="setup_awakening_no_space">Not enough storage for The Awakening. Free space, then retry.</string>
 </resources>

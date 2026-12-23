@@ -170,4 +170,11 @@
         <item>Téléphone</item>
         <item>Tablette</item>
     </string-array>
+    <string name="setup_awakening">Importer The Awakening</string>
+    <string name="setup_awakening_help">Choisissez le dossier qui contient le dossier q4xbase de l'extension (ou q4xbase lui-même). Il est copié à côté de q4base. Choisir votre dossier Quake 4 ci-dessus le fait aussi.</string>
+    <string name="setup_awakening_copying">Copie de The Awakening : %1$d fichiers terminés, %2$s</string>
+    <string name="setup_awakening_done">The Awakening importé : %1$d fichiers copiés, %2$d déjà présents. Ouvrez Solo, Campagne, The Awakening.</string>
+    <string name="setup_awakening_none">Aucun dossier q4xbase dans le dossier choisi.</string>
+    <string name="setup_awakening_failed">L'import de The Awakening a échoué (%1$s). Vérifiez le dossier et réessayez.</string>
+    <string name="setup_awakening_no_space">Pas assez d'espace pour The Awakening. Libérez de la place, puis réessayez.</string>
 </resources>

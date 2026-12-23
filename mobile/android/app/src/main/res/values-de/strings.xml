@@ -170,4 +170,11 @@
         <item>Telefon</item>
         <item>Tablet</item>
     </string-array>
+    <string name="setup_awakening">The Awakening importieren</string>
+    <string name="setup_awakening_help">Wählen Sie den Ordner, der den q4xbase-Ordner der Erweiterung enthält (oder q4xbase selbst). Er wird neben q4base kopiert. Das passiert auch, wenn Sie oben Ihren Quake-4-Ordner wählen.</string>
+    <string name="setup_awakening_copying">The Awakening wird kopiert: %1$d Dateien fertig, %2$s</string>
+    <string name="setup_awakening_done">The Awakening importiert: %1$d Dateien kopiert, %2$d schon vorhanden. Öffnen Sie Einzelspieler, Kampagne, The Awakening.</string>
+    <string name="setup_awakening_none">Im gewählten Ordner wurde kein q4xbase-Ordner gefunden.</string>
+    <string name="setup_awakening_failed">Der Import von The Awakening ist fehlgeschlagen (%1$s). Prüfen Sie den Ordner und versuchen Sie es erneut.</string>
+    <string name="setup_awakening_no_space">Nicht genug Speicher für The Awakening. Speicher freigeben und erneut versuchen.</string>
 </resources>
