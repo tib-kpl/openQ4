@@ -169,6 +169,16 @@ Coming back after that reconnects you to the same server straight away; after
 a shorter break the game checks the connection and reconnects if the server no
 longer answers. If the server has gone, you see the usual connection message.
 
+## Open setup without starting the game
+
+After the game files are verified, the normal icon starts the game at once.
+To change the storage location, import files or run checks first, use any of:
+
+- the separate **openQ4 Setup** icon in your app list;
+- a long press on the normal icon, then **Setup** (Android 7.1 and later);
+- the **Always show this screen at start** button on the game data page, which
+  makes every normal launch show setup first.
+
 ## Return to setup during play
 
 In the classic menus, open **Settings** and select **Android setup**. In the

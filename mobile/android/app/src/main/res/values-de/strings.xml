@@ -177,4 +177,9 @@
     <string name="setup_awakening_none">Im gewählten Ordner wurde kein q4xbase-Ordner gefunden.</string>
     <string name="setup_awakening_failed">Der Import von The Awakening ist fehlgeschlagen (%1$s). Prüfen Sie den Ordner und versuchen Sie es erneut.</string>
     <string name="setup_awakening_no_space">Nicht genug Speicher für The Awakening. Speicher freigeben und erneut versuchen.</string>
+    <string name="setup_alias_label">openQ4 Konfiguration</string>
+    <string name="setup_always_off">Diesen Bildschirm immer beim Start zeigen: aus</string>
+    <string name="setup_always_on">Diesen Bildschirm immer beim Start zeigen: an</string>
+    <string name="setup_shortcut_long">Einrichtung öffnen</string>
+    <string name="setup_shortcut_short">Einrichtung</string>
 </resources>

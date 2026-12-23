@@ -26,7 +26,20 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
+        <!-- A second launcher icon that always opens setup and never starts the game. -->
+        <activity-alias
+            android:name=".SetupAlias"
+            android:targetActivity=".LauncherActivity"
+            android:label="@string/setup_alias_label"
+            android:icon="@mipmap/ic_launcher"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
         <activity
             android:name=".OpenQ4Activity"
             android:exported="false"

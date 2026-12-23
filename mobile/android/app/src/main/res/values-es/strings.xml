@@ -177,4 +177,9 @@
     <string name="setup_awakening_none">No se encontró ninguna carpeta q4xbase en la carpeta elegida.</string>
     <string name="setup_awakening_failed">Falló la importación de The Awakening (%1$s). Compruebe la carpeta y reintente.</string>
     <string name="setup_awakening_no_space">No hay espacio suficiente para The Awakening. Libere espacio y reintente.</string>
+    <string name="setup_alias_label">openQ4 Configuración</string>
+    <string name="setup_always_off">Mostrar siempre esta pantalla al iniciar: no</string>
+    <string name="setup_always_on">Mostrar siempre esta pantalla al iniciar: sí</string>
+    <string name="setup_shortcut_long">Abrir la configuración</string>
+    <string name="setup_shortcut_short">Configuración</string>
 </resources>

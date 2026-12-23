@@ -90,6 +90,12 @@ hold the source files. Android's picker grants read access to that folder;
 openQ4 copies the archives to its app-specific storage and preserves the
 originals. No retail game data is included in the APK.
 
+Once the game data is verified, the normal **Quake 4** icon starts the game
+directly. To reach setup (storage location, imports, checks) without starting
+the game, use the **openQ4 Setup** launcher icon, long-press the normal icon and
+choose **Setup**, or turn on **Always show this screen at start** on the game
+data page. From inside the game, Settings can reopen setup.
+
 Setup verifies the required archives and their contents, reports optional and
 language warnings, then prepares the bundled files with progress. **Cancel**
 keeps completed archives; **Retry last operation** checks them and restarts the

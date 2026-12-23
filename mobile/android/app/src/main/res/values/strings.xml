@@ -184,4 +184,9 @@
     <string name="setup_awakening_none">No q4xbase folder found in the folder you picked.</string>
     <string name="setup_awakening_failed">The Awakening import failed (%1$s). Check the folder and retry.</string>
     <string name="setup_awakening_no_space">Not enough storage for The Awakening. Free space, then retry.</string>
+    <string name="setup_alias_label">openQ4 Setup</string>
+    <string name="setup_always_off">Always show this screen at start: off</string>
+    <string name="setup_always_on">Always show this screen at start: on</string>
+    <string name="setup_shortcut_long">Open setup</string>
+    <string name="setup_shortcut_short">Setup</string>
 </resources>

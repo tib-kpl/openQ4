@@ -46,6 +46,8 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
     static final String EXTRA_DIAGNOSTIC_LAUNCH = "diagnostic_launch";
     /** Debuggable builds only: "hold" keeps setup's screen on between qualification runs. */
     static final String DIAGNOSTIC_HOLD = "hold";
+    /** Player option: never start the game on its own, always show this screen. */
+    private static final String PREF_ALWAYS_SHOW = "always_show_setup";
     private static Session retained;
 
     private static final class Session {
@@ -180,10 +182,16 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         return state.status == SetupTask.Status.IDLE && trusted();
     }
 
+    /** The "openQ4 Setup" launcher icon (an activity-alias) always opens setup. */
+    private boolean fromSetupAlias(Intent intent) {
+        return intent.getComponent() != null && intent.getComponent().getClassName().endsWith(".SetupAlias");
+    }
+
     /** Verified data and nothing asking for the menu: go straight to the game, as the last session played. */
     private boolean launchDirectly() {
         Intent intent = getIntent();
         if (intent == null || intent.getBooleanExtra(EXTRA_SHOW_MENU, false) || intent.getStringExtra(EXTRA_PAGE) != null) return false;
+        if (fromSetupAlias(intent) || session.prefs.getBoolean(PREF_ALWAYS_SHOW, false)) return false;
         if (diagnosticLaunch != null || diagnosticHold) return false;
         if (!session.prefs.getBoolean("language_chosen", false) || session.prefs.getBoolean("pending", false)) return false;
         if (StorageSession.INSTANCE.activityActive() || StorageSession.INSTANCE.gameActive() || !trusted()) return false;
@@ -326,6 +334,10 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         }));
     }
 
+    private int alwaysShowLabel() {
+        return session.prefs.getBoolean(PREF_ALWAYS_SHOW, false) ? R.string.setup_always_on : R.string.setup_always_off;
+    }
+
     private void dataPage(LinearLayout column) {
         column.addView(theme.text(R.string.setup_data, true));
         column.addView(theme.text(R.string.setup_data_help, false));
@@ -338,6 +350,12 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         amount = theme.text(R.string.setup_idle, false); column.addView(amount);
         sourceNotice = theme.text(R.string.setup_idle, false); column.addView(sourceNotice);
         storage = theme.button(R.string.setup_storage, this::chooseStorage); addButton(column, storage);
+        Button always = theme.button(alwaysShowLabel(), () -> {});
+        always.setOnClickListener(v -> {
+            session.prefs.edit().putBoolean(PREF_ALWAYS_SHOW, !session.prefs.getBoolean(PREF_ALWAYS_SHOW, false)).apply();
+            always.setText(alwaysShowLabel());
+        });
+        addButton(column, always);
         choose = theme.button(R.string.setup_choose, this::chooseFolder); addButton(column, choose);
         column.addView(theme.text(R.string.setup_awakening_help, false));
         awakening = theme.button(R.string.setup_awakening, this::chooseAwakening); addButton(column, awakening);
