@@ -30,6 +30,8 @@ openQ4 includes none of The Awakening's files: you supply your own copy of the e
 1. Put the expansion's **`q4xbase` folder** next to Quake 4's `q4base` folder, keeping its subfolders intact. Loose files and `.pk4` packs (the game's archive files) both work.
 2. Start openQ4 and open **Single Player → Campaign**. **The Awakening** becomes selectable once openQ4 finds the content.
 
+**On Android,** pick your Quake 4 folder in the launcher (**Choose game folder**): when it also holds `q4xbase`, the expansion is copied next to `q4base` automatically. **Import The Awakening** does the same for a folder that holds only the expansion. Both follow the internal or SD card storage choice.
+
 Never copy the expansion's files into `q4base` or `baseoq4`: they replace many of Quake 4's own definitions, scripts and menus.
 
 **Keeping the expansion somewhere else.** Point openQ4 at it with a launch option:
