@@ -180,7 +180,7 @@ def main() -> None:
             paths.append(str(path))
         production = ROOT/'mobile/android/app/src/main/java/com/darkmatter/openq4'
         paths.extend(str(production/name) for name in ('Pk4Checksum.java', 'RetailData.java', 'RetailImport.java',
-                     'DocumentSource.java', 'PackageStorage.java', 'SetupTask.java', 'StorageSession.java', 'SetupWork.java',
+                     'DocumentSource.java', 'GameStorage.java', 'PackageStorage.java', 'SetupTask.java', 'StorageSession.java', 'SetupWork.java',
                      'SetupDiagnostics.java'))
         classes = scratch/'classes'
         classes.mkdir()

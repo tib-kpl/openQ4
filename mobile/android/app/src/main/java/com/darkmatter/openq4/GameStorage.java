@@ -1,39 +1,40 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.darkmatter.openq4;
 
-import android.content.Context;
-import android.os.Environment;
 import java.io.File;
-import java.util.ArrayList;
-import java.util.List;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 
-/** Where the retail game data lives: the app's own folder on internal storage (default) or on the SD card. */
+/**
+ * Where the retail game data lives: the app's own folder on internal storage (default) or on the SD card.
+ * The choice is a one-line file in the private files directory, so it needs no Android classes.
+ */
 final class GameStorage {
-    static final String PREF = "storage_dir";
+    private static final String CHOICE = "storage_dir";
 
     private GameStorage() {}
 
-    /** Mounted app-specific volumes; index 0 is internal storage, the others are SD cards or USB drives. */
-    static List<File> volumes(Context context) {
-        List<File> volumes = new ArrayList<>();
-        File[] dirs = context.getExternalFilesDirs(null);
-        if (dirs == null) return volumes;
-        for (File dir : dirs)
-            if (dir != null && Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState(dir))) volumes.add(dir);
-        return volumes;
-    }
-
     /** The chosen volume, or the internal one when nothing was chosen or the chosen card is gone. */
-    static File root(Context context) {
-        String saved = context.getSharedPreferences("setup", Context.MODE_PRIVATE).getString(PREF, "");
-        if (!saved.isEmpty())
-            for (File dir : volumes(context))
-                if (dir.getAbsolutePath().equals(saved)) return dir;
-        return context.getExternalFilesDir(null);
+    static File root(File filesDir, File internal) {
+        try {
+            File choice = new File(filesDir, CHOICE);
+            if (choice.isFile()) {
+                File dir = new File(new String(Files.readAllBytes(choice.toPath()), StandardCharsets.UTF_8).trim());
+                if (dir.isDirectory() && dir.canWrite()) return dir;
+            }
+        } catch (IOException | RuntimeException unavailable) {
+            // Fall back to internal storage.
+        }
+        return internal;
     }
 
-    static boolean isInternal(Context context, File dir) {
-        File internal = context.getExternalFilesDir(null);
-        return internal != null && internal.getAbsolutePath().equals(dir.getAbsolutePath());
+    static boolean choose(File filesDir, File dir) {
+        try {
+            Files.write(new File(filesDir, CHOICE).toPath(), dir.getAbsolutePath().getBytes(StandardCharsets.UTF_8));
+            return true;
+        } catch (IOException failed) {
+            return false;
+        }
     }
 }

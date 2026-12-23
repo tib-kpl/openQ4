@@ -11,6 +11,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.DocumentsContract;
@@ -31,6 +32,7 @@ import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 import java.io.File;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -163,7 +165,7 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
     private boolean trusted() {
         if (trustedCache == null) {
             String saved = session.prefs.getString("verified", "");
-            File external = GameStorage.root(this);
+            File external = GameStorage.root(getFilesDir(), getExternalFilesDir(null));
             trustedCache = !saved.isEmpty() && external != null
                 && saved.equals(VerifiedData.fingerprint(new File(external, "q4base")));
         }
@@ -377,14 +379,18 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
     /** Lists the app folder of each mounted volume with its free space; the choice is where game data is installed. */
     private void chooseStorage() {
         if (!available()) return;
-        List<File> volumes = GameStorage.volumes(this);
+        List<File> volumes = new ArrayList<>();
+        File[] dirs = getExternalFilesDirs(null);
+        if (dirs != null)
+            for (File dir : dirs)
+                if (dir != null && Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState(dir))) volumes.add(dir);
         if (volumes.isEmpty()) return;
-        File current = GameStorage.root(this);
+        File current = GameStorage.root(getFilesDir(), getExternalFilesDir(null));
         String[] labels = new String[volumes.size()];
         int checked = 0, sd = 0;
         for (int i = 0; i < labels.length; i++) {
             File dir = volumes.get(i);
-            String name = GameStorage.isInternal(this, dir) ? getString(R.string.setup_storage_internal)
+            String name = dir.equals(getExternalFilesDir(null)) ? getString(R.string.setup_storage_internal)
                 : getString(R.string.setup_storage_sd, ++sd);
             labels[i] = getString(R.string.setup_storage_entry, name, Formatter.formatFileSize(this, dir.getUsableSpace()));
             if (dir.equals(current)) checked = i;
@@ -393,9 +399,9 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
             .setTitle(R.string.setup_storage)
             .setSingleChoiceItems(labels, checked, (dialog, which) -> {
                 File dir = volumes.get(which);
-                if (!dir.equals(current)) {
+                if (!dir.equals(current) && GameStorage.choose(getFilesDir(), dir)) {
                     // Another volume holds other data: forget the check of the previous one.
-                    session.prefs.edit().putString(GameStorage.PREF, dir.getAbsolutePath()).putString("verified", "").apply();
+                    session.prefs.edit().putString("verified", "").apply();
                     trustedCache = null; recordedResult = null;
                     changed(session.task.state());
                 }
@@ -523,7 +529,7 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         if (!busy && !session.exporting && state.status == SetupTask.Status.SUCCEEDED && state.result != null && state.result != recordedResult) {
             // Remember a complete pass (and forget a failed one) so the next start skips the check.
             recordedResult = state.result;
-            File external = GameStorage.root(this);
+            File external = GameStorage.root(getFilesDir(), getExternalFilesDir(null));
             session.prefs.edit().putString("verified", state.result.ready() && external != null
                 ? VerifiedData.fingerprint(new File(external, "q4base")) : "").apply();
             trustedCache = null;

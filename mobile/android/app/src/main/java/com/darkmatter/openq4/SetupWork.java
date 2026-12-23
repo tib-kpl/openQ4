@@ -33,7 +33,7 @@ final class SetupWork implements SetupTask.Work<RetailData.Report> {
         Object owner = StorageSession.INSTANCE.beginSetup();
         try {
             SetupDiagnostics.record(context.getFilesDir(), source == null ? "Check installed game data" : "Import selected game data", null);
-            File external = GameStorage.root(context);
+            File external = GameStorage.root(context.getFilesDir(), context.getExternalFilesDir(null));
             if (external == null) throw new RetailImport.Failure(RetailImport.Code.DESTINATION_UNAVAILABLE, "", null);
             RetailData.Report report;
             if (source != null) {

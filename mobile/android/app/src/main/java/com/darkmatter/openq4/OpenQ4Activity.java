@@ -325,7 +325,7 @@ public final class OpenQ4Activity extends SDLActivity {
         // SDL invokes this on SDLThread, so first-run asset extraction does not
         // block the Android UI thread or alter input owned by the Activity.
         try {
-            File retailRoot = GameStorage.root(this);
+            File retailRoot = GameStorage.root(getFilesDir(), getExternalFilesDir(null));
             if (retailRoot == null) {
                 throw new IOException("App-specific external storage is unavailable");
             }

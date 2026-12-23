@@ -811,7 +811,7 @@ public final class StoragePackageProbe {
         # Compile this fixture's production dependency closure; document-picker
         # and retail-import Android APIs have separate executable fixtures.
         source_paths.extend(str(root / "mobile/android/app/src/main/java/com/darkmatter/openq4" / name)
-                            for name in ("OpenQ4Activity.java", "PackageStorage.java", "StorageSession.java", "SetupLanguage.java",
+                            for name in ("OpenQ4Activity.java", "GameStorage.java", "PackageStorage.java", "StorageSession.java", "SetupLanguage.java",
                                          "TouchSettings.java", "InterfaceSettings.java", "TouchLayout.java"))
         classes = scratch / "classes"
         classes.mkdir()
