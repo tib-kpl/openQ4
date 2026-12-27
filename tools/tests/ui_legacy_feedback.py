@@ -25,6 +25,8 @@ struct renderCrop_t { int x=0,y=0,width=1280,height=720; };
 struct { int uiViewportX=0,uiViewportY=0,uiViewportWidth=1280,uiViewportHeight=720,vidHeight=720; } glConfig;
 struct View { bool isEditor=false; };
 struct idRenderSystemLocal {
+    bool uiViewportOverrideActive=false;
+    int uiViewportOverride[4]={};
     bool useUIViewportFor2D=false; int currentRenderCrop=0,flushes=0;
     renderCrop_t renderCrops[2]; void* activeRenderTexture=nullptr; View* viewDef=nullptr;
     idGuiModel model; idGuiModel* guiModel=&model;

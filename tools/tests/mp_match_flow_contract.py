@@ -102,6 +102,7 @@ struct idMultiplayerGame {
     int mercyTeam = -1, mercyAnnouncements = 0, mercyAnnouncedTeam = -1;
     int countdownCancelGraceTime = 0;
     bool clockExpired = false;
+    bool isBuyingAllowedRightNow = false;
     bool matchSessionOperational = true, competitiveRulesValidForSession = true;
     Rules matchRules;
     Ranks rankedPlayers;

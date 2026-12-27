@@ -137,7 +137,7 @@ struct InitialPlayer {
     int entityNumber = 1;
     bool local = false, initialJoinPending = true;
     bool initialJoinSpectateApplied = false, initialJoinMenuPending = true;
-    bool IsLocalClient() const { return local; }
+    bool IsPrimaryLocalClient() const { return local; }
     void Reconcile(bool spec, idDict *userInfo, bool &modifiedInfo) {
         if (initialJoinPending) {
 @INITIAL_JOIN@

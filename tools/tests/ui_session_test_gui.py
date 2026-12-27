@@ -96,7 +96,14 @@ struct Manager {
     }
 } *uiManager=nullptr;
 
+namespace openq4 { constexpr int MAX_SPLITSCREEN_SEATS=4; }
+struct SplitScreen {
+    bool IsActive() const { return false; }
+    bool IsSeatMenuOpen(int) const { return false; }
+};
 struct idSessionLocal {
+    SplitScreen* splitscreen=nullptr;
+    void ProcessSplitscreenSeatEvents() {}
     idUserInterface *guiTest=nullptr,*guiActive=nullptr;
     std::function<void(idUserInterface*,const char*)> onDispatch;
     int dispatches=0;
@@ -137,6 +144,7 @@ struct idSessionLocal {
 };
 struct Console { bool Active() const { return false; } } consoleObject,*console=&consoleObject;
 struct UserCommands {
+    void InhibitUsercmdForSeat(int,int,bool) {}
     bool inhibited=false;
     void InhibitUsercmd(int reason,bool value) { assert(reason==INHIBIT_SESSION); inhibited=value; }
 } userCommands,*usercmdGen=&userCommands;

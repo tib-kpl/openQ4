@@ -170,8 +170,9 @@ def check_hit_sounds() -> None:
     require("rvHitSounds::OnHitInfo( gameLocal.GetLocalPlayer(), damage, flags );" in receive,
             "the hit-info message names the amount for the tone")
     send = function_body(feedback, "void rvDamageNumbers::ServerSend(")
-    require("rvHitSounds::OnHitInfo( attackingPlayer, reported, flags );" in send,
-            "a listen server's host hears tones for its own hits")
+    require("seatClient == attackingPlayer->entityNumber" in send and
+            "rvHitSounds::OnHitInfo( seatPlayer, reported, flags );" in send,
+            "each local attacking seat hears its own hits")
     sounds = read("src/game/mp/HitSounds.cpp")
     on_info = function_body(sounds, "void rvHitSounds::OnHitInfo( idPlayer *player, int damage, int hitFlags )")
     require("HITFLAG_TEAM | HITFLAG_SELF" in on_info, "team and self hits stay silent, as in Quake 4")

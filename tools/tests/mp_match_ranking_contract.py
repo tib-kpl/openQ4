@@ -151,6 +151,7 @@ struct idMultiplayerGame {
 struct GameLocal {
     idMultiplayerGame mpGame;
     int numClients = 0, localClientNum = -1;
+    bool HasAnyLocalSeat() const { return localClientNum >= 0 && localClientNum < MAX_CLIENTS; }
     gameType_t gameType = GAME_DM;
     bool teamGame = false, isServer = true, isClient = false, isRepeater = false;
     idEntity *entities[MAX_CLIENTS] = {};

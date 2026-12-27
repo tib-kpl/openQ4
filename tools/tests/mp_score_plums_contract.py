@@ -100,8 +100,8 @@ def validate_wire_symmetry(scoreplums: str, game_local: str, game_network: str) 
     enum = game_local[game_local.index("GAME_UNRELIABLE_MESSAGE_EVENT,"):]
     enum = enum[:enum.index("};")]
     names = re.findall(r"GAME_UNRELIABLE_MESSAGE_\w+", enum)
-    if names[-3:] != ["GAME_UNRELIABLE_MESSAGE_ITEMTIMERS", "GAME_UNRELIABLE_MESSAGE_SCOREPLUM",
-                      "GAME_UNRELIABLE_MESSAGE_COUNT"]:
+    if names[-4:] != ["GAME_UNRELIABLE_MESSAGE_ITEMTIMERS", "GAME_UNRELIABLE_MESSAGE_SCOREPLUM",
+                      "GAME_UNRELIABLE_MESSAGE_SEAT_TARGET", "GAME_UNRELIABLE_MESSAGE_COUNT"]:
         raise AssertionError(f"GAME_UNRELIABLE_MESSAGE_SCOREPLUM must be appended after ITEMTIMERS: {names}")
     require(game_network, "case GAME_UNRELIABLE_MESSAGE_SCOREPLUM:", "Game_network.cpp")
     require(game_network, "mpGame.scorePlums.ClientReceive( msg );", "Game_network.cpp")

@@ -63,7 +63,15 @@ public:
 	int reverbSendNotes=0;
 	bool IsReverbSlotIdle(int)const{return false;} void NoteReverbSend(ALuint){++reverbSendNotes;}
 };
-struct World { int updates=0,budget=0; bool throws=false; void Update(){++updates;budget=s_maxEmitterChannels.GetInteger();if(throws)throw std::runtime_error("world failure");} float CurrentRumbleAmplitude(){return 0;} };
+namespace openq4 { constexpr int MAX_SOUND_LISTENERS = 4; }
+struct World {
+ int updates=0,budget=0; bool throws=false;
+ void Update(){++updates;budget=s_maxEmitterChannels.GetInteger();if(throws)throw std::runtime_error("world failure");}
+ int NumListeners() const { return 1; }
+ float CurrentRumbleAmplitude() const { return 0; }
+ float CurrentSeatRumbleAmplitude(int) const { return 0; }
+ void CurrentRumbleStereo(float&,float&,float&,float&) const {}
+};
 struct idSoundSystemLocal { idSoundHardware_OpenAL hardware; bool muted=false,needsRestart=false; World* currentSoundWorld=nullptr; int soundTime=0,restarts=0;
 	bool IsMuted() const{return muted;} void Render(); void Restart(){++restarts;}
 	int RealSoundTime() const; void MixCapture(bool){CHECK(false);}
@@ -71,7 +79,8 @@ struct idSoundSystemLocal { idSoundHardware_OpenAL hardware; bool muted=false,ne
 	bool insideLevelLoad=false; List<int> decodingSamples; void FinishSampleDecodes(bool){CHECK(false);} };
 idSoundSystemLocal soundSystemLocal; idSoundSystemLocal* soundSystem=&soundSystemLocal;
 struct Session {World* sw=nullptr;} sessionValue; Session* session=&sessionValue;
-static void Sound_UpdateControllerRumble(float){}
+static void Sound_UpdateControllerRumble(float,float=0,float=0,float=0,float=0){}
+static void Sound_UpdateSeatControllerRumble(int,float){}
 // Capture/playback owns its separate lifecycle tests; this suite counts only
 // the settings transaction's provider calls at the Render boundary.
 static void SoundVoiceChat_Render(){}

@@ -561,19 +561,15 @@ rvVehicleLight::Impulse
 =====================
 */
 void rvVehicleLight::Impulse ( int impulse ) {
-	// jmarshall - todo: the campaign leaves the light toggle disabled
-	if ( gameLocal.isMultiplayer ) {
-		switch ( impulse ) {
-			case IMPULSE_50:
-				if ( lightOn ) {
-					lightOn = false;
-					TurnOff ( );
-				} else {
-					lightOn = true;
-					TurnOn ( );
-				}
-				break;
-		}
+	if ( impulse != IMPULSE_50 ) {
+		return;
+	}
+
+	lightOn = !lightOn;
+	if ( lightOn ) {
+		TurnOn ( );
+	} else {
+		TurnOff ( );
 	}
 }
 

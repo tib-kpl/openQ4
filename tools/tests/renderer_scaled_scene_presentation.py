@@ -110,6 +110,7 @@ static bool R_ScenePackets_FrontEndCaptureRequired(){return false;}
 static void R_ScenePackets_AddRenderTargetOp(){}
 static GuiModel guiModelObject;
 struct idRenderSystemLocal {
+ bool scenePresentViewportActive=false;int scenePresentViewport[4]{};
  int tiledViewport[2]{};int frameCount=7;GuiModel* guiModel=&guiModelObject;renderPresentationState_t state;
  void GetPresentationState(renderPresentationState_t& out)const{out=state;}
  bool PresentScaledScene(idRenderTexture* sceneColorTarget);
@@ -121,7 +122,7 @@ FRONT_MAIN = r'''
 static idImage image;
 static idRenderTexture target;
 static void Reset(){
- calls.clear();image={};target={};target.color=&image;tr.tiledViewport[0]=tr.tiledViewport[1]=0;tr.frameCount=7;tr.state={};
+ calls.clear();image={};target={};target.color=&image;tr.tiledViewport[0]=tr.tiledViewport[1]=0;tr.frameCount=7;tr.state={};tr.scenePresentViewportActive=false;
  glConfig={};r_resolutionScaleMode.value=2;r_resolutionScaleSharpness.value=.4;
 }
 static const presentScaledSceneCommand_t& Command(){return *reinterpret_cast<const presentScaledSceneCommand_t*>(commandStorage);}
@@ -134,8 +135,13 @@ int main(){
   CHECK((calls==std::vector<std::string>{"emit","clear","command"}));
   CHECK(Command().commandId==RC_PRESENT_SCALED_SCENE);CHECK(Command().sceneColorTarget==&target);
   CHECK(Command().sceneWidth==640&&Command().sceneHeight==360);CHECK(Command().outputWidth==1280&&Command().outputHeight==720);
+  CHECK(!Command().hasPresentViewport);
   CHECK(Command().mode==mode);CHECK(Command().sharpness>.39f&&Command().sharpness<.41f);
  }
+ Reset();tr.scenePresentViewportActive=true;
+ tr.scenePresentViewport[1]=360;tr.scenePresentViewport[2]=1280;tr.scenePresentViewport[3]=360;
+ target.height=180;CHECK(tr.PresentScaledScene(&target));CHECK(Command().hasPresentViewport);
+ CHECK(Command().sceneHeight==180&&Command().outputHeight==360&&Command().presentViewport[1]==360);
  Reset();r_resolutionScaleMode.value=7;CHECK(tr.PresentScaledScene(&target));CHECK(Command().mode==3);
  Reset();r_resolutionScaleSharpness.value=4;CHECK(tr.PresentScaledScene(&target));CHECK(Command().sharpness==1.5f);
  Reset();r_resolutionScaleSharpness.value=-1;CHECK(tr.PresentScaledScene(&target));CHECK(Command().sharpness==0.f);
@@ -179,7 +185,7 @@ static void glScissor(int,int,int,int){}
 static struct Shader {unsigned glslProgramObject=9;int shaderTextureLocations[1]{3};int shaderParmLocations[3]{0,1,2};} rbResolutionScaleStage;
 static void RB_InitResolutionScaleStage(){}
 static bool R_ValidateGLSLProgram(const Shader*){return validShader;}
-static struct {bool GLSLProgramAvailable=true;} glConfig;
+static struct {bool GLSLProgramAvailable=true;int vidHeight=720;} glConfig;
 struct idScreenRect {int x1=0,y1=0,x2=0,y2=0;};
 struct idImage {
  struct Opts {int width=640,height=360,numMSAASamples=0;} opts;
@@ -287,7 +293,8 @@ def assemble_gl(draw: str, tr_local: str) -> str:
         "static void RB_EndNearestUpscale( const GLint restoreFilters[2] )",
         "static bool RB_BindResolutionScaleProgram( int sourceWidth, int sourceHeight,",
         "static idImage *RB_TemporalColorImage( const idRenderTexture *target )",
-        "static bool RB_BindTemporalDestination( idRenderTexture *target, int width, int height )",
+        "static void RB_ResolvePresentViewportGL( int width, int height, const int *presentViewport,",
+        "static bool RB_BindTemporalDestination( idRenderTexture *target, int width, int height,",
         "bool RB_PresentScaledScene( const presentScaledSceneCommand_t &command )",
     )
     return (COMMON + GL_SUPPORT + struct_block(tr_local, "presentScaledSceneCommand_t")
@@ -306,16 +313,31 @@ def check_sources(game: str, render_h: str, render_system: str, tr_backend: str,
                   vk_backend: str, vk_exec: str, draw: str) -> None:
     scene = function_body(game, "void idGameLocal::RenderScene(const renderView_t *view, idRenderWorld *renderWorld,")
     fast = scene[scene.index("if ( canUseFastNoPost ) {"):scene.index("// Render the scene to the forward render pass rendertexture.")]
-    require(fast, "if ( !openQ4_PresentScaledScene( presentation, gameRender.forwardRenderPassResolvedRT ) ) {\n"
-            "\t\t\topenQ4_DrawFullScreenMaterial( gameRender.resolvePostProcessMaterial );", "fast no-post presentation")
+    def check_fallback(path: str, target: str, material: str) -> None:
+        expected = f"""
+            if ( !openQ4_PresentScaledScene( presentation, {target} ) ) {{
+                if ( activeSplitViewValid ) {{
+                    renderSystem->SetUseUIViewportFor2D( true );
+                    openQ4_DrawFullScreenMaterial( {material} );
+                    renderSystem->FlushGui();
+                    renderSystem->SetUseUIViewportFor2D( false );
+                }} else {{
+                    openQ4_DrawFullScreenMaterial( {material} );
+                }}
+            }}
+        """
+        require(" ".join(path.split()), " ".join(expected.split()), f"{target} split and full-screen fallback")
+
+    check_fallback(fast, "gameRender.forwardRenderPassResolvedRT", "gameRender.resolvePostProcessMaterial")
     final = scene[scene.rindex("idRenderTexture *scaledSceneSource"):]
     require(final, "finalMaterial == gameRender.noPostProcessMaterial\n\t\t? gameRender.postProcessRT[0] : gameRender.postProcessRT[1];",
             "the no-post copy presents _postProcessAlbedo0 directly")
     require(final, "renderSystem->BindRenderTexture( scaledSceneSource, NULL );", "blur and CAS run at the scene extent first")
     if not (final.index("openQ4_ScaledScenePresentationRequested( presentation )")
             < final.index("renderSystem->ClearRenderTarget( false, true, 1.0f, 0.0f, 0.0f, 0.0f );")
-            < final.index("if ( !openQ4_PresentScaledScene( presentation, scaledSceneSource ) ) {\n\t\topenQ4_DrawFullScreenMaterial( finalMaterial );")):
+            < final.index("if ( !openQ4_PresentScaledScene( presentation, scaledSceneSource ) ) {")):
         raise AssertionError("final presentation: scene-extent pass, back-buffer depth clear, then the scaled present or the material")
+    check_fallback(final, "scaledSceneSource", "finalMaterial")
     tail = render_h[render_h.index("virtual void\t\t\tGetVRFrameResult("):render_h.index("extern idRenderSystem *")]
     require(tail, "virtual bool\t\t\tPresentScaledScene( idRenderTexture *sceneColorTarget ) = 0;",
             "PresentScaledScene keeps its existing idRenderSystem slot")
@@ -332,8 +354,8 @@ def check_sources(game: str, render_h: str, render_system: str, tr_backend: str,
     require(vk_backend, "case RC_PRESENT_SCALED_SCENE:", "Vulkan dispatch")
     require(vk_backend, "VK_GuiExecutor_PresentScaledScene(\n\t\t\t\t\t*reinterpret_cast<const presentScaledSceneCommand_t *>( cmds ) );", "Vulkan dispatch")
     vk = function_body(vk_exec, "bool VK_GuiExecutor_PresentScaledScene( const presentScaledSceneCommand_t &command )")
-    require(vk, "VK_TemporalPresentation_PresentScaledImage( sceneImage, sceneEntry,\n\t\t\t\tcommand.mode, command.sharpness )",
-            "Vulkan presents with the queued mode and sharpness")
+    require(vk, "VK_TemporalPresentation_PresentScaledImage( sceneImage, sceneEntry,\n\t\t\t\tcommand.mode, command.sharpness, presentVp )",
+            "Vulkan presents with the queued mode, sharpness and viewport")
     require(vk, "sceneEntry->width == command.sceneWidth", "Vulkan only scales the latched scene extent")
     require(vk, "return VK_TemporalPresentation_DrawResolve( NULL, sceneImage, sceneEntry,", "Vulkan falls back to the bilinear present")
     owned = function_body(vk_exec, "static bool VK_TemporalPresentation_DrawScaledScene( const viewDef_t *viewDef,")
@@ -371,7 +393,7 @@ def main() -> None:
         "front-production": front,
         "front-mutant-bilinear-modes": replace_once(front, "|| ( mode != 2 && mode != 3 )", "|| false"),
         "front-mutant-es": replace_once(front, "|| glConfig.backendCaps.profile == RENDERER_CONTEXT_PROFILE_ES", "|| false"),
-        "front-mutant-native": replace_once(front, "|| ( presentation.sceneWidth == presentation.outputWidth\n\t\t\t\t&& presentation.sceneHeight == presentation.outputHeight )", "|| false"),
+        "front-mutant-native": replace_once(front, "|| ( targetSceneW == targetOutW && targetSceneH == targetOutH )", "|| false"),
         "front-mutant-msaa": replace_once(front, "|| sceneColor == NULL || sceneColor->GetOpts().numMSAASamples > 1", "|| sceneColor == NULL"),
         "front-mutant-unsealed": replace_once(front, "\t\tguiModel->EmitFullScreen();\n", ""),
         "gl-production": gl,

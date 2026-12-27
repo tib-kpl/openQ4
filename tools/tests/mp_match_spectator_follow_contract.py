@@ -361,7 +361,9 @@ def main() -> None:
     # event path it was dropped whenever the last prediction pass was a re-run.
     entity = (ROOT / "src/game/Entity.cpp").read_text(encoding="utf-8")
     request_send = function_body(entity, "void idEntity::ClientSendRequestEvent( int eventId, const idBitMsg *msg ) const")
-    assert "isNewFrame" not in request_send and "ClientSendReliableMessage( outMsg )" in request_send
+    assert "isNewFrame" not in request_send
+    assert "ClientSendReliableMessageForClient( routeClient, outMsg )" in request_send
+    assert "? entityNumber" in request_send and ": gameLocal.ActiveViewClientNum()" in request_send
     simulated_send = function_body(entity, "void idEntity::ClientSendEvent( int eventId, const idBitMsg *msg ) const")
     assert "if ( !gameLocal.isNewFrame ) {" in simulated_send and "ClientSendRequestEvent( eventId, msg );" in simulated_send
     assert "event->time = time;" in network

@@ -136,7 +136,7 @@ def check_protocol() -> None:
     require(proved.index("FindIdentityBan( fingerprint )") < proved.index("IdentityRestore("),
             "a banned identity is removed before anything is given back")
     client = function_body(host, "void idMultiplayerGame::ClientReceiveIdentityChallenge(")
-    require("slot != gameLocal.localClientNum || !ui_identity.GetBool()" in client, "a player who turned identity off sends nothing")
+    require("!gameLocal.IsLocalSeatClient( slot ) || !ui_identity.GetBool()" in client, "a player who turned identity off sends nothing")
     require("SecureWipe( seed, sizeof( seed ) )" in client, "the seed does not outlive the signature")
     frame = function_body(host, "void idMultiplayerGame::IdentityServerFrame(")
     require('FindKey( "ui_identity" ) != NULL' in frame, "ghost codes go only to games that have the ghost command")

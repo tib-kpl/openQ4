@@ -9,6 +9,7 @@
 // clean-end rules the playback path enforces. Format 1.3 marker and keyframe
 // records are rebuilt into their directories from the records that survived.
 
+#include "src/framework/SplitscreenNetwork.h"
 #include <algorithm>
 #include <cassert>
 #include <cctype>

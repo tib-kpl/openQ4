@@ -122,7 +122,9 @@ struct idUserInterfaceLocal {
     // The HUD presentations joined to the previous map's windows: a kept GUI
     // resets what it derived from them and has its peers join again.
     struct Peer { int rejoined=0; void Rejoin() { ++rejoined; } } peer, air;
-    Peer *remastered=&peer, *essentialHud=&air;
+    static constexpr int MAX_REMASTERED_SLOTS=4;
+    Peer* remasteredSlots[MAX_REMASTERED_SLOTS]={&peer};
+    Peer* essentialHud=&air;
     int hudResets=0;
     void ResetHudPresentation(bool sourceChanged) { assert(!sourceChanged); ++hudResets; }
     struct Evaluated { bool cleared=false; void Clear() { cleared=true; } } evaluatedHudObserver;

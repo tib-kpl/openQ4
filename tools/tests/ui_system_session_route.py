@@ -146,12 +146,23 @@ static bool UI_RetainedSettingsCanReturn(idUserInterface* gui){CHECK(gui && !gui
 static int menuProfileSaveVarsMsec=0,menuProfileMainVarsMsec=0;
 static int Sys_Milliseconds(){return 10;}
 struct Console {bool Active() const{return false;}} consoleObject,*console=&consoleObject;
-struct UserCommands {bool inhibited=false;void InhibitUsercmd(int kind,bool value){CHECK(kind==INHIBIT_SESSION);inhibited=value;}} userCommands,*usercmdGen=&userCommands;
+struct UserCommands {
+    bool inhibited=false;
+    void InhibitUsercmd(int kind,bool value){CHECK(kind==INHIBIT_SESSION);inhibited=value;}
+    void InhibitUsercmdForSeat(int,int,bool) {}
+} userCommands,*usercmdGen=&userCommands;
 static void ClearMenuControllerRepeatState(){}
 // VR's question, notices and setup (Session_vr.cpp): no desktop route scenario has a headset.
 static void Session_UpdateVR(){}
 static bool VRConfigProfile_IsActive(){return false;}
+namespace openq4 { constexpr int MAX_SPLITSCREEN_SEATS=4; }
+struct SplitScreen {
+    bool IsActive() const { return false; }
+    bool IsSeatMenuOpen(int) const { return false; }
+};
 struct idSessionLocal {
+    SplitScreen* splitscreen=nullptr;
+    void ProcessSplitscreenSeatEvents() {}
     idUserInterface *guiActive=nullptr,*guiMainMenu=nullptr,*guiSystem=nullptr,*guiSystemParent=nullptr,*guiTest=nullptr,*guiMsg=nullptr,*guiMsgRestore=nullptr,*guiRestartMenu=nullptr,*guiIntro=nullptr,*guiLoading=nullptr;
     HandleGuiCommand_t guiHandle=nullptr,guiSystemParentHandle=nullptr;
     bool systemGuiTransition=false,systemGuiBackEvent=false,mapSpawned=true,multiplayer=false;

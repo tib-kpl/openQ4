@@ -150,7 +150,7 @@ def main() -> int:
             "if( numAreas <= 0 )" in spatialize and
             "cachedPointArea < numAreas" in spatialize and
             "lastValidPortalArea < numAreas" in spatialize and
-            "soundWorld->listener.area < numAreas" in spatialize,
+            "primaryListener.area < numAreas" in spatialize,
             "idSoundEmitterLocal::Update must invalidate and bounds-check portal areas against NumAreas()", failures)
     resolve = body(world, "void idSoundWorldLocal::ResolveOrigin(")
     require("const int numAreas = renderWorld->NumAreas();" in resolve and

@@ -87,6 +87,19 @@ Completion substeps must keep three forms of evidence distinct:
   the same on both renderers. It adds two more kinds from REL-01's C2 chain
   rerun on OpenGL, which again passes all 62 loads in order with no errors.
   None is an openQ4 defect. Gameplay between triggers remains unplayed.
+
+  **Vehicle flashlights ([#311](https://github.com/openQ4/openQ4/issues/311), 27 December 2026).**
+  The vehicle light now responds to the flashlight button in both modes.
+  In single player on Windows x64, the retail `game/convoy2b` script put
+  the player in the Hover Tank (`vehicle_gev_4`). In `game/walker`,
+  `testVehicle playerWalker enter` put the player in the Walker.
+  Both lights started off. Three `_impulse50` commands switched each beam
+  on, off and on again from the same position. At 1280×720, mean brightness
+  on the tunnel wall rose from 2–5 to 33 and on the rock beside the ramp
+  from 17 to 88 (0–255 scale) on both OpenGL and Vulkan. The vehicle light
+  regression in `savegame_restore_render_handles.py` fails with the 0.16.0
+  switch and passes with the fix.
+
 - [ ] **Q4-03 — P1, investigation and qualification: remaining BSE/effect parity.**
   Resolve initial-light current-versus-spawn transform and rotated model-particle
   normal/tangent questions from the October audit. Qualify light/sound/decal,

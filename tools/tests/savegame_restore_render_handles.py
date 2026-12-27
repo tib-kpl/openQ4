@@ -33,7 +33,8 @@ constexpr int DECL_ENTITYDEF=1,WPLIGHT_MAX=3,ENTITYNUM_CLIENT=0;
 // flag the weapon restore re-derives from the current setting.
 constexpr int WPLIGHT_FLASHLIGHT=1,WPLIGHT_FLASHLIGHT_WORLD=2;
 bool G_FlashlightShadowsEnabled() { return true; }
-struct { void* entities[1]={nullptr}; } gameLocal;
+constexpr int IMPULSE_50=50;
+struct { void* entities[1]={nullptr}; bool isMultiplayer=false; } gameLocal;
 struct World {
     int next=10000;
     std::set<int> owned;
@@ -79,6 +80,15 @@ struct Subject {
     void ClientModel(idRestoreGame*);
     void ClientMoveable(idRestoreGame*);
     void VehicleLight(idRestoreGame*);
+    void Impulse(int impulse);
+    void TurnOn() {
+        assert(lightHandle==-1);
+        lightHandle=world.AddLightDef(&renderLight);
+    }
+    void TurnOff() {
+        world.FreeLightDef(lightHandle);
+        lightHandle=-1;
+    }
     void WeaponLights(idRestoreGame*);
     void HoverLight(idRestoreGame*);
     void Cleanup() {
@@ -107,6 +117,23 @@ int main(int argc,char** argv) {
                 (valid.*test.method)(&input); boundaries=steps;
                 if(value==-1)assert(world.owned.empty());
                 else assert(!world.owned.empty());
+                if(test.method==&Subject::VehicleLight) {
+                    // ReadBool is a fault stub. Match the saved switch to the restored handle.
+                    const bool wasOn=value!=-1;
+                    valid.lightOn=wasOn;
+                    for(bool multiplayer : {false,true}) {
+                        gameLocal.isMultiplayer=multiplayer;
+                        for(bool expected : {!wasOn,wasOn}) {
+                            const int previous=valid.lightHandle;
+                            valid.Impulse(14); // next weapon
+                            assert(valid.lightOn!=expected && valid.lightHandle==previous);
+                            valid.Impulse(IMPULSE_50);
+                            assert(valid.lightOn==expected && (valid.lightHandle!=-1)==expected);
+                            assert(world.owned.count(valid.lightHandle)==unsigned(expected));
+                        }
+                    }
+                    gameLocal.isMultiplayer=false;
+                }
                 valid.Cleanup(); assert(world.owned.empty());
                 for(int failure=0;failure<boundaries;++failure) {
                     world=World(); steps=0; failAt=failure; Subject object;
@@ -155,6 +182,9 @@ def source(mode):
     ):
         body = method(file,cls)
         bodies.append('void Subject::'+name+'(idRestoreGame* savefile) '+body[body.index('{'):])
+    parts = (base/'vehicle/VehicleParts.cpp').read_text(encoding='utf-8')
+    impulse = block(parts,'void rvVehicleLight::Impulse (')
+    bodies.append('void Subject::Impulse(int impulse) '+impulse[impulse.index('{'):])
     for name,file,cls,handle,local in (
         ('Actor','Actor.cpp','idActor','flashlightHandle','savedFlashlightHandle'),
         ('Projectile','Projectile.cpp','idProjectile','lightDefHandle','savedLightDefHandle'),

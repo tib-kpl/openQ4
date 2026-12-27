@@ -56,6 +56,8 @@ struct BotManager {
     bool IsBot(int slot) const { return slot >= 0 && slot < MAX_CLIENTS && bots[slot]; }
 } botManager;
 struct Network {
+    int guest = -1, owner = -1;
+    int ServerGetClientTransportOwner(int slot) const { return slot == guest ? owner : slot; }
     int sends[MAX_CLIENTS] = {};
     mpSessionView delivered[MAX_CLIENTS];
     void ServerSendReliableMessage(int slot, const idBitMsg &message) {
@@ -192,6 +194,13 @@ static void ServerAndEntityGuards() {
     f.mp.SendChangedMatchViews();
     assert(f.mp.clientMatchView.publicState.recipient.slot == 2);
     assert(network.sends[0] == 1 && network.sends[1] == 1 && network.sends[2] == 0);
+    // Two remote seats share one connection. Only the primary needs a payload.
+    Fixture shared;
+    network.guest = 2;
+    network.owner = 1;
+    shared.mp.SendChangedMatchViews();
+    assert(network.sends[1] == 1 && network.sends[2] == 0);
+    assert(shared.mp.matchViewSentRevision[2] == shared.mp.matchViewRevision);
     // A server bot holds a client slot but is never sent a view, even on a forced send.
     Fixture botted;
     botManager.bots[1] = true;

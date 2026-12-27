@@ -112,13 +112,24 @@ struct idRemasteredHud {
     std::map<std::string,std::string> published;
     void ForwardState(const char* name,const char* value){++forwards;published[name]=value;}
 };
+struct Renderer {
+    bool GetUIViewportOverride(int&,int&,int&,int&) const { return false; }
+} renderer, *renderSystem=&renderer;
 struct idUserInterfaceLocal {
     int time=0,evaluatedHudTime=0;
     bool loading=false,interactive=false,evaluatedHudValid=false;
     Dict state;
     idContentObserver evaluatedHudObserver;
     idWindow* desktop=nullptr;
-    idRemasteredHud* remastered=nullptr; idRemasteredHud* essentialHud=nullptr;
+    static constexpr int MAX_REMASTERED_SLOTS=4;
+    idRemasteredHud* remasteredSlots[MAX_REMASTERED_SLOTS]={};
+    idRemasteredHud*& remastered=remasteredSlots[0];
+    bool AnyRemasteredHud() const {
+        for (auto* hud : remasteredSlots) if (hud) return true;
+        return false;
+    }
+    idRemasteredHud* ActiveRemasteredHud() const { return remastered; }
+    idRemasteredHud* essentialHud=nullptr;
     std::string source="guis/hud.gui";
     void SetStateString(const char*,const char*);
     void SetStateBool(const char*,bool);

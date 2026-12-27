@@ -247,6 +247,10 @@ def host_is_macos() -> bool:
     return platform.system().lower() == "darwin"
 
 
+def host_is_freebsd() -> bool:
+    return platform.system().lower() == "freebsd"
+
+
 def format_command(command: list[str]) -> str:
     if host_is_windows():
         return subprocess.list2cmdline(command)
@@ -519,6 +523,7 @@ def run_python_tests(args: argparse.Namespace, root: Path, env: dict[str, str]) 
         root / "tools" / "tests" / "aas_compiler_contract.py",
         root / "tools" / "tests" / "aas_routing_capacity.py",
         root / "tools" / "tests" / "aas_walk_links.py",
+        root / "tools" / "tests" / "aas_brush_bevels.py",
         root / "tools" / "tests" / "stock_aas_availability.py",
         root / "tools" / "tests" / "aas_settings_contract.py",
         root / "tools" / "tests" / "arena_campaign.py",
@@ -596,6 +601,7 @@ def run_python_tests(args: argparse.Namespace, root: Path, env: dict[str, str]) 
         root / "tools" / "tests" / "android_document_source.py",
         root / "tools" / "tests" / "android_setup_task.py",
         root / "tools" / "tests" / "android_setup_flow.py",
+        root / "tools" / "tests" / "android_removable_saf_storage.py",
         root / "tools" / "tests" / "android_touch_setup.py",
         root / "tools" / "tests" / "android_touch_layout.py",
         root / "tools" / "tests" / "android_interface_setup.py",
@@ -638,6 +644,7 @@ def run_python_tests(args: argparse.Namespace, root: Path, env: dict[str, str]) 
         root / "tools" / "tests" / "ui_generated_images.py",
         root / "tools" / "tests" / "filesystem_case_segments.py",
         root / "tools" / "tests" / "repository_path_portability.py",
+        root / "tools" / "tests" / "comment_guard_test.py",
         root / "tools" / "tests" / "roadmap_index_contract.py",
         root / "tools" / "tests" / "pinned_archive_headers.py",
         root / "tools" / "tests" / "filesystem_find_file_contract.py",
@@ -650,6 +657,7 @@ def run_python_tests(args: argparse.Namespace, root: Path, env: dict[str, str]) 
         root / "tools" / "tests" / "parser_include_paths_contract.py",
         root / "tools" / "tests" / "filesystem_mod_manifest.py",
         root / "tools" / "tests" / "filesystem_write_qpath_safety.py",
+        root / "tools" / "tests" / "freebsd_platform_contract.py",
         root / "tools" / "tests" / "game_class_allocator_alignment.py",
         root / "tools" / "tests" / "game_module_completion_safety.py",
         root / "tools" / "tests" / "unified_game_mode_parity_contract.py",
@@ -756,6 +764,7 @@ def run_python_tests(args: argparse.Namespace, root: Path, env: dict[str, str]) 
         root / "tools" / "tests" / "mp_bot_navmesh_search.py",
         root / "tools" / "tests" / "mp_bot_objectives.py",
         root / "tools" / "tests" / "mp_bot_regressions.py",
+        root / "tools" / "tests" / "mp_splitscreen_contract.py",
         root / "tools" / "tests" / "mp_bot_team_balance.py",
         root / "tools" / "tests" / "mp_bot_team_orders.py",
         root / "tools" / "tests" / "mp_bot_audit_clock.py",
@@ -802,6 +811,7 @@ def run_python_tests(args: argparse.Namespace, root: Path, env: dict[str, str]) 
         root / "tools" / "tests" / "oob_reply_budget_state.py",
         root / "tools" / "tests" / "oob_reply_contract.py",
         root / "tools" / "tests" / "network_security.py",
+        root / "tools" / "tests" / "multiplayer_trust.py",
         root / "tools" / "tests" / "untrusted_file_bounds.py",
         root / "tools" / "tests" / "openurl_security.py",
         root / "tools" / "tests" / "openq4_pure_pack.py",
@@ -825,6 +835,7 @@ def run_python_tests(args: argparse.Namespace, root: Path, env: dict[str, str]) 
         root / "tools" / "tests" / "renderer_demo_projection_safety.py",
         root / "tools" / "tests" / "renderer_gpu_frame_timing.py",
         root / "tools" / "tests" / "renderer_gpu_skinning.py",
+        root / "tools" / "tests" / "renderer_vulkan_frame_rings.py",
         root / "tools" / "tests" / "renderer_vulkan_gui_upload.py",
         root / "tools" / "tests" / "renderer_mp_flat_items.py",
         root / "tools" / "tests" / "renderer_pbr_materials.py",
@@ -933,6 +944,7 @@ def run_python_tests(args: argparse.Namespace, root: Path, env: dict[str, str]) 
         (root / "tools" / "tests" / 'sdl3_text_provenance.py', []),
         (root / "tools" / "tests" / 'sdl3_native_fence.py', []),
         (root / "tools" / "tests" / 'native_queue_batch.py', []),
+        (root / "tools" / "tests" / 'android_device_class_defaults.py', ['--skip-live']),
         (root / "tools" / "tests" / 'game_regression_suite.py', ['--check-discovery']),
         (root / "tools" / "tests" / 'presentation_clock_ownership.py', []),
         (root / "tools" / "tests" / 'presentation_hf_contract.py', ['--mutations']),
@@ -1550,10 +1562,31 @@ def validate_linux_launch_metadata(root: Path, install_root: Path, client_candid
             )
 
 
+def validate_freebsd_launch_metadata(root: Path, install_root: Path, client_candidates: list[Path]) -> None:
+    desktop_path = install_root / "share" / "applications" / "openq4.desktop"
+    if not desktop_path.is_file():
+        raise ValidationError(f"FreeBSD staged payload is missing desktop entry: {rel(desktop_path, root)}")
+
+    exec_line = desktop_entry_exec(desktop_path, root)
+    try:
+        exec_command = desktop_exec_command(exec_line)
+    except ValueError as exc:
+        raise ValidationError(
+            f"FreeBSD desktop entry {rel(desktop_path, root)} has an invalid Exec line: {exc}"
+        ) from exc
+    allowed_commands = {path.name for path in client_candidates}
+    if exec_command not in allowed_commands:
+        allowed = ", ".join(sorted(allowed_commands))
+        raise ValidationError(
+            f"FreeBSD desktop entry {rel(desktop_path, root)} points at {exec_command or '<empty>'!r}; "
+            f"expected one of: {allowed}"
+        )
+
+
 def readelf_output(path: Path, args: list[str], root: Path) -> str:
     readelf_path = shutil.which("readelf")
     if readelf_path is None:
-        raise ValidationError("Linux hardening validation requires readelf from binutils.")
+        raise ValidationError("ELF hardening validation requires readelf.")
 
     readelf_env = os.environ.copy()
     readelf_env["LC_ALL"] = "C"
@@ -1566,7 +1599,22 @@ def readelf_output(path: Path, args: list[str], root: Path) -> str:
         text=True,
         env=readelf_env,
     )
-    if completed.returncode != 0:
+    if (
+        args == ["--wide", "--dyn-syms"]
+        and not completed.stdout.strip()
+        and "unrecognized option" in completed.stderr
+    ):
+        # FreeBSD's elftoolchain readelf does not accept --dyn-syms and prints
+        # usage on stderr while exiting 0; use its -W -D -s equivalent.
+        completed = subprocess.run(
+            [readelf_path, "-W", "-D", "-s", str(path)],
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=readelf_env,
+        )
+    if completed.returncode != 0 or (not completed.stdout.strip() and completed.stderr.strip()):
         message = completed.stderr.strip() or completed.stdout.strip()
         raise ValidationError(f"readelf failed for {rel(path, root)}: {message}")
     return completed.stdout
@@ -1626,10 +1674,25 @@ LINUX_DEDICATED_ARCH_ALLOWED_NEEDED = {
 }
 
 
+FREEBSD_DEDICATED_COMMON_ALLOWED_NEEDED = frozenset(
+    {
+        # FreeBSD base C/C++, threading, dlopen, math, compiler, and backtrace runtimes.
+        "libc.so.7",
+        "libc++.so.1",
+        "libcxxrt.so.1",
+        "libdl.so.1",
+        "libexecinfo.so.1",
+        "libgcc_s.so.1",
+        "libm.so.5",
+        "libthr.so.3",
+    }
+)
+
+
 def linux_needed_libraries(root: Path, binary_path: Path) -> list[str]:
     dynamic_section = readelf_output(binary_path, ["-W", "-d"], root)
     return re.findall(
-        r"\(NEEDED\).*Shared library: \[([^\]]+)\]",
+        r"\(?NEEDED\)?.*Shared library: \[([^\]]+)\]",
         dynamic_section,
     )
 
@@ -1673,6 +1736,28 @@ def validate_linux_dedicated_runtime_dependencies(
             )
 
 
+def validate_freebsd_dedicated_runtime_dependencies(
+    root: Path,
+    runtime_binary_specs: list[tuple[Path, str]],
+) -> None:
+    for binary_path, arch in runtime_binary_specs:
+        if arch not in LINUX_DEDICATED_ARCH_ALLOWED_NEEDED:
+            raise ValidationError(
+                "FreeBSD dedicated runtime dependency validation does not support architecture "
+                f"{arch or '<empty>'!r}: {rel(binary_path, root)}"
+            )
+        unexpected = sorted(
+            set(linux_needed_libraries(root, binary_path)).difference(
+                FREEBSD_DEDICATED_COMMON_ALLOWED_NEEDED
+            )
+        )
+        if unexpected:
+            raise ValidationError(
+                "FreeBSD dedicated runtime component has non-core DT_NEEDED dependencies: "
+                f"{rel(binary_path, root)} ({arch}): {', '.join(unexpected)}"
+            )
+
+
 def validate_linux_binary_hardening(
     root: Path,
     binary_specs: list[tuple[Path, str, bool]],
@@ -1694,7 +1779,7 @@ def validate_linux_binary_hardening(
         elf_header = readelf_output(binary_path, ["-h"], root)
         class_line = next((line for line in elf_header.splitlines() if "Class:" in line), "")
         machine_line = next((line for line in elf_header.splitlines() if "Machine:" in line), "")
-        if expected_class not in class_line or expected_machine not in machine_line:
+        if expected_class not in class_line or expected_machine.lower() not in machine_line.lower():
             raise ValidationError(
                 f"Linux ELF architecture does not match its staged name: {rel(binary_path, root)} "
                 f"(expected {expected_class}/{expected_machine})"
@@ -1715,7 +1800,7 @@ def validate_linux_binary_hardening(
             raise ValidationError(f"Linux binary has an executable stack: {rel(binary_path, root)}")
 
         dynamic_section = readelf_output(binary_path, ["-W", "-d"], root)
-        if "BIND_NOW" not in dynamic_section and "(NOW)" not in dynamic_section:
+        if not re.search(r"\b(?:BIND_NOW|NOW)\b", dynamic_section):
             raise ValidationError(f"Linux binary is missing immediate binding/BIND_NOW: {rel(binary_path, root)}")
 
         if is_game_module:
@@ -2099,6 +2184,49 @@ def validate_staged_payload(root: Path, *, dry_run: bool, build_dir: Path | None
             for path in layer_modules
         )
         validate_linux_dedicated_runtime_dependencies(root, dedicated_runtime_specs)
+    if host_is_freebsd():
+        validate_freebsd_launch_metadata(root, install_root, client_candidates)
+        freebsd_binary_specs: list[tuple[Path, str, bool]] = []
+        for binary_path in client_candidates:
+            freebsd_binary_specs.append(
+                (binary_path, staged_binary_arch(binary_path, "openQ4-client") or "", False)
+            )
+        for binary_path in dedicated_candidates:
+            freebsd_binary_specs.append(
+                (binary_path, staged_binary_arch(binary_path, "openQ4-ded") or "", False)
+            )
+        for binary_path in find_engine_executables(install_root, "openQ4-updater"):
+            freebsd_binary_specs.append(
+                (binary_path, staged_binary_arch(binary_path, "openQ4-updater") or "", False)
+            )
+        for stem in ("renderer-gl", "renderer-vk"):
+            for binary_path in sorted(install_root.glob(f"{stem}_*.so")):
+                if binary_path.is_file():
+                    freebsd_binary_specs.append(
+                        (binary_path, staged_binary_arch(binary_path, stem) or "", False)
+                    )
+        for binary_path in game_modules:
+            freebsd_binary_specs.append(
+                (binary_path, staged_binary_arch(binary_path, GAME_MODULE_STEM) or "", True)
+            )
+        for _, layer_modules in staged_layers:
+            freebsd_binary_specs.extend(
+                (path, staged_binary_arch(path, GAME_MODULE_STEM) or "", True) for path in layer_modules
+            )
+        validate_linux_binary_hardening(root, freebsd_binary_specs)
+        dedicated_runtime_specs = [
+            (binary_path, staged_binary_arch(binary_path, "openQ4-ded") or "")
+            for binary_path in dedicated_candidates
+        ] + [
+            (binary_path, staged_binary_arch(binary_path, GAME_MODULE_STEM) or "")
+            for binary_path in game_modules
+        ]
+        dedicated_runtime_specs.extend(
+            (path, staged_binary_arch(path, GAME_MODULE_STEM) or "")
+            for _, layer_modules in staged_layers
+            for path in layer_modules
+        )
+        validate_freebsd_dedicated_runtime_dependencies(root, dedicated_runtime_specs)
     if host_is_macos():
         openal_provider = selected_macos_openal_provider(build_dir or root / "builddir")
         validate_macos_staged_metadata(

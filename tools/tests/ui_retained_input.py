@@ -94,6 +94,7 @@ struct idUsercmdGenLocal {
     int keyAction[K_LAST_KEY]={}; openq4::TurnBoostState turnBoost;
     bool keyState[K_LAST_KEY]={}, directButtonState[UB_MAX_BUTTONS]={};
     bool retainedKeyBlocked[K_LAST_KEY]={}, retainedDirectBlocked[UB_MAX_BUTTONS]={}, retainedAxisBlocked[MAX_JOYSTICK_AXIS]={};
+    openq4::FlickStickState flickStick;
     int joystickAxis[MAX_JOYSTICK_AXIS]={};
     int inhibitCommands=0, mouseDx=0, mouseDy=0, mouseButton=0, filtersReset=0;
     bool mouseDown=false;
@@ -500,7 +501,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='ui-input-',dir=ROOT/'.tmp') as temp:
         source=Path(temp)/'input.cpp'; binary=Path(temp)/'input.exe'
         controller_stub='void SDL3_PostControllerKeyEvent(int key,bool down,int time) { assert(SDL3_QueueRetainedKey(key,down,false,2048+key,time)); }\n'
-        source.write_text(key_enum+event_enum+event_struct+support+functions+controller_stub+MAIN,encoding='utf-8')
+        source.write_text(key_enum+event_enum+event_struct+support+'bool SDL3_ControllerKeyHeldBySlot(int,bool){return false;}\n'+functions+controller_stub+MAIN,encoding='utf-8')
         # -pthread: the harness starts std::threads (pthread_create sits in libpthread before glibc 2.34).
         subprocess.run([compiler,'-std=c++20','-pthread','-I',str(ROOT),str(source),str(ROOT/'src/ui/retained/Input.cpp'),str(ROOT/'src/framework/NativeInputDispatchDisabled.cpp'),'-o',str(binary)],check=True)
         subprocess.run([str(binary)],check=True)

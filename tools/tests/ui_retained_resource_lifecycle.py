@@ -133,6 +133,7 @@ struct Renderer {
     bool running=true,uiViewport=false;
     int GetVideoRestartCount() const { return generation; }
     bool IsOpenGLRunning() const { return running; }
+    bool GetUIViewportOverride(int&,int&,int&,int&) const { return false; }
     bool GetUseUIViewportFor2D() const { return uiViewport; }
     void SetUseUIViewportFor2D(bool value) { uiViewport=value; }
     void FlushGui() { Record("flush"); }

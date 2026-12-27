@@ -7,10 +7,6 @@
     <string name="setup_continue">Continuer</string>
     <string name="setup_data">Données du jeu</string>
     <string name="setup_data_help">Choisissez le dossier q4base de votre propre installation de Quake 4 1.4.2. openQ4 copie et vérifie les archives ; les originaux restent en place. Vous pouvez utiliser un sous-dossier de Téléchargements ou un lecteur USB connecté. Cette application ne contient pas les données du jeu.</string>
-    <string name="setup_storage">Emplacement des données du jeu</string>
-    <string name="setup_storage_internal">Stockage interne</string>
-    <string name="setup_storage_sd">Carte SD %1$d</string>
-    <string name="setup_storage_entry">%1$s (%2$s libres)</string>
     <string name="setup_choose">Choisir le dossier du jeu</string>
     <string name="setup_check">Vérifier les fichiers installés</string>
     <string name="setup_retry">Réessayer la dernière opération</string>
@@ -183,4 +179,11 @@
     <string name="setup_game_closing">Fermeture du jeu…</string>
     <string name="setup_relaunch_message">%1$s\n\nRedémarrage du jeu dans %2$d…</string>
     <string name="setup_relaunch_stay">Rester dans la configuration</string>
+    <string name="setup_storage_location">Emplacement de stockage</string>
+    <string name="setup_storage_location_help">Choisissez où conserver les gros fichiers du jeu et les caches. Les sauvegardes, réglages et journaux restent toujours dans le stockage interne de l’application.</string>
+    <string name="setup_storage_internal">Stockage interne (%1$s libres)</string>
+    <string name="setup_storage_removable">Carte SD (%1$s libres)</string>
+    <string name="setup_storage_removable_missing">La carte SD sélectionnée est indisponible. Réinsérez-la ou revenez au stockage interne ci-dessus ; vos sauvegardes restent en sécurité dans le stockage interne.</string>
+    <string name="setup_saf_direct_notice">Les archives vérifiées sont lues directement depuis le dossier sélectionné sans être copiées.</string>
+    <string name="setup_saf_fallback_notice">Ce fournisseur de dossiers ne permet pas l’accès direct aléatoire. Les archives ont été vérifiées et copiées dans le stockage de l’application.</string>
 </resources>

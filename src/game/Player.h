@@ -1239,10 +1239,14 @@ bool					AimAssistRedirect( const idVec3 &origin, idMat3 &axis );
 	void					ClampCash( float minCash, float maxCash );
 	void					SetCash( float newCashAmount );
 	void					ResetCash();
+	void					ResetBuyingLoadout( void );
 // RITUAL END
 
 	bool					IsFakeClient( void ) const { return entityNumber == ENTITYNUM_NONE; }
-	bool					IsLocalClient( void ) const { return entityNumber == gameLocal.localClientNum || IsFakeClient(); }
+	bool					IsLocalClient( void ) const { return gameLocal.IsLocalSeatClient( entityNumber ) || IsFakeClient(); }
+	bool					IsPrimaryLocalClient( void ) const { return entityNumber == gameLocal.localClientNum || IsFakeClient(); }
+	bool					IsActiveViewClient( void ) const { return entityNumber == gameLocal.ActiveViewClientNum() || IsFakeClient(); }
+	int						LocalSeatIndex( void ) const { return gameLocal.SeatIndexForClient( entityNumber ); }
 	bool					IsSpectatedClient( void ) const;
 	bool					IsWaitingForPredictAck( void ) const;
 

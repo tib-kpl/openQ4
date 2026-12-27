@@ -227,8 +227,12 @@ static void CheckTypedActionDescriptors() {
 	rejectSource("/actions/brighten","{\"operation\":\"fixture.operation\"}");
 	rejectSource("/actions","{\"bad action\":{\"operation\":\"fixture.operation\",\"arguments\":{}}}");
 	std::string tooMany="{";
-	for (int i=0;i<33;++i) tooMany+=(i?",":"")+std::string("\"arg")+std::to_string(i)+"\":0";
+	for (int i=0;i<65;++i) tooMany+=(i?",":"")+std::string("\"arg")+std::to_string(i)+"\":0";
 	rejectSource("/actions/brighten/arguments",tooMany+"}");
+	Document atLimit;
+	Check(atLimit.Load(source,diagnostics) &&
+		atLimit.ReplaceValue("/actions/brighten/arguments",tooMany.substr(0,tooMany.rfind(','))+"}",diagnostics),
+		"64 named action arguments are valid");
 	tooMany="{";
 	for (int i=0;i<4097;++i) tooMany+=(i?",":"")+std::string("\"action")+std::to_string(i)+"\":{\"operation\":\"fixture.operation\",\"arguments\":{}}";
 	rejectSource("/actions",tooMany+"}");

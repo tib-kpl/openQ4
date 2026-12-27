@@ -68,9 +68,12 @@ def main() -> None:
         "if ( arenaCampaign ) {\n\t\t\t\tplayer->GUIMainNotice( \"\" );\n\t\t\t} else if( gameLocal.gameType != GAME_TOURNEY )",
         "Arena warmup-notice suppression",
     )
+    countdown = game_state.split("} else if( currentState == COUNTDOWN ) {", 1)[1].split(
+        "gameLocal.mpGame.DismissStatSummary();", 1
+    )[0]
     require(
-        game_state,
-        "} else if( currentState == COUNTDOWN ) {\n\t\t\tif ( arenaCampaign ) {\n\t\t\t\tplayer->GUIMainNotice( \"\" );\n\t\t\t} else if( gameLocal.gameType != GAME_TOURNEY )",
+        countdown,
+        "if ( arenaCampaign ) {\n\t\t\t\tplayer->GUIMainNotice( \"\" );\n\t\t\t} else if( gameLocal.gameType != GAME_TOURNEY )",
         "Arena countdown-notice suppression",
     )
     require(game_state, "ScheduleAnnouncerSound( AS_GENERAL_THREE", "countdown announcer preserved")

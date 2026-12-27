@@ -86,7 +86,9 @@ struct { void* viewDef=nullptr; } backEnd;
 struct idCmdArgs {};
 static void Record(const char* event) { events.emplace_back(event); }
 struct renderFeatureSet_t { bool scenePackets=false; };
+enum { RENDERER_CONTEXT_PROFILE_CORE=1 };
 struct Config {
+    struct { int profile=0; } contextRequest;
     bool isInitialized=false;
     int vidWidth=0,vidHeight=0;
     const char *vendor_string=nullptr,*renderer_string=nullptr,*version_string=nullptr,*extensions_string=nullptr;

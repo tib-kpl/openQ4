@@ -8,7 +8,7 @@ release is **0.15.0**; **0.14.0 was withdrawn**. See
 
 </div>
 
-This guide covers everything required to compile openQ4 from source on Windows, Linux, and macOS.
+This guide covers everything required to compile openQ4 from source on Windows, Linux, FreeBSD, and macOS.
 
 The experimental Android ARM64 APK, native builds, SigmaTouch host integration and optional desktop GLES renderer are covered in the [Android/GLES build guide](docs/dev/android-build.md). Manual Releases includes a signed standalone APK; SigmaTouch remains a separately licensed external host.
 
@@ -39,6 +39,7 @@ The experimental Android ARM64 APK, native builds, SigmaTouch host integration a
 |----------|---------|-------|
 | **Windows** | MSVC 19.46+ (Visual Studio 2026+) | Use the Developer PowerShell or run `tools/build/openq4_devcmd.cmd` to initialise the environment |
 | **Linux** | GCC 13+ or Clang 17+ | Distro packages are fine |
+| **FreeBSD** | Base Clang 17+ (tested on FreeBSD 14.5 / Clang 21) | Install dependencies via `pkg install bash curl meson ninja pkgconf python3 sdl3 openal-soft mesa-libs mesa-dri libglvnd vulkan-headers vulkan-loader libX11 libXext` |
 | **macOS (preview)** | Xcode 16+ / Clang 17+ | Install Command Line Tools via `xcode-select --install` |
 
 ### Build Tools
@@ -405,7 +406,7 @@ python tools/tests/renderer_validation_matrix.py \
 
 This matches the PR sanitizer build and runtime case; CI supplies the native Wayland session with headless Weston. No stock Quake 4 assets are required. The build still requires the normal Linux development dependencies with game modules compiled from this checkout. Separate staging is intentional: release package validation rejects sanitizer-only runtime dependencies, while this lane needs those dependencies to execute the instrumented client.
 
-Linux engine and game translation units disable only UBSan's `vptr` check. The runtime-loaded modules consume polymorphic engine interfaces, while engine code also consumes game interfaces whose key functions and RTTI are owned by those modules; instrumenting either side for `vptr` creates link-time RTTI references that cannot be resolved without changing the executable/module ABI or weakening the modules' `-z defs` contract. AddressSanitizer and all other requested UBSan checks remain enabled, and in-tree BSE retains `vptr` coverage because its polymorphic types resolve within the executable.
+On Linux, Android and macOS, the engine, in-process BSE and game module omit UBSan's `vptr` check. The engine and game share polymorphic interfaces across a runtime-loaded module boundary. Instrumenting those calls requires type information from the other module at link time. AddressSanitizer and the other requested UBSan checks remain enabled.
 
 ### Manual macOS Sanitizer Validation
 
@@ -534,6 +535,27 @@ powershell -ExecutionPolicy Bypass -File tools/build/meson_setup.ps1 compile -C 
 builddir\openQ4-client_<arch>.exe
 ```
 
+### FreeBSD Notes
+
+FreeBSD shares the SDL3/POSIX desktop build and headless dedicated-server link split (`is_unix_desktop` in `meson.build`). Install dependencies with `pkg`:
+
+```sh
+pkg install bash curl meson ninja pkgconf python3 sdl3 openal-soft mesa-libs mesa-dri libglvnd vulkan-headers vulkan-loader libX11 libXext
+```
+
+Configure, compile, stage, and run the FreeBSD ELF/dedicated validation checks:
+
+```sh
+bash tools/build/meson_setup.sh setup builddir . --backend ninja --buildtype=release -Dplatform_backend=sdl3 -Dbuild_renderer_gl=true -Dbuild_renderer_vk=true -Dbuild_native_tests=true
+bash tools/build/meson_setup.sh compile -C builddir
+bash tools/build/meson_setup.sh install -C builddir --no-rebuild --skip-subprojects
+python3 tools/validation/openq4_validate.py push --skip-python-tests --skip-build --install
+python3 tools/tests/linux_dedicated_server_smoke.py
+```
+
+- `openQ4-client_<arch>` uses SDL3 (`x11` or `wayland`), OpenGL 4.x (`renderer-gl_<arch>.so`), Vulkan (`renderer-vk_<arch>.so`), OpenAL Soft over native FreeBSD OSS, and dynamically loads `libcurl.so.4` (including `/usr/local/lib/libcurl.so.4`) for HTTPS update checks.
+- `openQ4-ded_<arch>` and `baseoq4/game_<arch>.so` use the headless link split and fail-closed FreeBSD base-library `DT_NEEDED` validation (`libc.so.7`, `libc++.so.1`, `libcxxrt.so.1`, `libdl.so.1`, `libexecinfo.so.1`, `libgcc_s.so.1`, `libm.so.5`, `libthr.so.3`), with full PIE, `GNU_RELRO`, `BIND_NOW`, and non-executable `GNU_STACK` hardening.
+
 ### Optimized Build
 
 ```powershell
@@ -634,6 +656,27 @@ Before shipping a downstream package, run at least:
 bash tools/validation/validate_push.sh --install
 bash tools/validation/validate_pr.sh --runtime --runtime-cases renderer-default-safety-selftest,sdl3-x11-display-diagnostics --runtime-tiers auto --runtime-basepath "" --runtime-skip-official-pak-validation
 ```
+
+### FreeBSD Notes
+
+FreeBSD shares the SDL3/POSIX desktop build and headless dedicated-server link split (`is_unix_desktop` in `meson.build`). Install dependencies with `pkg`:
+
+```sh
+pkg install bash curl meson ninja pkgconf python3 sdl3 openal-soft mesa-libs mesa-dri libglvnd vulkan-headers vulkan-loader libX11 libXext
+```
+
+Configure, compile, stage, and run the FreeBSD ELF/dedicated validation checks:
+
+```sh
+bash tools/build/meson_setup.sh setup builddir . --backend ninja --buildtype=release -Dplatform_backend=sdl3 -Dbuild_renderer_gl=true -Dbuild_renderer_vk=true -Dbuild_native_tests=true
+bash tools/build/meson_setup.sh compile -C builddir
+bash tools/build/meson_setup.sh install -C builddir --no-rebuild --skip-subprojects
+python3 tools/validation/openq4_validate.py push --skip-python-tests --skip-build --install
+python3 tools/tests/linux_dedicated_server_smoke.py
+```
+
+- `openQ4-client_<arch>` uses SDL3 (`x11` or `wayland`), OpenGL 4.x (`renderer-gl_<arch>.so`), Vulkan (`renderer-vk_<arch>.so`), OpenAL Soft over native FreeBSD OSS, and dynamically loads `libcurl.so.4` (including `/usr/local/lib/libcurl.so.4`) for HTTPS update checks.
+- `openQ4-ded_<arch>` and `baseoq4/game_<arch>.so` use the headless link split and fail-closed FreeBSD base-library `DT_NEEDED` validation (`libc.so.7`, `libc++.so.1`, `libcxxrt.so.1`, `libdl.so.1`, `libexecinfo.so.1`, `libgcc_s.so.1`, `libm.so.5`, `libthr.so.3`), with full PIE, `GNU_RELRO`, `BIND_NOW`, and non-executable `GNU_STACK` hardening.
 
 ### Optimized Build
 

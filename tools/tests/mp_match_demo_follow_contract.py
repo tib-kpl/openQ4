@@ -81,6 +81,11 @@ struct Game {
     bool isServer = false, isClient = true, isRepeater = false, isMultiplayer = true;
     bool serverDemo = true, repeaterDemo = false;
     int mode = DEMO_PLAYING, localClientNum = MAX_CLIENTS, numClients = 1;
+    int numLocalSeats = 0, localSeatClients[4] = {-1,-1,-1,-1};
+    unsigned localSeatMask = 0;
+    bool IsLocalSeatClient(int slot) const {
+        return slot >= 0 && slot < MAX_CLIENTS && (localSeatMask & (1u << slot)) != 0;
+    }
     idPlayer *local = nullptr; idEntity *entities[ENTITYNUM_NONE + 1] = {}; MP mpGame;
     int followPlayer = -1, created = 0;
     int GetDemoState() const { return mode; }
@@ -181,6 +186,12 @@ int main() {
     gameLocal = valid;
     gameLocal.InitLocalClient(0);
     CHECK(gameLocal.created == 0 && gameLocal.localClientNum == 0);
+    CHECK(gameLocal.numLocalSeats == 1 && gameLocal.IsLocalSeatClient(0));
+    gameLocal.localSeatClients[1] = 1;
+    gameLocal.numLocalSeats = 2;
+    gameLocal.localSeatMask |= 2u;
+    gameLocal.InitLocalClient(1);
+    CHECK(gameLocal.localClientNum == 0 && gameLocal.numLocalSeats == 2);
     gameLocal = valid;
     gameLocal.followPlayer = 0;
     target.spectating = true; // The round's reset precedes the next active snapshot.

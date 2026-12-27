@@ -434,6 +434,7 @@ struct idGameLocal {
     bool ContentsModel(const idEntity*,const idVec3&,const idClipModel*,const idMat3&,int,
                        idCollisionModel*,const idVec3&,const idMat3&) { ++contactTests; return padContact; }
     int localClientNum=-1,demoState=DEMO_NONE,relayed=0;
+    bool IsLocalSeatClient(int slot) const { return slot >= 0 && slot == localClientNum; }
     bool isRepeater=false;
     idMsgQueue unreliableMessages[MAX_CLIENTS+1];
     struct PVSHandle { int i=-1; } clientsPVS[MAX_CLIENTS];

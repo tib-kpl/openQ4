@@ -73,7 +73,9 @@ def main() -> int:
         block = re.search(rf'enum \{{\s*({prefix}EMPTY = 0,.*?)\}};', network, re.S)
         require(block is not None, f'{prefix} enum not found')
         names = re.findall(rf'({prefix}\w+)', block[1])
-        require(names[-1] == prefix + 'VOICE', f'{prefix}VOICE must remain the last, appended id')
+        expected = (['EMPTY', 'PING', 'GAMEINIT', 'SNAPSHOT', 'VOICE'] if prefix.startswith('SERVER')
+                    else ['EMPTY', 'PINGRESPONSE', 'USERCMD', 'VOICE', 'MULTISEAT_USERCMD'])
+        require(names == [prefix + name for name in expected], f'{prefix} wire order changed: {names}')
     print('voice_protocol_gating_contract: PASS (read-only capabilities gate admission, forwarding and transmission; ids appended)')
     return 0
 

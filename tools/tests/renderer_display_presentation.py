@@ -79,7 +79,7 @@ struct Common { template<class... T> void Warning(const char*,T...){} template<c
 struct { int frameCount=1; bool takingScreenshot=false; } tr;
 static bool R_SubmittedTakingScreenshot(){return tr.takingScreenshot;}
 struct { int frameCount=1; } backEnd;
-struct viewDef_t { struct { int x1=0,y1=0,x2=255,y2=255; } viewport; };
+struct viewDef_t { bool splitscreenActive=false; struct { int x1=0,y1=0,x2=255,y2=255; } viewport; };
 static bool hdrSceneRequested=false,hdrPreviewRequested=false;
 static bool VK_PostProcess_HDRSceneRequested(){return hdrSceneRequested;}
 static bool VK_HDRScene_PreviewRequested(const viewDef_t*){return hdrPreviewRequested;}
@@ -149,7 +149,14 @@ static constexpr size_t VK_VERTEX_RING_BYTES = 96u * 1024u * 1024u;
 static constexpr size_t VK_INDEX_RING_BYTES = 48u * 1024u * 1024u;
 struct vkRing_t { void* mapped=nullptr; int cursor=0; size_t capacity=VK_VERTEX_RING_BYTES; VmaAllocation allocation=nullptr; bool overflowWarned=false; bool growRequested=false; };
 struct Pipeline { VkPipeline pipeline{}; };
+static Cvar r_vkLazyRenderPass{false,0};
+struct PassTrim {};
+static void VK_RenderPassTrim_BeginFrame(PassTrim&,bool,const float*){}
+static void VK_Exec_FlushPendingWindowClear(){}
+static void VK_Exec_PassTraceEndFrame(const PassTrim&){}
 struct Executor {
+    PassTrim passTrim;
+    float clearColor[4]={};
     bool frameOpen=false,acquireWaitPending=false,displayColorMapped=false;
     bool acquireTimedOut=false; int acquireTimeoutFrame=0;
     int frameSlot=0; uint32_t swapImageIndex=0; VkCommandBuffer cmd=handle<VkCommandBuffer>(4);
@@ -249,6 +256,7 @@ static VkResult vkBeginCommandBuffer(VkCommandBuffer,const VkCommandBufferBeginI
 static VkResult vkEndCommandBuffer(VkCommandBuffer){calls.emplace_back("end-command");return endResult;}
 static void vkCmdPipelineBarrier2(VkCommandBuffer,const VkDependencyInfo*){}
 static VkResult vmaFlushAllocation(VmaAllocator,VmaAllocation,VkDeviceSize,VkDeviceSize){return flushResult;}
+static VkResult VK_Ring_Flush(const vkRing_t&){return flushResult;}
 static void vmaDestroyBuffer(VmaAllocator,VkBuffer,VmaAllocation){calls.emplace_back("destroy-upload");}
 static VkResult vkAcquireNextImageKHR(VkDevice,VkSwapchainKHR,uint64_t,VkSemaphore,VkFence,uint32_t* index){++acquireCalls;*index=0;return acquireResult;}
 static VkResult vkQueueSubmit(VkQueue,uint32_t,const VkSubmitInfo*,VkFence){calls.emplace_back("upload-submit");return uploadResult;}

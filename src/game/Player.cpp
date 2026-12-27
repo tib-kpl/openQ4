@@ -2697,21 +2697,26 @@ void idPlayer::Spawn( void ) {
 		// openQ4 (MMREX): preserve a player's established join choice across map
 		// changes so finishing a match and loading the next map never kicks
 		// active players back to spectator or re-opens the Welcome menu.
+		const bool isPrimaryLocal = IsPrimaryLocalClient();
+		const bool isSecondaryLocalSeat = IsLocalClient() && !isPrimaryLocal;
 		const bool alreadyJoinedServer = !gameLocal.isClient && userInfo != NULL && userInfo->GetBool( "ui_joined", "0" );
-		const bool alreadyJoinedLocal = IsLocalClient() && cvarSystem->GetCVarBool( "ui_joined" );
-		const bool autoJoinLocal = IsLocalClient() && Player_ShouldLocalClientAutoJoin();
+		const bool alreadyJoinedLocal = isPrimaryLocal && cvarSystem->GetCVarBool( "ui_joined" );
+		const bool autoJoinLocal = ( isPrimaryLocal && Player_ShouldLocalClientAutoJoin() ) || isSecondaryLocalSeat;
 		initialJoinPending = !gameLocal.isClient && !IsFakeClient() && !alreadyJoinedServer;
 		initialJoinSpectateApplied = alreadyJoinedServer;
-		initialJoinMenuPending = IsLocalClient() && !alreadyJoinedLocal && !autoJoinLocal;
+		initialJoinMenuPending = isPrimaryLocal && !alreadyJoinedLocal && !autoJoinLocal;
 		if ( initialJoinPending ) {
-			const bool autoJoin = Player_ShouldServerAutoJoin( this, userInfo );
+			const bool autoJoin = isSecondaryLocalSeat || Player_ShouldServerAutoJoin( this, userInfo );
 			if ( autoJoin ) {
 				userInfo->SetBool( "ui_joined", true );
 				userInfo->Set( "ui_spectate", "Play" );
 				if ( gameLocal.IsTeamGame() && !botManager.IsBot( entityNumber ) &&
 					!IsFakeClient() && !gameLocal.mpGame.IsArenaCampaignMatch() ) {
-					const int picked = gameLocal.mpGame.AutoJoinTeam();
-					userInfo->Set( "ui_team", picked == TEAM_STROGG ? "Strogg" : "Marine" );
+					const char *requestedTeam = isSecondaryLocalSeat ? userInfo->GetString( "ui_team", "" ) : "";
+					if ( !requestedTeam[0] || ( idStr::Icmp( requestedTeam, "Marine" ) != 0 && idStr::Icmp( requestedTeam, "Strogg" ) != 0 ) ) {
+						const int picked = gameLocal.mpGame.AutoJoinTeam();
+						userInfo->Set( "ui_team", picked == TEAM_STROGG ? "Strogg" : "Marine" );
+					}
 				}
 			} else if ( userInfo->GetNumKeyVals() > 0 ) {
 				userInfo->SetBool( "ui_joined", false );
@@ -2730,7 +2735,7 @@ void idPlayer::Spawn( void ) {
 		if ( initialJoinMenuPending ) {
 			cvarSystem->SetCVarBool( "ui_joined", false );
 			cvarSystem->SetCVarString( "ui_spectate", "Spectate" );
-		} else if ( IsLocalClient() && !alreadyJoinedLocal && autoJoinLocal ) {
+		} else if ( isPrimaryLocal && !alreadyJoinedLocal && autoJoinLocal ) {
 			cvarSystem->SetCVarBool( "ui_joined", true );
 			cvarSystem->SetCVarString( "ui_spectate", "Play" );
 		}
@@ -2764,15 +2769,18 @@ void idPlayer::Spawn( void ) {
 		
 		objectiveSystem = NULL;
 
+		// openQ4 (MP-25): secondary splitscreen seats need their own unique HUD
+		// instances so per-seat health/ammo/notices never collide in shared GUI state.
+		const bool uniqueSeatGui = gameLocal.isMultiplayer && !IsPrimaryLocalClient();
 		if ( spawnArgs.GetString( "hud", "", temp ) ) {
-			hud = uiManager->FindGui( temp, true, false, true );
+			hud = uiManager->FindGui( temp, true, uniqueSeatGui, !uniqueSeatGui );
 		} else {
 			gameLocal.Warning( "idPlayer::Spawn() - No hud for player." );
 		}
 
 		if ( gameLocal.isMultiplayer ) {
 			if ( spawnArgs.GetString( "mphud", "", temp ) ) {
-				mphud = uiManager->FindGui( temp, true, false, true );
+				mphud = uiManager->FindGui( temp, true, uniqueSeatGui, !uniqueSeatGui );
 			} else {
 				gameLocal.Warning( "idPlayer::Spawn() - No MP hud overlay while in MP.");
 			}
@@ -3931,7 +3939,8 @@ void idPlayer::SpawnToPoint( const idVec3 &spawn_origin, const idAngles &spawn_a
 	// buying mode carries over come back with it below.
 	int carriedWeaponMods[ MAX_WEAPONS ];
 	memcpy( carriedWeaponMods, inventory.weaponMods, sizeof( carriedWeaponMods ) );
-	if ( gameLocal.mpGame.IsBuyingAllowedInTheCurrentGameMode() ) {
+	const bool preserveBuyingLoadout = gameLocal.isMultiplayer && gameLocal.mpGame.IsBuyingAllowedRightNow();
+	if ( preserveBuyingLoadout ) {
 		// Record previous weapons for later restoration
 		inventory.carryOverWeapons &= ~CARRYOVER_WEAPONS_MASK;
 		inventory.carryOverWeapons |= inventory.weapons;
@@ -4068,7 +4077,7 @@ void idPlayer::SpawnToPoint( const idVec3 &spawn_origin, const idAngles &spawn_a
 
 // RITUAL BEGIN
 // squirrel: Mode-agnostic buymenus
-	if( gameLocal.isMultiplayer && gameLocal.mpGame.IsBuyingAllowedInTheCurrentGameMode() )
+	if( preserveBuyingLoadout )
 	{
 		// restore previous weapons
 		inventory.weapons |= inventory.carryOverWeapons & CARRYOVER_WEAPONS_MASK;
@@ -4617,7 +4626,7 @@ bool idPlayer::UserInfoChanged( void ) {
 					userInfo->SetBool( "ui_joined", true );
 					modifiedInfo = true;
 				}
-				if ( IsLocalClient() ) {
+				if ( IsPrimaryLocalClient() ) {
 					cvarSystem->SetCVarBool( "ui_joined", true );
 					cvarSystem->SetCVarString( "ui_spectate", spec ? "Spectate" : "Play" );
 				}
@@ -4632,7 +4641,7 @@ bool idPlayer::UserInfoChanged( void ) {
 			initialJoinPending = false;
 			initialJoinSpectateApplied = true;
 			initialJoinMenuPending = false;
-		} else if ( Player_ShouldServerAutoJoin( this, userInfo ) ) {
+		} else if ( ( IsLocalClient() && !IsPrimaryLocalClient() ) || Player_ShouldServerAutoJoin( this, userInfo ) ) {
 			initialJoinPending = false;
 			initialJoinSpectateApplied = true;
 			initialJoinMenuPending = false;
@@ -4640,7 +4649,7 @@ bool idPlayer::UserInfoChanged( void ) {
 				userInfo->SetBool( "ui_joined", true );
 				modifiedInfo |= true;
 			}
-			if ( IsLocalClient() ) {
+			if ( IsPrimaryLocalClient() ) {
 				cvarSystem->SetCVarBool( "ui_joined", true );
 			}
 			if ( gameLocal.IsTeamGame() && !botManager.IsBot( entityNumber ) &&
@@ -4648,7 +4657,7 @@ bool idPlayer::UserInfoChanged( void ) {
 				const char *pickedTeam = gameLocal.mpGame.AutoJoinTeam() == TEAM_STROGG ? "Strogg" : "Marine";
 				if ( idStr::Icmp( userInfo->GetString( "ui_team" ), pickedTeam ) != 0 ) {
 					userInfo->Set( "ui_team", pickedTeam );
-					if ( IsLocalClient() ) {
+					if ( IsPrimaryLocalClient() ) {
 						cvarSystem->SetCVarString( "ui_team", pickedTeam );
 					}
 					modifiedInfo |= true;
@@ -4656,7 +4665,7 @@ bool idPlayer::UserInfoChanged( void ) {
 			}
 			if ( spec ) {
 				userInfo->Set( "ui_spectate", "Play" );
-				if ( IsLocalClient() ) {
+				if ( IsPrimaryLocalClient() ) {
 					cvarSystem->SetCVarString( "ui_spectate", "Play" );
 				}
 				modifiedInfo |= true;
@@ -4670,7 +4679,7 @@ bool idPlayer::UserInfoChanged( void ) {
 			initialJoinSpectate = true;
 			if ( !spec ) {
 				userInfo->Set( "ui_spectate", "Spectate" );
-				if ( IsLocalClient() ) {
+				if ( IsPrimaryLocalClient() ) {
 					cvarSystem->SetCVarString( "ui_spectate", "Spectate" );
 				}
 				modifiedInfo |= true;
@@ -5319,22 +5328,38 @@ idPlayer::DrawShadow
 */
 void idPlayer::DrawShadow( renderEntity_t *headRenderEnt ) {
 	if ( gameLocal.isMultiplayer && g_skipPlayerShadowsMP.GetBool() ) {
-		// Disable all player shadows for the local client
-		renderEntity.suppressShadowInViewID	= gameLocal.localClientNum+1;
- 		if ( headRenderEnt ) {
- 			headRenderEnt->suppressShadowInViewID = gameLocal.localClientNum+1;
-   		}
+		// Disable all player shadows for the local client(s). In splitscreen
+		// each seat draws with its own viewID, so suppress via noShadow.
+		if ( gameLocal.IsSplitscreenActive() ) {
+			renderEntity.noShadow = true;
+			renderEntity.suppressShadowInViewID = 0;
+			if ( headRenderEnt ) {
+				headRenderEnt->noShadow = true;
+				headRenderEnt->suppressShadowInViewID = 0;
+			}
+		} else {
+			renderEntity.noShadow = false;
+			renderEntity.suppressShadowInViewID	= gameLocal.localClientNum+1;
+			if ( headRenderEnt ) {
+				headRenderEnt->noShadow = false;
+				headRenderEnt->suppressShadowInViewID = gameLocal.localClientNum+1;
+			}
+		}
 	} else if ( gameLocal.isMultiplayer || g_showPlayerShadow.GetBool() || pm_thirdPerson.GetBool() ) {
 		// Show all player shadows
+		renderEntity.noShadow = false;
 		renderEntity.suppressShadowInViewID	= 0;
- 		if ( headRenderEnt ) {
+		if ( headRenderEnt ) {
+			headRenderEnt->noShadow = false;
 			headRenderEnt->suppressShadowInViewID = 0;
 		}
 	} else {
 		// Only show player shadows for other clients
+		renderEntity.noShadow = false;
 		renderEntity.suppressShadowInViewID	= entityNumber+1;
- 		if ( headRenderEnt ) {
- 			headRenderEnt->suppressShadowInViewID = entityNumber+1;
+		if ( headRenderEnt ) {
+			headRenderEnt->noShadow = false;
+			headRenderEnt->suppressShadowInViewID = entityNumber+1;
 		}
 	}
 }
@@ -9483,7 +9508,10 @@ void idPlayer::UpdateFocus( void ) {
 	// anyone who was not.
 	if ( IsLocalClient() ) {
 		const int zoomedSlow = zoomed ? pm_zoomedSlow.GetInteger() : 0;
-		if ( pm_isZoomed.GetInteger() != zoomedSlow ) {
+		if ( usercmdGen != NULL ) {
+			usercmdGen->SetSeatZoomed( LocalSeatIndex(), zoomedSlow );
+		}
+		if ( IsPrimaryLocalClient() && pm_isZoomed.GetInteger() != zoomedSlow ) {
 			pm_isZoomed.SetInteger( zoomedSlow );
 		}
 	}
@@ -11998,8 +12026,14 @@ void idPlayer::PerformImpulse( int impulse ) {
 			break;
 		}
 		case IMPULSE_17: {
- 			if ( gameLocal.isClient || entityNumber == gameLocal.localClientNum ) {
- 				gameLocal.mpGame.ToggleReady( );
+			if ( gameLocal.isClient || IsLocalClient() ) {
+				const int prevClient = gameLocal.activeSplitClientNum;
+				const int prevSeat = gameLocal.activeSplitSeat;
+				gameLocal.activeSplitClientNum = entityNumber;
+				gameLocal.activeSplitSeat = LocalSeatIndex();
+				gameLocal.mpGame.ToggleReady( );
+				gameLocal.activeSplitClientNum = prevClient;
+				gameLocal.activeSplitSeat = prevSeat;
 			}
 			break;
 		}
@@ -12023,8 +12057,14 @@ void idPlayer::PerformImpulse( int impulse ) {
 			break;
 		}
 		case IMPULSE_20: {
- 			if ( gameLocal.isClient || entityNumber == gameLocal.localClientNum ) {
- 				gameLocal.mpGame.ToggleTeam( );
+			if ( gameLocal.isClient || IsLocalClient() ) {
+				const int prevClient = gameLocal.activeSplitClientNum;
+				const int prevSeat = gameLocal.activeSplitSeat;
+				gameLocal.activeSplitClientNum = entityNumber;
+				gameLocal.activeSplitSeat = LocalSeatIndex();
+				gameLocal.mpGame.ToggleTeam( );
+				gameLocal.activeSplitClientNum = prevClient;
+				gameLocal.activeSplitSeat = prevSeat;
 			}
 			break;
 		}
@@ -12048,24 +12088,30 @@ void idPlayer::PerformImpulse( int impulse ) {
 			break;
 		}
 		case IMPULSE_22: {
- 			if ( gameLocal.isClient || entityNumber == gameLocal.localClientNum ) {
- 				gameLocal.mpGame.ToggleSpectate( );
-   			}
-   			break;
-   		}
+			if ( gameLocal.isClient || IsLocalClient() ) {
+				const int prevClient = gameLocal.activeSplitClientNum;
+				const int prevSeat = gameLocal.activeSplitSeat;
+				gameLocal.activeSplitClientNum = entityNumber;
+				gameLocal.activeSplitSeat = LocalSeatIndex();
+				gameLocal.mpGame.ToggleSpectate( );
+				gameLocal.activeSplitClientNum = prevClient;
+				gameLocal.activeSplitSeat = prevSeat;
+			}
+			break;
+		}
 				
 		case IMPULSE_28: {
- 			if ( gameLocal.isClient || entityNumber == gameLocal.localClientNum ) {
- 				gameLocal.mpGame.CastVote( gameLocal.localClientNum, true );
-   			}
-   			break;
-   		}
-   		case IMPULSE_29: {
- 			if ( gameLocal.isClient || entityNumber == gameLocal.localClientNum ) {
-				gameLocal.mpGame.CastVote( gameLocal.localClientNum, false );
-   			}
-   			break;
-   		}
+			if ( gameLocal.isClient || IsLocalClient() ) {
+				gameLocal.mpGame.CastVote( entityNumber, true );
+			}
+			break;
+		}
+		case IMPULSE_29: {
+			if ( gameLocal.isClient || IsLocalClient() ) {
+				gameLocal.mpGame.CastVote( entityNumber, false );
+			}
+			break;
+		}
 		case IMPULSE_40: {
 			idFuncRadioChatter::RepeatLast();
 			break;
@@ -12844,38 +12890,39 @@ for the rest. The engine decides what the controller can do with it.
 ===============
 */
 void idPlayer::UpdateControllerState( void ) const {
-	if ( gameLocal.GetLocalPlayer() != this || !gameLocal.isNewFrame ) {
+	if ( !IsLocalClient() || !gameLocal.isNewFrame ) {
 		return;
 	}
+	const int seat = idMath::ClampInt( 0, idGameLocal::MAX_LOCAL_SEATS - 1, LocalSeatIndex() );
 	int feel = CONTROLLER_FEEL_NONE;
 	if ( !spectating && health > 0 && currentWeapon >= 0 ) {
 		// openQ4: this runs every frame, and the held weapon rarely changes.
-		// Classify a weapon's name once (a lower-cased copy and up to eight
-		// substring searches) and reuse the answer while the name is the same.
-		// Only the local player gets here, so one remembered name is enough.
-		static char classifiedName[ 64 ] = "";
-		static int classifiedFeel = CONTROLLER_FEEL_NONE;
+		// Classify a weapon's name once per local seat and reuse while unchanged.
+		static char classifiedName[ idGameLocal::MAX_LOCAL_SEATS ][ 64 ] = { "", "", "", "" };
+		static int classifiedFeel[ idGameLocal::MAX_LOCAL_SEATS ] = {
+			CONTROLLER_FEEL_NONE, CONTROLLER_FEEL_NONE, CONTROLLER_FEEL_NONE, CONTROLLER_FEEL_NONE
+		};
 		const char *name = spawnArgs.GetString( va( "def_weapon%d", currentWeapon ) );
-		if ( idStr::Cmp( name, classifiedName ) != 0 ) {
+		if ( idStr::Cmp( name, classifiedName[ seat ] ) != 0 ) {
 			idStr weaponName = name;
 			weaponName.ToLower();
 			if ( weaponName.Length() == 0 ) {
-				classifiedFeel = CONTROLLER_FEEL_NONE;
+				classifiedFeel[ seat ] = CONTROLLER_FEEL_NONE;
 			} else if ( weaponName.Find( "lightning" ) >= 0 || weaponName.Find( "gauntlet" ) >= 0 ) {
-				classifiedFeel = CONTROLLER_FEEL_BEAM;
+				classifiedFeel[ seat ] = CONTROLLER_FEEL_BEAM;
 			} else if ( weaponName.Find( "shotgun" ) >= 0 || weaponName.Find( "rocket" ) >= 0 || weaponName.Find( "grenade" ) >= 0 ||
 					weaponName.Find( "railgun" ) >= 0 || weaponName.Find( "dmg" ) >= 0 || weaponName.Find( "napalm" ) >= 0 ) {
-				classifiedFeel = CONTROLLER_FEEL_HEAVY;
+				classifiedFeel[ seat ] = CONTROLLER_FEEL_HEAVY;
 			} else {
-				classifiedFeel = CONTROLLER_FEEL_LIGHT;
+				classifiedFeel[ seat ] = CONTROLLER_FEEL_LIGHT;
 			}
 			// a name too long for the buffer never matches, and is classified each frame
-			idStr::Copynz( classifiedName, name, sizeof( classifiedName ) );
+			idStr::Copynz( classifiedName[ seat ], name, sizeof( classifiedName[ seat ] ) );
 		}
-		feel = classifiedFeel;
+		feel = classifiedFeel[ seat ];
 	}
 	const bool teamMatch = gameLocal.isMultiplayer && gameLocal.IsTeamGame();
-	sys->ControllerSetPlayerState( feel,
+	sys->ControllerSetPlayerStateForSeat( seat, feel,
 		gameLocal.isMultiplayer ? -1 : idMath::ClampInt( 0, 100, health ),
 		( teamMatch && !spectating ) ? team : -1 );
 }
@@ -12938,30 +12985,43 @@ to the stick alone, only while a stick moves. See ControllerAimAssist.h.
 // too (Player_ResetAimAssist): a quickload with the crosshair on a target
 // computed the same slowdown as the stale copy, wrote nothing, and left the
 // assistance off until the crosshair drifted.
-static openq4::AimAssistTrack aimAssistTrack;
-static float aimAssistPublishedSlow = 1.0f, aimAssistPublishedYaw = 0.0f, aimAssistPublishedPitch = 0.0f;
+static openq4::AimAssistTrack aimAssistTrack[ idGameLocal::MAX_LOCAL_SEATS ];
+static float aimAssistPublishedSlow[ idGameLocal::MAX_LOCAL_SEATS ] = { 1.0f, 1.0f, 1.0f, 1.0f };
+static float aimAssistPublishedYaw[ idGameLocal::MAX_LOCAL_SEATS ] = { 0.0f, 0.0f, 0.0f, 0.0f };
+static float aimAssistPublishedPitch[ idGameLocal::MAX_LOCAL_SEATS ] = { 0.0f, 0.0f, 0.0f, 0.0f };
 
 void Player_ResetAimAssist( void ) {
-	aimAssistTrack = openq4::AimAssistTrack();
-	aimAssistPublishedSlow = 1.0f;
-	aimAssistPublishedYaw = 0.0f;
-	aimAssistPublishedPitch = 0.0f;
+	for ( int i = 0; i < idGameLocal::MAX_LOCAL_SEATS; ++i ) {
+		aimAssistTrack[ i ] = openq4::AimAssistTrack();
+		aimAssistPublishedSlow[ i ] = 1.0f;
+		aimAssistPublishedYaw[ i ] = 0.0f;
+		aimAssistPublishedPitch[ i ] = 0.0f;
+		if ( usercmdGen != NULL ) {
+			usercmdGen->SetSeatAimAssist( i, 1.0f, 0.0f, 0.0f );
+		}
+	}
 }
 
 void idPlayer::UpdateAimAssist( void ) {
-	openq4::AimAssistTrack &track = aimAssistTrack;
-	float &publishedSlow = aimAssistPublishedSlow;
-	float &publishedYaw = aimAssistPublishedYaw;
-	float &publishedPitch = aimAssistPublishedPitch;
-	if ( gameLocal.GetLocalPlayer() != this || !gameLocal.isNewFrame ) {
+	if ( !IsLocalClient() || !gameLocal.isNewFrame ) {
 		return;
 	}
+	const int seat = idMath::ClampInt( 0, idGameLocal::MAX_LOCAL_SEATS - 1, LocalSeatIndex() );
+	openq4::AimAssistTrack &track = aimAssistTrack[ seat ];
+	float &publishedSlow = aimAssistPublishedSlow[ seat ];
+	float &publishedYaw = aimAssistPublishedYaw[ seat ];
+	float &publishedPitch = aimAssistPublishedPitch[ seat ];
 
-	static idCVar *cvAimAssist = NULL;
-	if ( cvAimAssist == NULL ) {
-		cvAimAssist = cvarSystem->Find( "in_aimAssist" );
+	int strength = 0;
+	if ( seat == 0 ) {
+		static idCVar *cvAimAssist = NULL;
+		if ( cvAimAssist == NULL ) {
+			cvAimAssist = cvarSystem->Find( "in_aimAssist" );
+		}
+		strength = cvAimAssist != NULL ? cvAimAssist->GetInteger() : cvarSystem->GetCVarInteger( "in_aimAssist" );
+	} else {
+		strength = cvarSystem->GetCVarInteger( va( "split_p%d_aimAssist", seat + 1 ) );
 	}
-	int strength = cvAimAssist != NULL ? cvAimAssist->GetInteger() : cvarSystem->GetCVarInteger( "in_aimAssist" );
 	if ( gameLocal.isMultiplayer && gameLocal.serverInfo.GetInt( "si_arenaCampaign" ) == 0 ) {
 		// A match: the server allows it up to a cap (si_aimAssist), none by
 		// default, and never under a competitive ruleset. An Arena match is
@@ -13066,17 +13126,26 @@ void idPlayer::UpdateAimAssist( void ) {
 		slow = level.guiSlow;
 	}
 
+	if ( usercmdGen != NULL ) {
+		usercmdGen->SetSeatAimAssist( seat, slow, follow.yaw, follow.pitch );
+	}
 	if ( slow != publishedSlow ) {
 		publishedSlow = slow;
-		cvarSystem->SetCVarFloat( "in_aimAssistSlow", slow );
+		if ( seat == 0 ) {
+			cvarSystem->SetCVarFloat( "in_aimAssistSlow", slow );
+		}
 	}
 	if ( follow.yaw != publishedYaw ) {
 		publishedYaw = follow.yaw;
-		cvarSystem->SetCVarFloat( "in_aimAssistYaw", follow.yaw );
+		if ( seat == 0 ) {
+			cvarSystem->SetCVarFloat( "in_aimAssistYaw", follow.yaw );
+		}
 	}
 	if ( follow.pitch != publishedPitch ) {
 		publishedPitch = follow.pitch;
-		cvarSystem->SetCVarFloat( "in_aimAssistPitch", follow.pitch );
+		if ( seat == 0 ) {
+			cvarSystem->SetCVarFloat( "in_aimAssistPitch", follow.pitch );
+		}
 	}
 }
 
@@ -13400,7 +13469,13 @@ void idPlayer::Think( void ) {
 			usercmdGen->SetSlowJoystick( zoom ? pm_zoomedSlow.GetInteger() : 100 );
 #else
 			if ( IsLocalClient() ) {
-				cvarSystem->SetCVarInteger( "pm_isZoomed", zoom ? pm_zoomedSlow.GetInteger() : 0 );
+				const int zoomedSlow = zoom ? pm_zoomedSlow.GetInteger() : 0;
+				if ( usercmdGen != NULL ) {
+					usercmdGen->SetSeatZoomed( LocalSeatIndex(), zoomedSlow );
+				}
+				if ( IsPrimaryLocalClient() ) {
+					cvarSystem->SetCVarInteger( "pm_isZoomed", zoomedSlow );
+				}
 			}
 #endif
 		}
@@ -14130,33 +14205,31 @@ void idPlayer::Killed( idEntity *inflictor, idEntity *attacker, int damage, cons
 
 // squirrel: Mode-agnostic buymenus
 	if ( gameLocal.isMultiplayer ) {
-		if ( gameLocal.mpGame.IsBuyingAllowedInTheCurrentGameMode() ) {
-			if ( gameLocal.mpGame.GetGameState()->GetMPGameState() != WARMUP ) {
-				/// Remove the player's armor
-				inventory.armor = 0;
+		if ( gameLocal.mpGame.IsBuyingAllowedRightNow() ) {
+			/// Remove the player's armor
+			inventory.armor = 0;
 
-				/// Preserve this player's weapons at the state of his death, to be restored on respawn
-				carryOverCurrentWeapon = currentWeapon;
-				inventory.carryOverWeapons = inventory.weapons;
+			/// Preserve this player's weapons at the state of his death, to be restored on respawn
+			carryOverCurrentWeapon = currentWeapon;
+			inventory.carryOverWeapons = inventory.weapons;
 
-				if ( attacker ) {
-					idPlayer* killer = NULL;
-					if ( attacker->IsType( idPlayer::Type ) ) {
-						killer = static_cast<idPlayer*>(attacker);
-						if ( killer == this ) {
-							// Killed by self
-							float cashAward = (float) gameLocal.mpGame.mpBuyingManager.GetIntValueForKey( "playerCashAward_killingSelf", 0 );
-							killer->GiveCash( cashAward );
-						}
-						else if ( gameLocal.IsTeamGame() && killer->team == team ) {
-							// Killed by teammate
-							float cashAward = (float) gameLocal.mpGame.mpBuyingManager.GetIntValueForKey( "playerCashAward_killingTeammate", 0 );
-							killer->GiveCash( cashAward );
-						} else {
-							// Killed by enemy
-							float cashAward = (float) gameLocal.mpGame.mpBuyingManager.GetOpponentKillCashAward();
-							killer->GiveCash( cashAward );
-						}
+			if ( attacker ) {
+				idPlayer* killer = NULL;
+				if ( attacker->IsType( idPlayer::Type ) ) {
+					killer = static_cast<idPlayer*>(attacker);
+					if ( killer == this ) {
+						// Killed by self
+						float cashAward = (float) gameLocal.mpGame.mpBuyingManager.GetIntValueForKey( "playerCashAward_killingSelf", 0 );
+						killer->GiveCash( cashAward );
+					}
+					else if ( gameLocal.IsTeamGame() && killer->team == team ) {
+						// Killed by teammate
+						float cashAward = (float) gameLocal.mpGame.mpBuyingManager.GetIntValueForKey( "playerCashAward_killingTeammate", 0 );
+						killer->GiveCash( cashAward );
+					} else {
+						// Killed by enemy
+						float cashAward = (float) gameLocal.mpGame.mpBuyingManager.GetOpponentKillCashAward();
+						killer->GiveCash( cashAward );
 					}
 				}
 			}
@@ -14313,7 +14386,7 @@ void idPlayer::Killed( idEntity *inflictor, idEntity *attacker, int damage, cons
 		if( PowerUpActive( POWERUP_CTF_STROGGFLAG ) || PowerUpActive( POWERUP_CTF_MARINEFLAG ) || PowerUpActive( POWERUP_CTF_ONEFLAG ) ) {
 			idPlayer* killer = (idPlayer*)attacker;
 			if ( killer != NULL && killer->IsType( idPlayer::GetClassType() ) && killer != this ) {
-				if ( killer->team != team ) {
+				if ( killer->team != team && gameLocal.mpGame.IsBuyingAllowedRightNow() ) {
 					// killing the flag carrier gives killer double cash
 					killer->GiveCash( (float) gameLocal.mpGame.mpBuyingManager.GetIntValueForKey( "playerCashAward_killingOpponentFlagCarrier", 0 ) );
 				}
@@ -17925,7 +17998,8 @@ void idPlayer::UpdatePresentationLook( void ) {
 
 	float inputYaw = 0.0f;
 	float inputPitch = 0.0f;
-	if ( usercmdGen == NULL || !usercmdGen->GetPresentationViewAngles( inputYaw, inputPitch ) ) {
+	const int seat = idMath::ClampInt( 0, idGameLocal::MAX_LOCAL_SEATS - 1, LocalSeatIndex() );
+	if ( usercmdGen == NULL || !usercmdGen->GetPresentationViewAnglesForSeat( seat, inputYaw, inputPitch ) ) {
 		return;
 	}
 	presentationLookInputYaw = inputYaw;
@@ -18224,7 +18298,10 @@ view.
 ===============
 */
 bool idPlayer::AllowsPresentationLook( void ) const {
-	if ( gameLocal.GetLocalPlayer() != this || health <= 0 || weaponWheelActive || IsInVehicle() ) {
+	if ( !IsLocalClient() || health <= 0 || weaponWheelActive || IsInVehicle() ) {
+		return false;
+	}
+	if ( gameLocal.IsSplitscreenActive() && !cvarSystem->GetCVarBool( "split_lateLook" ) ) {
 		return false;
 	}
 	if ( gameLocal.isMultiplayer ) {
@@ -19759,9 +19836,7 @@ void idPlayer::ClientPredictionThink( void ) {
 		return;
 	}
 
-	assert( gameLocal.localClientNum >= 0 );
-	idPlayer *p = gameLocal.GetClientByNum( gameLocal.localClientNum );
-	if ( p && p->spectating && p->spectator == entityNumber ) {
+	if ( IsSpectatedClient() ) {
 		LocalClientPredictionThink();
 		return;
 	}
@@ -20137,6 +20212,16 @@ void idPlayer::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 	decodedWeapons = msg.ReadBits( MAX_WEAPONS );
 	newWeaponSpawnId = msg.ReadBits( 32 );
 	newWeaponWorldSpawnId = msg.ReadBits( 32 );
+	// A model may arrive in a later snapshot. A live reference of the
+	// wrong class, however, invalidates the update before either is bound.
+	idEntityPtr<idEntity> model;
+	if ( ( newWeaponSpawnId && model.SetSpawnId( newWeaponSpawnId ) &&
+		   !model.GetEntity()->IsType( rvViewWeapon::GetClassType() ) ) ||
+		 ( newWeaponWorldSpawnId && model.SetSpawnId( newWeaponWorldSpawnId ) &&
+		   !model.GetEntity()->IsType( idAnimatedEntity::GetClassType() ) ) ) {
+		msg.MarkReadOverflowed();
+		return;
+	}
 	decodedSpectator = msg.ReadBits( idMath::BitsForInteger( MAX_CLIENTS ) );
 	if ( msg.IsReadOverflowed() || decodedSpectator < 0 || decodedSpectator >= MAX_CLIENTS ) {
 		gameLocal.Warning( "ReadFromSnapshot: invalid spectator %d", decodedSpectator );
@@ -22588,6 +22673,23 @@ void idPlayer::ResetCash()
 	ClampCash( minCash, maxCash );
 }
 
+/*
+================
+idPlayer::ResetBuyingLoadout
+
+openQ4: clears bought weapons, weapon mods, pending dead-buy carryovers and any
+latched warmup arsenal before a match boundary, map restart or team switch so
+SpawnToPoint never carries prior-match purchases into a fresh round or team.
+================
+*/
+void idPlayer::ResetBuyingLoadout( void ) {
+	inventory.carryOverWeapons = 0;
+	inventory.weapons = 0;
+	memset( inventory.weaponMods, 0, sizeof( inventory.weaponMods ) );
+	warmupArsenalGranted = false;
+	warmupArsenalRestoreWeapons = 0;
+}
+
 /**
  * Checks to see if the player can accept this item in their inventory
  *
@@ -22661,6 +22763,21 @@ float idPlayer::GetViewHeight(void) {
 // jmarshall end
 
 bool idPlayer::IsSpectatedClient( void ) const {
+	if ( gameLocal.activeSplitClientNum >= 0 ) {
+		idPlayer *viewer = gameLocal.GetClientByNum( gameLocal.activeSplitClientNum );
+		if ( viewer != NULL ) {
+			return viewer->spectating && viewer->spectator == entityNumber;
+		}
+	}
+	if ( gameLocal.numLocalSeats > 1 ) {
+		for ( int i = 0; i < gameLocal.numLocalSeats && i < idGameLocal::MAX_LOCAL_SEATS; ++i ) {
+			idPlayer *seatPlayer = gameLocal.GetClientByNum( gameLocal.localSeatClients[ i ] );
+			if ( seatPlayer != NULL && seatPlayer->spectating && seatPlayer->spectator == entityNumber ) {
+				return true;
+			}
+		}
+		return false;
+	}
 	idPlayer *localPlayer = gameLocal.GetLocalPlayer();
 	if ( !localPlayer ) {
 		return false;

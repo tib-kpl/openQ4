@@ -330,7 +330,7 @@ def check_engine() -> None:
             and "idPrivateCommand::NamesAdminPassword( commandText )" in read("src/framework/CVarSystem.cpp"),
             "a password typed after 'admin' by mistake makes the line private")
     copy = function_body(server, "bool idAsyncServer::CopyClientAddress( int clientNum, char *out, int outSize ) const")
-    require("clientNum == localClientNum" in copy and "SCS_FREE" in copy, "the listen server's own player has no network address")
+    require("IsLocalSeatClient( clientNum )" in copy and "SCS_FREE" in copy, "local seats have no network address")
     system = read("src/framework/async/NetworkSystem.cpp")
     require("idAsyncNetwork::server.CopyClientAddress( clientNum, clientAddress, sizeof( clientAddress ) );" in
             function_body(system, "const char *idNetworkSystem::GetClientAddress( int clientNum )"),

@@ -379,3 +379,27 @@ comparison on the road seam, brush sides, zero-area and constant mappings, and
 like a 10×10 subdivided patch. A control built with id's fit must accept the
 road seam. Clang, Clang ASan+UBSan and MSVC pass; both GitHub validation
 workflows and the local validation runner include it.
+
+## Cryogenic Facility world leak (#309)
+
+On Windows x64 at `7da90350d`, `dmap game/m08_cryofac.map` reproduced the
+[reported 34-point trail](https://github.com/openQ4/openQ4/issues/309#issuecomment-8107745619)
+byte for byte with both the attached source and the installed Awakening map,
+without hidef2k. Read the trail from the outside in. The log names the first
+entity whose flood reached the outside, `item_health_large_24`. The trail ends
+at `item_health_large_25` because `PlaceOccupant` updates the occupant of a
+previously flooded leaf. Both pickups can stay in place.
+
+The trail enters brush 1239 at `(176 -1146 1024)`. Its top face uses
+`textures/common/black`, which the retail `materials/temp_guis.mtr` declares
+translucent. `SetBrushContents` requires every side to be opaque for the brush
+to seal the world. In a copy of the attachment, change only the
+`( 0 0 1 -1024 )` face of worldspawn primitives 1235, 1236 and 1239 to
+`textures/common/caulk` (lines 16014, 16026 and 16062). Leave primitive 2899
+alone. Each two-face combination still leaked through the remaining brush.
+
+With all three changes the full build produced 24 world areas, a `.proc`,
+a `.cm` and five AAS files with geometry CRC `3408262709`. A short single-player
+run loaded the rebuilt level and found both pickups at their authored positions.
+The [M05 leak](aas-compiler.md#bio-processing-navigation-leak-304) occurs later,
+after the world has sealed.

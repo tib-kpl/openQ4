@@ -269,10 +269,10 @@ def validate_wiring() -> None:
     require_order(motion, "SDL3_JoinMouseMotionRun(event.motion);", "SDL3_ConsumeMouseDelta(event.motion.xrel", "joined before consumed")
     require_order(motion, "SDL3_JoinMouseMotionRun(event.motion);", "SDL3_QueueRetainedPointer(event.motion.x", "joined before the retained pointer")
     gamepad = pump[pump.index("case SDL_EVENT_GAMEPAD_AXIS_MOTION:"):pump.index("case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:")]
-    require_order(gamepad, "!SDL3_ControllerAxesCurrent(s_sdlGamepadId)", "SDL3_UpdateGamepadAxes(eventTime);", "gamepad axes sampled once a cycle")
+    require_order(gamepad, "!SDL3_ControllerAxesCurrent(sampleKey)", "SDL3_UpdateGamepadAxes(eventTime);", "gamepad axes sampled once a cycle")
     require_order(gamepad, "SDL3_UpdateGamepadAxes(eventTime);", "SDL3_GamepadAxisIsUse(source->pad, event.gaxis.axis)", "use is still judged per event")
     joystick = pump[pump.index("case SDL_EVENT_JOYSTICK_AXIS_MOTION:"):pump.index("case SDL_EVENT_FINGER_DOWN:")]
-    require_order(joystick, "!SDL3_ControllerAxesCurrent(s_sdlJoystickId)", "SDL3_UpdateJoystickAxes();", "joystick axes sampled once a cycle")
+    require_order(joystick, "!SDL3_ControllerAxesCurrent(sampleKey)", "SDL3_UpdateJoystickAxes();", "joystick axes sampled once a cycle")
     if "s_controllerAxesDevice = 0;" not in function_body(source, "static void SDL3_ClearJoystickAxisStateUnlocked(void) {"):
         raise AssertionError("clearing the axes must invalidate the cycle's sample")
     if "SDL3_NoteControllerAxesSampled(s_sdlGamepadId);" not in function_body(source, "static void SDL3_UpdateGamepadAxes(int eventTime) {"):

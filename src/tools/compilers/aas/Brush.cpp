@@ -812,7 +812,7 @@ idBrush::AddBevelsForAxialBox
 #define BRUSH_BEVEL_EPSILON		0.1f
 
 void idBrush::AddBevelsForAxialBox( void ) {
-	int axis, dir, i, j, k, l, order;
+	int axis, dir, i, j, k, l;
 	idBrushSide *side, *newSide;
 	idPlane plane;
 	idVec3 normal, vec;
@@ -822,10 +822,9 @@ void idBrush::AddBevelsForAxialBox( void ) {
 	assert( windingsValid );
 
 	// add the axial planes
-	order = 0;
 	for ( axis = 0; axis < 3; axis++ ) {
 
-		for ( dir = -1; dir <= 1; dir += 2, order++ ) {
+		for ( dir = -1; dir <= 1; dir += 2 ) {
 
 			// see if the plane is already present
 			for ( i = 0; i < sides.Num(); i++ ) {
@@ -856,6 +855,24 @@ void idBrush::AddBevelsForAxialBox( void ) {
 	// if the brush is pure axial we're done
 	if ( sides.Num() == 6 ) {
 		return;
+	}
+
+	// For a prism extruded along a coordinate axis, expanding by a box
+	// expands the cross-section by a rectangle and extends the two caps.
+	// Only the original and axial directions are needed. Keep the axial
+	// tolerance above unchanged.
+	// Use the plane normals here: roundoff in clipped winding endpoints
+	// can turn a straight edge into a spurious slanted bevel (#304).
+	for ( axis = 0; axis < 3; axis++ ) {
+		for ( i = 0; i < sides.Num(); i++ ) {
+			const idPlane &face = sides[i]->plane;
+			if ( face.Normal()[axis] != 0.0f && face.Type() >= PLANETYPE_TRUEAXIAL ) {
+				break;
+			}
+		}
+		if ( i == sides.Num() ) {
+			return;
+		}
 	}
 
 	// test the non-axial plane edges

@@ -130,7 +130,7 @@ RUNFRAME_ANCHORS = (
     "msec = UpdateTime( CLIENT_FRAME_CLAMP_MSEC );",
     "predictionMargin.Frame( clientTime, msec, CLIENT_FRAME_CLAMP_MSEC, AsyncClient_PredictionCoverMsec( gameFrame ) );",
     "usercmdsSentThisFrame = 0;\n\twhile ( gameTimeResidual + clientPredictTime >= AsyncClient_NextGameFrameMsec( gameFrame ) ) {",
-    "AsyncClient_UsercmdsPerPacket( idAsyncNetwork::clientUsercmdBackup.GetInteger(),\n\t\tusercmdsSentThisFrame );",
+    "AsyncClient_UsercmdsPerPacket( idAsyncNetwork::clientUsercmdBackup.GetInteger(),\n\t\t\tusercmdsSentThisFrame );",
     "const int CLIENT_FRAME_CLAMP_MSEC\t\t= 100;",
 )
 

@@ -80,7 +80,10 @@ struct idPlayer:idEntity {
 };
 struct Common {const char* GetLocalizedString(const char* s){return s;}template<class... T>void DPrintf(T...){}template<class... T>void Printf(T...){}template<class... T>void Warning(T...){}} commonObject,*common=&commonObject;
 struct Commands {std::vector<std::string> commands;void BufferCommandText(int,const char* s){commands.emplace_back(s);}} commandsObject,*cmdSystem=&commandsObject;
-struct Network {std::vector<idBitMsg> sent;void ClientSendReliableMessage(const idBitMsg& m){sent.push_back(m);}} networkObject,*networkSystem=&networkObject;
+struct Network {std::vector<idBitMsg> sent;int seat=-1;
+    void ClientSendReliableMessage(const idBitMsg& m){sent.push_back(m);}
+    void ClientSendReliableMessageForClient(int client,const idBitMsg& m){seat=client;ClientSendReliableMessage(m);}
+} networkObject,*networkSystem=&networkObject;
 struct voteStruct_t {int m_fieldFlags=0,m_kick=-1;idStr m_map;int m_gameType=0,m_timeLimit=0,m_fragLimit=0,m_tourneyLimit=0,m_captureLimit=0,m_buying=0,m_teamBalance=0,m_controlTime=0,
     m_roundLimit=0,m_ruleset=0,m_instagib=0,m_overtime=0;};
 struct serverAdminData_t {bool restartMap=false;idStr mapName;int gameType=0,captureLimit=0,fragLimit=0,tourneyLimit=0,timeLimit=0,controlTime=0,buying=0;
@@ -136,12 +139,14 @@ struct idMultiplayerGame {
     }
 };
 struct Game {
+    int activeViewClient=0;
+    int ActiveViewClientNum() const { return activeViewClient; }
     bool isClient=false,isServer=true,isListenServer=false,team=true;
     int numClients=MAX_CLIENTS,localClientNum=0,time=100;
     idEntity* entities[MAX_CLIENTS]={};unsigned generations[MAX_CLIENTS]={};
     idDict serverInfo,userInfo[MAX_CLIENTS];idMultiplayerGame mpGame;
     int GetSpawnId(const idEntity* e)const{return int((generations[e->entityNumber]<<12)|unsigned(e->entityNumber));}
-    idPlayer* GetLocalPlayer(){return static_cast<idPlayer*>(entities[0]);}
+    idPlayer* GetLocalPlayer(){return static_cast<idPlayer*>(entities[ActiveViewClientNum()]);}
     idPlayer* GetClientByNum(int i){return static_cast<idPlayer*>(entities[i]);}
     idDict* GetUserInfo(int i){return &userInfo[i];}
     bool IsTeamGame()const{return team;}
@@ -179,7 +184,13 @@ int main(){
         assert(players[0].IsPlayerMuted(31)&&networkObject.sent.empty());m.ClientVoiceMute(31,false);
     }
     g.serverInfo.values["si_uiTargetProtocol"]="2";
-    m.ClientVoiceMute(31,true);assert(networkObject.sent.size()==1);
+    // A second local player must mute and send from their own seat.
+    g.activeViewClient=1;
+    m.ClientVoiceMute(31,true);
+    assert(networkObject.sent.size()==1 && networkObject.seat==1);
+    assert(players[1].IsPlayerMuted(31) && !players[0].IsPlayerMuted(31));
+    players[1].MutePlayer(31,false);
+    g.activeViewClient=0;
     auto packet=networkObject.sent.back();assert(packet.bytes.size()==7&&packet.bytes[0]==GAME_RELIABLE_MESSAGE_VOICECHAT_MUTING);
     packet.bytes.erase(packet.bytes.begin());g.isClient=false;g.isServer=true;
     Receive(1,packet);assert(players[1].IsPlayerMuted(31));

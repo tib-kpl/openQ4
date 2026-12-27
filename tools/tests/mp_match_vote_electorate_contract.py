@@ -68,7 +68,7 @@ struct Common {
 } commonObject, *common = &commonObject;
 struct Network {
     void ServerSendReliableMessage(int, const idBitMsg&) {}
-    void ClientSendReliableMessage(const idBitMsg&) {}
+    void ClientSendReliableMessageForClient(int, const idBitMsg&) {}
 } networkObject, *networkSystem = &networkObject;
 struct Rules {
     bool managed = false;

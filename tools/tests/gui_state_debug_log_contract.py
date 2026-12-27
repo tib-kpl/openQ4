@@ -174,6 +174,9 @@ public:
 } commonObject;
 static idCommon *common = &commonObject;
 
+struct Renderer {
+    bool GetUIViewportOverride(int&,int&,int&,int&) const { return false; }
+} renderer, *renderSystem=&renderer;
 class idUserInterfaceLocal {
 public:
     void SetStateString(const char *varName, const char *value);
@@ -186,7 +189,16 @@ public:
     struct Peer {
         std::string key, value;
         void ForwardState(const char *name, const char *stored) { key = name; value = stored; }
-    } peer, essentialPeer, *remastered = &peer, *essentialHud = &essentialPeer;
+    } peer, essentialPeer, *essentialHud = &essentialPeer;
+    using idRemasteredHud = Peer;
+    static constexpr int MAX_REMASTERED_SLOTS=4;
+    idRemasteredHud* remasteredSlots[MAX_REMASTERED_SLOTS]={&peer};
+    idRemasteredHud*& remastered=remasteredSlots[0];
+    bool AnyRemasteredHud() const {
+        for (auto* hud : remasteredSlots) if (hud) return true;
+        return false;
+    }
+    idRemasteredHud* ActiveRemasteredHud() const { return remastered; }
 };
 '''
 

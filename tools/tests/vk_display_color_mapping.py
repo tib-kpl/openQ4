@@ -120,6 +120,7 @@ static bool VK_Exec_DefaultTransferSrc(){return vkExecVROutputActive||(!vkExec.w
 int queueIdles=0,pipelineDestroys=0;
 int vkQueueWaitIdle(int){++queueIdles;return VK_SUCCESS;}
 void vkDestroyPipeline(int,VkPipeline,void*){++pipelineDestroys;}
+static void VK_Exec_PassTraceNoteDraw(){}
 struct CVar {float value=1;float GetFloat()const{return value;}bool GetBool()const{return value!=0.f;}} r_brightness,r_gamma,r_dither{0},r_ditherStrength{1};
 namespace idMath {
 float ClampFloat(float a,float b,float v){return std::clamp(v,a,b);}

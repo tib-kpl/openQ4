@@ -25,7 +25,7 @@ STR = r'''
 '''
 IMAGE = r'''
  bool scratchImage=false,allowDownSize=true,levelLoadReferenced=false,referencedOutsideLevelLoad=false,retainedInLru=false;int scratchRequestedSamples=-1;
- int usage=0,filter=0,repeat=0,cubeFiles=0;unsigned flags=0;unsigned texnum=1;
+ int usage=0,filter=0,repeat=0,cubeFiles=0;unsigned flags=0;unsigned texnum=1;uint64_t storageGeneration=0;
  int GetFilter()const{return filter;}int GetRepeat()const{return repeat;}
  int GetUploadWidth()const{return opts.width;}int GetUploadHeight()const{return opts.height;}
  void ActuallyLoadImage(bool){++metadataNative;loaded=true;}
@@ -154,6 +154,11 @@ def unit(repository, changes=None):
     support=support.replace('bool IsFileBacked()const{return file;}','bool IsFileBacked()const{return file&&!scratchImage&&!opts.isPersistant;}')
     support=support.replace('struct Images {','struct idImageManager {'+MANAGER).replace('static Images* globalImages','static idImageManager* globalImages')
     support=support.replace('struct Decls {','struct Decls {void MediaPrint(const char*,...){}')
+    # The metadata tests exercise allocation on a split-resize cache miss.
+    support += """
+static bool vkSplitResizeParking=false;
+static bool VK_Image_TrySwapOrParkSplitResize(const idImage*,unsigned&,idImageOpts&,uint64_t&,int,int,int,int){return false;}
+"""
     methods=[]
     for file,signature in [('ImageManager.cpp','idImage\t*idImageManager::ImageFromFile('),('ImageManager.cpp','idImage *idImageManager::ImageHandleDeferred('),('ImageManager.cpp','idImage * idImageManager::ScratchImage('),('Image_load.cpp','void idImage::AllocImage( const idImageOpts'),('Image_load.cpp','void idImage::SetSamplerState('),('Image_load.cpp','void idImage::UploadScratch('),('Image_intrinsic.cpp','void idImage::MakeDefault(')]:
         methods.append(method(sources[file],signature))
@@ -191,9 +196,9 @@ def main():
             ('depth-copy-metadata','Image_load.cpp','if ( ( !hasDepthStorage || opts.width != imageWidth || opts.height != imageHeight || IsFileBacked() ) && !R_ImagePolicyContentMutation() ) return false;','(void)0;'),
             ('sampler','Image_load.cpp','if ( !R_ImagePolicyContentMutation() ) return;\n\tfilter = tf;','filter = tf;'),
             ('resize-gl','OpenGL/gl_Image.cpp','if ( !R_ImagePolicyContentMutation() ) return;\n\topts.width = width;','opts.width = width;'),
-            ('resize-vk','Vulkan/vk_Image.cpp','if ( !R_ImagePolicyContentMutation() ) return;\n\tR_RenderThread_Sync( "image" );\n\topts.width = width;','R_RenderThread_Sync( "image" );\n\topts.width = width;'),
+            ('resize-vk','Vulkan/vk_Image.cpp','if ( !R_ImagePolicyContentMutation() ) return;\n\tif ( VK_Image_TrySwapOrParkSplitResize(','if ( VK_Image_TrySwapOrParkSplitResize('),
             ('respecify-gl','OpenGL/gl_Image.cpp','if ( width <= 0 || height <= 0 || !R_ImagePolicyContentMutation() ) return;\n\topts.format = FMT_RGBA8;','if ( width <= 0 || height <= 0 ) return;\n\topts.format = FMT_RGBA8;'),
-            ('respecify-vk','Vulkan/vk_Image.cpp','if ( width <= 0 || height <= 0 || !R_ImagePolicyContentMutation() ) return;\n\tR_RenderThread_Sync( "image" );\n\topts.format = FMT_RGBA8;','if ( width <= 0 || height <= 0 ) return;\n\tR_RenderThread_Sync( "image" );\n\topts.format = FMT_RGBA8;'),
+            ('respecify-vk','Vulkan/vk_Image.cpp','if ( width <= 0 || height <= 0 || !R_ImagePolicyContentMutation() ) return;\n\tif ( VK_Image_TrySwapOrParkSplitResize(','if ( width <= 0 || height <= 0 ) return;\n\tif ( VK_Image_TrySwapOrParkSplitResize('),
             ('persistent-options','Image_load.cpp','if ( ( filter != tf || repeat != tr || !( opts == imgOpts ) || defaulted || !imgOpts.isPersistant ) && !R_ImagePolicyContentMutation() ) return;','if ( !imgOpts.isPersistant && !R_ImagePolicyContentMutation() ) return;'),
         ]]
     out=Path(tempfile.mkdtemp(prefix='image-metadata-',dir=root/'.tmp'));env=dict(os.environ,TEMP=str(out),TMP=str(out),TMPDIR=str(out));compiler=args.compiler or next((p for n in ['clang++','g++','c++'] if(p:=shutil.which(n))),None);assert compiler

@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -201,7 +202,12 @@ def live_adapter_contracts(
         "outMsg.WriteString( suffixed_name )",
         "sender authorization before managed text serialization",
     )
-    managed_case = chat[chat.find("case 2:") :]
+    send_once = function_body(chat, "auto sendChatOnce =", "split-screen chat delivery")
+    require_before(
+        send_once, "ServerGetClientTransportOwner( recipient )",
+        "ServerSendReliableMessage( transportSlot, outMsg )", "chat transport selection",
+    )
+    managed_case = chat[chat.index("case 2:") :].split("} else if ( !p ||", 1)[0]
     require_before(
         managed_case,
         "BuildManagedTeamCommunicationBinding( i, managedRecipient )",
@@ -211,7 +217,7 @@ def live_adapter_contracts(
     policy_at = managed_case.find(
         "MPMatchMayReceiveManagedTeamText( matchSession, managedSender"
     )
-    delivery_at = managed_case.find("ServerSendReliableMessage( i, outMsg )", policy_at)
+    delivery_at = managed_case.find("sendChatOnce( i )")
     if policy_at < 0 or delivery_at < 0 or policy_at >= delivery_at:
         raise AssertionError("managed text policy must dominate network delivery")
 
@@ -523,7 +529,7 @@ def source_discovery_contract() -> None:
     lister = ROOT / "tools/build/list_sources.py"
     listed = subprocess.run(
         [
-            os.environ.get("PYTHON", "python"),
+            os.environ.get("PYTHON", sys.executable),
             str(lister),
             str(ROOT / "src"),
             "game",

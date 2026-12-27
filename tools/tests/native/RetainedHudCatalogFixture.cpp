@@ -192,6 +192,22 @@ template <typename T> struct idList {
 	T &operator[]( int index ) { return items[index]; }
 	~idList() { for ( auto *item : items ) delete item; }
 };
+struct Renderer {
+	int slot = 0;
+	int GetActiveViewSlot() const { return slot; }
+} renderer, *renderSystem = &renderer;
+struct idMath {
+	static int ClampInt(int low, int high, int value) { return value < low ? low : value > high ? high : value; }
+};
+struct idStr : std::string {
+	using std::string::string;
+	void Append(const std::string& text) { append(text); }
+};
+static std::string va(const char* format, int slot) {
+	char result[32];
+	std::snprintf(result, sizeof(result), format, slot);
+	return result;
+}
 struct idStrList {
 	std::vector<std::string> items;
 	int FindIndex( const char *text ) const {
@@ -357,8 +373,14 @@ static void CheckManager() {
 	manager.PrecacheHudPrimitives( "native/hit-marker" );
 	Expect( manager.generatedHuds.Num() == 1, "the stock interface precaches nothing" );
 	retainedInterface = true;
-	for ( int i = 0; i < 20; i++ ) manager.GeneratedHud( ( "native/source-" + std::to_string( i ) ).c_str() );
-	Expect( manager.generatedHuds.Num() == 16, "at most 16 generated HUDs" );
+	renderer.slot = 1;
+	auto *second = manager.GeneratedHud( "native/damage-numbers" );
+	Expect( second && second != manager.generatedHuds[0], "each seat owns its own HUD" );
+	Expect( manager.GeneratedHud( "native/damage-numbers" ) == second, "the second seat reuses its HUD" );
+	renderer.slot = 0;
+	Expect( manager.GeneratedHud( "native/damage-numbers" ) == manager.generatedHuds[0], "return to the first HUD" );
+	for ( int i = 0; i < 68; i++ ) manager.GeneratedHud( ( "native/source-" + std::to_string( i ) ).c_str() );
+	Expect( manager.generatedHuds.Num() == 64, "at most 64 generated HUDs across four seats" );
 }
 
 template <typename Player> static std::vector<std::string> Spawn( int entity, int local ) {

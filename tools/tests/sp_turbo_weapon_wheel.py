@@ -188,6 +188,8 @@ using Sint16=short;
 // through the cvar system.
 struct {void SetBool(bool v){vars.SetCVarBool("ui_radialStickActive",v);}} ui_radialStickActive;
 struct idUsercmdGenLocal {
+    openq4::FlickStickState flickStick;
+    bool StickFlickDelta(const int*,bool,openq4::FlickStickState&,float,float&){return false;}
     int joystickAxis[6]{};Usercmd cmd;idAngles viewangles;bool run=false,strafe=false;float zoom=1;
     // The held scoreboard's stick scrolling (14.14): scrolled rows, never pitch.
     bool scoreboardScrolls=false;int scoreboardStickDirection=0,scoreboardStickRepeat=0,scrolled=0;
