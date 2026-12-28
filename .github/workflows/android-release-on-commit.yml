@@ -48,7 +48,7 @@ jobs:
       version: ${{ needs.metadata.outputs.version }}
     secrets: inherit
 
-  # The same build with pak2's loadscreens as DXT1 DDS only: roughly 350 MB instead of 800.
+  # The same build with pak2's loadscreens as half-size DXT1 DDS only: roughly 200 MB instead of 800.
   android-lite:
     name: Android APK (lite)
     needs: metadata
@@ -87,6 +87,6 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --target "${GITHUB_SHA}" \
             --title "openQ4 Android ${VERSION}" \
-            --notes "Android build of commit ${GITHUB_SHA}. Install the signed APK; it needs your own Quake 4 game files. The -lite APK is the same build with smaller loadscreens (DXT1 only): about 450 MB lighter." \
+            --notes "Android build of commit ${GITHUB_SHA}. Install the signed APK; it needs your own Quake 4 game files. The -lite APK is the same build with smaller loadscreens (DXT1 only, at half size): about 550 MB lighter." \
             --latest=false \
             "${RUNNER_TEMP}"/android/*.apk "${RUNNER_TEMP}"/android-lite/*.apk             "${RUNNER_TEMP}"/android/*-dependency-sources.tar.xz
