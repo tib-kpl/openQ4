@@ -57,7 +57,7 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
         final SetupTask<DocumentExport.Result> export = new SetupTask<>(callback -> delivery.post(callback));
         final SharedPreferences prefs;
         Uri source;
-        boolean consumed, exporting, closing, relaunch, persistentSource;
+        boolean consumed, exporting, closing, relaunch, persistentSource, autoLaunch;
         int armedKind;
         int picking, notice;
         SetupWork activeWork;
@@ -93,6 +93,8 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
     private boolean layoutPage;
     private Boolean diagnosticLaunch;	// requested multiplayer flag, or null
     private boolean diagnosticCheckStarted;
+    /** Installed archives are there but no complete check is on record (an update, a moved volume): check once, then play. */
+    private boolean autoCheckStarted;
     private boolean diagnosticHold;
     private final Handler refresh = new Handler(Looper.getMainLooper());
     private final Runnable refreshState = () -> { if (started) changed(session.task.state()); };
@@ -201,6 +203,21 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
     private boolean dataReady(SetupTask.State<RetailData.Report> state) {
         if (state.status == SetupTask.Status.SUCCEEDED) return state.result != null && state.result.ready();
         return state.status == SetupTask.Status.IDLE && trusted();
+    }
+
+    /** Setup was not asked for (from the game, a page shortcut or a diagnostic run). */
+    private boolean wantsDirectLaunch() {
+        Intent intent = getIntent();
+        if (intent == null || intent.getBooleanExtra(EXTRA_SHOW_MENU, false) || intent.getStringExtra(EXTRA_PAGE) != null) return false;
+        return diagnosticLaunch == null && !diagnosticHold && session.prefs.getBoolean("language_chosen", false);
+    }
+
+    /** Archives are installed on the chosen volume, yet no check is on record: nothing else would ever repair that. */
+    private boolean autoCheckWanted(SetupTask.State<RetailData.Report> state, boolean busy, boolean game) {
+        if (autoCheckStarted || busy || game || !available() || state.status != SetupTask.Status.IDLE) return false;
+        if (!wantsDirectLaunch() || session.prefs.getBoolean("pending", false) || session.exporting || trusted()) return false;
+        File external = retailRoot();
+        return external != null && !VerifiedData.fingerprint(new File(external, "q4base")).isEmpty();
     }
 
     /** Verified data and nothing asking for the menu: go straight to the game, as the last session played. */
@@ -792,6 +809,15 @@ public final class LauncherActivity extends Activity implements SetupTask.Observ
             // The ordinary installed-data check, once; the launch follows its success.
             diagnosticCheckStarted = true;
             refresh.post(() -> run(false));
+        }
+        if (session.autoLaunch && !busy && (state.status == SetupTask.Status.FAILED || state.status == SetupTask.Status.CANCELLED))
+            session.autoLaunch = false;
+        if (autoCheckWanted(state, busy, game)) {
+            autoCheckStarted = true; session.autoLaunch = true;
+            refresh.post(() -> run(false));
+        } else if (session.autoLaunch && ready && !game && available() && wantsDirectLaunch()) {
+            session.autoLaunch = false;
+            refresh.post(() -> launch(session.prefs.getBoolean("last_multiplayer", false)));
         }
         sp.setEnabled(available()); mp.setEnabled(available());
         progress.setVisibility(busy && !game ? View.VISIBLE : View.GONE);
