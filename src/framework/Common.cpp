@@ -6559,6 +6559,40 @@ static std::atomic<bool> openQ4_singleplayerGameModuleReady( false );
 
 /*
 =================
+Common_RememberCampaign
+
+Android starts in the campaign the player left: a switch to The Awakening
+re-parses every decl and takes minutes on a handheld, so the next launch mounts
+it directly instead (OpenQ4Activity reads this marker before it builds the
+engine's arguments, and removes it; the engine writes it again once start-up
+has finished, so a start that fails does not repeat). A mod over either
+campaign is not remembered.
+=================
+*/
+static void Common_RememberCampaign( void ) {
+#if defined( __ANDROID__ ) && !defined( OPENQ4_SIGMATOUCH ) && !defined( ID_DEDICATED )
+	const char *gameDir = fileSystem->GetActiveGameDir();
+	const char *campaign = NULL;
+	if ( !idStr::Icmp( gameDir, "q4xbase" ) ) {
+		campaign = "awakening";
+	} else if ( !idStr::Icmp( gameDir, "baseoq4" ) ) {
+		campaign = "quake4";
+	}
+	const char *saveRoot = cvarSystem->GetCVarString( "fs_savepath" );
+	if ( campaign == NULL || saveRoot[ 0 ] == ' ' ) {
+		return;
+	}
+	idStr path = idStr( saveRoot ) + "/lastcampaign.txt";
+	FILE *marker = fopen( path.c_str(), "wb" );
+	if ( marker != NULL ) {
+		fputs( campaign, marker );
+		fclose( marker );
+	}
+#endif
+}
+
+/*
+=================
 idCommonLocal::RemountCampaign
 
 Switches the single-player campaign (Quake 4 and The Awakening, with or without
@@ -6660,6 +6694,7 @@ bool idCommonLocal::RemountCampaign( const char *gameDir, const char *gameBase )
 	WriteConfiguration();
 	fileSystem->SetIsFileLoadingAllowed( wasFileLoadingAllowed );
 
+	Common_RememberCampaign();
 	Printf( "CAMPAIGN_SWITCH end to=%s awakening=%d msec=%d (unload %d, mount %d, decls %d, game %d, media %d)\n",
 		fileSystem->GetActiveGameDir(), FS_AwakeningActive() ? 1 : 0, Sys_Milliseconds() - start,
 		unloadMsec, mountMsec, declMsec, gameMsec, mediaMsec );
@@ -9910,6 +9945,7 @@ void idCommonLocal::Init( int argc, const char **argv, const char *cmdline ) {
 		ClearCommandLine();
 
 		com_fullyInitialized = true;
+		Common_RememberCampaign();
 	}
 
 	catch( idException & ) {

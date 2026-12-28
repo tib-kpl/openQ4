@@ -302,6 +302,30 @@ public final class OpenQ4Activity extends SDLActivity {
         }).start();
     }
 
+    /**
+     * The campaign the player left (written by the engine once it has started): a switch to
+     * The Awakening takes minutes on a handheld, so it is mounted directly. The marker is
+     * removed here and written again after a successful start, so a failed start falls back.
+     */
+    private static String startupGameDir(File saveRoot, boolean multiplayer) {
+        File marker = new File(saveRoot, "lastcampaign.txt");
+        String campaign = "";
+        try {
+            if (marker.isFile()) {
+                try (InputStream in = new java.io.FileInputStream(marker)) {
+                    byte[] buffer = new byte[64];
+                    int length = in.read(buffer);
+                    campaign = length > 0 ? new String(buffer, 0, length, java.nio.charset.StandardCharsets.UTF_8).trim() : "";
+                }
+                //noinspection ResultOfMethodCallIgnored
+                marker.delete();
+            }
+        } catch (IOException | RuntimeException ignored) {
+            campaign = "";
+        }
+        return !multiplayer && "awakening".equals(campaign) ? "q4xbase" : "baseoq4";
+    }
+
     /** Records the trim level for the engine; only stores an atomic, so it is safe on the UI thread. */
     private static native void nativeTrimMemoryLevel(int level);
 
@@ -433,7 +457,7 @@ public final class OpenQ4Activity extends SDLActivity {
                 "+set", "fs_basepath", retailRoot.getAbsolutePath(),
                 "+set", "fs_savepath", saveRoot.getAbsolutePath(),
                 "+set", "fs_cachepath", (cacheRoot != null ? cacheRoot : getCacheDir()).getAbsolutePath(),
-                "+set", "fs_game", "baseoq4",
+                "+set", "fs_game", startupGameDir(saveRoot, multiplayer),
                 "+set", "si_gameType", multiplayer ? "DM" : "singleplayer",
                 "+set", "ui_autoJoin", "0",
                 "+set", "r_renderApi", "gles",
