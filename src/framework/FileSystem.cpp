@@ -10202,6 +10202,16 @@ void idFileSystemLocal::FindMapScreenshot( const char *path, char *buf, int len 
 	
 	idStr::snPrintf( buf, len, "gfx/guis/loadscreens/%s.tga", mapname.c_str() );
 	if ( ReadFile( buf, NULL, NULL ) == -1 ) {
+		// A package that stores its loadscreens in a smaller format (the lite
+		// Android APK ships JPEGs) names the same picture with another extension.
+		static const char *const otherFormats[] = { "jpg", "png", "dds" };
+		for ( int i = 0; i < static_cast<int>( sizeof( otherFormats ) / sizeof( otherFormats[ 0 ] ) ); i++ ) {
+			idStr::snPrintf( buf, len, "gfx/guis/loadscreens/%s.%s", mapname.c_str(), otherFormats[ i ] );
+			if ( ReadFile( buf, NULL, NULL ) != -1 ) {
+				return;
+			}
+		}
+		idStr::snPrintf( buf, len, "gfx/guis/loadscreens/%s.tga", mapname.c_str() );
 		// try to extract from an addon
 		file = OpenFileReadFlags( buf, FSFLAG_SEARCH_ADDONS );
 		if ( file ) {

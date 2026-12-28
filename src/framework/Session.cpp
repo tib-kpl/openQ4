@@ -7866,7 +7866,7 @@ void idSessionLocal::LoadLoadingGui( const char *mapName ) {
 		if ( loadImage[0] ) {
 			loadingBackground = loadImage;
 		} else if ( idStr::Icmp( loadGuiOverride, "guis/loading/intro.gui" ) == 0 &&
-				Session_FileExistsInSearchPaths( "gfx/guis/loadscreens/e3_load.tga" ) ) {
+				( Session_FileExistsInSearchPaths( "gfx/guis/loadscreens/e3_load.tga" ) || Session_FileExistsInSearchPaths( "gfx/guis/loadscreens/e3_load.jpg" ) ) ) {
 			loadingBackground = "gfx/guis/loadscreens/e3_load";
 		} else {
 			// Match MP levelshot fallback behavior (including addon extraction).
