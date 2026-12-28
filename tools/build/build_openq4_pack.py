@@ -19,8 +19,11 @@ from openq4_pak import (
     advance_mtime_ns,
     copy_file_if_changed,
     create_game_pk4,
+    PAK2_NAME,
     inspect_game_pk4,
+    lite_loadscreens_requested,
     pack_source_digest,
+    strip_lite_loadscreen_tgas,
     write_pk4_from_entries,
 )
 
@@ -178,6 +181,14 @@ def main(argv: list[str]) -> int:
     except (OSError, ValueError, KeyError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+
+    if pak_name == PAK2_NAME and lite_loadscreens_requested():
+        if args.prebuilt_dir:
+            print("error: a lite loadscreen pack cannot come from --prebuilt-dir", file=sys.stderr)
+            return 1
+        dropped = strip_lite_loadscreen_tgas(pak_out)
+        result = inspect_game_pk4(pak_out, pak_name=pak_name)
+        print(f"lite {pak_name}: dropped {dropped} loadscreen TGA files, {result.size_bytes} bytes left")
 
     if result.added_files == 0:
         print(f"error: {pak_name} packaging found no eligible files after filtering", file=sys.stderr)

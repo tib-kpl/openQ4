@@ -30,6 +30,11 @@ on:
         required: false
         type: string
         default: ''
+      lite:
+        description: "'true' builds the lite package: pak2 without the loadscreens' uncompressed TGAs (about 450 MB smaller)"
+        required: false
+        type: string
+        default: ''
     secrets:
       ANDROID_RELEASE_KEYSTORE_BASE64:
         required: true
@@ -47,6 +52,10 @@ jobs:
     env:
       OPENQ4_ANDROID_VERSION: ${{ inputs.version }}
       OPENQ4_ANDROID_VARIANT: ${{ inputs.variant || 'phone' }}
+      # The lite package packs pak2 without the loadscreen TGAs (tools/build/openq4_pak.py);
+      # its engine pack table is generated from that pack, so start-up verification still holds.
+      OPENQ4_LITE_LOADSCREENS: ${{ inputs.lite == 'true' && '1' || '' }}
+      OPENQ4_APK_SUFFIX: ${{ inputs.lite == 'true' && '-lite' || '' }}
       ANDROID_NDK_VERSION: 30.0.16248370
       GRADLE_USER_HOME: ${{ github.workspace }}/.tmp/android-release/gradle-home
     steps:
@@ -112,7 +121,7 @@ jobs:
             apk="${GITHUB_WORKSPACE}/.tmp/android-release/output/openq4-${OPENQ4_ANDROID_VERSION}-android-quest-arm64-experimental.apk"
           else
             unsigned_apk="builddir/android-apk/app/outputs/apk/release/app-release-unsigned.apk"
-            apk="${GITHUB_WORKSPACE}/.tmp/android-release/output/openq4-${OPENQ4_ANDROID_VERSION}-android-arm64-experimental.apk"
+            apk="${GITHUB_WORKSPACE}/.tmp/android-release/output/openq4-${OPENQ4_ANDROID_VERSION}-android-arm64${OPENQ4_APK_SUFFIX}-experimental.apk"
           fi
           "${tools_dir}/zipalign" -P 16 -f 4 "${unsigned_apk}" "${apk}"
           "${tools_dir}/apksigner" sign --ks "${key_file}" \
@@ -125,7 +134,7 @@ jobs:
       - name: Upload signed APK and corresponding dependency sources
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ (inputs.variant || 'phone') == 'quest' && format('openq4-release-{0}-android-quest-arm64', inputs.version) || format('openq4-release-{0}-android-arm64', inputs.version) }}
+          name: ${{ (inputs.variant || 'phone') == 'quest' && format('openq4-release-{0}-android-quest-arm64', inputs.version) || format('openq4-release-{0}-android-arm64{1}', inputs.version, inputs.lite == 'true' && '-lite' || '') }}
           path: |
             .tmp/android-release/output/*.apk
             .tmp/android-release/output/*-dependency-sources.tar.xz

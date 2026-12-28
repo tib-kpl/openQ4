@@ -48,9 +48,19 @@ jobs:
       version: ${{ needs.metadata.outputs.version }}
     secrets: inherit
 
+  # The same build with pak2's loadscreens as DXT1 DDS only: roughly 350 MB instead of 800.
+  android-lite:
+    name: Android APK (lite)
+    needs: metadata
+    uses: ./.github/workflows/android-build.yml
+    with:
+      version: ${{ needs.metadata.outputs.version }}
+      lite: 'true'
+    secrets: inherit
+
   release:
     name: Publish Release
-    needs: [metadata, android]
+    needs: [metadata, android, android-lite]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -63,6 +73,11 @@ jobs:
         with:
           name: openq4-release-${{ needs.metadata.outputs.version }}-android-arm64
           path: ${{ runner.temp }}/android
+      - name: Download signed lite APK
+        uses: actions/download-artifact@v8
+        with:
+          name: openq4-release-${{ needs.metadata.outputs.version }}-android-arm64-lite
+          path: ${{ runner.temp }}/android-lite
       - name: Create the release
         shell: bash
         run: |
@@ -72,6 +87,6 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --target "${GITHUB_SHA}" \
             --title "openQ4 Android ${VERSION}" \
-            --notes "Android build of commit ${GITHUB_SHA}. Install the signed APK; it needs your own Quake 4 game files." \
+            --notes "Android build of commit ${GITHUB_SHA}. Install the signed APK; it needs your own Quake 4 game files. The -lite APK is the same build with smaller loadscreens (DXT1 only): about 450 MB lighter." \
             --latest=false \
-            "${RUNNER_TEMP}"/android/*.apk "${RUNNER_TEMP}"/android/*-dependency-sources.tar.xz
+            "${RUNNER_TEMP}"/android/*.apk "${RUNNER_TEMP}"/android-lite/*.apk             "${RUNNER_TEMP}"/android/*-dependency-sources.tar.xz

@@ -586,8 +586,42 @@ def _should_skip_pk4_entry(relative_path: Path, content_filters: Sequence[str] =
     return False
 
 
+# A lite package (the CI's second Android APK) leaves the loadscreens' uncompressed TGAs
+# out of pak2: the DXT1 DDS beside each one is what the renderer samples for a GUI
+# material, and the TGAs are three quarters of the APK. The pack, its digest and the engine's
+# generated pack table are all built from the lite pack, so the check at start-up still holds.
+LITE_LOADSCREENS_ENV = "OPENQ4_LITE_LOADSCREENS"
+LITE_LOADSCREEN_PREFIX = "gfx/guis/loadscreens/"
+
+
+def lite_loadscreens_requested() -> bool:
+    return os.environ.get(LITE_LOADSCREENS_ENV, "") == "1"
+
+
+def _is_lite_dropped_loadscreen(arcname: str) -> bool:
+    lowered = arcname.replace("\\", "/").lower()
+    return lowered.startswith(LITE_LOADSCREEN_PREFIX) and lowered.endswith(".tga")
+
+
+def strip_lite_loadscreen_tgas(pk4_path: Path) -> int:
+    """Rewrite pak2 without the loadscreen TGAs (their DDS stay); returns how many were dropped."""
+    temporary = pk4_path.with_name(pk4_path.name + ".lite")
+    dropped = 0
+    with ZipFile(pk4_path, "r") as source, ZipFile(temporary, "w", ZIP_DEFLATED, compresslevel=9) as target:
+        for info in source.infolist():
+            if _is_lite_dropped_loadscreen(info.filename):
+                dropped += 1
+                continue
+            target.writestr(info, source.read(info), compress_type=info.compress_type, compresslevel=9)
+    replace_file_with_retry(temporary, pk4_path)
+    return dropped
+
+
 def required_files_for_pack(pak_name: str) -> set[str]:
-    return set(OPENQ4_REQUIRED_PK4_FILES_BY_PACK.get(pak_name.lower(), set()))
+    required = set(OPENQ4_REQUIRED_PK4_FILES_BY_PACK.get(pak_name.lower(), set()))
+    if lite_loadscreens_requested() and pak_name.lower() == PAK2_NAME:
+        required = {name for name in required if not _is_lite_dropped_loadscreen(name)}
+    return required
 
 
 def _c_string(value: str) -> str:
