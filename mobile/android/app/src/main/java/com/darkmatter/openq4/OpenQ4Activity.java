@@ -10,6 +10,7 @@ import android.content.pm.ActivityInfo;
 import android.content.res.AssetManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.content.res.ColorStateList;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
@@ -26,6 +27,8 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.util.Log;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import org.libsdl.app.SDLActivity;
@@ -103,6 +106,10 @@ public final class OpenQ4Activity extends SDLActivity {
 
     @Override
     protected boolean onUnhandledMessage(int command, Object param) {
+        if (command == COMMAND_FIRST_FRAME) {
+            hideLaunchVeil();
+            return true;
+        }
         if (command != COMMAND_USER) return super.onUnhandledMessage(command, param);
         // SDL delivers user messages on the Android UI thread. Reuse the
         // single-task launcher; never finish/recreate the live game here.
@@ -243,6 +250,56 @@ public final class OpenQ4Activity extends SDLActivity {
             keepOutOfDisplayCutout(mLayout);
         }
         if (!mBrokenLibraries && !isHeadsetBuild()) addGear();
+        if (!mBrokenLibraries && mLayout != null) showLaunchVeil();
+    }
+
+    /** The engine's message (SDL_SendAndroidMessage) once its window has a frame to show. */
+    private static final int COMMAND_FIRST_FRAME = 0x8001;
+    /** The engine always sends it; this only keeps the veil from outliving a start that never gets there. */
+    private static final long LAUNCH_VEIL_LIMIT_MS = 120_000;
+    private View launchVeil;
+
+    // Loading the libraries, mounting the packs and creating the renderer leave
+    // the game's surface black for several seconds; show the setup's colours,
+    // the name and a spinner until the engine presents its first frame.
+    private void showLaunchVeil() {
+        LinearLayout veil = new LinearLayout(this);
+        veil.setOrientation(LinearLayout.VERTICAL);
+        veil.setGravity(Gravity.CENTER);
+        veil.setBackgroundColor(0xFF090D09);
+        veil.setClickable(true);
+        TextView title = new TextView(this);
+        title.setText(R.string.app_name);
+        title.setTextColor(0xFFEAA944);
+        title.setTextSize(32);
+        title.setGravity(Gravity.CENTER);
+        veil.addView(title);
+        ProgressBar spinner = new ProgressBar(this);
+        spinner.setIndeterminateTintList(ColorStateList.valueOf(0xFFEAA944));
+        LinearLayout.LayoutParams spinnerParams = new LinearLayout.LayoutParams(
+                (int) (48 * getResources().getDisplayMetrics().density), (int) (48 * getResources().getDisplayMetrics().density));
+        spinnerParams.topMargin = (int) (24 * getResources().getDisplayMetrics().density);
+        veil.addView(spinner, spinnerParams);
+        TextView label = new TextView(this);
+        label.setText(R.string.launch_loading);
+        label.setTextColor(0xFFB8B8B0);
+        label.setTextSize(16);
+        label.setGravity(Gravity.CENTER);
+        label.setPadding(0, (int) (12 * getResources().getDisplayMetrics().density), 0, 0);
+        veil.addView(label);
+        launchVeil = veil;
+        mLayout.addView(veil, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        veil.postDelayed(this::hideLaunchVeil, LAUNCH_VEIL_LIMIT_MS);
+    }
+
+    private void hideLaunchVeil() {
+        View veil = launchVeil;
+        if (veil == null) return;
+        launchVeil = null;
+        veil.animate().alpha(0f).setDuration(200).withEndAction(() -> {
+            ViewGroup parent = (ViewGroup) veil.getParent();
+            if (parent != null) parent.removeView(veil);
+        }).start();
     }
 
     /** Records the trim level for the engine; only stores an atomic, so it is safe on the UI thread. */

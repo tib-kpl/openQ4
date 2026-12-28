@@ -586,12 +586,14 @@ def _should_skip_pk4_entry(relative_path: Path, content_filters: Sequence[str] =
     return False
 
 
-# A lite package (the CI's second Android APK) leaves the loadscreens' uncompressed TGAs
-# out of pak2: the DXT1 DDS beside each one is what the renderer samples for a GUI
-# material, and the TGAs are three quarters of the APK. The pack, its digest and the engine's
-# generated pack table are all built from the lite pack, so the check at start-up still holds.
+# A lite package (the CI's second Android APK) shrinks the loadscreens: each uncompressed TGA
+# and its DXT1 DDS (together three quarters of the APK) become one JPEG at half the size, which
+# the renderer reads as the image's source through its usual tga, jpg, png order. The pack, its
+# digest and the engine's generated pack table are all built from the lite pack, so the check at
+# start-up still holds.
 LITE_LOADSCREENS_ENV = "OPENQ4_LITE_LOADSCREENS"
 LITE_LOADSCREEN_PREFIX = "gfx/guis/loadscreens/"
+LITE_LOADSCREEN_JPEG_QUALITY = 85
 
 
 def lite_loadscreens_requested() -> bool:
@@ -600,84 +602,37 @@ def lite_loadscreens_requested() -> bool:
 
 def _is_lite_dropped_loadscreen(arcname: str) -> bool:
     lowered = arcname.replace("\\", "/").lower()
-    return lowered.startswith(LITE_LOADSCREEN_PREFIX) and lowered.endswith(".tga")
+    return lowered.startswith(LITE_LOADSCREEN_PREFIX) and lowered.endswith((".tga", ".dds"))
 
 
-def _encode_dxt1(rgb):
-    """DXT1 (no alpha) of a (h, w, 3) uint8 array, h and w multiples of 4: bounding-box endpoints, nearest of four colours."""
-    import numpy as np
-
-    h, w, _ = rgb.shape
-    blocks = rgb.reshape(h // 4, 4, w // 4, 4, 3).transpose(0, 2, 1, 3, 4).reshape(-1, 16, 3).astype(np.int32)
-    lo = blocks.min(axis=1)
-    hi = blocks.max(axis=1)
-
-    def to565(c):
-        return ((c[:, 0] >> 3) << 11) | ((c[:, 1] >> 2) << 5) | (c[:, 2] >> 3)
-
-    def from565(v):
-        r = (v >> 11) & 31
-        g = (v >> 5) & 63
-        b = v & 31
-        return np.stack([(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)], axis=1)
-
-    c0 = to565(hi)
-    c1 = to565(lo)
-    swap = c0 < c1                      # c0 > c1 selects the four-colour mode
-    c0, c1 = np.where(swap, c1, c0), np.where(swap, c0, c1)
-    flat = c0 == c1                     # equal endpoints would select the three-colour mode: nudge
-    c0 = np.where(flat & (c0 < 65535), c0 + 1, c0)
-    p0, p1 = from565(c0), from565(c1)
-    palette = np.stack([p0, p1, (2 * p0 + p1) // 3, (p0 + 2 * p1) // 3], axis=1)        # (n, 4, 3)
-    dist = ((blocks[:, :, None, :] - palette[:, None, :, :]) ** 2).sum(axis=3)          # (n, 16, 4)
-    index = dist.argmin(axis=2).astype(np.uint32)
-    bits = (index << (2 * np.arange(16, dtype=np.uint32))).sum(axis=1).astype(np.uint32)
-    out = np.empty((blocks.shape[0], 2), dtype="<u4")
-    out[:, 0] = c0.astype(np.uint32) | (c1.astype(np.uint32) << 16)
-    out[:, 1] = bits
-    return out.tobytes()
-
-
-def _lite_dds(tga_bytes: bytes, dds_header: bytes) -> bytes:
-    """The loadscreen's DDS at half its size, re-encoded from its TGA (header: the original's, with the new size)."""
+def _lite_jpeg(tga_bytes: bytes) -> bytes:
+    """The loadscreen's TGA at half its size, as a JPEG."""
     import io
-    import struct
     from PIL import Image
 
     image = Image.open(io.BytesIO(tga_bytes)).convert("RGB")
-    width, height = max(4, image.width // 2), max(4, image.height // 2)
-    image = image.resize((width, height), Image.LANCZOS)
-    import numpy as np
-
-    data = _encode_dxt1(np.asarray(image, dtype=np.uint8))
-    header = bytearray(dds_header[:128])
-    struct.pack_into("<I", header, 12, height)
-    struct.pack_into("<I", header, 16, width)
-    struct.pack_into("<I", header, 20, len(data))
-    return bytes(header) + data
+    image = image.resize((max(4, image.width // 2), max(4, image.height // 2)), Image.LANCZOS)
+    out = io.BytesIO()
+    image.save(out, "JPEG", quality=LITE_LOADSCREEN_JPEG_QUALITY, optimize=True)
+    return out.getvalue()
 
 
 def strip_lite_loadscreen_tgas(pk4_path: Path) -> int:
-    """Rewrite pak2 for the lite package: drop the loadscreen TGAs and halve each DDS (re-encoded from its TGA).
+    """Rewrite pak2 for the lite package: each loadscreen TGA becomes a half-size JPEG, its DDS is dropped.
 
-    Returns how many TGAs were dropped."""
+    Returns how many TGAs were replaced."""
     temporary = pk4_path.with_name(pk4_path.name + ".lite")
-    dropped = 0
+    replaced = 0
     with ZipFile(pk4_path, "r") as source, ZipFile(temporary, "w", ZIP_DEFLATED, compresslevel=9) as target:
-        names = {info.filename.lower(): info for info in source.infolist()}
         for info in source.infolist():
             lowered = info.filename.replace("\\", "/").lower()
-            if _is_lite_dropped_loadscreen(info.filename):
-                dropped += 1
-                continue
-            data = source.read(info)
-            if lowered.startswith(LITE_LOADSCREEN_PREFIX) and lowered.endswith(".dds") and data[84:88] == b"DXT1":
-                tga = names.get(lowered[:-4] + ".tga")
-                if tga is not None:
-                    data = _lite_dds(source.read(tga), data)
-            target.writestr(info, data, compress_type=info.compress_type, compresslevel=9)
+            if not _is_lite_dropped_loadscreen(info.filename):
+                target.writestr(info, source.read(info), compress_type=info.compress_type, compresslevel=9)
+            elif lowered.endswith(".tga"):
+                target.writestr(info.filename[:-4] + ".jpg", _lite_jpeg(source.read(info)), compress_type=ZIP_DEFLATED, compresslevel=9)
+                replaced += 1
     replace_file_with_retry(temporary, pk4_path)
-    return dropped
+    return replaced
 
 
 def required_files_for_pack(pak_name: str) -> set[str]:

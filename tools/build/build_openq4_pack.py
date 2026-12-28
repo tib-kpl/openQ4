@@ -186,9 +186,9 @@ def main(argv: list[str]) -> int:
         if args.prebuilt_dir:
             print("error: a lite loadscreen pack cannot come from --prebuilt-dir", file=sys.stderr)
             return 1
-        dropped = strip_lite_loadscreen_tgas(pak_out)
+        replaced = strip_lite_loadscreen_tgas(pak_out)
         result = inspect_game_pk4(pak_out, pak_name=pak_name)
-        print(f"lite {pak_name}: dropped {dropped} loadscreen TGA files, {result.size_bytes} bytes left")
+        print(f"lite {pak_name}: replaced {replaced} loadscreen TGA files with half-size JPEGs, {result.size_bytes} bytes left")
 
     if result.added_files == 0:
         print(f"error: {pak_name} packaging found no eligible files after filtering", file=sys.stderr)

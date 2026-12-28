@@ -2179,6 +2179,15 @@ void Sys_UpdateSplash( void ) {
 }
 
 void Sys_DestroySplash( void ) {
+#if defined( __ANDROID__ ) && !defined( OPENQ4_SIGMATOUCH ) && !defined( ID_DEDICATED )
+	// The Activity's launch veil covers the black surface until the game window
+	// has a frame to show (OpenQ4Activity's COMMAND_FIRST_FRAME). Sent once.
+	static bool firstFrameSent = false;
+	if ( !firstFrameSent ) {
+		firstFrameSent = true;
+		SDL_SendAndroidMessage( 0x8001, 0 );
+	}
+#endif
 #if defined( USE_SDL3 )
 	// The engine retires the splash after every loading frame it presents.
 	if ( s_splashWindow.window == NULL && s_splashWindow.renderer == NULL && s_splashWindow.texture == NULL ) {

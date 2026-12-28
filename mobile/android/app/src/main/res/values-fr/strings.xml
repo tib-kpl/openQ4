@@ -186,4 +186,5 @@
     <string name="setup_storage_removable_missing">La carte SD sélectionnée est indisponible. Réinsérez-la ou revenez au stockage interne ci-dessus ; vos sauvegardes restent en sécurité dans le stockage interne.</string>
     <string name="setup_saf_direct_notice">Les archives vérifiées sont lues directement depuis le dossier sélectionné sans être copiées.</string>
     <string name="setup_saf_fallback_notice">Ce fournisseur de dossiers ne permet pas l’accès direct aléatoire. Les archives ont été vérifiées et copiées dans le stockage de l’application.</string>
+    <string name="launch_loading">Chargement…</string>
 </resources>
