@@ -18,7 +18,7 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
 
 ## Android mobile renderer defaults (`r_shadows`, `r_maxViewLights`), 12 December 2026
 
-- [x] Android builds start with `r_shadows 0` and `r_maxViewLights 16` (nearest sixteen lights per view) because a handheld GPU
+- [x] Android builds start with `r_shadows 0` and `r_maxViewLights 28` (nearest 28 lights per view by distance to the light's volume, ambient lights not counted; it was 16 by origin distance, which left whole walls black) because a handheld GPU
   spent 28 to 31 ms a frame in combat with 41 to 47 lights; desktop defaults are unchanged (`r_shadows 1`, `r_maxViewLights 0`).
   The settings stay available in the menu and the console. The cvar-default baseline records both variants.
 

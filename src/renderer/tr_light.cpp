@@ -2934,24 +2934,49 @@ Create any new interactions needed between the viewLights
 and the viewEntitys due to game movement
 =================
 */
+/*
+=================
+R_ViewLightBudgetRank
+
+How far the view is from the light's volume, squared: 0 inside it. A large
+light (a sun, a hall's fill light) has its origin far from the surfaces it
+lights, so ranking by the origin's distance dropped exactly the lights that
+lit the most of the view, and whole walls went black depending on where the
+player looked.
+=================
+*/
+static float R_ViewLightBudgetRank( const viewLight_t *vLight ) {
+	const renderLight_t &parms = vLight->lightDef->parms;
+	float reach = parms.lightRadius.x;
+	reach = Max( reach, parms.lightRadius.y );
+	reach = Max( reach, parms.lightRadius.z );
+	if ( !vLight->pointLight ) {
+		reach = Max( reach, parms.target.Length() );
+	}
+	const float distance = ( parms.origin - tr.viewDef->renderView.vieworg ).Length();
+	const float outside = Max( 0.0f, distance - reach );
+	return outside * outside;
+}
+
 void R_AddLightSurfaces( void ) {
 	viewLight_t		*vLight;
 	idRenderLightLocal *light;
 	viewLight_t		**ptr;
 
-	// Keep the nearest lights when there are more than the budget. Fog and blend lights
-	// are not counted: they are cheap and part of the picture.
+	// Keep the nearest lights (by distance to their volume) when there are more than the
+	// budget. Fog, blend and ambient lights are not counted: the first two are cheap and
+	// part of the picture, an ambient light is the fill that keeps a view from going black.
 	if ( r_maxViewLights.GetInteger() > 0 ) {
 		struct nearestLight_t { viewLight_t *vLight; float distSqr; };
 		static nearestLight_t candidates[ 1024 ];
 		int count = 0;
 		for ( vLight = tr.viewDef->viewLights; vLight && count < 1024; vLight = vLight->next ) {
 			const idMaterial *shader = vLight->lightDef->lightShader;
-			if ( shader && ( shader->IsFogLight() || shader->IsBlendLight() ) ) {
+			if ( shader && ( shader->IsFogLight() || shader->IsBlendLight() || shader->IsAmbientLight() ) ) {
 				continue;
 			}
 			candidates[ count ].vLight = vLight;
-			candidates[ count ].distSqr = ( vLight->lightDef->parms.origin - tr.viewDef->renderView.vieworg ).LengthSqr();
+			candidates[ count ].distSqr = R_ViewLightBudgetRank( vLight );
 			count++;
 		}
 		const int budget = r_maxViewLights.GetInteger();
@@ -2971,7 +2996,7 @@ void R_AddLightSurfaces( void ) {
 			while ( *ptr ) {
 				vLight = *ptr;
 				const idMaterial *shader = vLight->lightDef->lightShader;
-				const bool counted = !( shader && ( shader->IsFogLight() || shader->IsBlendLight() ) );
+				const bool counted = !( shader && ( shader->IsFogLight() || shader->IsBlendLight() || shader->IsAmbientLight() ) );
 				bool drop = false;
 				if ( counted ) {
 					bool listed = false;

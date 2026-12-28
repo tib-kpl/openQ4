@@ -1184,9 +1184,11 @@ idCVar r_jitter( "r_jitter", "0", CVAR_RENDERER | CVAR_BOOL, "randomly subpixel 
 idCVar r_levelshotSupersample( "r_levelshotSupersample", "1", CVAR_RENDERER | CVAR_FLOAT, "levelshot source scale: each 4:3 view is rendered this many times the tile height, then area-averaged down to the tile", 1.0f, 4.0f );
 
 // Every lit light is another pass over what it touches. A handheld GPU took 28 to 31 ms a
-// frame in combat with 41 to 47 lights (Adreno 740), so Android keeps the nearest 16.
+// frame in combat with 41 to 47 lights (Adreno 740, stencil shadows on), so Android keeps
+// the nearest 28 (by distance to the light's volume, ambient lights not counted); 16 left
+// whole walls black when the lights that lit them ranked beyond it.
 #if defined( __ANDROID__ )
-idCVar r_maxViewLights( "r_maxViewLights", "16", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE, "most lights lit per view, nearest first; 0 = no limit", 0, 256 );
+idCVar r_maxViewLights( "r_maxViewLights", "28", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE, "most lights lit per view, nearest first; 0 = no limit", 0, 256 );
 #else
 idCVar r_maxViewLights( "r_maxViewLights", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE, "most lights lit per view, nearest first; 0 = no limit", 0, 256 );
 #endif
