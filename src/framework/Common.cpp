@@ -4255,7 +4255,10 @@ bool Common_CapturePerformancePresetSignals(openq4::PerformancePresetSignals& ou
  // Only a limited classic material pipeline/texture size warrants Minimum.
  const bool classicPrograms=config.GLSLProgramAvailable ||
   (config.ARBVertexProgramAvailable && config.ARBFragmentProgramAvailable);
- signals.legacyRenderer=!vulkan && (!classicPrograms || config.maxTextureSize<2048);
+ // OpenGL ES has no ARB or GLSL program objects to find (the gles_d3 backend compiles its own
+ // shader library), so a working ES context is not a limited classic pipeline: only its
+ // texture size can make it one. An Adreno 740 was sent to Minimum at 30 fps by this.
+ signals.legacyRenderer=!vulkan && ((!gles && !classicPrograms) || config.maxTextureSize<2048);
 #if defined( USE_SDL3 )
  signals.logicalCpus=SDL_GetNumLogicalCPUCores();
  // The display the window is on, so a detected start can match its rate.

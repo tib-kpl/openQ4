@@ -206,6 +206,11 @@ int main(){
  Check(Common_CapturePerformancePresetSignals(got,error)&&got.legacyRenderer&&std::string(openq4::DetectPerformancePreset(got).preset->name)=="minimum","incomplete classic material pipeline remains constrained");
  renderer.config.GLSLProgramAvailable=true;renderer.config.maxTextureSize=1024;
  Check(Common_CapturePerformancePresetSignals(got,error)&&got.legacyRenderer,"small texture limits remain constrained even with shader objects");
+ renderer.config.GLSLProgramAvailable=false;renderer.config.ARBFragmentProgramAvailable=false;renderer.config.version_string="OpenGL ES 3.2 V@0676.53";renderer.config.maxTextureSize=16384;
+ Check(Common_CapturePerformancePresetSignals(got,error)&&!got.legacyRenderer,"a working OpenGL ES backend has no ARB or GLSL programs to find and is not a limited classic pipeline");
+ renderer.config.maxTextureSize=1024;
+ Check(Common_CapturePerformancePresetSignals(got,error)&&got.legacyRenderer,"an OpenGL ES context with small textures remains constrained");
+ renderer.config.version_string="OpenGL";renderer.config.GLSLProgramAvailable=true;
  renderer.config.maxTextureSize=16384;renderer.config.backendCaps.hasFBO=false;
  Check(Common_CapturePerformancePresetSignals(got,error)&&!got.legacyRenderer&&!got.modernEffects,"missing optional FBOs do not rank classic throughput");
  raw.systemRamMB=0;
