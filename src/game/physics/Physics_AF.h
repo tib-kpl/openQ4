@@ -4,6 +4,9 @@
 
 #include "EnhancedSolver.h"
 
+namespace openq4 { namespace physics { struct IslandBodyDesc; } }
+struct afParallelRollbackState_s;
+
 /*
 ===================================================================================
 
@@ -905,6 +908,13 @@ public:	// common physics interface
 	void					WriteToSnapshot( idBitMsgDelta &msg ) const;
 	void					ReadFromSnapshot( const idBitMsgDelta &msg );
 
+	// CORE-19: Deterministic parallel island solve hooks (enhanced mode only).
+	bool					CanRunEnhancedParallel( int timeStepMSec, int endTimeMSec ) const;
+	void					GatherIslandDesc( openq4::physics::IslandBodyDesc &out, int timeStepMSec ) const;
+	void					PrepareEnhancedStepParallel( int timeStepMSec, int endTimeMSec );
+	void					ComputeEnhancedStepParallel( int timeStepMSec, int endTimeMSec );
+	void					InvalidateParallelStep( void ) { parallelStateGeneration++; }
+
 private:
 							// articulated figure
 	idList<idAFTree *>		trees;							// tree structures
@@ -1001,12 +1011,19 @@ private:
 	bool					EvaluateLegacy( int timeStepMSec, int endTimeMSec );
 							// the enhanced simulation (EnhancedArticulated.inl)
 	bool					EvaluateEnhanced( int timeStepMSec, int endTimeMSec );
+	float					ComputeEnhancedTimeStep( int timeStepMSec, int endTimeMSec ) const;
+	void					ComputeEnhancedBodySolve( float timeStep, int endTimeMSec, bool masterMoved, bool parallelMode );
+	bool					CommitEnhancedBodySolve( float timeStep, bool finite );
+	void					RollbackEnhancedStepParallel( void );
+	static void				DeleteParallelRollback( afParallelRollbackState_s *ptr );
 	bool					EvaluateContactsEnhanced( float timeStep );
 	void					SetupContactConstraintsEnhanced( float timeStep );
-	void					AuxiliaryForcesEnhanced( float timeStep );
+	void					AuxiliaryForcesEnhanced( float timeStep, bool parallelMode = false );
 	void					EnhancedJointRecovery( float timeStep, const float *jointExcess );
-	void					EvolveEnhanced( float timeStep, float energyBefore );
-	void					CheckForCollisionsEnhanced( float timeStep );
+	void					EvolveEnhanced( float timeStep, float energyBefore, bool parallelMode = false );
+	void					CheckForCollisionsEnhanced( float timeStep, bool parallelMode = false );
+	static bool				BodiesHaveNoCollisionConstraint( const idAFBody *body, const idAFBody *other );
+	static bool				BodyAttachedToWorldNoCollision( const idAFBody *body );
 	void					DampZeroFractionStopsEnhanced( void );
 	void					CacheEnhancedContacts( void );
 	void					ApplyImpulseEnhanced( const int id, const idVec3 &point, const idVec3 &impulse );
@@ -1015,6 +1032,23 @@ private:
 							// where the clip model a kept contact follows is linked (another entity that can move)
 	bool					EnhancedContactFrame( int entityNum, int id, idVec3 &origin, idMat3 &axis ) const;
 	float					MaxJointStretch( void ) const;
+
+	// CORE-19 transient parallel solve state (never saved or networked)
+	bool					parallelSolveActive;
+	int						parallelPreparedFrame;
+	int						parallelPreparedTimeStepMSec;
+	int						parallelPreparedEndTimeMSec;
+	float					parallelPreparedTimeStep;
+	bool					parallelPreparedFinite;
+	bool					parallelPreparedAnyJointExcess;
+	int						parallelPreparedTraceFrameRows;
+	unsigned int			parallelPreparedGeneration;
+	unsigned int			parallelStateGeneration;
+	int						parallelSweptCounter;
+	int						parallelEnergyClamps;
+	int						parallelSolverFallbacks;
+	double					parallelFallbackMs;
+	afParallelRollbackState_s * parallelRollback;
 
 	// transient enhanced state: never saved or networked; rebuilt in one step
 	idList<float>			enhancedSeparation;			// gap of each contact this step

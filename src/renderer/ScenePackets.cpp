@@ -988,7 +988,13 @@ int idScenePacketFrame::FindOrAddGeometryRecord( const drawSurf_t *drawSurf,
 	// so the fix was to make those unit ranges disjoint (see
 	// MODERN_GL_SHADOW_TEXTURE_UNIT_FIRST in ModernGLShaderLibrary.h), not to
 	// change anything about the geometry these records describe.
-	if ( record.deformMode == GEOMETRY_DEFORM_MATERIAL ) {
+	const bool sealedMaterialDeformCompleted =
+		r_rendererOwnershipCompose.GetBool()
+		&& r_rendererSharedDeform.GetBool()
+		&& record.hasClassicDeformRecord
+		&& R_ClassicDeformDomain_HasCompletedOutput( classicDeform )
+		&& record.hasAmbientVertexBuffer;
+	if ( record.deformMode == GEOMETRY_DEFORM_MATERIAL && !sealedMaterialDeformCompleted ) {
 		R_ScenePackets_AddGeometryFallback(
 			record,
 			GEOMETRY_RESOURCE_FALLBACK_UNSUPPORTED_DEFORM,

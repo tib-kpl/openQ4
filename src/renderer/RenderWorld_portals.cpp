@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "tr_local.h"
 #include "../sound/sound.h"
+#include <vector>
 
 static ID_INLINE idSoundEmitter *R_GetPortalShaderSoundEmitter( int soundEmitterHandle ) {
 	if ( soundEmitterHandle == 0 || soundSystem == NULL ) {
@@ -1058,6 +1059,125 @@ void idRenderWorldLocal::AddAreaLightRefs( int areaNum, const portalStack_t *ps 
 	}
 }
 
+typedef struct portalAreaVisit_s {
+	int				areaNum;
+	int				numPortalPlanes;
+	idScreenRect	rect;
+	idPlane			portalPlanes[MAX_PORTAL_PLANES + 1];
+} portalAreaVisit_t;
+
+static std::vector<portalAreaVisit_t> *r_activePortalAreaVisits = NULL;
+
+struct portalEntityCullItem_t {
+	int						visitIndex;
+	idRenderEntityLocal *	entity;
+	byte					culled;
+	byte					cullIn;
+	byte					cullOut;
+};
+
+struct portalLightCullItem_t {
+	int						visitIndex;
+	idRenderLightLocal *	light;
+	byte					culled;
+	byte					cullOut;
+};
+
+struct portalEntityCullBatch_t {
+	const portalAreaVisit_t *	visits;
+	portalEntityCullItem_t *	items;
+	int							cullMode;
+	bool						disableCulling;
+};
+
+struct portalLightCullBatch_t {
+	const portalAreaVisit_t *	visits;
+	portalLightCullItem_t *		items;
+	idVec3						viewOrigin;
+	int							lightCullMode;
+};
+
+static void R_ParallelCullEntitiesJob( const idFrameJobContext &ctx ) {
+	portalEntityCullBatch_t *batch = static_cast<portalEntityCullBatch_t *>( ctx.data );
+	for ( int i = ctx.rangeStart; i < ctx.rangeEnd; ++i ) {
+		portalEntityCullItem_t &item = batch->items[i];
+		if ( batch->disableCulling ) {
+			item.culled = 0;
+			item.cullIn = 0;
+			item.cullOut = 0;
+			continue;
+		}
+		const portalAreaVisit_t &visit = batch->visits[item.visitIndex];
+		int cullIn = 0;
+		int cullOut = 0;
+		const bool culled = R_CullLocalBoxNoStats( item.entity->referenceBounds, item.entity->modelMatrix,
+			visit.numPortalPlanes, visit.portalPlanes, batch->cullMode, cullIn, cullOut );
+		item.culled = culled ? 1 : 0;
+		item.cullIn = static_cast<byte>( cullIn );
+		item.cullOut = static_cast<byte>( cullOut );
+	}
+}
+
+static void R_ParallelCullLightsJob( const idFrameJobContext &ctx ) {
+	portalLightCullBatch_t *batch = static_cast<portalLightCullBatch_t *>( ctx.data );
+	const int lightCullMode = batch->lightCullMode;
+	const idVec3 viewOrg = batch->viewOrigin;
+
+	for ( int idx = ctx.rangeStart; idx < ctx.rangeEnd; ++idx ) {
+		portalLightCullItem_t &item = batch->items[idx];
+		const idRenderLightLocal *light = item.light;
+		item.cullOut = 0;
+
+		if ( light->parms.globalLight || lightCullMode == 0 ) {
+			item.culled = 0;
+			continue;
+		}
+
+		const portalAreaVisit_t &visit = batch->visits[item.visitIndex];
+		if ( lightCullMode >= 2 ) {
+			bool visible = false;
+			idFixedWinding w;
+			for ( int i = 0; i < 6; ++i ) {
+				if ( light->frustum[i].Distance( viewOrg ) >= 0 ) {
+					continue;
+				}
+				const idWinding *ow = light->frustumWindings[i];
+				if ( ow == NULL ) {
+					continue;
+				}
+				w = *ow;
+				for ( int j = 0; j < visit.numPortalPlanes - 1; ++j ) {
+					if ( !w.ClipInPlace( -visit.portalPlanes[j] ) ) {
+						break;
+					}
+				}
+				if ( w.GetNumPoints() != 0 ) {
+					visible = true;
+					break;
+				}
+			}
+			item.culled = visible ? 0 : 1;
+		} else {
+			const srfTriangles_t *tri = light->frustumTris;
+			bool culled = false;
+			for ( int i = 0; i < visit.numPortalPlanes - 1; ++i ) {
+				int j = 0;
+				for ( ; j < tri->numVerts; ++j ) {
+					if ( visit.portalPlanes[i].Distance( tri->verts[j].xyz ) < 0.0f ) {
+						break;
+					}
+				}
+				if ( j == tri->numVerts ) {
+					item.cullOut = 1;
+					culled = true;
+					break;
+				}
+			}
+			item.culled = culled ? 1 : 0;
+		}
+	}
+}
+
 /*
 ===================
 AddAreaRefs
@@ -1070,6 +1190,18 @@ void idRenderWorldLocal::AddAreaRefs( int areaNum, const portalStack_t *ps ) {
 	// mark the viewCount, so r_showPortals can display the
 	// considered portals
 	portalAreas[ areaNum ].viewCount = tr.viewCount;
+
+	if ( r_activePortalAreaVisits != NULL ) {
+		portalAreaVisit_t visit;
+		visit.areaNum = areaNum;
+		visit.numPortalPlanes = ps->numPortalPlanes;
+		visit.rect = ps->rect;
+		for ( int i = 0; i < ps->numPortalPlanes; ++i ) {
+			visit.portalPlanes[i] = ps->portalPlanes[i];
+		}
+		r_activePortalAreaVisits->push_back( visit );
+		return;
+	}
 
 	// add the models and lights, using more precise culling to the planes
 	AddAreaEntityRefs( areaNum, ps );
@@ -1184,7 +1316,186 @@ void idRenderWorldLocal::FindViewLightsAndEntities( void ) {
 		// note that the center of projection for flowing through portals may
 		// be a different point than initialViewAreaOrigin for subviews that
 		// may have the viewOrigin in a solid/invalid area
-		FlowViewThroughPortals( tr.viewDef->renderView.vieworg, 5, tr.viewDef->frustum );
+		if ( R_ParallelFrontEndEnabled() ) {
+			static thread_local std::vector<portalAreaVisit_t> scratchVisits;
+			static thread_local std::vector<portalEntityCullItem_t> scratchEntityJobs;
+			static thread_local std::vector<portalLightCullItem_t> scratchLightJobs;
+			static thread_local bool scratchInUse = false;
+
+			std::vector<portalAreaVisit_t> fallbackVisits;
+			std::vector<portalEntityCullItem_t> fallbackEntityJobs;
+			std::vector<portalLightCullItem_t> fallbackLightJobs;
+
+			const bool useScratch = !scratchInUse;
+			struct ScratchGuard {
+				bool *flag;
+				bool acquired;
+				~ScratchGuard() {
+					if ( acquired ) {
+						*flag = false;
+					}
+				}
+			} scratchGuard = { &scratchInUse, useScratch };
+			if ( useScratch ) {
+				scratchInUse = true;
+			}
+
+			std::vector<portalAreaVisit_t> &visits = useScratch ? scratchVisits : fallbackVisits;
+			std::vector<portalEntityCullItem_t> &entityJobs = useScratch ? scratchEntityJobs : fallbackEntityJobs;
+			std::vector<portalLightCullItem_t> &lightJobs = useScratch ? scratchLightJobs : fallbackLightJobs;
+			visits.clear();
+			entityJobs.clear();
+			lightJobs.clear();
+
+			{
+				struct ActivePortalVisitsGuard {
+					std::vector<portalAreaVisit_t> *prev;
+					explicit ActivePortalVisitsGuard( std::vector<portalAreaVisit_t> *cur )
+						: prev( r_activePortalAreaVisits ) {
+						r_activePortalAreaVisits = cur;
+					}
+					~ActivePortalVisitsGuard() {
+						r_activePortalAreaVisits = prev;
+					}
+				} activeVisitsGuard( &visits );
+				FlowViewThroughPortals( tr.viewDef->renderView.vieworg, 5, tr.viewDef->frustum );
+			}
+
+			const int singleEntity = r_singleEntity.GetInteger();
+			const bool hasSkipEntityList = ( r_skipEntity.GetString()[0] != '\0' );
+			const bool hasOnlyEntityList = ( r_onlyEntities.GetString()[0] != '\0' );
+			const bool skipEntities = r_skipEntities.GetBool();
+			const bool skipSuppress = r_skipSuppress.GetBool();
+			const int viewID = tr.viewDef->renderView.viewID;
+
+			const int singleLight = r_singleLight.GetInteger();
+			const float lightDetailLevel = r_lightDetailLevel.GetFloat();
+			const bool cullClosedDoorLights = ( r_useLightCulling.GetInteger() >= 3 );
+
+			for ( int vi = 0; vi < static_cast<int>( visits.size() ); ++vi ) {
+				const portalArea_t *area = &portalAreas[ visits[vi].areaNum ];
+				for ( areaReference_t *ref = area->entityRefs.areaNext; ref != &area->entityRefs; ref = ref->areaNext ) {
+					idRenderEntityLocal *entity = ref->entity;
+					if ( singleEntity >= 0 && singleEntity != entity->index ) {
+						continue;
+					}
+					if ( hasSkipEntityList && R_EntityIndexInList( r_skipEntity, entity->index ) ) {
+						continue;
+					}
+					if ( hasOnlyEntityList && !R_EntityIndexInList( r_onlyEntities, entity->index ) ) {
+						continue;
+					}
+					if ( skipEntities && ( entity->parms.hModel == NULL || !entity->parms.hModel->IsStaticWorldModel() ) ) {
+						continue;
+					}
+					if ( R_ShouldSuppressViewModelForLevelshot( viewID, entity->parms.allowSurfaceInViewID, entity->parms.weaponDepthHackInViewID ) ) {
+						continue;
+					}
+					if ( !skipSuppress ) {
+						if ( entity->parms.suppressSurfaceInViewID && entity->parms.suppressSurfaceInViewID == viewID ) {
+							continue;
+						}
+						if ( entity->parms.allowSurfaceInViewID && entity->parms.allowSurfaceInViewID != viewID ) {
+							continue;
+						}
+					}
+					entityJobs.push_back( { vi, entity, 0, 0, 0 } );
+				}
+
+				for ( areaReference_t *lref = area->lightRefs.areaNext; lref != &area->lightRefs; lref = lref->areaNext ) {
+					idRenderLightLocal *light = lref->light;
+					if ( singleLight >= 0 && singleLight != light->index ) {
+						continue;
+					}
+					if ( light->parms.detailLevel < lightDetailLevel ) {
+						continue;
+					}
+					if ( cullClosedDoorLights
+							&& !light->parms.noShadows && light->lightShader->LightCastsShadows()
+							&& light->areaNum != -1 && !tr.viewDef->connectedAreas[ light->areaNum ] ) {
+						continue;
+					}
+					lightJobs.push_back( { vi, light, 0, 0 } );
+				}
+			}
+
+			const int numEntityJobs = static_cast<int>( entityJobs.size() );
+			if ( numEntityJobs > 0 ) {
+				portalEntityCullBatch_t batch;
+				batch.visits = visits.data();
+				batch.items = entityJobs.data();
+				batch.cullMode = r_useCulling.GetInteger();
+				batch.disableCulling = R_ShouldDisableEntityCullingForLevelshot() || !r_useEntityCulling.GetBool();
+				if ( numEntityJobs >= 512 && !batch.disableCulling ) {
+					common->RunFrameParallelForNamed( numEntityJobs, R_ParallelCullEntitiesJob, &batch, 128, JOB_LANE_FOREGROUND, "PortalEntCull", JOB_TRACE_CAT_RENDER );
+				} else {
+					idFrameJobContext inlineCtx = { &batch, 0, numEntityJobs, 0, 0 };
+					R_ParallelCullEntitiesJob( inlineCtx );
+				}
+			}
+
+			const int numLightJobs = static_cast<int>( lightJobs.size() );
+			if ( numLightJobs > 0 ) {
+				portalLightCullBatch_t batch;
+				batch.visits = visits.data();
+				batch.items = lightJobs.data();
+				batch.viewOrigin = tr.viewDef->renderView.vieworg;
+				batch.lightCullMode = r_useLightCulling.GetInteger();
+				if ( numLightJobs >= 48 && batch.lightCullMode > 0 ) {
+					common->RunFrameParallelForNamed( numLightJobs, R_ParallelCullLightsJob, &batch, 16, JOB_LANE_FOREGROUND, "PortalLightCull", JOB_TRACE_CAT_RENDER );
+				} else {
+					idFrameJobContext inlineCtx = { &batch, 0, numLightJobs, 0, 0 };
+					R_ParallelCullLightsJob( inlineCtx );
+				}
+			}
+
+			// Deterministic main-thread commit in exact original portal traversal order
+			for ( int ei = 0; ei < numEntityJobs; ++ei ) {
+				const portalEntityCullItem_t &item = entityJobs[ei];
+				const portalAreaVisit_t &visit = visits[item.visitIndex];
+				idRenderEntityLocal *entity = item.entity;
+
+				if ( entity->viewCount == tr.viewCount && entity->viewEntity != NULL ) {
+					const idScreenRect &er = entity->viewEntity->scissorRect;
+					if ( er.x1 <= visit.rect.x1 && er.x2 >= visit.rect.x2
+							&& er.y1 <= visit.rect.y1 && er.y2 >= visit.rect.y2 ) {
+						continue;
+					}
+				}
+				tr.pc.c_box_cull_in += item.cullIn;
+				tr.pc.c_box_cull_out += item.cullOut;
+				if ( item.culled ) {
+					continue;
+				}
+				if ( entity->viewCount != tr.viewCount ) {
+					R_FreeEntityDefFadedDecals( entity, tr.viewDef->renderView.time );
+				}
+				viewEntity_t *vEnt = R_SetEntityDefViewEntity( entity );
+				vEnt->scissorRect.Union( visit.rect );
+			}
+
+			for ( int li = 0; li < numLightJobs; ++li ) {
+				const portalLightCullItem_t &item = lightJobs[li];
+				const portalAreaVisit_t &visit = visits[item.visitIndex];
+				idRenderLightLocal *light = item.light;
+
+				if ( light->viewCount == tr.viewCount && light->viewLight != NULL ) {
+					const idScreenRect &lr = light->viewLight->scissorRect;
+					if ( lr.x1 <= visit.rect.x1 && lr.x2 >= visit.rect.x2
+							&& lr.y1 <= visit.rect.y1 && lr.y2 >= visit.rect.y2 ) {
+						continue;
+					}
+				}
+				tr.pc.c_box_cull_out += item.cullOut;
+				if ( item.culled ) {
+					continue;
+				}
+				viewLight_t *vLight = R_SetLightDefViewLight( light );
+				vLight->scissorRect.Union( visit.rect );
+			}
+		} else {
+			FlowViewThroughPortals( tr.viewDef->renderView.vieworg, 5, tr.viewDef->frustum );
+		}
 	}
 
 	if ( R_ShouldDisableEntityCullingForLevelshot() ) {

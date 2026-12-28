@@ -4,6 +4,8 @@
 #include "Game_local.h"
 #include "gamesys/RetainedScope.h"
 #include "physics/PhysicsTelemetry.h"
+#include "physics/PhysicsIslandSolver.h"
+#include "client/ClientMoveable.h"
 
 #include "../idlib/NumericString.h"
 #include "../sys/AutoVersion.h"
@@ -5902,6 +5904,15 @@ TIME_THIS_SCOPE("idGameLocal::RunFrame - gameDebug.BeginFrame()");
 			probeSortActiveMs += Sys_Milliseconds() - probeSectionStartMs;
 		}
 
+		// CORE-16 / CORE-19: Batched parallel AI perception (LOS cache + AAS-masked 8x8 grids)
+		// and authoritative game-tic skeletal pose pre-evaluation before entity thinks.
+		if ( !competitiveGameplayFrozen && !inCinematic ) {
+			if ( !isMultiplayer || !isClient ) {
+				aiManager.RunParallelPerceptionWave();
+			}
+			RunParallelAuthoritativeAnimWave();
+		}
+
 		timer_think.Clear();
 		timer_think.Start();
 
@@ -5943,11 +5954,24 @@ TIME_THIS_SCOPE("idGameLocal::RunFrame - gameDebug.BeginFrame()");
 			viewTextBounds.ExpandSelf( 128.0f );
 
 			num = 0;
+			idEntity *passiveWaveEnd = NULL;
+			bool insidePassiveWave = false;
 
 			for( ent = activeEntities.Next(); ent != NULL; ent = ent->activeNode.Next() ) {
 				if ( g_cinematic.GetBool() && inCinematic && !ent->cinematic ) {
 					ent->GetPhysics()->UpdateTime( time );
 					continue;
+				}
+				if ( insidePassiveWave && ent == passiveWaveEnd ) {
+					insidePassiveWave = false;
+				}
+				if ( !insidePassiveWave && !inCinematic ) {
+					idPhysics *phys = ent->GetPhysics();
+					if ( phys != NULL && ( ent->thinkFlags & TH_PHYSICS ) != 0 &&
+						 ( phys->IsType( idPhysics_RigidBody::GetClassType() ) || phys->IsType( idPhysics_AF::GetClassType() ) ) ) {
+						passiveWaveEnd = RunParallelPassivePhysicsWave( ent );
+						insidePassiveWave = ( passiveWaveEnd != ent );
+					}
 				}
 				timer_singlethink.Clear();
 				timer_singlethink.Start();
@@ -6005,7 +6029,20 @@ TIME_THIS_SCOPE("idGameLocal::RunFrame - gameDebug.BeginFrame()");
 				}
 			} else {
 				num = 0;
+				idEntity *passiveWaveEnd = NULL;
+				bool insidePassiveWave = false;
 				for( ent = activeEntities.Next(); ent != NULL; ent = ent->activeNode.Next() ) {
+					if ( insidePassiveWave && ent == passiveWaveEnd ) {
+						insidePassiveWave = false;
+					}
+					if ( !insidePassiveWave ) {
+						idPhysics *phys = ent->GetPhysics();
+						if ( phys != NULL && ( ent->thinkFlags & TH_PHYSICS ) != 0 &&
+							 ( phys->IsType( idPhysics_RigidBody::GetClassType() ) || phys->IsType( idPhysics_AF::GetClassType() ) ) ) {
+							passiveWaveEnd = RunParallelPassivePhysicsWave( ent );
+							insidePassiveWave = ( passiveWaveEnd != ent );
+						}
+					}
 					// ddynerman: save the current thinking entity for instance-dependent
 					currentThinkingEntity = ent;
 					ent->Think();
@@ -6035,11 +6072,19 @@ TIME_THIS_SCOPE("idGameLocal::RunFrame - gameDebug.BeginFrame()");
 		timer_events.Start();
 
 		if ( isLastPredictFrame && !competitiveGameplayFrozen ) {
+			RunParallelClientDebrisPhysicsWave();
 			// bdube: client entities
 			rvClientEntity* cent;
 			for( cent = clientSpawnedEntities.Next(); cent != NULL; cent = cent->spawnNode.Next() ) {
-				cent->Think();			
-			}	
+				cent->Think();
+				if ( cent->IsType( rvClientMoveable::GetClassType() ) ) {
+					idPhysics *cphys = cent->GetPhysics();
+					if ( cphys != NULL && cphys->IsType( idPhysics_RigidBody::GetClassType() ) &&
+						 static_cast<idPhysics_RigidBody *>( cphys )->WasLastStepConsumedParallel() ) {
+						NoteParallelClientDebrisConsumed();
+					}
+				}
+			}
 		}
 
 		// service any pending events
@@ -11094,9 +11139,451 @@ Presentation-only pass.  Re-anchors everything that moved this tic onto the same
 interpolated presentation time the first-person camera is drawn at.
 ================
 */
+struct gameParallelPoseBatch_t {
+	animPoseEvalCmd_t *				cmds;
+	const animPoseJointModCmd_t *	mods;
+};
+
+static void Game_ParallelEvalPoseJob( const idFrameJobContext &ctx ) {
+	gameParallelPoseBatch_t *batch = static_cast<gameParallelPoseBatch_t *>( ctx.data );
+	for ( int i = ctx.rangeStart; i < ctx.rangeEnd; ++i ) {
+		idAnimator::ExecutePoseEvalCommand( batch->cmds[i], batch->mods );
+	}
+}
+
+namespace {
+
+struct gameParallelSimStats_t {
+	uint64_t	physicsWaves;
+	uint64_t	physicsIsolatedRB;
+	uint64_t	physicsIsolatedAF;
+	uint64_t	physicsCoupledBodies;
+	uint64_t	clientDebrisWaves;
+	uint64_t	clientDebrisBodies;
+	uint64_t	clientDebrisConsumed;
+	uint64_t	animWaves;
+	uint64_t	animPosesEvaluated;
+	double		lastPhysicsWaveMs;
+	double		lastClientDebrisWaveMs;
+	double		lastAnimWaveMs;
+};
+
+static gameParallelSimStats_t s_parallelSimStats = {};
+
+struct gameParallelPhysicsJobItem_t {
+	idPhysics_RigidBody *	rb;
+	idPhysics_AF *			af;
+	int						timeStepMSec;
+	int						endTimeMSec;
+};
+
+static void Game_ParallelPhysicsIslandJob( const idFrameJobContext &ctx ) {
+	gameParallelPhysicsJobItem_t *items = static_cast<gameParallelPhysicsJobItem_t *>( ctx.data );
+	for ( int i = ctx.rangeStart; i < ctx.rangeEnd; ++i ) {
+		gameParallelPhysicsJobItem_t &item = items[ i ];
+		if ( item.rb != NULL ) {
+			item.rb->ComputeEnhancedStepParallel( item.timeStepMSec, item.endTimeMSec );
+		} else if ( item.af != NULL ) {
+			item.af->ComputeEnhancedStepParallel( item.timeStepMSec, item.endTimeMSec );
+		}
+	}
+}
+
+} // namespace
+
+void idGameLocal::NoteParallelClientDebrisConsumed( void ) {
+	s_parallelSimStats.clientDebrisConsumed++;
+}
+
+void idGameLocal::BeginParallelClipReadOnlyAllInstances( void ) {
+	for ( int i = 0; i < clip.Num(); ++i ) {
+		if ( clip[ i ] != NULL ) {
+			clip[ i ]->BeginParallelReadOnly();
+		}
+	}
+}
+
+void idGameLocal::EndParallelClipReadOnlyAllInstances( void ) {
+	for ( int i = 0; i < clip.Num(); ++i ) {
+		if ( clip[ i ] != NULL ) {
+			clip[ i ]->EndParallelReadOnly();
+		}
+	}
+}
+
+bool idGameLocal::IsAnyClipParallelReadOnly( void ) const {
+	for ( int i = 0; i < clip.Num(); ++i ) {
+		if ( clip[ i ] != NULL && clip[ i ]->IsParallelReadOnly() ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void idGameLocal::RunParallelAuthoritativeAnimWave( void ) {
+	if ( !g_parallelAnimPose.GetBool() || g_debugAnim.GetInteger() != -1 ||
+		 common == NULL || common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) <= 0 ) {
+		return;
+	}
+
+	const bool showSkel = ( cvarSystem != NULL && cvarSystem->GetCVarInteger( "r_showSkel" ) != 0 );
+	idList<animPoseJointModCmd_t> modBuffer;
+	idList<animPoseEvalCmd_t> authCmds;
+	modBuffer.SetGranularity( 32 );
+	authCmds.SetGranularity( 32 );
+
+	int candidateCount = 0;
+	for ( idEntity *ent = activeEntities.Next(); ent != NULL; ent = ent->activeNode.Next() ) {
+		if ( ( ent->thinkFlags & TH_ANIMATE ) != 0 && ent->GetAnimator() != NULL && ent->GetRenderEntity()->hModel != NULL ) {
+			candidateCount++;
+		}
+	}
+	if ( candidateCount < 8 ) {
+		return;
+	}
+
+	const double startTicks = idLib::sys->GetClockTicks();
+	for ( idEntity *ent = activeEntities.Next(); ent != NULL; ent = ent->activeNode.Next() ) {
+		if ( ( ent->thinkFlags & TH_ANIMATE ) == 0 || ent->GetRenderEntity()->hModel == NULL ) {
+			continue;
+		}
+		idAnimator *animator = ent->GetAnimator();
+		if ( animator != NULL ) {
+			animator->PrepareParallelAuthoritativePoseCommand( time, showSkel, modBuffer, authCmds );
+		}
+	}
+
+	if ( authCmds.Num() > 0 ) {
+		gameParallelPoseBatch_t authBatch = { authCmds.Ptr(), modBuffer.Ptr() };
+		if ( authCmds.Num() >= 8 ) {
+			common->RunFrameParallelForNamed( authCmds.Num(), Game_ParallelEvalPoseJob, &authBatch, 4, JOB_LANE_FOREGROUND, "SimAnim", JOB_TRACE_CAT_SIM );
+		} else {
+			idFrameJobContext inlineCtx = { &authBatch, 0, authCmds.Num(), 0, 0 };
+			Game_ParallelEvalPoseJob( inlineCtx );
+		}
+		const double ticksPerMs = idLib::sys->ClockTicksPerSecond() * 0.001;
+		s_parallelSimStats.lastAnimWaveMs = ( ticksPerMs > 0.0 ) ? ( ( idLib::sys->GetClockTicks() - startTicks ) / ticksPerMs ) : 0.0;
+		s_parallelSimStats.animWaves++;
+		s_parallelSimStats.animPosesEvaluated += static_cast<uint64_t>( authCmds.Num() );
+	}
+}
+
+idEntity *idGameLocal::RunParallelPassivePhysicsWave( idEntity *firstPassive ) {
+	// Strictly bypassed when g_enhancedPhysics 0 to guarantee bit-exact legacy digests.
+	if ( !enhancedPhysics || !g_parallelPhysics.GetBool() || firstPassive == NULL || msec <= 0 ) {
+		return firstPassive;
+	}
+	if ( common == NULL || common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) <= 0 ) {
+		return firstPassive;
+	}
+
+	std::vector<openq4::physics::IslandBodyDesc> descs;
+	std::vector<gameParallelPhysicsJobItem_t> candidates;
+	descs.reserve( 64 );
+	candidates.reserve( 64 );
+
+	// Scan only up to the first non-passive entity that executes TH_THINK or TH_PHYSICS
+	// so no arbitrary AI/script/mover/explosion can run between parallel compute and commit.
+	int eligibleCount = 0;
+	idEntity *waveEnd = NULL;
+	for ( idEntity *ent = firstPassive; ent != NULL; ent = ent->activeNode.Next() ) {
+		idPhysics *phys = ent->GetPhysics();
+		// Never speculate across exploding barrels (their Collide() can trigger RadiusDamage
+		// mid-wave) or active thinkers (live AI, players, vehicles, spline/stage moveables).
+		// Only pure TH_PHYSICS-only passive bodies and dead ragdolling idAI are eligible.
+		if ( ent->IsType( idExplodingBarrel::GetClassType() ) ) {
+			waveEnd = ent;
+			break;
+		}
+		const bool isDeadRagdollAI =
+			( ent->thinkFlags & TH_THINK ) != 0 &&
+			phys != NULL &&
+			phys->IsType( idPhysics_AF::GetClassType() ) &&
+			ent->IsType( idAI::GetClassType() ) &&
+			static_cast<const idAI *>( ent )->aifl.dead &&
+			static_cast<const idAI *>( ent )->move.moveType == MOVETYPE_DEAD;
+		if ( phys != NULL && ( ent->thinkFlags & TH_PHYSICS ) != 0 &&
+			 ( ( ent->thinkFlags & TH_THINK ) == 0 || isDeadRagdollAI ) ) {
+			if ( phys->IsType( idPhysics_RigidBody::GetClassType() ) ) {
+				idPhysics_RigidBody *rb = static_cast<idPhysics_RigidBody *>( phys );
+				if ( rb->CanRunEnhancedParallel( msec ) ) {
+					openq4::physics::IslandBodyDesc d;
+					rb->GatherIslandDesc( d, msec );
+					descs.push_back( d );
+					candidates.push_back( gameParallelPhysicsJobItem_t{ rb, NULL, msec, time } );
+					eligibleCount++;
+				} else {
+					idBounds b = phys->GetAbsBounds();
+					if ( !b.IsCleared() ) {
+						b.ExpandSelf( 16.0f );
+						openq4::physics::IslandBodyDesc barrier;
+						barrier.entityNum = ent->entityNumber;
+						barrier.instanceId = ent->GetClipWorld();
+						barrier.boundsMin[0] = b[0].x; barrier.boundsMin[1] = b[0].y; barrier.boundsMin[2] = b[0].z;
+						barrier.boundsMax[0] = b[1].x; barrier.boundsMax[1] = b[1].y; barrier.boundsMax[2] = b[1].z;
+						barrier.forceSerial = true;
+						descs.push_back( barrier );
+						candidates.push_back( gameParallelPhysicsJobItem_t{ NULL, NULL, 0, 0 } );
+					}
+				}
+				continue;
+			}
+			if ( phys->IsType( idPhysics_AF::GetClassType() ) ) {
+				idPhysics_AF *af = static_cast<idPhysics_AF *>( phys );
+				if ( af->CanRunEnhancedParallel( msec, time ) ) {
+					openq4::physics::IslandBodyDesc d;
+					af->GatherIslandDesc( d, msec );
+					descs.push_back( d );
+					candidates.push_back( gameParallelPhysicsJobItem_t{ NULL, af, msec, time } );
+					eligibleCount++;
+				} else {
+					idBounds b = phys->GetAbsBounds();
+					if ( !b.IsCleared() ) {
+						b.ExpandSelf( 16.0f );
+						openq4::physics::IslandBodyDesc barrier;
+						barrier.entityNum = ent->entityNumber;
+						barrier.instanceId = ent->GetClipWorld();
+						barrier.boundsMin[0] = b[0].x; barrier.boundsMin[1] = b[0].y; barrier.boundsMin[2] = b[0].z;
+						barrier.boundsMax[0] = b[1].x; barrier.boundsMax[1] = b[1].y; barrier.boundsMax[2] = b[1].z;
+						barrier.forceSerial = true;
+						descs.push_back( barrier );
+						candidates.push_back( gameParallelPhysicsJobItem_t{ NULL, NULL, 0, 0 } );
+					}
+				}
+				continue;
+			}
+		}
+
+		// Visual-only / non-thinking entities do not mutate physics or clip state.
+		if ( ( ent->thinkFlags & ( TH_THINK | TH_PHYSICS ) ) == 0 ) {
+			continue;
+		}
+
+		// Reached an active non-passive thinker (AI, mover, script, projectile, etc.): end wave here.
+		waveEnd = ent;
+		break;
+	}
+
+	if ( eligibleCount < 2 ) {
+		return waveEnd;
+	}
+
+	openq4::physics::IslandPartitionResult partition;
+	openq4::physics::PartitionPhysicsIslands( descs.data(), static_cast<int32_t>( descs.size() ), partition );
+
+	std::vector<gameParallelPhysicsJobItem_t> work;
+	work.reserve( partition.isolatedIndices.size() );
+	int rbCount = 0;
+	int afCount = 0;
+	for ( size_t i = 0; i < partition.isolatedIndices.size(); ++i ) {
+		const int idx = partition.isolatedIndices[ i ];
+		gameParallelPhysicsJobItem_t item = candidates[ static_cast<size_t>( idx ) ];
+		if ( item.rb != NULL ) {
+			rbCount++;
+			work.push_back( item );
+		} else if ( item.af != NULL ) {
+			afCount++;
+			work.push_back( item );
+		}
+	}
+
+	if ( work.size() < 2u ) {
+		return waveEnd;
+	}
+
+	// Prepare only after committing to parallel dispatch so aborted waves never mutate state.
+	for ( size_t i = 0; i < work.size(); ++i ) {
+		if ( work[ i ].rb != NULL ) {
+			work[ i ].rb->PrepareEnhancedStepParallel();
+		} else if ( work[ i ].af != NULL ) {
+			work[ i ].af->PrepareEnhancedStepParallel( work[ i ].timeStepMSec, work[ i ].endTimeMSec );
+		}
+	}
+
+	const double startTicks = idLib::sys->GetClockTicks();
+	{
+		idGameScopedParallelClipReadOnly parallelClipScope( *this );
+		common->RunFrameParallelForNamed( static_cast<int>( work.size() ), Game_ParallelPhysicsIslandJob, work.data(), 1, JOB_LANE_FOREGROUND, "SimPhysics", JOB_TRACE_CAT_SIM );
+	}
+	const double ticksPerMs = idLib::sys->ClockTicksPerSecond() * 0.001;
+	const double elapsedMs = ( ticksPerMs > 0.0 ) ? ( ( idLib::sys->GetClockTicks() - startTicks ) / ticksPerMs ) : 0.0;
+
+	// Honestly attribute parallel wave wall time into physics telemetry.
+	if ( OpenQ4Physics::GetTelemetry().IsRecording() && elapsedMs > 0.0 ) {
+		const double total = static_cast<double>( rbCount + afCount );
+		if ( rbCount > 0 ) {
+			OpenQ4Physics::GetTelemetry().NoteParallelWaveMs( OpenQ4Physics::EVAL_RIGID_BODY, elapsedMs * ( static_cast<double>( rbCount ) / total ) );
+		}
+		if ( afCount > 0 ) {
+			OpenQ4Physics::GetTelemetry().NoteParallelWaveMs( OpenQ4Physics::EVAL_ARTICULATED, elapsedMs * ( static_cast<double>( afCount ) / total ) );
+		}
+	}
+
+	s_parallelSimStats.physicsWaves++;
+	s_parallelSimStats.physicsIsolatedRB += static_cast<uint64_t>( rbCount );
+	s_parallelSimStats.physicsIsolatedAF += static_cast<uint64_t>( afCount );
+	s_parallelSimStats.physicsCoupledBodies += static_cast<uint64_t>( Max( 0, eligibleCount - rbCount - afCount ) );
+	s_parallelSimStats.lastPhysicsWaveMs = elapsedMs;
+	return waveEnd;
+}
+
+void idGameLocal::RunParallelClientDebrisPhysicsWave( void ) {
+	if ( !enhancedPhysics || !g_parallelPhysics.GetBool() || msec <= 0 ) {
+		return;
+	}
+	if ( common == NULL || common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) <= 0 ) {
+		return;
+	}
+
+	std::vector<openq4::physics::IslandBodyDesc> descs;
+	std::vector<gameParallelPhysicsJobItem_t> candidates;
+	int syntheticId = MAX_GENTITIES + 1;
+	for ( rvClientEntity *cent = clientSpawnedEntities.Next(); cent != NULL; cent = cent->spawnNode.Next() ) {
+		if ( !cent->IsType( rvClientMoveable::GetClassType() ) ) {
+			continue;
+		}
+		if ( cent->GetBindMaster().GetEntity() != NULL ) {
+			continue;
+		}
+		idPhysics *phys = cent->GetPhysics();
+		if ( phys == NULL || !phys->IsType( idPhysics_RigidBody::GetClassType() ) ) {
+			continue;
+		}
+		idPhysics_RigidBody *rb = static_cast<idPhysics_RigidBody *>( phys );
+		if ( !rb->CanRunEnhancedParallel( msec ) ) {
+			continue;
+		}
+		if ( rb->GetOrigin() != cent->GetOrigin() || rb->GetAxis() != cent->GetAxis() ) {
+			continue;
+		}
+		openq4::physics::IslandBodyDesc d;
+		rb->GatherIslandDesc( d, msec, syntheticId++ );
+		descs.push_back( d );
+		candidates.push_back( gameParallelPhysicsJobItem_t{ rb, NULL, msec, time } );
+	}
+
+	if ( candidates.size() < 4u ) {
+		return;
+	}
+
+	openq4::physics::IslandPartitionResult partition;
+	openq4::physics::PartitionPhysicsIslands( descs.data(), static_cast<int32_t>( descs.size() ), partition );
+	if ( partition.isolatedIndices.size() < 2u ) {
+		return;
+	}
+
+	std::vector<gameParallelPhysicsJobItem_t> work;
+	work.reserve( partition.isolatedIndices.size() );
+	for ( size_t i = 0; i < partition.isolatedIndices.size(); ++i ) {
+		gameParallelPhysicsJobItem_t item = candidates[ static_cast<size_t>( partition.isolatedIndices[ i ] ) ];
+		if ( item.rb != NULL ) {
+			item.rb->PrepareEnhancedStepParallel();
+		}
+		work.push_back( item );
+	}
+
+	const double startTicks = idLib::sys->GetClockTicks();
+	{
+		idGameScopedParallelClipReadOnly parallelClipScope( *this );
+		common->RunFrameParallelForNamed( static_cast<int>( work.size() ), Game_ParallelPhysicsIslandJob, work.data(), 2, JOB_LANE_FOREGROUND, "SimDebris", JOB_TRACE_CAT_SIM );
+	}
+	const double ticksPerMs = idLib::sys->ClockTicksPerSecond() * 0.001;
+	const double elapsedMs = ( ticksPerMs > 0.0 ) ? ( ( idLib::sys->GetClockTicks() - startTicks ) / ticksPerMs ) : 0.0;
+	if ( OpenQ4Physics::GetTelemetry().IsRecording() && elapsedMs > 0.0 ) {
+		OpenQ4Physics::GetTelemetry().NoteParallelWaveMs( OpenQ4Physics::EVAL_RIGID_BODY, elapsedMs );
+	}
+	s_parallelSimStats.clientDebrisWaves++;
+	s_parallelSimStats.clientDebrisBodies += static_cast<uint64_t>( work.size() );
+	s_parallelSimStats.lastClientDebrisWaveMs = elapsedMs;
+}
+
+void idGameLocal::PrintParallelSimStats( void ) const {
+	const int fgWorkers = common != NULL ? common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) : 0;
+	const int bgWorkers = common != NULL ? common->GetParallelWorkerCountForLane( JOB_LANE_BACKGROUND ) : 0;
+	Printf(
+		"PARALLEL_SIM fgWorkers=%d bgWorkers=%d enhancedPhysics=%d "
+		"physWaves=%llu isoRB=%llu isoAF=%llu coupled=%llu lastPhysMs=%.3f "
+		"debrisWaves=%llu debrisBodies=%llu debrisConsumed=%llu lastDebrisMs=%.3f "
+		"animWaves=%llu animPoses=%llu lastAnimMs=%.3f "
+		"aiPercWaves=%llu aiPercRays=%llu lastAiPercMs=%.3f\n",
+		fgWorkers, bgWorkers, enhancedPhysics ? 1 : 0,
+		static_cast<unsigned long long>( s_parallelSimStats.physicsWaves ),
+		static_cast<unsigned long long>( s_parallelSimStats.physicsIsolatedRB ),
+		static_cast<unsigned long long>( s_parallelSimStats.physicsIsolatedAF ),
+		static_cast<unsigned long long>( s_parallelSimStats.physicsCoupledBodies ),
+		s_parallelSimStats.lastPhysicsWaveMs,
+		static_cast<unsigned long long>( s_parallelSimStats.clientDebrisWaves ),
+		static_cast<unsigned long long>( s_parallelSimStats.clientDebrisBodies ),
+		static_cast<unsigned long long>( s_parallelSimStats.clientDebrisConsumed ),
+		s_parallelSimStats.lastClientDebrisWaveMs,
+		static_cast<unsigned long long>( s_parallelSimStats.animWaves ),
+		static_cast<unsigned long long>( s_parallelSimStats.animPosesEvaluated ),
+		s_parallelSimStats.lastAnimWaveMs,
+		static_cast<unsigned long long>( aiManager.GetPerceptionWavesRun() ),
+		static_cast<unsigned long long>( aiManager.GetPerceptionRaysBatched() ),
+		aiManager.GetLastPerceptionWaveMs() );
+}
+
 void idGameLocal::UpdatePresentationEntityPoses( void ) {
 	idEntity *ent;
 	idEntity *next;
+
+	// CORE-15: gather active animators into flat POD command buffers and
+	// evaluate authoritative + presentation skeletal poses in parallel across
+	// CORE-18 foreground workers before the serial UpdateEntityDef commit pass.
+	const int presentationTime = GetPresentationAnimationTimeMsec();
+	if ( g_parallelAnimPose.GetBool()
+			&& presentationTime >= 0
+			&& g_debugAnim.GetInteger() == -1
+			&& !( inCinematic && skipCinematic )
+			&& common != NULL
+			&& common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) > 0 ) {
+		int candidateCount = 0;
+		for ( ent = presentationEntities.Next(); ent != NULL; ent = ent->presentationNode.Next() ) {
+			if ( ent->GetAnimator() != NULL && ent->GetRenderEntity()->hModel != NULL ) {
+				candidateCount++;
+			}
+		}
+
+		if ( candidateCount >= 8 ) {
+			const bool showSkel = ( cvarSystem != NULL && cvarSystem->GetCVarInteger( "r_showSkel" ) != 0 );
+			const float jointModFraction = GetPresentationInterpolationFraction();
+			idList<animPoseJointModCmd_t> modBuffer;
+			idList<animPoseEvalCmd_t> authCmds;
+			idList<animPoseEvalCmd_t> presCmds;
+			modBuffer.SetGranularity( 32 );
+			authCmds.SetGranularity( 32 );
+			presCmds.SetGranularity( 32 );
+
+			for ( ent = presentationEntities.Next(); ent != NULL; ent = ent->presentationNode.Next() ) {
+				idAnimator *animator = ent->GetAnimator();
+				if ( animator != NULL && ent->GetRenderEntity()->hModel != NULL ) {
+					animator->PrepareParallelPoseCommands( time, presentationTime, showSkel,
+						jointModFraction, modBuffer, authCmds, presCmds );
+				}
+			}
+
+			if ( authCmds.Num() > 0 ) {
+				gameParallelPoseBatch_t authBatch = { authCmds.Ptr(), modBuffer.Ptr() };
+				if ( authCmds.Num() >= 8 ) {
+					common->RunFrameParallelForNamed( authCmds.Num(), Game_ParallelEvalPoseJob, &authBatch, 4, JOB_LANE_FOREGROUND, "SimAnimAuth", JOB_TRACE_CAT_SIM );
+				} else {
+					idFrameJobContext inlineCtx = { &authBatch, 0, authCmds.Num(), 0, 0 };
+					Game_ParallelEvalPoseJob( inlineCtx );
+				}
+			}
+
+			if ( presCmds.Num() > 0 ) {
+				gameParallelPoseBatch_t presBatch = { presCmds.Ptr(), modBuffer.Ptr() };
+				if ( presCmds.Num() >= 8 ) {
+					common->RunFrameParallelForNamed( presCmds.Num(), Game_ParallelEvalPoseJob, &presBatch, 4, JOB_LANE_FOREGROUND, "SimAnimPres", JOB_TRACE_CAT_SIM );
+				} else {
+					idFrameJobContext inlineCtx = { &presBatch, 0, presCmds.Num(), 0, 0 };
+					Game_ParallelEvalPoseJob( inlineCtx );
+				}
+			}
+		}
+	}
 
 	int updated = 0;
 	for ( ent = presentationEntities.Next(); ent != NULL; ent = next ) {

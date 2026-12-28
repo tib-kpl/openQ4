@@ -97,7 +97,7 @@ idCVar gui_set_sys_scroll( "gui_set_sys_scroll", "0", CVAR_GUI | CVAR_INTEGER, "
 // r_ssao and r_ssaoMethod, which the presets and the console also change.
 idCVar gui_set_sys_ao( "gui_set_sys_ao", "0", CVAR_GUI | CVAR_INTEGER, "display menu ambient occlusion choice: 0 off, 1 SSAO, 2 HBAO, 3 GTAO", 0, 3 );
 idCVar gui_set_audio_scroll( "gui_set_audio_scroll", "0", CVAR_GUI | CVAR_INTEGER, "audio menu scroll step", 0, 8 );
-idCVar gui_set_game_scroll( "gui_set_game_scroll", "0", CVAR_GUI | CVAR_INTEGER, "game menu scroll step", 0, 104 );
+idCVar gui_set_game_scroll( "gui_set_game_scroll", "0", CVAR_GUI | CVAR_INTEGER, "game menu scroll step", 0, 106 );
 // The opt-ins are unarchived, so each lasts until the player quits, and
 // CVAR_NOCHEAT, because the engine counts any other unarchived CVar as a
 // cheat: joining or hosting a server without cheats resets it to its default,
@@ -532,7 +532,8 @@ static menuControllerRepeat_t menuControllerRepeat = { 0, false, 0 };
 
 static const int MENU_SETTINGS_PAGE_SCROLL_STEP = 6;
 static const mainMenuGunPositionPreset_t MAINMENU_GUN_POSITION_PRESETS[] = {
-	{ 1.0f, 2.0f, -1.0f, true, 0 },	// Right
+	// Raise the default right-hand hold. Positive Y would pull it left.
+	{ 1.0f, 0.0f, 0.0f, true, 0 },	// Right
 	{ 1.0f, 0.0f, -1.0f, true, 1 },	// Centered
 	{ 1.0f, 0.0f, -1.0f, true, 0 },	// Lower Right (default)
 	{ 1.0f, 0.0f, -1.0f, true, 2 }	// Left
@@ -6115,10 +6116,10 @@ static const mainMenuSettingsScrollPage_t MAINMENU_SETTINGS_SCROLL_PAGES[] = {
 		"game_section_choice",
 		21,
 		0,
-		104,
+		106,
 		-24,
 		-41,
-		2810,
+		2858,
 		24.0f
 	}
 };
@@ -12545,6 +12546,7 @@ void idSessionLocal::OpenRetainedJoinGame() {
 	}
 	idAsyncNetwork::client.serverList.GUIInit();
 	retainedJoinFirst = -1;
+	retainedJoinShots.Clear();
 	page->SetStateString( "join.clientip", Session_LocalAddressText().c_str() );
 	PublishRetainedJoinGame( page );
 	SetGUI( page, NULL );
@@ -12681,8 +12683,31 @@ void idSessionLocal::PublishRetainedJoinGame( idUserInterface *gui ) {
 	}
 	retainedJoinFirst = idMath::ClampInt( 0, Max( 0, count - 1 ) / RETAINED_JOIN_ROWS * RETAINED_JOIN_ROWS, retainedJoinFirst );
 	retainedJoinRowAddresses.SetNum( RETAINED_JOIN_ROWS );
-	const bool needRowShots = ui_browserView.GetInteger() >= 1;
+	retainedJoinView = ui_browserView.GetInteger();
+	const bool needRowShots = retainedJoinView >= 1;
+	// The inspector needs the same previews even in table view. Resolve a
+	// map once when listed, keeping only this page and the pinned server.
+	idDict shots;
 	idStrList precachedShots;
+	const auto preview = [&]( const char *mapPath ) -> idStr {
+		if ( !idServerScan::ValidMapPath( mapPath ) ) {
+			return RETAINED_LOAD_GENERIC_SHOT;
+		}
+		const char *known = shots.GetString( mapPath );
+		if ( *known ) {
+			return known;
+		}
+		idStr shot = retainedJoinShots.GetString( mapPath );
+		if ( shot.Length() == 0 ) {
+			shot = RetainedPauseShot( mapPath );
+			if ( precachedShots.FindIndex( shot ) < 0 ) {
+				precachedShots.Append( shot );
+				UI_RetainedPrecacheImage( shot.c_str() );
+			}
+		}
+		shots.Set( mapPath, shot.c_str() );
+		return shot;
+	};
 	for ( int row = 0; row < RETAINED_JOIN_ROWS; ++row ) {
 		const int index = retainedJoinFirst + row;
 		const networkServer_t *server = index < count ? &servers[ retainedJoinServers[ index ] ] : NULL;
@@ -12704,13 +12729,9 @@ void idSessionLocal::PublishRetainedJoinGame( idUserInterface *gui ) {
 			type = Session_RetainedPlayerText( idServerScan::MatchTypeName( server->serverInfo ).c_str(), 64, 1 );
 			map = Session_RetainedPlayerText( server->serverInfo.GetString( "si_mapName" ), 64, 1 );
 			modBadge = Session_JoinModBadge( server );
+			const idStr shot = preview( server->serverInfo.GetString( "si_map" ) );
 			if ( needRowShots ) {
-				const char *rowMap = server->serverInfo.GetString( "si_map" );
-				rowShot = idServerScan::ValidMapPath( rowMap ) ? RetainedPauseShot( rowMap ) : idStr( RETAINED_LOAD_GENERIC_SHOT );
-				if ( precachedShots.FindIndex( rowShot ) < 0 ) {
-					precachedShots.Append( rowShot );
-					UI_RetainedPrecacheImage( rowShot.c_str() );
-				}
+				rowShot = shot;
 			}
 		}
 		gui->SetStateBool( va( "join.row%d.fav", row ), server != NULL && servers.IsFavoriteServer( retainedJoinServers[ index ] ) );
@@ -12729,20 +12750,10 @@ void idSessionLocal::PublishRetainedJoinGame( idUserInterface *gui ) {
 		gui->SetStateString( va( "join.row%d.map", row ), map.c_str() );
 		gui->SetStateString( va( "join.row%d.mod", row ), modBadge.c_str() );
 	}
-	// The chosen server's levelshot, looked up again only when its map
-	// changes; a map path the browser may not look up shows the generic art,
-	// as does the frame while no server is chosen (Demos' empty choice too).
 	const int chosen = selected >= 0 ? retainedJoinServers[ selected ] : -1;
-	const char *chosenMap = chosen >= 0 ? servers[ chosen ].serverInfo.GetString( "si_map" ) : "";
-	if ( chosen < 0 ) {
-		retainedJoinShotMap.Clear();
-		retainedJoinShot.Clear();
-	} else if ( retainedJoinShot.Length() == 0 || retainedJoinShotMap.Cmp( chosenMap ) != 0 ) {
-		retainedJoinShotMap = chosenMap;
-		retainedJoinShot = idServerScan::ValidMapPath( chosenMap ) ? RetainedPauseShot( chosenMap ) : idStr( RETAINED_LOAD_GENERIC_SHOT );
-		UI_RetainedPrecacheImage( retainedJoinShot.c_str() );
-	}
-	gui->SetStateString( "join.shot", chosen >= 0 ? retainedJoinShot.c_str() : RETAINED_LOAD_GENERIC_SHOT );
+	const idStr chosenShot = chosen >= 0 ? preview( servers[ chosen ].serverInfo.GetString( "si_map" ) ) : idStr( RETAINED_LOAD_GENERIC_SHOT );
+	retainedJoinShots = shots;
+	gui->SetStateString( "join.shot", chosenShot.c_str() );
 	gui->SetStateBool( "join.favorite", chosen >= 0 && servers.IsFavoriteServer( chosen ) );
 	gui->SetStateString( "join.mod", guiMainMenu != NULL ?
 		Session_RetainedPlayerText( guiMainMenu->State().GetString( "filterMod" ), 64, 1 ).c_str() : "" );
@@ -12802,15 +12813,35 @@ void idSessionLocal::UpdateRetainedJoinGame() {
 		return;
 	}
 	// The list's view changed: the tiles' levelshots are published with the rows.
-	static int viewPublished = -1;
-	const bool viewChanged = ui_browserView.GetInteger() != viewPublished;
-	viewPublished = ui_browserView.GetInteger();
-	if ( viewChanged || idAsyncNetwork::client.serverList.GetRevision() != retainedJoinRevision ) {
+	if ( ui_browserView.GetInteger() != retainedJoinView || idAsyncNetwork::client.serverList.GetRevision() != retainedJoinRevision ) {
 		PublishRetainedJoinGame( guiRetainedJoin );
-	} else if ( guiRetainedJoin->State().GetInt( "join.detail", "-1" ) != retainedJoinDetailRow ) {
-		PublishRetainedJoinDetail( guiRetainedJoin );
-		guiRetainedJoin->StateChanged( common->GetPresentationTime() );
+		return;
 	}
+	const auto &state = guiRetainedJoin->State();
+	if ( state.GetBool( "join.detail.locked" ) ) {
+		return;
+	}
+	const int row = state.GetInt( "join.detail", "-1" );
+	const int now = common->GetPresentationTime();
+	if ( row != retainedJoinDetailRow ) {
+		retainedJoinDetailRow = row;
+		retainedJoinPreviewAt = 0;
+		if ( row == state.GetInt( "join.detail.row", "-1" ) ) {
+			return;
+		}
+		// Row feedback is immediate. Let a passing pointer settle before
+		// changing the inspector text and reflowing the document. Focus,
+		// leaving the list and explicit selections never wait.
+		if ( row >= 0 && row < RETAINED_JOIN_ROWS && retainedJoinFirst + row < retainedJoinServers.Num()
+				&& UI_RetainedFocusedControl( guiRetainedJoin ) != va( "server-%d", row ) ) {
+			retainedJoinPreviewAt = now + 80;
+			return;
+		}
+	} else if ( !retainedJoinPreviewAt || now < retainedJoinPreviewAt ) {
+		return;
+	}
+	PublishRetainedJoinDetail( guiRetainedJoin );
+	guiRetainedJoin->StateChanged( now );
 #endif
 }
 
@@ -13821,6 +13852,7 @@ void idSessionLocal::PublishRetainedJoinDetail( idUserInterface *gui ) {
 	idStrList players, settings;
 	const bool described = servers.GetServerDetails( index, address, players, settings );
 	retainedJoinDetailRow = hoverRow;
+	retainedJoinPreviewAt = 0;
 	gui->SetStateInt( "join.detail.row", described ? subjectRow : -1 );
 	gui->SetStateBool( "join.detail.valid", described );
 	gui->SetStateBool( "join.detail.locked", described && locked );
@@ -13849,13 +13881,7 @@ void idSessionLocal::PublishRetainedJoinDetail( idUserInterface *gui ) {
 		isLocked = server.serverInfo.GetBool( "si_usePass" );
 		ded = server.serverInfo.GetInt( "net_serverDedicated" ) != 0;
 		rep = server.serverInfo.GetBool( "si_repeater" );
-		if ( locked && retainedJoinShot.Length() > 0 ) {
-			shot = retainedJoinShot;
-		} else {
-			const char *mapPath = server.serverInfo.GetString( "si_map" );
-			shot = idServerScan::ValidMapPath( mapPath ) ? RetainedPauseShot( mapPath ) : idStr( RETAINED_LOAD_GENERIC_SHOT );
-			UI_RetainedPrecacheImage( shot.c_str() );
-		}
+		shot = retainedJoinShots.GetString( server.serverInfo.GetString( "si_map" ), RETAINED_LOAD_GENERIC_SHOT );
 	}
 	gui->SetStateString( "join.detail.name", name.c_str() );
 	gui->SetStateString( "join.detail.map", map.c_str() );

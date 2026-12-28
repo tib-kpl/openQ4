@@ -843,11 +843,11 @@ beside the OpenGL walker and Vulkan:
 
 | Pass | Sealed stream | Aggregate consumer today |
 | --- | --- | --- |
-| Fog/blend | `ClassicFogBlendDomain` | Consumes the stream |
-| Interaction, stencil shadow, shadow map | `ClassicInteractionDomain` | Consumes the stream when `r_rendererOwnershipCompose 1 && r_rendererSharedWorldInteraction 1` (`stream=1`); falls back to corridor walk when off |
-| Ambient | `ClassicWorldAmbientDomain` | Derives its own (forward pass) |
-| Deform | `ClassicDeformDomain` | Declines (`unsupportedDeform`) |
-| GUI, in-world GUI | `ClassicGuiDomain` | Derives its own GUI replay |
+| Fog/blend | `ClassicFogBlendDomain` | Consumes the stream (linear HDR view and deferred display-referred classic views under bit 128) |
+| Interaction, stencil shadow, shadow map | `ClassicInteractionDomain` | Consumes the stream when `r_rendererOwnershipCompose 1 && r_rendererSharedWorldInteraction 1` (`stream=1`), including Clustered Forward+ single-pass (`shapes` bit 512) |
+| Ambient | `ClassicWorldAmbientDomain` | Tracks sealed readiness under `r_rendererOwnershipCompose 1` (`ambientStream`) while Forward+ / classic overlays own the view |
+| Deform | `ClassicDeformDomain` | Admits completed `GEOMETRY_DEFORM_MATERIAL` packets under `r_rendererOwnershipCompose 1 && r_rendererSharedDeform 1` (`deformStream`) |
+| GUI, in-world GUI | `ClassicGuiDomain` | Exempts `ClassicGuiDomain`-owned 3D in-world GUI passes (`guiStream=1`) and composes visible scene before `RB_DrawSharedInWorldGuiView` |
 | Subview, cinematic post, special frame | their domains | Legacy sidecar views |
 
 Moving the corridor onto the interaction stream would also give it what the
@@ -899,22 +899,35 @@ translucent receivers.
      with `P * (MV * v)` depth invariance and cached point-cube pool atlas
      copy fast path); all 8/8 shadowed `game/airdefense1` poses own the frame
      (`0.0013–0.1271` mean abs level parity vs ARB2);
-   - multi-point-cube receiver sampling in the Forward+ PBR pass (beyond the
-     cached point-cube atlas copy fast path for classic/modern shadow maps).
+   - multi-point-cube receiver sampling in the Forward+ PBR and single-pass
+     classic paths: **done** on 26 December 2026 via the persistent 32-slot
+     fixed-stride LRU receiver shadow pool (`128` planner atlas tiles, `96`
+     point-tile quota -> up to 16 simultaneous point-cube shadow lights, lazy
+     materialization, 0 GL calls on pool-hit frames).
 5. **Reconcile the two ownership models.** The aggregate executor and the
-   REN-01 shared domains are mutually exclusive today. Coherent whole-frame
-   ownership needs one owner per pass. The rule and its opt-in switch are in
-   place (23 November, [One owner per pass](#one-owner-per-pass-step-5-design)),
-   and the classic-lighting corridor now consumes `ClassicInteractionDomain`'s
-   sealed interaction stream (`stream=1`, 9 December 2026) beside
-   `ClassicFogBlendDomain`. Still open: the aggregate executor consuming the
-   sealed ambient, deform and GUI streams instead of deriving its own work.
-6. **Measure and promote.** Only after 1-5 can REN-02 measure CPU/GPU benefit
-   against ARB2 and qualify the promotion tokens with real evidence, before any
-   parity mask, auto-promotion or core-profile default changes. All 8/8
-   `game/airdefense1` poses are now modern-owned both unshadowed and with full
-   shadow maps (9 December 2026, [fourth census](#stock-views-step-6)), cutting
-   legacy draws 4.4× (`991` -> `225`), while CPU submit overhead (`5–6 ms` vs
-   `3–4 ms` shadowed; `3.69 ms` vs `0.77 ms` unshadowed) and broader stock-map
-   coverage (fog/blend overlay interaction on `hub2`, baked-order decals on
-   `q4dm1`) remain before promotion.
+   REN-01 shared domains now compose under `r_rendererOwnershipCompose 1` with
+   one owner per pass across interaction (`stream=1`), fog/blend, ambient
+   (`ambientStream`), material deform (`deformStream` via
+   `ClassicDeformDomain`), and in-world GUI (`guiStream=1` via
+   `ClassicGuiDomain`).
+6. **Measure and promote.** As of 27 December 2026, `game/airdefense1`
+   (unshadowed & shadowed), `game/hub2` (unshadowed & shadowed + deferred
+   fog/blend overlays, bit 128), `mp/q4dm1` (shadowed + deferred baked
+   light-grid decals, bit 256 + live MP), and live **Horde mode** (`mp/q4dm1`,
+   `ui_showGun 0`) are modern-owned through Clustered Forward+ single-pass
+   lighting (bit 512, default `1023`) at `0.044–0.419/255` frozen MAE vs ARB2
+   (`0.0000` bit-exact rollback). With whole-frame GPU timing fixed in
+   `tr_backend.cpp` (`R_RendererMetrics_BeginGpuBackendFrame` moved ahead of
+   `R_ScenePackets_SidePipelineRequired` so modern passes are honestly timed),
+   lean GLSL 430 classic single-pass shaders, zero-discard opaque depth prepass,
+   persistent 16 MiB static IBO arena (>98% hit rate), zero-copy `sceneDepth`
+   binding for deferred light-grid, display-referred `RGBA8` targets, and
+   hardware color-blit compositing beat ARB2 on GPU at `720p` on
+   `airdefense1` unshadowed (`2.071` vs `2.115 ms`), `airdefense1` shadowed
+   (`2.339` vs `2.784 ms`, 1.19×), and `q4dm1` shadowed (`2.109` vs `2.240 ms`,
+   1.06×), and cut `1440p` GPU/CPU up to 5.3× vs the initial Clustered Forward+
+   prototype (`hub2` GPU `27.59 -> 5.13 ms`, `q4dm1` CPU `28.93 -> 5.44 ms`).
+   Remaining before conservative-default promotion: supporting weapon viewmodel
+   `depth-hack` (`ui_showGun 1`), trimming remaining `ScenePackets` /
+   `MaterialResourceTable` per-frame CPU rebuilds (`0.8–2.1 ms`), and closing
+   the `1440p` offscreen copy + residual-corridor gap against ARB2.

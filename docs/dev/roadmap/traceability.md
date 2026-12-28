@@ -6,34 +6,71 @@ For the latest discussion, follow each GitHub link. For published fixes, see
 
 ## Open reports reviewed on 27 December 2026
 
-We checked all 21 open reports against [0.16.0](../releases/v0.16.0.md) and
-[main at bf80f2094](https://github.com/openQ4/openQ4/commit/bf80f2094).
-The roadmap IDs link each report to existing work, including follow-up
-checks on previously closed items.
+Of 24 reports reviewed, 20 remain open. Ten are P1 and ten are P2.
+Eleven need more details or a retest from the reporter.
+Local results below describe development builds. The four closed reports
+list the release or commit that contains each fix.
 
 | Report | Roadmap | Evidence and next check |
 | --- | --- | --- |
-| [#253 Air Defense 1 crate shadows](https://github.com/openQ4/openQ4/issues/253) | REN-03 | Nearby comparisons showed weak contact shadows under overlapping lights. Compare stencil shadows and shadow maps at the exact spot if the reporter can identify it. |
-| [#258 Vulkan frame stalls](https://github.com/openQ4/openQ4/issues/258) | VK-02, FPS-07 | A second player reported 70–93 ms spikes across four presets. VRR explains the 224 FPS cap at 240 Hz. Use the requested frame trace to isolate the stalls. |
-| [#259 Black world after a level change](https://github.com/openQ4/openQ4/issues/259) | VK-01, Q4-02 | The fault cleared on restart. Compare the next failing Vulkan transition log with the Steam Frame report in #275. |
+| [#253 Air Defense 1 crate shadows](https://github.com/openQ4/openQ4/issues/253) | REN-03 | The [same corridor](https://github.com/openQ4/openQ4/issues/253#issuecomment-8124157119) shows floor shadows in retail and openQ4. GTAO darkened the floor beside the left stack by another 27%. Check any remaining object the reporter identifies. |
+| [#258 Vulkan frame stalls](https://github.com/openQ4/openQ4/issues/258) | VK-02, FPS-07 | A [player trace](https://github.com/openQ4/openQ4/issues/258#issuecomment-8123751019) shows 105 ms and 163 ms stalls. Only the second follows a swapchain rebuild. The local `com_speeds` fix removes a bogus first interval. Check for display or focus changes at the second stall. |
+| [#259 Black world after a level change](https://github.com/openQ4/openQ4/issues/259) | VK-01, Q4-02 | The [likely room](https://github.com/openQ4/openQ4/issues/259#issuecomment-8124537829) stayed lit on Vulkan after Convoy, from a fresh start and after reloading the chapter autosave. Confirm the transition and driver on the affected system. |
 | [#260 MacBook fullscreen presets](https://github.com/openQ4/openQ4/issues/260) | PLAT-04, UI-01 | 0.16.0 accepts the smaller fullscreen area below the notch. Confirm Balanced → Ultra → Balanced on the built-in 16-inch display. |
-| [#262 DualSense rumble](https://github.com/openQ4/openQ4/issues/262) | PAD-08, PAD-09 | Check the connection, virtual controller software and per-shot rumble log on Windows. This remains a known issue in 0.16.0. |
+| [#262 DualSense rumble](https://github.com/openQ4/openQ4/issues/262) | PAD-08, PAD-09 | A [Windows retest](https://github.com/openQ4/openQ4/issues/262#issuecomment-8123599542) compares Test Rumble with gameplay. Local diagnostics distinguish muted output and unavailable motors. A physical DualSense is still needed. |
 | [#267 RADV sky mask crash](https://github.com/openQ4/openQ4/issues/267) | VK-01, PLAT-01 | The first patch still crashed on the RX 6500M. Verify the 0.16.0 dynamic-state fix with SSAO on and the default sky mask enabled in `game/airdefense1`. |
-| [#269 Windows OpenGL startup](https://github.com/openQ4/openQ4/issues/269) | REN-07 | Windows recorded an unresponsive process on 0.15.0. Check whether the 0.16.0 shader progress bar advances to the menu on the same RTX 3060. |
-| [#270 Vehicle and companion protection](https://github.com/openQ4/openQ4/issues/270) | Q4-02 | The request covers optional protection during escort sequences. Decide whether it fits the campaign before changing any damage rules. |
+| [#270 Vehicle and companion protection](https://github.com/openQ4/openQ4/issues/270) | Q4-02 | [Quicksave, quickload and `god`](https://github.com/openQ4/openQ4/issues/270#issuecomment-8123062798) worked in the Hover Tank and Walker. Decide whether to offer optional companion protection. |
 | [#273 Awakening map builds](https://github.com/openQ4/openQ4/issues/273) | Q4-04, CORE-05 | 0.16.0 restores command-line expansion mounting. Check whether the later assertions, crashes and menu loss recur with the expansion mounted. |
 | [#274 Android microSD storage](https://github.com/openQ4/openQ4/issues/274) | AND-03 | [Direct PK4 reads](android.md) passed host tests after 0.16.0. Check storage use and relaunch on the Odin 2. The reporter’s loose configs and extracted `q4xbase` files sit outside the archive reader. |
-| [#275 Steam Frame controls and lighting](https://github.com/openQ4/openQ4/issues/275) | VR-02, VR-04 | The reporter confirmed 0.15.0. The [Steam Frame controls](../../user/vr.md) in 0.16.0 still map a grip tap to the last weapon. Recheck the [arm fix](virtual-reality.md), fire effects and flashlight in both eyes after entering Air Defense 2. |
-| [#296 Awakening map shutdown crash](https://github.com/openQ4/openQ4/issues/296) | Q4-04, Q4-05 | Enabling the expansion let the reporter play. The dump still points to `idProgram::CalculateChecksum` during shutdown. Compare a chapter autosave and a fresh `m02_trianfac` load under the same mount. |
-| [#297 Collision model slots](https://github.com/openQ4/openQ4/issues/297) | CORE-05 | The log reached 2,046 of 2,048 slots after `mcc_1`. A separate `mcc_landing` build succeeded. Check model cleanup through consecutive builds in one process. |
-| [#299 Closed captions](https://github.com/openQ4/openQ4/issues/299) | AUD-07, UI-02 | [PR #307](https://github.com/openQ4/openQ4/pull/307) proposes a separate effects toggle. Check dialogue alone, growls and reload cues, and translation coverage. |
-| [#300 Sentry death in Nexus Hub](https://github.com/openQ4/openQ4/issues/300) | Q4-03 | Compare the explosion and debris in `game/hub1` against the original game. Check damage separately from the visible effects. |
-| [#301 Weapon missing after a load](https://github.com/openQ4/openQ4/issues/301) | Q4-05, UI-01 | Record `ui_showGun` before toggling Show Gun. Identify the map and save type and repeat the load with the same save. |
-| [#305 Vulkan device loss on M4 Max](https://github.com/openQ4/openQ4/issues/305) | VK-01, PLAT-04 | The 0.16.0 log shows `game/hub2` drew its first world view before the fence failed with `-4`. Compare the same load on OpenGL and identify the save or map entry point. |
-| [#308 Gun Position presets](https://github.com/openQ4/openQ4/issues/308) | UI-01 | [Barrel alignment](https://github.com/openQ4/openQ4/commit/e584004cb) landed after 0.16.0. Reselect Centered in a newer build and check Right and Lower Right separately. |
+| [#275 Steam Frame controls and lighting](https://github.com/openQ4/openQ4/issues/275) | VR-02, VR-04 | Simulated Steam Frame controls, haptics and [both eye views](virtual-reality.md) passed across Air Defense 1 → 2. Recheck arms, grip, muzzle effects and flashlight on the headset with 0.16.0. |
+| [#296 Awakening map shutdown crash](https://github.com/openQ4/openQ4/issues/296) | Q4-04, Q4-05 | A fresh `m02_trianfac` load and its chapter autosave exited cleanly with local expansion files. A local fix protects script cleanup after a rejected restore. [Repeat the chapter load with the reporter’s rebuilt map and mods](https://github.com/openQ4/openQ4/issues/296#issuecomment-8122962249). |
+| [#297 Collision model slots](https://github.com/openQ4/openQ4/issues/297) | CORE-05 | [Four consecutive builds](https://github.com/openQ4/openQ4/issues/297#issuecomment-8122603689) reproduced slot exhaustion. With the local fix all four stayed at 561 slots each. Retest the original maps with hidef2k. |
+| [#299 Closed captions](https://github.com/openQ4/openQ4/issues/299) | AUD-07, UI-02 | The [author’s in-game check](https://github.com/openQ4/openQ4/pull/307#issuecomment-8123508097) confirmed that disabling effect captions hides a captioned reload while keeping creature dialogue visible. New descriptions for gameplay sounds are still needed. |
+| [#301 Weapon missing after a load](https://github.com/openQ4/openQ4/issues/301) | Q4-05, UI-01 | [Repeated loads through the menu](https://github.com/openQ4/openQ4/issues/301#issuecomment-8122855227) reproduced the hidden gun with `ui_showGun 1`. All 12 manual and autosave loads passed locally on Vulkan and OpenGL after refreshing player settings. |
+| [#305 Vulkan device loss on M4 Max](https://github.com/openQ4/openQ4/issues/305) | VK-01, PLAT-04 | The reporter [continued playing the same save on OpenGL](https://github.com/openQ4/openQ4/issues/305#issuecomment-8111982784). The Windows Ultra → Auto → load check passed. [Identify the save type and first view](https://github.com/openQ4/openQ4/issues/305#issuecomment-8124163410) for an Apple GPU test. |
+| [#308 Gun Position presets](https://github.com/openQ4/openQ4/issues/308) | UI-01 | [Centered](https://github.com/openQ4/openQ4/commit/e584004cb) landed after 0.16.0. The [local Right fix](https://github.com/openQ4/openQ4/issues/308#issuecomment-8122662931) passed with the machinegun and shotgun on both renderers. Reselect Right to replace its old offset. |
 | [#309 Cryogenic Facility world leak](https://github.com/openQ4/openQ4/issues/309) | CORE-05, Q4-04 | [Three translucent top faces](../dmap-compilation.md#cryogenic-facility-world-leak-309) explain the leak. A local rebuild with caulk succeeded. Await confirmation on the reporter’s setup. |
-| [#310 Nexus Hub ambush](https://github.com/openQ4/openQ4/issues/310) | Q4-02 | Compare the Harvester’s strike with the Rhino marine’s death in the same scripted sequence. |
-| [#311 Vehicle flashlights](https://github.com/openQ4/openQ4/issues/311) | Q4-02 | The [0.16.0 handler](https://github.com/openQ4/openQ4/blob/v0.16.0/src/game/vehicle/VehicleParts.cpp#L563-L578) ignored the flashlight button in single player. Both vehicles now pass the [campaign beam check](retail-and-campaigns.md#q4-task-evidence-and-acceptance) on OpenGL and Vulkan in development. |
+| [#315 Automatic fire rate](https://github.com/openQ4/openQ4/issues/315) | Q4-02 | [All three weapons](https://github.com/openQ4/openQ4/issues/315#issuecomment-8123281727) match retail in ticks per shot. The [reporter’s clips](https://github.com/openQ4/openQ4/issues/315#issuecomment-8125095890) confirm 40 shots each, averaging 111.9 ms in GOG and 116.8 ms in openQ4. Check the campaign clock before changing weapon delays. |
+| [#316 Lightning Gun ammo](https://github.com/openQ4/openQ4/issues/316) | UI-04 | In [Air Defense 2](https://github.com/openQ4/openQ4/issues/316#issuecomment-8126927931), the fixed wheel matched the HUD at 400 and 390 coils on OpenGL and Vulkan. Switching weapons kept the count. The empty gun stayed unavailable. |
+| [#317 Anisotropic filtering resets](https://github.com/openQ4/openQ4/issues/317) | UI-01 | On [Windows x64](https://github.com/openQ4/openQ4/issues/317#issuecomment-8127686698), 0.16.0 and a development build kept 8× on OpenGL and 4× on Vulkan after a full restart. The menu, config and console agreed. Await the reporter’s preset and readings before and after restarting. |
+
+### Closed on 27 December
+
+- [#269 Windows OpenGL startup](https://github.com/openQ4/openQ4/issues/269#issuecomment-8115785060)
+  (REN-07). The reporter confirmed that 0.16.0 starts on the same RTX 3060.
+- [#300 Sentry death in Nexus Hub](https://github.com/openQ4/openQ4/issues/300#issuecomment-8122278226)
+  (Q4-03). One midair explosion scattered debris that cleared on both renderers.
+  [The fix](https://github.com/openQ4/openQ4/commit/1dc1ba44b) passed
+  [push verification](https://github.com/openQ4/openQ4/actions/runs/52115004840).
+- [#310 Nexus Hub ambush](https://github.com/openQ4/openQ4/issues/310#issuecomment-8120797129)
+  (Q4-02). The Harvester’s rear spike struck Sgt. Bidwell on both renderers.
+  [The fix](https://github.com/openQ4/openQ4/commit/d32e4c71d) passed
+  [push verification on main](https://github.com/openQ4/openQ4/actions/runs/52105738379).
+- [#311 Vehicle flashlights](https://github.com/openQ4/openQ4/issues/311#issuecomment-8110461430)
+  (Q4-02). Both the Hover Tank and Walker passed the [single-player beam check](retail-and-campaigns.md#q4-task-evidence-and-acceptance)
+  on OpenGL and Vulkan. The [fix](https://github.com/openQ4/openQ4/commit/cd09d88fa)
+  landed on main after 0.16.0.
+
+### Pull requests checked on 27 December
+
+The first checks used clean temporary merges into `7a1db4c76`.
+GitHub merged #312 and #313 on 27 December. The local integration includes
+both branches and the GPU visibility changes through `23e07e9a4`.
+The Linux sanitizer jobs passed on [#302](https://github.com/openQ4/openQ4/actions/runs/52135660611/job/161212521127)
+and [#303](https://github.com/openQ4/openQ4/actions/runs/52135667813/job/161212543955).
+On Windows x64, the local integration passed all 395 Meson tests.
+Four consecutive map builds produced 28 identical files compared with
+the earlier #297 fix. Air Defense 2 also passed the #316 wheel checks
+on OpenGL and Vulkan. GitHub has yet to test the local fixes.
+
+| Pull request | Result and next check |
+| --- | --- |
+| [#302 Bot autofill](https://github.com/openQ4/openQ4/pull/302) | [Live dedicated tests](https://github.com/openQ4/openQ4/pull/302#issuecomment-8125221679) verified disconnect, trimming, map changes and idle behavior. The local Windows fixture fix passed all three focused checks. The [scrollbar timeout](https://github.com/openQ4/openQ4/actions/runs/52135660611/job/161212521121) and [unassigned Metal job](https://github.com/openQ4/openQ4/actions/runs/52135660611/job/161212521077) were separate. |
+| [#303 macOS runner retries](https://github.com/openQ4/openQ4/pull/303#issuecomment-8125897140) | Five unassigned macOS jobs across #302, #303 and #313 coincided with other failures. The filter declined those retries. In [run 885](https://github.com/openQ4/openQ4/actions/runs/52147964934) the only cancellation was an unassigned Intel Mac. The dry run accepted that case. |
+| [#307 Closed captions](https://github.com/openQ4/openQ4/pull/307#issuecomment-8125491754) | The author added the missing cue in `e99d77933`. All seven stage directions resolve in 12 languages. Subtitle selection and pagination passed. All four Game Options menus retain captions and color vision controls in the local integration. [CI awaits approval](https://github.com/openQ4/openQ4/actions/runs/52143109266). |
+| [#312 Multithreading](https://github.com/openQ4/openQ4/pull/312) | [Windows ARM64](https://github.com/openQ4/openQ4/actions/runs/52091515335/job/161071314020) reported active work after a counter wait. The [upstream change](https://github.com/openQ4/openQ4/commit/85071d0171ee975d82b38bd192eadadf479a6e57) passed the continuation test, but `WaitAll()` still returned before the counter update in 126 of 100,000 trials. The local fix passed three native runs and 300,000 trials without an early return. Rerun ARM64. |
+| [#313 Clustered lighting](https://github.com/openQ4/openQ4/pull/313) | [Wayland](https://github.com/openQ4/openQ4/actions/runs/52091521820/job/161071323101) hit the same scheduler assertion as #312. The local integration passed seven clustered lighting tests, the scheduler suite, shader header checks, display presentation, shadows and PBR materials. Rerun Wayland and the two macOS jobs that never received runners. |
+| [#314 Wrapped text and Cyrillic glyphs](https://github.com/openQ4/openQ4/pull/314) | `e3fed49bb` fixed the centered last line. The [remaining check](https://github.com/openQ4/openQ4/pull/314#issuecomment-8124921759) still accepts up to half a unit of overflow. Matching the renderer’s exact cutoff passed all four boundary cases and the original test locally. Verify Cyrillic Е and е in game. [CI awaits approval](https://github.com/openQ4/openQ4/actions/runs/52155496619). |
 
 ## Earlier evidence
 

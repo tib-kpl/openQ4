@@ -134,6 +134,21 @@ VkPipeline			VK_Exec_CreateRTVolumetricPipeline( VkShaderModule vertModule,
 							VkShaderModule fragModule, VkPipelineLayout layout );
 VkPipeline			VK_Exec_CreateRTLitParticlePipeline( VkShaderModule vertModule,
 							VkShaderModule fragModule, VkPipelineLayout layout, int stateBits );
+VkPipeline			VK_Exec_CreateClusteredInteractionPipeline( VkShaderModule vertModule,
+							VkShaderModule fragModule, VkShaderModule hdrFragModule,
+							VkPipelineLayout layout, bool isPBR,
+							uint32_t specFlags, uint32_t projFilterMode,
+							uint32_t pointFilterMode, uint32_t debugMode,
+							bool indirect = false );
+VkPipeline			VK_Exec_CreateGpuDrivenDepthPipeline( VkShaderModule vertModule,
+							VkShaderModule fragModule, VkPipelineLayout layout,
+							bool colorWriteOff );
+VkFormat			VK_Exec_ActiveDepthFormat( void );
+bool				VK_Exec_CaptureConservativeHiZDepth( VkImage dstDepthImage,
+							VkImageView dstAttachView, VkFormat dstFormat,
+							uint32_t dstWidth, uint32_t dstHeight,
+							VkImageLayout &ioDstLayout, bool &outLowerOrigin,
+							uint32_t &outActiveWidth, uint32_t &outActiveHeight );
 bool				VK_Exec_CaptureViewColor( const viewDef_t *viewDef );
 bool				VK_Exec_DrawFullViewTexture( const viewDef_t *viewDef, VkDescriptorSet imageSet );
 bool				VK_Exec_DrawFullViewTextureCAS( const viewDef_t *viewDef, VkDescriptorSet imageSet,
@@ -208,6 +223,11 @@ void				VK_PostProcess_ConsumeHDRSample( unsigned int generation, int frame, flo
 bool				VK_PostProcess_HDRSceneRequested( void );
 // Called before any temporary scene scaling mutates the incoming viewport.
 void VK_PostProcess_BeginView( const viewDef_t *viewDef );
+// VK-09: kick GTAO/SSAO depth-pack, occlusion, and bilateral filter onto the
+// dedicated async compute queue right after Depth Fill so it overlaps with
+// shadow maps, direct lighting, and ambient rasterization.
+bool VK_PostProcess_KickAsyncSSAO( const viewDef_t *viewDef );
+bool VK_PostProcess_ImageUsedByAsyncSSAO( const idImage *image );
 // Portal-sky mask: pair each backdrop view with the main view it backs, once
 // per executed command list; then, at the backdrop's depth clear, draw the
 // main view's world depth and keep the backdrop to the pixels it leaves far.
@@ -227,6 +247,41 @@ void VK_PostProcess_CommitTemporalMotion( const viewDef_t *viewDef,
 void VK_PostProcess_ResetTemporalMotion( void );
 
 bool				VK_Exec_BindTriGeometry( VkCommandBuffer cmd, int slot, const srfTriangles_t *tri );
+// Thread-safe pre-resolve for parallel secondary recording: uploads/resolves
+// geometry on the calling thread and returns immutable buffer handles & offsets.
+bool				VK_Exec_ResolveTriGeometry( int slot, const srfTriangles_t *tri,
+							VkBuffer &outVertBuf, VkDeviceSize &outVertOff,
+							VkBuffer &outIdxBuf, VkDeviceSize &outIdxOff );
+// Reserve an aligned slice in the active frame slot's primary uniform ring
+// (used by parallel interaction buckets and async compute SSAO).
+int					VK_Exec_UniformSliceAlign( int sliceBytes );
+bool				VK_Exec_ReserveUniformSlice( int slot, size_t bytes, int alignment,
+							unsigned char *&outMapped, int &outBaseOffset,
+							VkBuffer *outBuffer = NULL );
+bool				VK_Exec_FlushUniformSlice( int slot, int offset, size_t bytes );
+VkDescriptorPool	VK_Exec_DescriptorPool( void );
+bool				VK_Exec_CurrentDepthClean( void );
+uint64_t			VK_Exec_CurrentDepthSerial( void );
+VkSampleCountFlagBits VK_Exec_ActiveSampleCount( void );
+// Populate dynamic-rendering inheritance info for the active main target
+// without mutating the primary command buffer (so workers can record first).
+bool				VK_Exec_FillMainSecondaryInheritance( VkCommandBufferInheritanceRenderingInfo &outInherit,
+							VkFormat outColorFormats[ 5 ] );
+// Open/close a secondary-only dynamic rendering scope over the active main target.
+bool				VK_Exec_BeginMainRendering( bool clearColorDepth );
+bool				VK_Exec_BeginMainRenderingSecondary( void );
+void				VK_Exec_EndMainRenderingSecondary( void );
+// Pure, thread-safe surface scissor computation matching VK_Exec_SetScissorRect.
+VkRect2D			VK_Exec_ComputeScissorRect( const viewDef_t *viewDef, const idScreenRect &requested,
+							int fbHeight, bool lowerOrigin );
+// Flush the current graphics segment to graphicsQueue (optionally signaling graphicsTimeline)
+// and switch vkExec.cmd to a fresh split command buffer for intra-frame async compute overlap.
+// Optionally queues a timeline wait for the newly opened segment.
+bool				VK_Exec_FlushGraphicsSegmentForAsyncCompute( bool signalGfxTimeline,
+							uint64_t &outSignaledGfxTimelineValue,
+							uint64_t nextSegmentWaitComputeValue = 0,
+							VkPipelineStageFlags2 nextSegmentWaitComputeStage = 0,
+							bool nextSegmentWaitIsSSAO = false );
 // binds drawSurf->previousPositionCache at vertex binding 1 (temporal AA)
 bool				VK_Exec_BindPreviousPositions( VkCommandBuffer cmd, int slot, const drawSurf_t *surf );
 // streams vertices into the frame's vertex ring and binds them as binding 0

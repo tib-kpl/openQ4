@@ -10,6 +10,25 @@ the [development roadmap](../roadmap.md) for current scope.
 
 ## Highlights
 
+- **Safer recovery when a save uses different scripts.** A failed load
+  could leave the game in a state that caused a crash when leaving the map.
+  You can keep your existing saves.
+- **Your weapon stays visible after loading a save.** Returning to the
+  main menu and loading again now respects Show Gun, including when you
+  prefer to play with the weapon hidden.
+- **Gun Position keeps Right on the right.** Choose Right to raise the
+  weapon above its default Lower Right position, or Centered to line up
+  the barrel under the crosshair. If you used either preset in 0.16.0,
+  select it again once after upgrading.
+- **Build several maps in one session.** The compiler now frees collision
+  slots between maps, so an earlier build no longer makes a later one run
+  out of slots.
+- **Sentries explode in midair again.** Even a finishing shot from the
+  machinegun sends debris flying (#300).
+
+- **The Harvester’s strike lands in Nexus Hub.** Its spike now hits Sgt. Bidwell
+  during the ambush on Rhino Squad (#310).
+
 - **Vehicle flashlights work again in the campaign.** Use your usual flashlight
   button in the Hover Tank and Walker. No rebinding is needed (#311).
 

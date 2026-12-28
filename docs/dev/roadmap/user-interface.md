@@ -1,6 +1,6 @@
 # New user interface
 
-> **Development status:** This document describes the current source tree and its evidence, not the contents of the latest available 0.15.0 package. The 0.14.0 release was withdrawn. See [release status](../../user/release-status.md).
+> This page tracks work in the source tree. See [release status](../../user/release-status.md) for what shipped in 0.16.0. The 0.14.0 release was withdrawn.
 
 Part of the [openQ4 development roadmap](../roadmap.md), which carries the summary and the open-task list. This document holds the full checkpoints, acceptance conditions and evidence; update both together, as [maintaining the roadmap](maintaining.md) describes.
 
@@ -62,6 +62,10 @@ Completion must advance through the existing dependencies:
   effect/readback, persistence, cancel/revert, failed Apply,
   interrupted writes, restart, device/capability changes and stale-owner rejection
   in SP/MP. Localize every display string and preserve current working pages.
+  On 27 December, the [Gun Position](../../user/display-settings.md#view-weapon-position-and-field-of-view)
+  adapter read back all four choices and preserved a custom lateral adjustment.
+  In Air Defense 2 the machinegun and shotgun stayed on the right when raised
+  above Lower Right. The previous Right offset brought both toward the center.
   Progress, 23 October: [external settings refresh](../ui/external-settings-refresh.md)
   closes the stale selection recorded on 22 October after console
   `applyPerformancePreset`. Clean pages adopt current values; dirty drafts and
@@ -167,6 +171,12 @@ Completion must advance through the existing dependencies:
   beside JOIN SERVER and the favorite toggle; a press of the left stick
   spectates and of the right one toggles the favorite, their glyphs on the
   plates since the prompt bar has no room for them (`FLOW-050`, `INP-011`).
+  Join Game highlights each row immediately and waits 80 ms before showing
+  a mouse preview (#319). A selection pins the inspector. The native
+  `openq4-retained-ui-benchmark --join-hover content/baseoq4/pak0/guis/menu/joingame.rui 100 0`
+  test fills 64 rows and forces inspector updates on every crossing to
+  measure layout cost. Change the last argument to 1 for the media list
+  or 2 for tiles.
   The menu levels' sections (Single Player, Campaign, Multiplayer and
   SETTINGS) now
   [summarize themselves](../ui/retained-screens.md#section-summaries-3-november-2026)
@@ -242,6 +252,12 @@ Completion must advance through the existing dependencies:
   prompts. Qualify shipped languages, long labels/breadcrumbs, portrait/ultrawide,
   text scale/density, keyboard/controller/touch and hotplug. Keep physical input
   acceptance distinct from handler/ownership unit tests.
+  [Color vision](../../user/gameplay-settings.md#color-vision) (sections 13.8–13.10)
+  uses an adjustable full-screen filter on desktop OpenGL and Vulkan.
+  Check each mode at zero, half and full strength in campaign and multiplayer,
+  including the Classic HUD. Verify that turning the filter off restores the
+  original colors.
+  Include players with different color vision in the remaining usability review.
   Connect `NativeInputDriver`/`WindowsTextSession` to production translators,
   bootstrap, activation and disposal; they currently have tests but no normal
   construction path. Require native-message/SDL routing, focus/loss/recreation,
@@ -387,6 +403,12 @@ Completion must advance through the existing dependencies:
   per-entity instances, projected density
   and input, saves/checkpoints and exactly-once commands. Require accepted behavior
   and artwork for every resource; conversion counts do not close migration.
+  On 27 December the [weapon wheel](../ui/weapon-wheels.md) passed the
+  [Lightning Gun check](https://github.com/openQ4/openQ4/issues/316#issuecomment-8126927931)
+  in Air Defense 2 on OpenGL and Vulkan. The center and wedge showed 400 coils,
+  then 390 after firing and switching weapons. With Turbo on, a longer burst
+  left 261 of 400 coils on Vulkan. The gauge was about two-thirds full.
+  The machinegun showed 40 loaded and 260 in reserve, or 300 in Turbo.
   As of 22 December the client plays the [startup movies](../../user/startup-movies.md)
   in 1080p directly from the retail PK4s. The client and optional AVI
   exporter use the same camera track to widen the id close-up.

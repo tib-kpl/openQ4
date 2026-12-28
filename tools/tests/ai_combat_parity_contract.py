@@ -14,6 +14,8 @@ This contract checks:
   that counts close calls stays dormant, as in the stock game;
 * rvAIManager::ReactToPlayerAttack rejects a shot early only outside a sphere
   that contains the whole expanded reaction box, corners included;
+* a Sentry explodes at its body on an ordinary kill and leaves gibbing
+  hits to the actor's existing effect path;
 * rvAASFindGoalForAttack keeps each area's first verdict in an area-indexed
   table: a revisited area gets that verdict again, so FindNearestGoal labels
   its flood as before, but the area's goals are collected only once;
@@ -197,6 +199,21 @@ def check_vehicle_and_simplethink_parity(ai: str) -> None:
     require(is_simple, ("ai->aifl.dead", "ai->simpleThinkNode.Remove();"), "rvAIManager::IsSimpleThink pruning")
 
 
+def check_sentry_death() -> None:
+    # In hub1 a normal hit removes the Sentry immediately. A gibbing hit
+    # already gets its effect from idActor::Gib after the death callback.
+    sentry = strip_comments(read(AI / "Monster_Sentry.cpp"))
+    death = body(sentry, "void rvMonsterSentry::OnDeath")
+    blast = body(sentry, "void rvMonsterSentry::Explode")
+    require(" ".join(death.split()), (
+        'if ( !gibbed ) { gameLocal.PlayEffect( spawnArgs, "fx_gib", GetChestPosition(),',
+        "idAI::OnDeath", "Explode ( true )",
+    ), "Sentry death and body-centered debris (#300)")
+    if (death + blast).count('"fx_gib"') != 1:
+        raise AssertionError("Sentry blast damage must not duplicate the death effect")
+    require(blast, ("if ( exploded )", "gameLocal.RadiusDamage"), "Sentry blast")
+
+
 def check_boss_lifecycle_parity() -> None:
     harvester = strip_comments(read(AI / "Monster_Harvester.cpp"))
     hkilled = body(harvester, "stateResult_t rvMonsterHarvester::State_Killed ( const stateParms_t& parms )")
@@ -226,6 +243,7 @@ def main() -> None:
     check_medic_disable_movement()
     check_monster_pusher_velocity()
     check_vehicle_and_simplethink_parity(ai)
+    check_sentry_death()
     check_boss_lifecycle_parity()
     print("ai_combat_parity_contract: ok")
 

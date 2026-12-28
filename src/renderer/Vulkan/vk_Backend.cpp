@@ -50,6 +50,7 @@
 #include "vk_PBRProbes.h"
 #include "vk_MaterialPrograms.h"
 #include "vk_RayTracing.h"
+#include "vk_ClusteredLighting.h"
 #include "VulkanWindowReconcile.h"
 #include <atomic>
 #include <chrono>
@@ -1684,9 +1685,11 @@ void RB_ShadowMapPointCubeMarkUsed( int lightDefIndex ) {
 
 bool RB_ModernShadowMapsBegin( const viewDef_t *, int, int, int, int ) { return false; }
 void RB_ModernShadowMapBatchBegin( const viewDef_t * ) {}
-void RB_ModernShadowMapBatchEnd() {}
+bool RB_ModernShadowMapBatchEnd() { return false; }
 bool RB_ModernShadowMapRender( const viewDef_t *, struct modernShadowLightDescriptor_s & ) { return false; }
 bool RB_ModernShadowMapBindings( rendererShadowTextureBindings_t & ) { return false; }
+void RB_ModernShadowMapInvalidateLight( int ) {}
+void RB_ModernShadowMapForgetWorld( const idRenderWorldLocal * ) {}
 void RB_ModernShadowMapsShutdown() {}
 
 bool RB_ShadowMapArb2ReceiverFallbackSelfTest( void ) {
@@ -2122,6 +2125,7 @@ void R_RenderGraphResources_PrintGfxInfo( void ) {
 	VK_Device_PrintSwapchainInfo();
 	VK_LowLatency_PrintInfo();
 	VK_RayTracing_PrintInfo();
+	VK_Device_PrintParallelAndAsyncComputeInfo( false );
 	VK_Diagnostics_PrintSummary();
 }
 
@@ -2133,7 +2137,9 @@ void R_RendererVulkanMemoryInfo_f( const idCmdArgs &args ) {
 	VK_Device_PrintSwapchainInfo();
 	VK_RayTracing_PrintInfo();
 	VK_Diagnostics_PrintSummary();
-	VK_Exec_PrintResourceInfo( args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "reset" ) == 0 );
+	const bool resetProfile = args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "reset" ) == 0;
+	VK_Device_PrintParallelAndAsyncComputeInfo( resetProfile );
+	VK_Exec_PrintResourceInfo( resetProfile );
 }
 
 void R_RendererVulkanCheckpoints_f( const idCmdArgs &args ) {
@@ -2171,6 +2177,12 @@ void R_RTResetAccumulation_f( const idCmdArgs &args ) {
 	R_RenderThread_Sync( "ray tracing reset" );
 	VK_RayTracing_ResetAccumulation();
 	common->Printf( "Vulkan RT: temporal/reference accumulation reset\n" );
+}
+
+void R_RendererVulkanClusteredInfo_f( const idCmdArgs &args ) {
+	R_RenderThread_Sync( "clustered info" );
+	const bool reset = args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "reset" ) == 0;
+	VK_Clustered_PrintInfo( reset );
 }
 
 void R_RenderGraphResources_DumpLatest( void ) {

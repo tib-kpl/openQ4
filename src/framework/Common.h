@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #define __COMMON_H__
 
 #include "UsercmdGen.h"
+#include "JobTypes.h"
 
 /*
 ==============================================================
@@ -131,6 +132,10 @@ extern idCVar		com_showFPS;
 extern idCVar		com_showLightCount;
 extern idCVar		com_maxfps;
 extern idCVar		com_showFramePacing;
+extern idCVar		com_showProfiler;
+extern idCVar		com_profilerTimelineWindowMs;
+extern idCVar		com_profilerWarningFilter;
+extern idCVar		com_profilerPause;
 extern idCVar		com_showMemoryUsage;
 extern idCVar		com_showAsyncStats;
 extern idCVar		com_showSoundDecoders;
@@ -400,6 +405,30 @@ public:
 	virtual int					GetParallelWorkerCount( void ) const = 0;
 	virtual void				RunParallelFor( int count, void ( *func )( int index, void *userData ), void *userData, int minGrain = 1, bool pumpLoading = false ) = 0;
 
+	// Appended for CORE-18 (Phase 0): high-frequency zero-allocation frame jobs,
+	// atomic completion counters with continuations, caller-helps wait, QoS
+	// foreground/background worker lanes, and per-worker linear frame scratch
+	// allocators across the engine/renderer/game ABI boundary.
+	virtual int					GetParallelWorkerCountForLane( jobLane_t lane ) const = 0;
+	virtual unsigned int		GetMaxJobWorkerSlots( void ) const = 0;
+	virtual unsigned int		GetCurrentJobWorkerIndex( void ) const = 0;
+	virtual jobCounter_t		SubmitFrameJobs( const jobFrameDesc_t *jobs, int jobCount, jobLane_t lane = JOB_LANE_FOREGROUND ) = 0;
+	virtual jobCounter_t		SubmitFrameJobsAfter( jobCounter_t prerequisite, const jobFrameDesc_t *jobs, int jobCount, jobLane_t lane = JOB_LANE_FOREGROUND ) = 0;
+	virtual void				WaitForJobCounter( jobCounter_t counter, bool releaseAfterWait = true ) = 0;
+	virtual bool				IsJobCounterComplete( jobCounter_t counter ) const = 0;
+	virtual void				ReleaseJobCounter( jobCounter_t counter ) = 0;
+	virtual void				RunFrameParallelFor( int count, jobFrameFunction_t func, void *userData, int minGrain = 1, jobLane_t lane = JOB_LANE_FOREGROUND ) = 0;
+	virtual void *				AllocJobFrameScratch( size_t bytes, size_t alignment = 16 ) = 0;
+	virtual void				ResetJobFrameScratch( void ) = 0;
+
+	// Appended for CORE-20 / TOOL-06 (Phase 4): zero-overhead-when-off lock-free
+	// timeline instrumentation across engine, renderer, and game modules.
+	virtual bool				IsJobTimelineEnabled( void ) const = 0;
+	virtual uint64_t			GetJobTimelineClockMicroseconds( void ) const = 0;
+	virtual void				RecordJobTimelineSpan( const char *name, uint8_t category, uint64_t startUs, uint64_t endUs, uint8_t flags = JOB_TRACE_FLAG_NONE ) = 0;
+	virtual void				SetCurrentThreadTimelineName( const char *name ) = 0;
+	virtual void				RunFrameParallelForNamed( int count, jobFrameFunction_t func, void *userData, int minGrain, jobLane_t lane, const char *debugName, uint8_t traceCategory = JOB_TRACE_CAT_JOB_FG ) = 0;
+
 	const char* GetLocalizedString(const char* key, int langIndex) { return GetLanguageDict()->GetString(key); }
 	const char* GetLocalizedString(const char* key) { return GetLanguageDict()->GetString(key); }
 
@@ -431,6 +460,73 @@ public:
 };
 
 extern idCommon* common;
+
+// Zero-overhead-when-off RAII timeline span recorder (CORE-20 / TOOL-06).
+// Emits a single bool check when timeline recording is inactive.
+class idScopedJobTimeline {
+public:
+	idScopedJobTimeline( const char *name_, const uint8_t category_, const uint8_t flags_ = JOB_TRACE_FLAG_NONE )
+		: name( name_ )
+		, category( category_ )
+		, flags( flags_ )
+		, startUs( 0 )
+		, active( false ) {
+		if ( common != NULL && common->IsJobTimelineEnabled() ) {
+			active = true;
+			startUs = common->GetJobTimelineClockMicroseconds();
+		}
+	}
+
+	~idScopedJobTimeline() {
+		if ( active && common != NULL ) {
+			const uint64_t endUs = common->GetJobTimelineClockMicroseconds();
+			common->RecordJobTimelineSpan( name, category, startUs, endUs, flags );
+		}
+	}
+
+	idScopedJobTimeline( const idScopedJobTimeline & ) = delete;
+	idScopedJobTimeline &operator=( const idScopedJobTimeline & ) = delete;
+
+private:
+	const char *		name;
+	uint8_t				category;
+	uint8_t				flags;
+	uint64_t			startUs;
+	bool				active;
+};
+
+struct openq4ProfilerFrameSample_t {
+	int					frameNumber;
+	float				totalMs;
+	float				waitMs;
+	float				eventsMs;
+	float				simMs;
+	float				drawMs;
+	float				otherMs;
+	float				frontEndMs;
+	float				backEndMs;
+	float				gpuMs;
+	bool				gpuValid;
+};
+
+struct openq4WarningTopEntry_t {
+	char				message[128];
+	uint64_t			count;
+};
+
+struct openq4WarningSummarySnapshot_t {
+	int					distinctCount;
+	int					matchedCount;
+	uint64_t			totalOccurrences;
+	uint64_t			matchedOccurrences;
+	uint64_t			omittedCount;
+	int					topCount;
+	openq4WarningTopEntry_t top[6];
+};
+
+void				Com_RefreshJobTimelineEnabled( void );
+int					Com_GetProfilerFrameHistory( openq4ProfilerFrameSample_t *outSamples, int maxSamples );
+void				Com_GetWarningSummarySnapshot( const char *filter, openq4WarningSummarySnapshot_t &out );
 
 // Milliseconds the platform async thread should sleep before the next Async()
 // call. Only that thread calls this. com_preciseTic 0 keeps the 1 ms poll.

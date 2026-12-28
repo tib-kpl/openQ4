@@ -31,11 +31,16 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "tr_local.h"
 #include "EmissiveFillLights.h"
+#include "OcclusionCulling.h"
 #include "MaterialLightingHelpers.h"
 #include "RasterSmoke.h"
+#include "TransparencyBatch.h"
 #include "VolumetricLighting.h"
 #if !defined( OPENQ4_RENDERER_VK_MODULE ) && !defined( OPENQ4_RENDERER_GLES_MODULE )
 #include "draw_pbr.h"
+#endif
+#if !defined( OPENQ4_RENDERER_VK_MODULE )
+#include "OpenGL/gl_GpuDriven.h"
 #endif
 #include "OpenGL/FramebufferSamples.h"
 #include "LevelShotDepth.h"
@@ -573,6 +578,16 @@ idCVar r_emissiveFillWeapon( "r_emissiveFillWeapon", "1", CVAR_RENDERER | CVAR_A
 idCVar r_emissiveFillWeaponRadius( "r_emissiveFillWeaponRadius", "56.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "short-range reach cap in world units for view-weapon emissive fill lights", 16.0f, 160.0f );
 idCVar r_emissiveFillMaxDist( "r_emissiveFillMaxDist", "768.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "maximum camera distance in world units for auto-synthesized emissive fill lights (smooth fade over outer 30%)", 128.0f, 4096.0f );
 idCVar r_showEmissiveFillLights( "r_showEmissiveFillLights", "0", CVAR_RENDERER | CVAR_BOOL, "debug overlay drawing origins, forward normals, and bounds of synthesized emissive fill lights" );
+// Opt-in software SIMD masked occlusion culling + GPU-driven Hi-Z & Multi-Draw Indirect (REN-16).
+idCVar r_occlusionCulling( "r_occlusionCulling", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "opt-in REN-16 occlusion culling & GPU-driven indirect visibility: 0 = off (exact rollback), 1 = auto (skip tightly portal-bounded indoor rooms), 2 = force on all scenes", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
+idCVar r_occlusionSoftware( "r_occlusionSoftware", "1", CVAR_RENDERER | CVAR_BOOL, "enable backend-neutral SIMD masked software occlusion rasterizer on CORE-18 frame jobs when r_occlusionCulling > 0" );
+idCVar r_occlusionGpuDriven( "r_occlusionGpuDriven", "1", CVAR_RENDERER | CVAR_BOOL, "enable GPU-driven Hi-Z occlusion culling and Multi-Draw Indirect when r_occlusionCulling > 0" );
+idCVar r_occlusionTwoPhase( "r_occlusionTwoPhase", "1", CVAR_RENDERER | CVAR_BOOL, "enable zero-popping two-phase Hi-Z occlusion culling (prev-frame Hi-Z + current-frame disocclusion rescue) when r_occlusionGpuDriven is active" );
+idCVar r_occlusionIndirectCount( "r_occlusionIndirectCount", "1", CVAR_RENDERER | CVAR_BOOL, "use draw-indirect-count compaction (vkCmdDrawIndexedIndirectCount / glMultiDrawElementsIndirectCount) when supported; 0 forces classic multi-draw indirect fallback" );
+idCVar r_occlusionMinEntities( "r_occlusionMinEntities", "12", CVAR_RENDERER | CVAR_INTEGER, "minimum portal-visible candidate entities before enabling software occlusion culling in auto mode (r_occlusionCulling 1)", 0, 512, idCmdSystem::ArgCompletion_Integer<0,512> );
+idCVar r_occlusionMinSurfaces( "r_occlusionMinSurfaces", "48", CVAR_RENDERER | CVAR_INTEGER, "minimum portal-visible static world surfaces before enabling software occlusion culling in auto mode (r_occlusionCulling 1)", 0, 2048, idCmdSystem::ArgCompletion_Integer<0,2048> );
+idCVar r_occlusionDepthBias( "r_occlusionDepthBias", "0.00005", CVAR_RENDERER | CVAR_FLOAT, "conservative NDC depth epsilon bias for REN-16 occlusion culling tests", 0.0f, 0.02f );
+idCVar r_showOcclusionStats( "r_showOcclusionStats", "0", CVAR_RENDERER | CVAR_INTEGER, "display REN-16 occlusion culling and Multi-Draw Indirect statistics: 0 = off, 1 = periodic summary, 2 = periodic verbose breakdown", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 idCVar r_crt( "r_crt", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable CRT monitor post-process" );
 idCVar r_crtAmount( "r_crtAmount", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "overall blend amount for the CRT monitor post-process", 0.0f, 1.0f );
 idCVar r_crtScanlineStrength( "r_crtScanlineStrength", "0.55", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "scanline intensity for the CRT monitor post-process", 0.0f, 1.0f );
@@ -798,6 +813,14 @@ idCVar r_smokeDarknessFloor( "r_smokeDarknessFloor", "0.18", CVAR_RENDERER | CVA
 idCVar r_smokeLightStrength( "r_smokeLightStrength", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "modulation strength for nearby scene-light 6-axis cube and prime-light smoke illumination", 0.0f, 2.0f );
 idCVar r_smokeAbsorbDensity( "r_smokeAbsorbDensity", "0.65", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "soot core darkening and alpha-absorption density multiplier for raster smoke", 0.0f, 1.5f );
 idCVar r_smokeForwardScatter( "r_smokeForwardScatter", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "Henyey-Greenstein forward-scattering anisotropy g for backlit raster smoke plumes", 0.0f, 0.85f );
+// Opt-in screen-tile transparency overdraw capping & cross-emitter particle batching (REN-29).
+idCVar r_transparencyBatching( "r_transparencyBatching", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable opt-in REN-29 cross-emitter transparent/BSE particle global depth sorting and split absorbing/emissive stream batching (0 = classic per-segment rollback)" );
+idCVar r_transparencyOverdrawCap( "r_transparencyOverdrawCap", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable opt-in REN-29 screen-tile ring-buffer transparency overdraw capping dropping farthest occluded layers per tile (0 = uncapped)" );
+idCVar r_transparencyMaxLayers( "r_transparencyMaxLayers", "8", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "maximum surviving transparent layers per screen tile per optical stream when r_transparencyOverdrawCap is active (1..64)", 1, 64, idCmdSystem::ArgCompletion_Integer<1,64> );
+idCVar r_transparencyTileSize( "r_transparencyTileSize", "64", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "screen-space tile size in pixels for REN-29 transparency overdraw capping (16..256)", 16, 256, idCmdSystem::ArgCompletion_Integer<16,256> );
+idCVar r_transparencyMinTileCoverage( "r_transparencyMinTileCoverage", "0.20", CVAR_RENDERER | CVAR_FLOAT, "minimum fraction of a screen tile covered by a quad before it consumes a ring-buffer eviction slot (protects small foreground sparks/tracers)", 0.0f, 1.0f );
+idCVar r_transparencyOpacityCutoff( "r_transparencyOpacityCutoff", "0.96", CVAR_RENDERER | CVAR_FLOAT, "conservative cumulative absorbing opacity threshold per tile above which strictly farther layers are dropped early (1.0 = layer count cap only)", 0.50f, 1.0f );
+idCVar r_showTransparencyOverdraw( "r_showTransparencyOverdraw", "0", CVAR_RENDERER | CVAR_INTEGER, "REN-29 transparency telemetry: 0 = off, 1 = screen-tile overdraw heatmap overlay, 2 = periodic console stats", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 idCVar r_enhancedMaterials( "r_enhancedMaterials", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use enhanced GLSL interaction shading for existing materials when supported" );
 idCVar r_enhancedMaterialNormalScale( "r_enhancedMaterialNormalScale", "1.25", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "tangent-space normal XY scale when enhanced material shading is enabled", 0.5f, 2.0f );
 idCVar r_enhancedMaterialSpecularBoost( "r_enhancedMaterialSpecularBoost", "1.15", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "specular intensity scale when enhanced material shading is enabled", 0.0f, 4.0f );
@@ -991,6 +1014,7 @@ idCVar r_useDeferredTangents( "r_useDeferredTangents", "1", CVAR_RENDERER | CVAR
 idCVar r_useCachedDynamicModels( "r_useCachedDynamicModels", "1", CVAR_RENDERER | CVAR_BOOL, "cache snapshots of dynamic models" );
 idCVar r_useRepeatedStateReuse( "r_useRepeatedStateReuse", "1", CVAR_RENDERER | CVAR_BOOL, "keep model-space dynamic snapshots across transform-only entity updates so repeated-state presentation frames skip CPU re-skinning" );
 idCVar r_useNewSkinning( "r_useNewSkinning", "1", CVAR_RENDERER | CVAR_BOOL, "use retail-style SIMD MD5 skinning data" );
+idCVar r_parallelFrontEnd( "r_parallelFrontEnd", "1", CVAR_RENDERER | CVAR_BOOL, "parallelize renderer front-end visibility culling, dynamic model skinning, and surface preparation on foreground jobs" );
 idCVar r_gpuSkinning( "r_gpuSkinning", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use exact four-weight GPU deformation for eligible animated surfaces" );
 idCVar r_md5Subdivision( "r_md5Subdivision", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "shape-preserving Phong subdivision for animated MD5 characters: 0 = off, 1 = medium (4x tris), 2 = high (16x tris)", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 idCVar r_md5SubdivisionCreaseAngle( "r_md5SubdivisionCreaseAngle", "45", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "face dihedral angle threshold in degrees above which edges refine linearly as creases during MD5 mesh refinement", 5.0f, 180.0f );
@@ -1087,6 +1111,10 @@ bool R_LoadingScreenActive( void ) {
 
 idCVar r_gamma( "r_gamma", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "changes gamma tables", 0.5f, 3.0f );
 idCVar r_brightness( "r_brightness", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "changes gamma tables", 0.5f, 2.0f );
+idCVar r_colorVisionFilter( "r_colorVisionFilter", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
+	"full-screen color assistance (0 off, 1 protan, 2 deutan, 3 tritan)", 0, 3 );
+idCVar r_colorVisionStrength( "r_colorVisionStrength", "65", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
+	"full-screen color assistance strength in percent", 0, 100 );
 
 idCVar r_renderer( "r_renderer", "best", CVAR_RENDERER | CVAR_ARCHIVE, "hardware specific renderer path to use", r_rendererArgs, idCmdSystem::ArgCompletion_String<r_rendererArgs> );
 idCVar r_actualRenderer( "r_actualRenderer", "UNINITIALIZED", CVAR_RENDERER | CVAR_ROM, "actual active renderer backend after request/fallback selection" );
@@ -1154,7 +1182,7 @@ idCVar r_rendererSharedSubview( "r_rendererSharedSubview", "0", CVAR_RENDERER | 
 idCVar r_rendererSharedDeform( "r_rendererSharedDeform", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable optional, default-off backend-neutral material-deform ownership; incomplete or unsupported work retains the complete classic path" );
 idCVar r_rendererSharedFaultInject( "r_rendererSharedFaultInject", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_CHEAT, "qualification diagnostic: make the selected shared classic domains decline at their backend boundary with a named fallback, so the complete classic path runs (1 = subview, 2 = render-demo/Raven special frame, 4 = cinematic/authored post)", 0, 7, idCmdSystem::ArgCompletion_Integer<0,7> );
 idCVar r_rendererModernLightingParity( "r_rendererModernLightingParity", "0", CVAR_RENDERER | CVAR_INTEGER, "diagnostic override forcing modern lighting-ownership parity contracts proven for bring-up capture: 1 = interaction, 2 = fog/blend, 4 = light grid, 8 = shadow receivers; 0 keeps every unproven domain on the ARB2 bridge", 0, 15, idCmdSystem::ArgCompletion_Integer<0,15> );
-idCVar r_rendererModernClassicShapes( "r_rendererModernClassicShapes", "127", CVAR_RENDERER | CVAR_INTEGER, "rollback mask for shapes the classic-lighting corridor may own inside a modern visible frame: 1 = cutouts and baked-light receivers whose stage carries a texture matrix, vertex colour or stage expression, 2 = stencil-shadowed lights, 4 = lit materials with additive overlay stages (glows), which ARB2 draws over the composed frame, 8 = CPU-skinned and other front-end-deformed receivers, 16 = unlit classic ambient surfaces (decals, sky, glass, effects) handed to ARB2 in sort order, 32 = lit classic translucent receivers (translucentInteractions), 64 = shadow-mapped lights; clearing a bit hands frames with that shape back to the complete ARB2 path", 0, 127, idCmdSystem::ArgCompletion_Integer<0,127> );
+idCVar r_rendererModernClassicShapes( "r_rendererModernClassicShapes", "1023", CVAR_RENDERER | CVAR_INTEGER, "rollback mask for classic shapes owned inside a modern visible frame: 1 = stage transforms on cutouts/baked receivers, 2 = stencil-shadowed lights, 4 = additive overlay stages, 8 = CPU-skinned/front-end-deformed receivers, 16 = unlit classic ambient surfaces, 32 = lit classic translucent receivers, 64 = shadow-mapped lights, 128 = deferred fog/blend after pre-fog overlays and unlit ambient, 256 = deferred baked light-grid after pre-fog modulating decals, 512 = single-pass clustered forward+ classic shading; clearing a bit rolls that shape back to the corridor or complete ARB2 path", 0, 1023, idCmdSystem::ArgCompletion_Integer<0,1023> );
 idCVar r_rendererOwnershipCompose( "r_rendererOwnershipCompose", "0", CVAR_RENDERER | CVAR_BOOL, "let the aggregate modern executor and the shared classic world domains be requested together: the aggregate executor is asked first, and a view's pass goes to its shared domain or to ARB2 only when the aggregate did not compose the frame; 0 keeps the two ownership models mutually exclusive" );
 idCVar r_rendererModernAutoPromote( "r_rendererModernAutoPromote", "0", CVAR_RENDERER | CVAR_BOOL, "allow r_glTier auto and r_renderer best to request the guarded modern visible path after promotion evidence and sign-off; off keeps ARB2 default" );
 idCVar r_rendererPromotionEvidence( "r_rendererPromotionEvidence", "", CVAR_RENDERER, "Phase 8 validation evidence token required with r_rendererModernAutoPromote before automatic modern visible promotion" );
@@ -6737,6 +6765,9 @@ static void R_ShutdownDeviceForRestart( void ) {
 	R_MaterialResourceTable_Shutdown();
 	R_RenderGraphResources_Shutdown();
 	R_ModernGLExecutor_Shutdown();
+#if !defined( OPENQ4_RENDERER_VK_MODULE )
+	GL_GpuDriven_Shutdown();
+#endif
 	R_GpuSkinning_ContractShutdown();
 	R_RendererUpload_Shutdown();
 	RendererBootstrap_Shutdown();
@@ -7360,6 +7391,7 @@ void R_InitCommands( void ) {
 	extern void R_RendererVulkanPresentTiming_f( const idCmdArgs &args );
 	extern void R_RendererVulkanRTInfo_f( const idCmdArgs &args );
 	extern void R_RTResetAccumulation_f( const idCmdArgs &args );
+	extern void R_RendererVulkanClusteredInfo_f( const idCmdArgs &args );
 	extern void R_RendererVulkanCheckpoints_f( const idCmdArgs &args );
 	extern void R_RendererVulkanPipelineStats_f( const idCmdArgs &args );
 	cmdSystem->AddCommand( "rendererPresentTiming", R_RendererVulkanPresentTiming_f,
@@ -7372,6 +7404,8 @@ void R_InitCommands( void ) {
 			CMD_FL_RENDERER, "report Vulkan hardware ray tracing availability, mode, BLAS/TLAS counts, memory, and calibration" );
 	cmdSystem->AddCommand( "rtResetAccumulation", R_RTResetAccumulation_f,
 			CMD_FL_RENDERER, "reset Vulkan ray tracing temporal history and converged reference accumulation" );
+	cmdSystem->AddCommand( "rendererVulkanClusteredInfo", R_RendererVulkanClusteredInfo_f,
+			CMD_FL_RENDERER, "report Vulkan Clustered Forward+ single-pass lighting status, binning queue, draw reduction, and bindless peaks [reset]" );
 	cmdSystem->AddCommand( "rendererVulkanCheckpoints", R_RendererVulkanCheckpoints_f,
 			CMD_FL_RENDERER, "report VK_NV_device_diagnostic_checkpoints status, active queue checkpoints and recent breadcrumbs [count]" );
 	cmdSystem->AddCommand( "rendererVulkanPipelineStats", R_RendererVulkanPipelineStats_f,
@@ -7430,6 +7464,8 @@ void R_InitCommands( void ) {
 	cmdSystem->AddCommand( "rendererModernGLSubmitPlanSelfTest", R_RendererModernGLSubmitPlanSelfTest_f, CMD_FL_RENDERER, "run renderer modern GL submit-plan self tests" );
 	cmdSystem->AddCommand( "rendererEmissiveFillStatus", R_EmissiveFill_Status_f, CMD_FL_RENDERER, "prints status and active candidate diagnostics for REN-25 emissive fill lights (pass 'verbose' for per-light details)" );
 	cmdSystem->AddCommand( "rendererSmokeLightingStatus", R_RasterSmoke_Status_f, CMD_FL_RENDERER, "prints status and active smoke surface diagnostics for REN-24 raster smoke lighting (pass 'verbose' for per-surface details)" );
+	cmdSystem->AddCommand( "rendererTransparencyStatus", R_TransparencyBatch_Status_f, CMD_FL_RENDERER, "prints status, draw-call reduction, and tile overdraw capping telemetry for REN-29 transparency batching (pass 'verbose' for per-material details)" );
+	cmdSystem->AddCommand( "rendererOcclusionStatus", R_Occlusion_Status_f, CMD_FL_RENDERER, "prints status and culling/indirect draw-reduction stats for REN-16 occlusion culling (pass 'reset' to clear counters)" );
 	cmdSystem->AddCommand( "modulateLights", R_ModulateLights_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "modifies shader parms on all lights" );
 	cmdSystem->AddCommand( "testImage", R_TestImage_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "displays the given image centered on screen", idCmdSystem::ArgCompletion_ImageName );
 	cmdSystem->AddCommand( "testVideo", R_TestVideo_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "displays the given cinematic", idCmdSystem::ArgCompletion_VideoName );
@@ -7910,6 +7946,7 @@ void idRenderSystemLocal::ShutdownOpenGL( void ) {
 	R_MaterialResourceTable_Shutdown();
 	R_RenderGraphResources_Shutdown();
 	R_ModernGLExecutor_Shutdown();
+	GL_GpuDriven_Shutdown();
 	R_RendererUpload_Shutdown();
 	RendererBootstrap_Shutdown();
 	R_PurgeFramebufferCopyFBOs();

@@ -2034,10 +2034,10 @@ private:
 
 // RAVEN BEGIN
 // jscott: avoid pointer hackery pokery and use the compiler
-	ALIGN16( static float tempPtr[MATX_MAX_TEMP] );
+	alignas( 16 ) static thread_local float tempPtr[MATX_MAX_TEMP];
 //	static float *	tempPtr;				// pointer to 16 byte aligned temporary memory
 // RAVEN END
-	static int		tempIndex;				// index into memory pool, wraps around
+	static thread_local int tempIndex;		// index into memory pool, wraps around
 
 private:
 	void			SetTempSize( int rows, int columns );

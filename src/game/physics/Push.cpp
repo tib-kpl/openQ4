@@ -938,6 +938,14 @@ int idPush::TryTranslatePushEntity( trace_t &results, idEntity *check, idClipMod
 			if ( !gameLocal.isMultiplayer && ( move * -physics->GetGravityNormal() ) <= 0.0f ) {
 				return PUSH_NO;
 			}
+			// A joint-bound prop can start inside another actor in a scripted
+			// scene (the convoy truck and Harvester in Nexus Hub). An existing
+			// overlap is not a missed landing on a rising platform.
+			if ( !gameLocal.isMultiplayer && clipModel->GetEntity()->GetBindJoint() != INVALID_JOINT &&
+					check->IsType( idAI::GetClassType() ) && static_cast<idAI *>( check )->aifl.scripted &&
+					physics->ClipContents( clipModel ) ) {
+				return PUSH_NO;
+			}
 
 			const idVec3 oldClipOrigin = clipModel->GetOrigin();
 			const idMat3 clipAxis = clipModel->GetAxis();

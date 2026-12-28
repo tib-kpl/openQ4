@@ -82,6 +82,7 @@
 #ifndef UINT_MAX
 #define UINT_MAX	0xffffffffu
 #endif
+#include <algorithm>
 #include <cstdio>
 #include <cmath>
 #include "volk.h"
@@ -89,6 +90,8 @@
 
 #include "VulkanDevice.h"
 #include "vk_Image.h"
+#include "vk_ExecutorHooks.h"
+#include "vk_GpuDriven.h"
 #include "VulkanShadowTiming.h"
 #include "VulkanGpuFrameTiming.h"
 #include "vk_ShadowMap.h"
@@ -120,6 +123,9 @@ bool VK_GuiExecutor_FrameIsOpen( void );
 VkCommandBuffer VK_Exec_ActiveCmd( void );
 int VK_Exec_ActiveFrameSlot( void );
 bool VK_Exec_BindTriGeometry( VkCommandBuffer cmd, int slot, const srfTriangles_t *tri );
+bool VK_Exec_ResolveTriGeometry( int slot, const srfTriangles_t *tri,
+		VkBuffer &outVertBuf, VkDeviceSize &outVertOff,
+		VkBuffer &outIdxBuf, VkDeviceSize &outIdxOff );
 bool VK_Exec_PrepareTriGeometry( VkCommandBuffer cmd, int slot,
 		const srfTriangles_t *tri, int &vertexOffset, int &indexOffset );
 void VK_Exec_BindPreparedTriGeometry( VkCommandBuffer cmd, int slot,
@@ -1609,6 +1615,8 @@ void VK_ShadowMap_Shutdown( void ) {
 	if ( vkShadow.rawSampler != VK_NULL_HANDLE ) {
 		vkDestroySampler( vkCtx.device, vkShadow.rawSampler, NULL );
 	}
+	extern void VK_ShadowMap_ReleaseParallelScratch( void );
+	VK_ShadowMap_ReleaseParallelScratch();
 	memset( &vkShadow, 0, sizeof( vkShadow ) );
 }
 
@@ -5867,6 +5875,1027 @@ static int VK_ShadowMap_DrawPointCasterChain( vkCasterPassCtx_t &ctx,
 	return drawnCasters;
 }
 
+// --- Multi-threaded secondary command buffer recording for shadow casters (VK-09) ---
+typedef struct vkShadowAlphaStage_s {
+	VkDescriptorSet		imageSet;
+	float				alphaS[ 4 ];
+	float				alphaT[ 4 ];
+	float				params[ 4 ];
+} vkShadowAlphaStage_t;
+
+typedef struct vkShadowProjItem_s {
+	int						lightIndex;
+	int						cascadeIndex;
+	int						tileX;
+	int						tileY;
+	int						tileSize;
+	const drawSurf_t *		surf;
+	const srfTriangles_t *	casterGeo;
+	VkBuffer				vertBuffer;
+	VkDeviceSize			vertOffset;
+	VkBuffer				idxBuffer;
+	VkDeviceSize			idxOffset;
+	VkCullModeFlags			cullMode;
+	uint32_t				drawIndexCount;
+	int						rawIndexCount;
+	int						rawVertCount;
+	int						stageFirst;
+	int						stageCount;
+} vkShadowProjItem_t;
+
+typedef struct vkShadowPointCaster_s {
+	const drawSurf_t *		surf;
+	const srfTriangles_t *	casterGeo;
+	VkBuffer				vertBuffer;
+	VkDeviceSize			vertOffset;
+	VkBuffer				idxBuffer;
+	VkDeviceSize			idxOffset;
+	VkCullModeFlags			cullMode;
+	uint32_t				drawIndexCount;
+	int						rawIndexCount;
+	int						rawVertCount;
+	int						stageFirst;
+	int						stageCount;
+} vkShadowPointCaster_t;
+
+static idList<vkShadowAlphaStage_t> vkShadowParallelStages;
+static idList<vkShadowProjItem_t> vkShadowParallelProjItems;
+static idList<vkShadowPointCaster_t> vkShadowParallelPointCasters;
+
+void VK_ShadowMap_ReleaseParallelScratch( void ) {
+	vkShadowParallelStages.Clear();
+	vkShadowParallelProjItems.Clear();
+	vkShadowParallelPointCasters.Clear();
+}
+
+// Resolve perforated or solid stages for one caster on the calling thread,
+// appending entries to vkShadowParallelStages. Returns false when unsupported
+// (setting ctx.unsupportedCaster) or when zero stages should emit.
+static bool VK_ShadowMap_PrepareCasterStages( vkCasterPassCtx_t &ctx,
+		const drawSurf_t *surf, float alphaDensity,
+		int &outStageFirst, int &outStageCount ) {
+	outStageFirst = vkShadowParallelStages.Num();
+	outStageCount = 0;
+
+	const idMaterial *shader = surf->material;
+	if ( shader != NULL && shader->Coverage() == MC_PERFORATED ) {
+		bool haveActiveStage = false;
+		bool haveDrawableStage = false;
+		const char *failureReason = NULL;
+		if ( !VK_ShadowMap_PerforatedCasterSupported( surf, true,
+				haveActiveStage, haveDrawableStage, failureReason ) ) {
+			VK_ShadowMap_ReportUnsupportedCaster( ctx, surf, failureReason );
+			return false;
+		}
+		if ( !haveActiveStage ) {
+			vkShadowAlphaStage_t st;
+			st.imageSet = ctx.whiteSet;
+			st.alphaS[ 0 ] = 1.0f; st.alphaS[ 1 ] = 0.0f; st.alphaS[ 2 ] = ctx.slopeFactor; st.alphaS[ 3 ] = 0.0f;
+			st.alphaT[ 0 ] = 0.0f; st.alphaT[ 1 ] = 1.0f; st.alphaT[ 2 ] = ctx.constOffset; st.alphaT[ 3 ] = 0.0f;
+			st.params[ 0 ] = 0.0f; st.params[ 1 ] = 0.0f; st.params[ 2 ] = 1.0f; st.params[ 3 ] = 0.0f;
+			vkShadowParallelStages.Append( st );
+			outStageCount = 1;
+			return true;
+		}
+		if ( !haveDrawableStage ) {
+			return false;
+		}
+		const float *regs = surf->shaderRegisters;
+		const int stageCount = shader->GetNumStages();
+		const float alphaHash = VK_ShadowMap_AlphaHashMode( surf );
+		for ( int stage = 0; stage < stageCount; ++stage ) {
+			const shaderStage_t *pStage = shader->GetStage( stage );
+			if ( !pStage->hasAlphaTest || regs[ pStage->conditionRegister ] == 0 ) {
+				continue;
+			}
+			const float alphaScale = regs[ pStage->color.registers[ 3 ] ];
+			if ( alphaScale <= 0.0f ) {
+				continue;
+			}
+			VkDescriptorSet stageSet = VK_Exec_ImageDescriptor( pStage->texture.image->GetDeviceHandle(), true );
+			if ( stageSet == VK_NULL_HANDLE ) {
+				VK_ShadowMap_ReportUnsupportedCaster( ctx, surf, "alpha-descriptor-lost" );
+				vkShadowParallelStages.SetNum( outStageFirst, false );
+				outStageCount = 0;
+				return false;
+			}
+			float modeVal = 0.0f;
+			if ( !VK_ShadowMap_AlphaTestModeValue( pStage->alphaTestMode, modeVal ) ) {
+				VK_ShadowMap_ReportUnsupportedCaster( ctx, surf, "unsupported-alpha-mode" );
+				vkShadowParallelStages.SetNum( outStageFirst, false );
+				outStageCount = 0;
+				return false;
+			}
+			vkShadowAlphaStage_t st;
+			st.imageSet = stageSet;
+			if ( pStage->texture.hasMatrix ) {
+				st.alphaS[ 0 ] = regs[ pStage->texture.matrix[ 0 ][ 0 ] ];
+				st.alphaS[ 1 ] = regs[ pStage->texture.matrix[ 0 ][ 1 ] ];
+				st.alphaS[ 2 ] = ctx.slopeFactor;
+				st.alphaS[ 3 ] = regs[ pStage->texture.matrix[ 0 ][ 2 ] ];
+				st.alphaT[ 0 ] = regs[ pStage->texture.matrix[ 1 ][ 0 ] ];
+				st.alphaT[ 1 ] = regs[ pStage->texture.matrix[ 1 ][ 1 ] ];
+				st.alphaT[ 2 ] = ctx.constOffset;
+				st.alphaT[ 3 ] = regs[ pStage->texture.matrix[ 1 ][ 2 ] ];
+			} else {
+				st.alphaS[ 0 ] = 1.0f; st.alphaS[ 1 ] = 0.0f; st.alphaS[ 2 ] = ctx.slopeFactor; st.alphaS[ 3 ] = 0.0f;
+				st.alphaT[ 0 ] = 0.0f; st.alphaT[ 1 ] = 1.0f; st.alphaT[ 2 ] = ctx.constOffset; st.alphaT[ 3 ] = 0.0f;
+			}
+			st.params[ 0 ] = openq4::material_lighting::ShadowMapPackAlphaDensityMode(
+					static_cast<int>( modeVal ), alphaDensity );
+			st.params[ 1 ] = regs[ pStage->alphaTestRegister ];
+			st.params[ 2 ] = alphaScale;
+			st.params[ 3 ] = alphaHash;
+			vkShadowParallelStages.Append( st );
+			++outStageCount;
+		}
+		return outStageCount > 0;
+	}
+
+	vkShadowAlphaStage_t st;
+	st.imageSet = ctx.whiteSet;
+	st.alphaS[ 0 ] = 1.0f; st.alphaS[ 1 ] = 0.0f; st.alphaS[ 2 ] = ctx.slopeFactor; st.alphaS[ 3 ] = 0.0f;
+	st.alphaT[ 0 ] = 0.0f; st.alphaT[ 1 ] = 1.0f; st.alphaT[ 2 ] = ctx.constOffset; st.alphaT[ 3 ] = 0.0f;
+	st.params[ 0 ] = 0.0f; st.params[ 1 ] = 0.0f; st.params[ 2 ] = 1.0f; st.params[ 3 ] = 0.0f;
+	vkShadowParallelStages.Append( st );
+	outStageCount = 1;
+	return true;
+}
+
+static void VK_ShadowMap_FlushProjectedSegmentParallel( VkCommandBuffer cmd, int slot,
+		VkPipeline casterPipeline, VkPipelineLayout layout,
+		VkRenderingInfo &ri, VkRenderingAttachmentInfo &depth,
+		const vkShadowProjItem_t *items, int itemCount,
+		const vkShadowAlphaStage_t *stages ) {
+	if ( itemCount <= 0 ) {
+		// Still execute the clear if loadOp is CLEAR so empty fresh tiles remain cleared.
+		if ( depth.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ) {
+			ri.flags = 0u;
+			vkCmdBeginRendering( cmd, &ri );
+			vkCmdEndRendering( cmd );
+			depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+		}
+		return;
+	}
+
+	// REN-16: GPU-driven frustum culling + Multi-Draw Indirect for solid opaque
+	// projected / CSM shadow casters. Runs compute dispatches OUTSIDE dynamic
+	// rendering, executes compacted MDI shadow draws, and leaves only alpha-tested
+	// or small-tile casters for the classic/parallel path below.
+	static idList<vkShadowProjItem_t> mdiFallbackItems;
+	if ( VK_GpuDriven_Active() && !vkCtx.pipelineStatisticsEnabled
+			&& itemCount >= 4 && cmd == VK_Exec_ActiveCmd()
+			&& !VK_Exec_MainRenderingScopeOpen() ) {
+		const bool withStencil = VK_ShadowMap_UseStencilAttachment();
+		struct vkShadowMdiBucket_t {
+			VkBuffer						vertBuf;
+			VkBuffer						idxBuf;
+			VkCullModeFlags					cullMode;
+			uint32_t						firstCandidate;
+			uint32_t						candidateCount;
+			vkGpuDrivenIndirectBatchOut_t	outBatch;
+		};
+		struct vkShadowMdiTileRun_t {
+			int					tileX;
+			int					tileY;
+			int					tileSize;
+			uint32_t			firstBucket;
+			uint32_t			bucketCount;
+		};
+		struct vkShadowMdiTemp_t {
+			int					itemIdx;
+			uint32_t			bucketIdx;
+		};
+
+		static idList<vkShadowMdiTileRun_t> tileRuns;
+		static idList<vkShadowMdiBucket_t> tileBuckets;
+		static idList<vkShadowMdiTemp_t> runTemps;
+		static idList<vkGpuDrivenShadowDrawData_t> runDrawData;
+		static idList<vkGpuDrivenCandidate_t> runCandidates;
+		mdiFallbackItems.SetNum( 0, false );
+		tileRuns.SetNum( 0, false );
+		tileBuckets.SetNum( 0, false );
+
+		int mdiRawIndexesTotal = 0;
+		int mdiRawVertsTotal = 0;
+		int mdiBucketDrawsTotal = 0;
+
+		int runStart = 0;
+		while ( runStart < itemCount ) {
+			const int lightIdx = items[ runStart ].lightIndex;
+			const int cascadeIdx = items[ runStart ].cascadeIndex;
+			const int tileX = items[ runStart ].tileX;
+			const int tileY = items[ runStart ].tileY;
+			const int tileSize = items[ runStart ].tileSize;
+			int runEnd = runStart + 1;
+			while ( runEnd < itemCount
+					&& items[ runEnd ].lightIndex == lightIdx
+					&& items[ runEnd ].cascadeIndex == cascadeIdx
+					&& items[ runEnd ].tileX == tileX
+					&& items[ runEnd ].tileY == tileY
+					&& items[ runEnd ].tileSize == tileSize ) {
+				++runEnd;
+			}
+
+			const vkShadowLightState_t &light = vkShadow.lights[ lightIdx ];
+			const int runLen = runEnd - runStart;
+			const int fbMark = mdiFallbackItems.Num();
+
+			if ( runLen < 4 ) {
+				for ( int k = runStart; k < runEnd; ++k ) {
+					mdiFallbackItems.Append( items[ k ] );
+				}
+				runStart = runEnd;
+				continue;
+			}
+
+			runTemps.SetNum( 0, false );
+			vkShadowMdiBucket_t localBuckets[ VK_GPU_DRIVEN_MAX_BATCHES ];
+			uint32_t localBucketCount = 0u;
+			auto findOrAddShBucket = [&]( VkBuffer vb, VkBuffer ib, VkCullModeFlags cull ) -> int {
+				for ( uint32_t b = 0u; b < localBucketCount; ++b ) {
+					if ( localBuckets[ b ].vertBuf == vb && localBuckets[ b ].idxBuf == ib
+							&& localBuckets[ b ].cullMode == cull ) {
+						return static_cast<int>( b );
+					}
+				}
+				if ( localBucketCount >= VK_GPU_DRIVEN_MAX_BATCHES ) {
+					return -1;
+				}
+				const uint32_t b = localBucketCount++;
+				memset( &localBuckets[ b ], 0, sizeof( localBuckets[ b ] ) );
+				localBuckets[ b ].vertBuf = vb;
+				localBuckets[ b ].idxBuf = ib;
+				localBuckets[ b ].cullMode = cull;
+				return static_cast<int>( b );
+			};
+
+			for ( int k = runStart; k < runEnd; ++k ) {
+				const vkShadowProjItem_t &it = items[ k ];
+				if ( VK_ShadowMap_CasterOutsideCascade( light, it.surf, it.casterGeo, cascadeIdx ) ) {
+					continue;
+				}
+				const bool isSolid = ( it.stageCount == 1 ) && ( stages[ it.stageFirst ].params[ 0 ] == 0.0f );
+				const bool aligned = ( it.vertOffset % sizeof( idDrawVert ) ) == 0u
+						&& ( it.idxOffset % sizeof( glIndex_t ) ) == 0u
+						&& ( it.vertOffset / sizeof( idDrawVert ) ) <= static_cast<VkDeviceSize>( INT32_MAX )
+						&& ( it.idxOffset / sizeof( glIndex_t ) ) <= static_cast<VkDeviceSize>( UINT32_MAX );
+				const bool eligible = isSolid && aligned
+						&& it.casterGeo != NULL && !it.casterGeo->bounds.IsCleared()
+						&& static_cast<uint32_t>( runTemps.Num() ) < VK_GPU_DRIVEN_MAX_CANDIDATES;
+				if ( !eligible ) {
+					mdiFallbackItems.Append( it );
+					continue;
+				}
+				const int bIdx = findOrAddShBucket( it.vertBuffer, it.idxBuffer, it.cullMode );
+				if ( bIdx < 0 ) {
+					mdiFallbackItems.Append( it );
+					continue;
+				}
+				vkShadowMdiTemp_t t;
+				t.itemIdx = k;
+				t.bucketIdx = static_cast<uint32_t>( bIdx );
+				runTemps.Append( t );
+			}
+
+			const uint32_t mdiCount = static_cast<uint32_t>( runTemps.Num() );
+			if ( mdiCount < 4u || localBucketCount == 0u ) {
+				mdiFallbackItems.SetNum( fbMark, false );
+				for ( int k = runStart; k < runEnd; ++k ) {
+					mdiFallbackItems.Append( items[ k ] );
+				}
+				runStart = runEnd;
+				continue;
+			}
+
+			if ( localBucketCount > 1u ) {
+				std::stable_sort( runTemps.Ptr(), runTemps.Ptr() + mdiCount,
+						[]( const vkShadowMdiTemp_t &a, const vkShadowMdiTemp_t &b ) {
+							return a.bucketIdx < b.bucketIdx;
+						} );
+			}
+
+			const idPlane *clipPlanes = light.projectedState.clipPlanes[ cascadeIdx ];
+			float clipMatrix[ 16 ];
+			float lightVP[ 16 ];
+			R_ShadowMapClipPlanesToGLMatrix( clipPlanes, clipMatrix );
+			VK_FixupClipSpaceZ( lightVP, clipMatrix );
+
+			runDrawData.SetNum( static_cast<int>( mdiCount ), false );
+			runCandidates.SetNum( static_cast<int>( mdiCount ), false );
+			int runRawIdx = 0;
+			int runRawVerts = 0;
+
+			for ( uint32_t i = 0u; i < mdiCount; ++i ) {
+				const vkShadowMdiTemp_t &rt = runTemps[ i ];
+				const vkShadowProjItem_t &it = items[ rt.itemIdx ];
+				const vkShadowAlphaStage_t &st = stages[ it.stageFirst ];
+				const uint32_t b = rt.bucketIdx;
+				if ( localBuckets[ b ].candidateCount == 0u ) {
+					localBuckets[ b ].firstCandidate = i;
+				}
+				localBuckets[ b ].candidateCount++;
+
+				vkGpuDrivenShadowDrawData_t &dd = runDrawData[ i ];
+				float mvpGL[ 16 ];
+				myGlMultMatrix( it.surf->space->modelMatrix, clipMatrix, mvpGL );
+				VK_FixupClipSpaceZ( dd.lightMvp, mvpGL );
+				idPlane localDepthPlane;
+				R_GlobalPlaneToLocal( it.surf->space->modelMatrix, clipPlanes[ 2 ], localDepthPlane );
+				memcpy( dd.depthRow, localDepthPlane.ToFloatPtr(), sizeof( dd.depthRow ) );
+				dd.biasParams[ 0 ] = st.alphaS[ 2 ];
+				dd.biasParams[ 1 ] = st.alphaT[ 2 ];
+				dd.biasParams[ 2 ] = 0.0f;
+				dd.biasParams[ 3 ] = 0.0f;
+
+				float wMin[ 3 ], wMax[ 3 ];
+				VK_GpuDriven_TransformBounds(
+						it.surf->space->modelMatrix,
+						it.casterGeo->bounds[ 0 ].ToFloatPtr(),
+						it.casterGeo->bounds[ 1 ].ToFloatPtr(),
+						wMin, wMax );
+				const float pad = 2.0f;
+				vkGpuDrivenCandidate_t &cand = runCandidates[ i ];
+				cand.boundsMin[ 0 ] = wMin[ 0 ] - pad;
+				cand.boundsMin[ 1 ] = wMin[ 1 ] - pad;
+				cand.boundsMin[ 2 ] = wMin[ 2 ] - pad;
+				memcpy( &cand.boundsMin[ 3 ], &i, sizeof( uint32_t ) );
+				cand.boundsMax[ 0 ] = wMax[ 0 ] + pad;
+				cand.boundsMax[ 1 ] = wMax[ 1 ] + pad;
+				cand.boundsMax[ 2 ] = wMax[ 2 ] + pad;
+				memcpy( &cand.boundsMax[ 3 ], &b, sizeof( uint32_t ) );
+				cand.indexCount = it.drawIndexCount;
+				cand.firstIndex = static_cast<uint32_t>( it.idxOffset / sizeof( glIndex_t ) );
+				cand.vertexOffset = static_cast<int32_t>( it.vertOffset / sizeof( idDrawVert ) );
+				cand.flags = VK_GPU_DRIVEN_CAND_FLAG_ALLOW_FRUSTUM;
+
+				runRawIdx += it.rawIndexCount;
+				runRawVerts += it.rawVertCount;
+			}
+
+			vkGpuDrivenIndirectBatchIn_t batchIns[ VK_GPU_DRIVEN_MAX_BATCHES ];
+			vkGpuDrivenIndirectBatchOut_t batchOuts[ VK_GPU_DRIVEN_MAX_BATCHES ];
+			for ( uint32_t b = 0u; b < localBucketCount; ++b ) {
+				batchIns[ b ].firstCandidate = localBuckets[ b ].firstCandidate;
+				batchIns[ b ].candidateCount = localBuckets[ b ].candidateCount;
+			}
+
+			uint32_t baseDrawIdx = 0u;
+			if ( VK_GpuDriven_UploadAndCullShadowPass( slot, lightVP, !vkCtx.depthClipNegativeOneToOne,
+					withStencil, runDrawData.Ptr(), runCandidates.Ptr(), mdiCount,
+					batchIns, localBucketCount, batchOuts, baseDrawIdx ) ) {
+				vkShadowMdiTileRun_t trun;
+				trun.tileX = tileX;
+				trun.tileY = tileY;
+				trun.tileSize = tileSize;
+				trun.firstBucket = static_cast<uint32_t>( tileBuckets.Num() );
+				trun.bucketCount = localBucketCount;
+				tileRuns.Append( trun );
+				for ( uint32_t b = 0u; b < localBucketCount; ++b ) {
+					localBuckets[ b ].outBatch = batchOuts[ b ];
+					tileBuckets.Append( localBuckets[ b ] );
+				}
+				mdiRawIndexesTotal += runRawIdx;
+				mdiRawVertsTotal += runRawVerts;
+				mdiBucketDrawsTotal += static_cast<int>( localBucketCount );
+			} else {
+				mdiFallbackItems.SetNum( fbMark, false );
+				for ( int k = runStart; k < runEnd; ++k ) {
+					mdiFallbackItems.Append( items[ k ] );
+				}
+			}
+
+			runStart = runEnd;
+		}
+
+		if ( tileRuns.Num() > 0 ) {
+			ri.flags = 0u;
+			vkCmdBeginRendering( cmd, &ri );
+			VK_GpuDriven_BindShadowIndirectPipeline( cmd, slot, withStencil );
+			vkCmdSetDepthTestEnable( cmd, VK_TRUE );
+			vkCmdSetDepthWriteEnable( cmd, VK_TRUE );
+			vkCmdSetDepthCompareOp( cmd, VK_COMPARE_OP_LESS_OR_EQUAL );
+			vkCmdSetDepthBiasEnable( cmd, VK_FALSE );
+			vkCmdSetDepthBias( cmd, 0.0f, 0.0f, 0.0f );
+			vkCmdSetFrontFace( cmd, VK_FRONT_FACE_COUNTER_CLOCKWISE );
+
+			VkBuffer boundVB = VK_NULL_HANDLE, boundIB = VK_NULL_HANDLE;
+			VkCullModeFlags boundCull = (VkCullModeFlags)~0u;
+			const VkDeviceSize zeroOff = 0u;
+
+			for ( int r = 0; r < tileRuns.Num(); ++r ) {
+				const vkShadowMdiTileRun_t &trun = tileRuns[ r ];
+				VkViewport vp = { (float)trun.tileX, (float)( trun.tileY + trun.tileSize ),
+						(float)trun.tileSize, -(float)trun.tileSize, 0.0f, 1.0f };
+				vkCmdSetViewport( cmd, 0u, 1u, &vp );
+				VkRect2D sc = { { trun.tileX, trun.tileY }, { (uint32_t)trun.tileSize, (uint32_t)trun.tileSize } };
+				vkCmdSetScissor( cmd, 0u, 1u, &sc );
+
+				for ( uint32_t b = 0u; b < trun.bucketCount; ++b ) {
+					const vkShadowMdiBucket_t &bk = tileBuckets[ trun.firstBucket + b ];
+					if ( bk.candidateCount == 0u ) {
+						continue;
+					}
+					if ( bk.vertBuf != boundVB ) {
+						boundVB = bk.vertBuf;
+						vkCmdBindVertexBuffers( cmd, 0u, 1u, &boundVB, &zeroOff );
+					}
+					if ( bk.idxBuf != boundIB ) {
+						boundIB = bk.idxBuf;
+						vkCmdBindIndexBuffer( cmd, boundIB, 0u, VK_INDEX_TYPE_UINT32 );
+					}
+					if ( bk.cullMode != boundCull ) {
+						boundCull = bk.cullMode;
+						vkCmdSetCullMode( cmd, boundCull );
+					}
+					VK_GpuDriven_IssueIndirectBatch( cmd, bk.outBatch );
+				}
+			}
+
+			vkCmdEndRendering( cmd );
+			depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+
+			vkShadow.casterDraws += mdiBucketDrawsTotal;
+			vkShadow.casterIndexes += mdiRawIndexesTotal;
+			VK_Device_CountDrawIndexed( mdiRawIndexesTotal, mdiRawVertsTotal );
+
+			items = mdiFallbackItems.Ptr();
+			itemCount = mdiFallbackItems.Num();
+			if ( itemCount <= 0 ) {
+				return;
+			}
+		}
+	}
+
+	const int minDraws = VK_Device_ParallelRecordMinDraws();
+	const int maxWorkers = VK_Device_ParallelRecordMaxWorkers();
+	vkParallelBucketRange_t buckets[ VK_MAX_PARALLEL_RECORD_WORKERS ];
+	const int bucketCount = VK_ParallelRecord_ComputeBuckets( itemCount, minDraws, maxWorkers, buckets );
+	VkCommandBuffer secCmds[ VK_MAX_PARALLEL_RECORD_WORKERS ];
+	const bool useParallel = bucketCount >= 2
+			&& VK_Device_AcquireWorkerSecondaryCmds( slot, bucketCount, secCmds );
+
+	auto drawProjectedInline = [&]() {
+		ri.flags = 0u;
+		vkCmdBeginRendering( cmd, &ri );
+		vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, casterPipeline );
+		VK_Device_SeedSecondaryDynamicState( cmd, VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_CULL_MODE_NONE,
+				VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS_OR_EQUAL );
+		int curLight = -1;
+		int curCascade = -1;
+		float clipMatrix[ 16 ] = {};
+		const idPlane *clipPlanes = NULL;
+		const viewEntity_t *curSpace = NULL;
+		float cachedMvp[ 16 ] = {};
+		float cachedDepthRow[ 4 ] = {};
+		VkBuffer boundVB = VK_NULL_HANDLE, boundIB = VK_NULL_HANDLE;
+		VkDeviceSize boundVBO = 0, boundIBO = 0;
+		VkCullModeFlags boundCull = (VkCullModeFlags)~0u;
+		VkDescriptorSet boundSet = VK_NULL_HANDLE;
+
+		for ( int idx = 0; idx < itemCount; ++idx ) {
+			const vkShadowProjItem_t &it = items[ idx ];
+			const vkShadowLightState_t &light = vkShadow.lights[ it.lightIndex ];
+			if ( it.lightIndex != curLight || it.cascadeIndex != curCascade ) {
+				curLight = it.lightIndex;
+				curCascade = it.cascadeIndex;
+				curSpace = NULL;
+				clipPlanes = light.projectedState.clipPlanes[ curCascade ];
+				R_ShadowMapClipPlanesToGLMatrix( clipPlanes, clipMatrix );
+				VkViewport vp = { (float)it.tileX, (float)( it.tileY + it.tileSize ),
+						(float)it.tileSize, -(float)it.tileSize, 0.0f, 1.0f };
+				vkCmdSetViewport( cmd, 0, 1, &vp );
+				VkRect2D sc = { { it.tileX, it.tileY }, { (uint32_t)it.tileSize, (uint32_t)it.tileSize } };
+				vkCmdSetScissor( cmd, 0, 1, &sc );
+			}
+			if ( VK_ShadowMap_CasterOutsideCascade( light, it.surf, it.casterGeo, curCascade ) ) {
+				continue;
+			}
+			if ( it.surf->space != curSpace ) {
+				curSpace = it.surf->space;
+				float mvpGL[ 16 ];
+				myGlMultMatrix( curSpace->modelMatrix, clipMatrix, mvpGL );
+				VK_FixupClipSpaceZ( cachedMvp, mvpGL );
+				idPlane localDepthPlane;
+				R_GlobalPlaneToLocal( curSpace->modelMatrix, clipPlanes[ 2 ], localDepthPlane );
+				memcpy( cachedDepthRow, localDepthPlane.ToFloatPtr(), sizeof( cachedDepthRow ) );
+			}
+			if ( it.vertBuffer != boundVB || it.vertOffset != boundVBO ) {
+				boundVB = it.vertBuffer; boundVBO = it.vertOffset;
+				vkCmdBindVertexBuffers( cmd, 0, 1, &boundVB, &boundVBO );
+			}
+			if ( it.idxBuffer != boundIB || it.idxOffset != boundIBO ) {
+				boundIB = it.idxBuffer; boundIBO = it.idxOffset;
+				vkCmdBindIndexBuffer( cmd, boundIB, boundIBO, VK_INDEX_TYPE_UINT32 );
+			}
+			if ( it.cullMode != boundCull ) {
+				boundCull = it.cullMode;
+				vkCmdSetCullMode( cmd, boundCull );
+			}
+			for ( int s = 0; s < it.stageCount; ++s ) {
+				const vkShadowAlphaStage_t &st = stages[ it.stageFirst + s ];
+				if ( st.imageSet != boundSet ) {
+					boundSet = st.imageSet;
+					vkCmdBindDescriptorSets( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &boundSet, 0, NULL );
+				}
+				vkCasterPush_t push;
+				memcpy( push.mvp, cachedMvp, sizeof( push.mvp ) );
+				memcpy( push.depthRow, cachedDepthRow, sizeof( push.depthRow ) );
+				memcpy( push.alphaS, st.alphaS, sizeof( push.alphaS ) );
+				memcpy( push.alphaT, st.alphaT, sizeof( push.alphaT ) );
+				memcpy( push.params, st.params, sizeof( push.params ) );
+				vkCmdPushConstants( cmd, layout,
+						VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof( push ), &push );
+				vkShadow.casterDraws++;
+				vkShadow.casterIndexes += it.rawIndexCount;
+				VK_Device_CountDrawIndexed( it.rawIndexCount, it.rawVertCount );
+				vkCmdDrawIndexed( cmd, it.drawIndexCount, 1, 0, 0, 0 );
+			}
+		}
+		vkCmdEndRendering( cmd );
+		depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+	};
+
+	if ( !useParallel ) {
+		VK_Device_NoteParallelFallback( bucketCount >= 2 );
+		drawProjectedInline();
+		return;
+	}
+
+	VkCommandBufferInheritanceRenderingInfo inheritRender;
+	memset( &inheritRender, 0, sizeof( inheritRender ) );
+	inheritRender.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO;
+	inheritRender.depthAttachmentFormat = vkCtx.shadowDepthFormat;
+	inheritRender.stencilAttachmentFormat = VK_ShadowMap_UseStencilAttachment()
+			? vkCtx.shadowDepthFormat : VK_FORMAT_UNDEFINED;
+	inheritRender.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+	struct vkShadowProjWorkerCtx_t {
+		const vkShadowProjItem_t *		items;
+		const vkShadowAlphaStage_t *	stages;
+		const vkParallelBucketRange_t *	buckets;
+		const VkCommandBuffer *			secCmds;
+		VkCommandBufferInheritanceRenderingInfo inheritRender;
+		VkPipeline						casterPipeline;
+		VkPipelineLayout				layout;
+		int								bucketOk[ VK_MAX_PARALLEL_RECORD_WORKERS ];
+		int								bucketDraws[ VK_MAX_PARALLEL_RECORD_WORKERS ];
+		int								bucketIndexes[ VK_MAX_PARALLEL_RECORD_WORKERS ];
+		int								bucketVerts[ VK_MAX_PARALLEL_RECORD_WORKERS ];
+	} wctx;
+	memset( &wctx, 0, sizeof( wctx ) );
+	wctx.items = items;
+	wctx.stages = stages;
+	wctx.buckets = buckets;
+	wctx.secCmds = secCmds;
+	wctx.inheritRender = inheritRender;
+	wctx.casterPipeline = casterPipeline;
+	wctx.layout = layout;
+
+	common->RunFrameParallelForNamed( bucketCount,
+		[]( const idFrameJobContext &job ) {
+			vkShadowProjWorkerCtx_t *c = static_cast<vkShadowProjWorkerCtx_t *>( job.data );
+			for ( int bucketIdx = job.rangeStart; bucketIdx < job.rangeEnd; ++bucketIdx ) {
+			VkCommandBuffer scmd = c->secCmds[ bucketIdx ];
+			VkCommandBufferInheritanceInfo inheritInfo;
+			VkCommandBufferBeginInfo beginInfo;
+			VK_ParallelRecord_BuildInheritance( c->inheritRender, inheritInfo, beginInfo );
+			if ( vkBeginCommandBuffer( scmd, &beginInfo ) != VK_SUCCESS ) {
+				c->bucketOk[ bucketIdx ] = 0;
+				continue;
+			}
+			vkCmdBindPipeline( scmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->casterPipeline );
+			VK_Device_SeedSecondaryDynamicState( scmd, VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_CULL_MODE_NONE,
+					VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS_OR_EQUAL );
+
+			int curLight = -1;
+			int curCascade = -1;
+			float clipMatrix[ 16 ] = {};
+			const idPlane *clipPlanes = NULL;
+			const viewEntity_t *curSpace = NULL;
+			float cachedMvp[ 16 ] = {};
+			float cachedDepthRow[ 4 ] = {};
+			VkBuffer boundVB = VK_NULL_HANDLE, boundIB = VK_NULL_HANDLE;
+			VkDeviceSize boundVBO = 0, boundIBO = 0;
+			VkCullModeFlags boundCull = (VkCullModeFlags)~0u;
+			VkDescriptorSet boundSet = VK_NULL_HANDLE;
+			int localDraws = 0, localIndexes = 0, localVerts = 0;
+
+			const int first = c->buckets[ bucketIdx ].first;
+			const int end = first + c->buckets[ bucketIdx ].count;
+			for ( int idx = first; idx < end; ++idx ) {
+				const vkShadowProjItem_t &it = c->items[ idx ];
+				const vkShadowLightState_t &light = vkShadow.lights[ it.lightIndex ];
+				if ( it.lightIndex != curLight || it.cascadeIndex != curCascade ) {
+					curLight = it.lightIndex;
+					curCascade = it.cascadeIndex;
+					curSpace = NULL;
+					clipPlanes = light.projectedState.clipPlanes[ curCascade ];
+					R_ShadowMapClipPlanesToGLMatrix( clipPlanes, clipMatrix );
+					VkViewport vp = { (float)it.tileX, (float)( it.tileY + it.tileSize ),
+							(float)it.tileSize, -(float)it.tileSize, 0.0f, 1.0f };
+					vkCmdSetViewport( scmd, 0, 1, &vp );
+					VkRect2D sc = { { it.tileX, it.tileY }, { (uint32_t)it.tileSize, (uint32_t)it.tileSize } };
+					vkCmdSetScissor( scmd, 0, 1, &sc );
+				}
+				if ( VK_ShadowMap_CasterOutsideCascade( light, it.surf, it.casterGeo, curCascade ) ) {
+					continue;
+				}
+				if ( it.surf->space != curSpace ) {
+					curSpace = it.surf->space;
+					float mvpGL[ 16 ];
+					myGlMultMatrix( curSpace->modelMatrix, clipMatrix, mvpGL );
+					VK_FixupClipSpaceZ( cachedMvp, mvpGL );
+					idPlane localDepthPlane;
+					R_GlobalPlaneToLocal( curSpace->modelMatrix, clipPlanes[ 2 ], localDepthPlane );
+					memcpy( cachedDepthRow, localDepthPlane.ToFloatPtr(), sizeof( cachedDepthRow ) );
+				}
+				if ( it.vertBuffer != boundVB || it.vertOffset != boundVBO ) {
+					boundVB = it.vertBuffer; boundVBO = it.vertOffset;
+					vkCmdBindVertexBuffers( scmd, 0, 1, &boundVB, &boundVBO );
+				}
+				if ( it.idxBuffer != boundIB || it.idxOffset != boundIBO ) {
+					boundIB = it.idxBuffer; boundIBO = it.idxOffset;
+					vkCmdBindIndexBuffer( scmd, boundIB, boundIBO, VK_INDEX_TYPE_UINT32 );
+				}
+				if ( it.cullMode != boundCull ) {
+					boundCull = it.cullMode;
+					vkCmdSetCullMode( scmd, boundCull );
+				}
+				for ( int s = 0; s < it.stageCount; ++s ) {
+					const vkShadowAlphaStage_t &st = c->stages[ it.stageFirst + s ];
+					if ( st.imageSet != boundSet ) {
+						boundSet = st.imageSet;
+						vkCmdBindDescriptorSets( scmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+								c->layout, 0, 1, &boundSet, 0, NULL );
+					}
+					vkCasterPush_t push;
+					memcpy( push.mvp, cachedMvp, sizeof( push.mvp ) );
+					memcpy( push.depthRow, cachedDepthRow, sizeof( push.depthRow ) );
+					memcpy( push.alphaS, st.alphaS, sizeof( push.alphaS ) );
+					memcpy( push.alphaT, st.alphaT, sizeof( push.alphaT ) );
+					memcpy( push.params, st.params, sizeof( push.params ) );
+					vkCmdPushConstants( scmd, c->layout,
+							VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+							0, sizeof( push ), &push );
+					vkCmdDrawIndexed( scmd, it.drawIndexCount, 1, 0, 0, 0 );
+					++localDraws;
+					localIndexes += it.rawIndexCount;
+					localVerts += it.rawVertCount;
+				}
+			}
+			c->bucketDraws[ bucketIdx ] = localDraws;
+			c->bucketIndexes[ bucketIdx ] = localIndexes;
+			c->bucketVerts[ bucketIdx ] = localVerts;
+			c->bucketOk[ bucketIdx ] = ( vkEndCommandBuffer( scmd ) == VK_SUCCESS ) ? 1 : 0;
+			}
+		}, &wctx, 1, JOB_LANE_FOREGROUND, "VkProjShSec", JOB_TRACE_CAT_VULKAN );
+
+	bool allOk = true;
+	for ( int b = 0; b < bucketCount; ++b ) {
+		if ( !wctx.bucketOk[ b ] ) {
+			allOk = false;
+			break;
+		}
+	}
+	if ( !allOk ) {
+		VK_Device_NoteParallelFallback( true );
+		drawProjectedInline();
+		return;
+	}
+
+	ri.flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT;
+	vkCmdBeginRendering( cmd, &ri );
+	vkCmdExecuteCommands( cmd, static_cast<uint32_t>( bucketCount ), secCmds );
+	vkCmdEndRendering( cmd );
+	depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+
+	int totalDraws = 0;
+	for ( int b = 0; b < bucketCount; ++b ) {
+		vkShadow.casterDraws += wctx.bucketDraws[ b ];
+		vkShadow.casterIndexes += wctx.bucketIndexes[ b ];
+		backEnd.pc.c_drawElements += wctx.bucketDraws[ b ];
+		backEnd.pc.c_drawIndexes += wctx.bucketIndexes[ b ];
+		backEnd.pc.c_drawVertexes += wctx.bucketVerts[ b ];
+		totalDraws += wctx.bucketDraws[ b ];
+	}
+	VK_Device_RecordParallelPassStats( VK_PARALLEL_PASS_SHADOW_PROJECTED, bucketCount, totalDraws );
+}
+
+static bool VK_ShadowMap_DrawPointCubeLayeredParallel( VkCommandBuffer cmd, int slot,
+		vkCasterPassCtx_t &ctx, VkPipeline pointCasterLayeredPipeline,
+		const vkShadowLightState_t &light, vkShadowReceiverPass_t receiverPass,
+		const vkPointShadowCube_t &target, VkAttachmentLoadOp loadOp,
+		vkShadowChainSelect_t select, int faceSize,
+		const idVec3 &pointOrigin, const float projRow[ 2 ], float farClip,
+		int &outDrawnCasters ) {
+	outDrawnCasters = 0;
+	if ( !VK_Device_ParallelRecordActive() || vkCtx.pipelineStatisticsEnabled
+			|| pointCasterLayeredPipeline == VK_NULL_HANDLE || target.layeredView == VK_NULL_HANDLE
+			|| light.vLight == NULL ) {
+		return false;
+	}
+	const int maxWorkers = Min( VK_Device_ParallelRecordMaxWorkers(), 6 );
+	if ( maxWorkers < 2 || common == NULL || common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) <= 0 ) {
+		VK_Device_NoteParallelFallback( false );
+		return false;
+	}
+
+	const viewLight_t *vLight = light.vLight;
+	const bool drawStatic = select != VK_SHADOW_CHAINS_DYNAMIC_ONLY;
+	const bool drawDynamic = select != VK_SHADOW_CHAINS_STATIC_ONLY;
+	const int minDraws = VK_Device_ParallelRecordMinDraws();
+	const int minCasters = Max( 4, Max( minDraws / 12, ( minDraws + 5 ) / 6 ) );
+
+	// Fast O(N) pointer pre-count before resolving geometry/descriptors so point lights
+	// below the parallel threshold take the inline path with zero duplicate work.
+	int estCasters = 0;
+	auto countChain = [&]( const drawSurf_t *surf ) {
+		for ( ; surf != NULL && estCasters < minCasters; surf = surf->nextOnLight ) {
+			++estCasters;
+		}
+	};
+	if ( drawStatic ) {
+		countChain( vLight->globalShadowMapCasters );
+	}
+	if ( drawDynamic ) {
+		countChain( vLight->globalShadowMapDynamicCasters );
+	}
+	if ( receiverPass == VK_SHADOW_RECEIVER_GLOBAL ) {
+		if ( drawStatic ) {
+			countChain( vLight->localShadowMapCasters );
+		}
+		if ( drawDynamic ) {
+			countChain( vLight->localShadowMapDynamicCasters );
+		}
+	}
+	if ( estCasters < minCasters ) {
+		VK_Device_NoteParallelFallback( false );
+		return false;
+	}
+
+	const bool windingMirrored = R_ShadowMapLightMirrorsCasterWinding( vLight );
+	const float alphaDensity = r_shadowMapAlphaDensity.GetFloat();
+
+	vkShadowParallelPointCasters.SetNum( 0, false );
+	vkShadowParallelStages.SetNum( 0, false );
+
+	auto collectChain = [&]( const drawSurf_t *surf ) {
+		for ( ; surf != NULL; surf = surf->nextOnLight ) {
+			srfTriangles_t *casterGeo = VK_ShadowMap_ResolveCasterGeo( surf );
+			if ( casterGeo == NULL ) {
+				VK_ShadowMap_ReportUnsupportedCaster( ctx, surf, "caster-geometry" );
+				continue;
+			}
+			VkBuffer vb = VK_NULL_HANDLE, ib = VK_NULL_HANDLE;
+			VkDeviceSize vbo = 0, ibo = 0;
+			if ( !VK_Exec_ResolveTriGeometry( slot, casterGeo, vb, vbo, ib, ibo ) ) {
+				VK_ShadowMap_ReportUnsupportedCaster( ctx, surf, "caster-geometry-bind" );
+				continue;
+			}
+			int stageFirst = 0, stageCount = 0;
+			if ( !VK_ShadowMap_PrepareCasterStages( ctx, surf, alphaDensity, stageFirst, stageCount ) ) {
+				continue;
+			}
+			vkShadowPointCaster_t item;
+			item.surf = surf;
+			item.casterGeo = casterGeo;
+			item.vertBuffer = vb;
+			item.vertOffset = vbo;
+			item.idxBuffer = ib;
+			item.idxOffset = ibo;
+			item.cullMode = VK_ShadowMap_CasterCullMode( vLight, windingMirrored, surf, casterGeo );
+			item.drawIndexCount = VK_Device_DrawIndexCount( casterGeo->numIndexes );
+			item.rawIndexCount = casterGeo->numIndexes;
+			item.rawVertCount = casterGeo->numVerts;
+			item.stageFirst = stageFirst;
+			item.stageCount = stageCount;
+			vkShadowParallelPointCasters.Append( item );
+		}
+	};
+
+	if ( drawStatic ) {
+		collectChain( vLight->globalShadowMapCasters );
+	}
+	if ( drawDynamic ) {
+		collectChain( vLight->globalShadowMapDynamicCasters );
+	}
+	if ( receiverPass == VK_SHADOW_RECEIVER_GLOBAL ) {
+		if ( drawStatic ) {
+			collectChain( vLight->localShadowMapCasters );
+		}
+		if ( drawDynamic ) {
+			collectChain( vLight->localShadowMapDynamicCasters );
+		}
+	}
+
+	const int casterCount = vkShadowParallelPointCasters.Num();
+	if ( ctx.unsupportedCaster || casterCount * 6 < minDraws || casterCount < minCasters ) {
+		VK_Device_NoteParallelFallback( false );
+		return false;
+	}
+
+	vkParallelBucketRange_t faceBuckets[ 6 ];
+	const int bucketCount = VK_ParallelRecord_ComputeBuckets( 6, 1, maxWorkers, faceBuckets );
+	if ( bucketCount < 2 ) {
+		VK_Device_NoteParallelFallback( false );
+		return false;
+	}
+	VkCommandBuffer secCmds[ 6 ];
+	if ( !VK_Device_AcquireWorkerSecondaryCmds( slot, bucketCount, secCmds ) ) {
+		VK_Device_NoteParallelFallback( true );
+		return false;
+	}
+
+	VkCommandBufferInheritanceRenderingInfo inheritRender;
+	memset( &inheritRender, 0, sizeof( inheritRender ) );
+	inheritRender.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO;
+	inheritRender.depthAttachmentFormat = vkCtx.shadowDepthFormat;
+	inheritRender.stencilAttachmentFormat = VK_ShadowMap_UseStencilAttachment()
+			? vkCtx.shadowDepthFormat : VK_FORMAT_UNDEFINED;
+	inheritRender.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+	struct vkShadowPointWorkerCtx_t {
+		const vkShadowPointCaster_t *	casters;
+		int								casterCount;
+		const vkShadowAlphaStage_t *	stages;
+		const vkParallelBucketRange_t *	faceBuckets;
+		const VkCommandBuffer *			secCmds;
+		const viewLight_t *				vLight;
+		idVec3							pointOrigin;
+		float							projRow[ 2 ];
+		float							farClip;
+		int								faceSize;
+		VkCommandBufferInheritanceRenderingInfo inheritRender;
+		VkPipeline						pipeline;
+		VkPipelineLayout				layout;
+		int								bucketOk[ 6 ];
+		int								bucketDrawnCasters[ 6 ];
+		int								bucketFaceTests[ 6 ];
+		int								bucketFaceCulled[ 6 ];
+		int								bucketDraws[ 6 ];
+		int								bucketIndexes[ 6 ];
+		int								bucketVerts[ 6 ];
+	} wctx;
+	memset( &wctx, 0, sizeof( wctx ) );
+	wctx.casters = vkShadowParallelPointCasters.Ptr();
+	wctx.casterCount = casterCount;
+	wctx.stages = vkShadowParallelStages.Ptr();
+	wctx.faceBuckets = faceBuckets;
+	wctx.secCmds = secCmds;
+	wctx.vLight = vLight;
+	wctx.pointOrigin = pointOrigin;
+	wctx.projRow[ 0 ] = projRow[ 0 ];
+	wctx.projRow[ 1 ] = projRow[ 1 ];
+	wctx.farClip = farClip;
+	wctx.faceSize = faceSize;
+	wctx.inheritRender = inheritRender;
+	wctx.pipeline = pointCasterLayeredPipeline;
+	wctx.layout = ctx.layout;
+
+	common->RunFrameParallelForNamed( bucketCount,
+		[]( const idFrameJobContext &job ) {
+			vkShadowPointWorkerCtx_t *c = static_cast<vkShadowPointWorkerCtx_t *>( job.data );
+			for ( int bucketIdx = job.rangeStart; bucketIdx < job.rangeEnd; ++bucketIdx ) {
+			VkCommandBuffer scmd = c->secCmds[ bucketIdx ];
+			VkCommandBufferInheritanceInfo inheritInfo;
+			VkCommandBufferBeginInfo beginInfo;
+			VK_ParallelRecord_BuildInheritance( c->inheritRender, inheritInfo, beginInfo );
+			if ( vkBeginCommandBuffer( scmd, &beginInfo ) != VK_SUCCESS ) {
+				c->bucketOk[ bucketIdx ] = 0;
+				continue;
+			}
+			vkCmdBindPipeline( scmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->pipeline );
+			VK_Device_SeedSecondaryDynamicState( scmd, VK_FRONT_FACE_CLOCKWISE, VK_CULL_MODE_NONE,
+					VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS_OR_EQUAL );
+			VkViewport vp = { 0.0f, 0.0f, (float)c->faceSize, (float)c->faceSize, 0.0f, 1.0f };
+			vkCmdSetViewport( scmd, 0, 1, &vp );
+			VkRect2D sc = { { 0, 0 }, { (uint32_t)c->faceSize, (uint32_t)c->faceSize } };
+			vkCmdSetScissor( scmd, 0, 1, &sc );
+
+			VkBuffer boundVB = VK_NULL_HANDLE, boundIB = VK_NULL_HANDLE;
+			VkDeviceSize boundVBO = 0, boundIBO = 0;
+			VkCullModeFlags boundCull = (VkCullModeFlags)~0u;
+			VkDescriptorSet boundSet = VK_NULL_HANDLE;
+			int localDrawnCasters = 0, localTests = 0, localCulled = 0;
+			int localDraws = 0, localIndexes = 0, localVerts = 0;
+
+			const int firstFace = c->faceBuckets[ bucketIdx ].first;
+			const int endFace = firstFace + c->faceBuckets[ bucketIdx ].count;
+			for ( int cubeFace = firstFace; cubeFace < endFace; ++cubeFace ) {
+				float faceViewMatrix[ 16 ];
+				VK_ShadowMap_PointFaceViewMatrix( c->pointOrigin, cubeFace, faceViewMatrix );
+				const viewEntity_t *curSpace = NULL;
+				float cachedMvp[ 16 ] = {};
+				for ( int i = 0; i < c->casterCount; ++i ) {
+					const vkShadowPointCaster_t &it = c->casters[ i ];
+					++localTests;
+					if ( R_ShadowMapCasterOutsidePointFace( c->vLight, it.surf->space->modelMatrix,
+							it.casterGeo->bounds[ 0 ].ToFloatPtr(), it.casterGeo->bounds[ 1 ].ToFloatPtr(), cubeFace ) ) {
+						++localCulled;
+						continue;
+					}
+					if ( it.surf->space != curSpace ) {
+						curSpace = it.surf->space;
+						myGlMultMatrix( curSpace->modelMatrix, faceViewMatrix, cachedMvp );
+					}
+					if ( it.vertBuffer != boundVB || it.vertOffset != boundVBO ) {
+						boundVB = it.vertBuffer; boundVBO = it.vertOffset;
+						vkCmdBindVertexBuffers( scmd, 0, 1, &boundVB, &boundVBO );
+					}
+					if ( it.idxBuffer != boundIB || it.idxOffset != boundIBO ) {
+						boundIB = it.idxBuffer; boundIBO = it.idxOffset;
+						vkCmdBindIndexBuffer( scmd, boundIB, boundIBO, VK_INDEX_TYPE_UINT32 );
+					}
+					if ( it.cullMode != boundCull ) {
+						boundCull = it.cullMode;
+						vkCmdSetCullMode( scmd, boundCull );
+					}
+					for ( int s = 0; s < it.stageCount; ++s ) {
+						const vkShadowAlphaStage_t &st = c->stages[ it.stageFirst + s ];
+						if ( st.imageSet != boundSet ) {
+							boundSet = st.imageSet;
+							vkCmdBindDescriptorSets( scmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+									c->layout, 0, 1, &boundSet, 0, NULL );
+						}
+						vkCasterPush_t push;
+						memcpy( push.mvp, cachedMvp, sizeof( push.mvp ) );
+						push.depthRow[ 0 ] = c->projRow[ 0 ];
+						push.depthRow[ 1 ] = c->projRow[ 1 ];
+						push.depthRow[ 2 ] = c->farClip;
+						push.depthRow[ 3 ] = static_cast<float>( cubeFace );
+						memcpy( push.alphaS, st.alphaS, sizeof( push.alphaS ) );
+						memcpy( push.alphaT, st.alphaT, sizeof( push.alphaT ) );
+						memcpy( push.params, st.params, sizeof( push.params ) );
+						vkCmdPushConstants( scmd, c->layout,
+								VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+								0, sizeof( push ), &push );
+						vkCmdDrawIndexed( scmd, it.drawIndexCount, 1, 0, 0, 0 );
+						++localDraws;
+						localIndexes += it.rawIndexCount;
+						localVerts += it.rawVertCount;
+					}
+					++localDrawnCasters;
+				}
+			}
+			c->bucketDrawnCasters[ bucketIdx ] = localDrawnCasters;
+			c->bucketFaceTests[ bucketIdx ] = localTests;
+			c->bucketFaceCulled[ bucketIdx ] = localCulled;
+			c->bucketDraws[ bucketIdx ] = localDraws;
+			c->bucketIndexes[ bucketIdx ] = localIndexes;
+			c->bucketVerts[ bucketIdx ] = localVerts;
+			c->bucketOk[ bucketIdx ] = ( vkEndCommandBuffer( scmd ) == VK_SUCCESS ) ? 1 : 0;
+			}
+		}, &wctx, 1, JOB_LANE_FOREGROUND, "VkPtShSec", JOB_TRACE_CAT_VULKAN );
+
+	for ( int b = 0; b < bucketCount; ++b ) {
+		if ( !wctx.bucketOk[ b ] ) {
+			VK_Device_NoteParallelFallback( true );
+			return false;
+		}
+	}
+
+	VkRenderingAttachmentInfo depth;
+	memset( &depth, 0, sizeof( depth ) );
+	depth.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+	depth.imageView = target.layeredView;
+	depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+	depth.loadOp = loadOp;
+	depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+	depth.clearValue.depthStencil.depth = 1.0f;
+	depth.clearValue.depthStencil.stencil = 0;
+
+	VkRenderingInfo ri;
+	memset( &ri, 0, sizeof( ri ) );
+	ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+	ri.flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT;
+	ri.renderArea.extent.width = (uint32_t)faceSize;
+	ri.renderArea.extent.height = (uint32_t)faceSize;
+	ri.layerCount = 6u;
+	ri.pDepthAttachment = &depth;
+	ri.pStencilAttachment = VK_ShadowMap_UseStencilAttachment() ? &depth : NULL;
+
+	vkCmdBeginRendering( cmd, &ri );
+	vkShadow.pointCubeScopes++;
+	vkCmdExecuteCommands( cmd, static_cast<uint32_t>( bucketCount ), secCmds );
+	vkCmdEndRendering( cmd );
+
+	int totalDraws = 0;
+	for ( int b = 0; b < bucketCount; ++b ) {
+		outDrawnCasters += wctx.bucketDrawnCasters[ b ];
+		vkShadow.pointCasterFaceTests += wctx.bucketFaceTests[ b ];
+		vkShadow.pointCasterFaceCulled += wctx.bucketFaceCulled[ b ];
+		vkShadow.casterDraws += wctx.bucketDraws[ b ];
+		vkShadow.casterIndexes += wctx.bucketIndexes[ b ];
+		backEnd.pc.c_drawElements += wctx.bucketDraws[ b ];
+		backEnd.pc.c_drawIndexes += wctx.bucketIndexes[ b ];
+		backEnd.pc.c_drawVertexes += wctx.bucketVerts[ b ];
+		totalDraws += wctx.bucketDraws[ b ];
+	}
+	VK_Device_RecordParallelPassStats( VK_PARALLEL_PASS_SHADOW_POINT, bucketCount, totalDraws );
+	return true;
+}
+
 static bool VK_ShadowMap_CasterChainRepresentable( const drawSurf_t *surf ) {
 	for ( ; surf != NULL ; surf = surf->nextOnLight ) {
 		if ( surf->material == NULL
@@ -8399,6 +9428,193 @@ bool VK_ShadowMap_RenderAtlas( const viewDef_t *viewDef ) {
 			ri.pDepthAttachment = &depth;
 			ri.pStencilAttachment =
 					VK_ShadowMap_UseStencilAttachment() ? &depth : NULL;
+
+			const bool wantShadowMdi = !classicCommit
+					&& !vkCtx.pipelineStatisticsEnabled
+					&& VK_GpuDriven_Active()
+					&& cmd == VK_Exec_ActiveCmd()
+					&& !VK_Exec_MainRenderingScopeOpen();
+			bool useParallelProjected = !classicCommit
+					&& !vkCtx.pipelineStatisticsEnabled
+					&& VK_Device_ParallelRecordActive();
+			bool useSegmentedProjected = useParallelProjected || wantShadowMdi;
+			if ( useSegmentedProjected ) {
+				// Fast O(N) pointer pre-count so light/medium projected segments skip
+				// POD staging completely and take the original inline loop directly.
+				const int projMinDraws = wantShadowMdi ? 4 : VK_Device_ParallelRecordMinDraws();
+				int estProjItems = 0;
+				for ( int i = 0; i < vkShadow.numLights && estProjItems < projMinDraws; ++i ) {
+					const vkShadowLightState_t &light = vkShadow.lights[ i ];
+					if ( !light.valid || light.pointLight || light.vLight == NULL ) {
+						continue;
+					}
+					const viewLight_t *vLight = light.vLight;
+					const int cascadeCount = idMath::ClampInt( 1, SHADOWMAP_PROJECTED_MAX_CASCADES, light.projectedState.cascadeCount );
+					for ( int passIndex = 0; passIndex < VK_SHADOW_RECEIVER_PASS_COUNT && estProjItems < projMinDraws; ++passIndex ) {
+						const vkShadowReceiverPass_t receiverPass = (vkShadowReceiverPass_t)passIndex;
+						const vkShadowPassState_t &pass = light.passes[ passIndex ];
+						if ( !pass.valid || pass.cacheHit || pass.sharesStatic || pass.resourcePass != receiverPass ) {
+							continue;
+						}
+						const bool globalOwnership = receiverPass == VK_SHADOW_RECEIVER_GLOBAL;
+						int passSurfs = 0;
+						for ( const drawSurf_t *s = vLight->globalShadowMapCasters; s != NULL && estProjItems + passSurfs * cascadeCount < projMinDraws; s = s->nextOnLight ) { ++passSurfs; }
+						for ( const drawSurf_t *s = vLight->globalShadowMapDynamicCasters; s != NULL && estProjItems + passSurfs * cascadeCount < projMinDraws; s = s->nextOnLight ) { ++passSurfs; }
+						if ( globalOwnership ) {
+							for ( const drawSurf_t *s = vLight->localShadowMapCasters; s != NULL && estProjItems + passSurfs * cascadeCount < projMinDraws; s = s->nextOnLight ) { ++passSurfs; }
+							for ( const drawSurf_t *s = vLight->localShadowMapDynamicCasters; s != NULL && estProjItems + passSurfs * cascadeCount < projMinDraws; s = s->nextOnLight ) { ++passSurfs; }
+						}
+						estProjItems += passSurfs * cascadeCount;
+					}
+				}
+				if ( estProjItems < projMinDraws ) {
+					if ( useParallelProjected ) {
+						VK_Device_NoteParallelFallback( false );
+					}
+					useSegmentedProjected = false;
+				}
+			}
+			if ( useSegmentedProjected ) {
+				const float alphaDensity = r_shadowMapAlphaDensity.GetFloat();
+				vkShadowParallelProjItems.SetNum( 0, false );
+				vkShadowParallelStages.SetNum( 0, false );
+				auto appendProjChain = [&]( int lightIdx, int cascadeIdx, int cTileX, int cTileY, int cTileSize,
+						const viewLight_t *vLight, bool windingMirrored, const drawSurf_t *surf ) {
+					for ( ; surf != NULL; surf = surf->nextOnLight ) {
+						srfTriangles_t *casterGeo = VK_ShadowMap_ResolveCasterGeo( surf );
+						if ( casterGeo == NULL ) {
+							VK_ShadowMap_ReportUnsupportedCaster( ctx, surf, "caster-geometry" );
+							continue;
+						}
+						VkBuffer vb = VK_NULL_HANDLE, ib = VK_NULL_HANDLE;
+						VkDeviceSize vbo = 0, ibo = 0;
+						if ( !VK_Exec_ResolveTriGeometry( ctx.slot, casterGeo, vb, vbo, ib, ibo ) ) {
+							VK_ShadowMap_ReportUnsupportedCaster( ctx, surf, "caster-geometry-bind" );
+							continue;
+						}
+						int stageFirst = 0, stageCount = 0;
+						if ( !VK_ShadowMap_PrepareCasterStages( ctx, surf, alphaDensity, stageFirst, stageCount ) ) {
+							continue;
+						}
+						vkShadowProjItem_t item;
+						item.lightIndex = lightIdx;
+						item.cascadeIndex = cascadeIdx;
+						item.tileX = cTileX;
+						item.tileY = cTileY;
+						item.tileSize = cTileSize;
+						item.surf = surf;
+						item.casterGeo = casterGeo;
+						item.vertBuffer = vb;
+						item.vertOffset = vbo;
+						item.idxBuffer = ib;
+						item.idxOffset = ibo;
+						item.cullMode = VK_ShadowMap_CasterCullMode( vLight, windingMirrored, surf, casterGeo );
+						item.drawIndexCount = VK_Device_DrawIndexCount( casterGeo->numIndexes );
+						item.rawIndexCount = casterGeo->numIndexes;
+						item.rawVertCount = casterGeo->numVerts;
+						item.stageFirst = stageFirst;
+						item.stageCount = stageCount;
+						vkShadowParallelProjItems.Append( item );
+					}
+				};
+				for ( int i = 0; i < vkShadow.numLights; ++i ) {
+					vkShadowLightState_t &light = vkShadow.lights[ i ];
+					if ( !light.valid || light.pointLight || light.vLight == NULL ) {
+						continue;
+					}
+					const viewLight_t *vLight = light.vLight;
+					const bool windingMirrored = R_ShadowMapLightMirrorsCasterWinding( vLight );
+					for ( int passIndex = 0; passIndex < VK_SHADOW_RECEIVER_PASS_COUNT; ++passIndex ) {
+						const vkShadowReceiverPass_t receiverPass = (vkShadowReceiverPass_t)passIndex;
+						vkShadowPassState_t &pass = light.passes[ passIndex ];
+						if ( !pass.valid || pass.cacheHit || pass.sharesStatic || pass.resourcePass != receiverPass ) {
+							continue;
+						}
+						const bool reusableLocalDepth = receiverPass == VK_SHADOW_RECEIVER_GLOBAL
+							&& VK_ShadowMap_CanReuseLocalDepth( light );
+						pass.unionLocalDepth = reusableLocalDepth
+							&& r_vkShadowOwnershipUnion.GetBool()
+							&& R_ShadowMapProjectedFilterSettings( light.vLight ).filterMode == 2
+							&& r_shadowMapDebugMode.GetInteger() == 0
+							&& !r_shadowMapDebugOverlay.GetBool()
+							&& !r_shadowMapTranslucentMoments.GetBool();
+						const bool copiedLocalDepth = reusableLocalDepth
+							&& !pass.unionLocalDepth && r_vkShadowOwnershipCopy.GetBool();
+						pass.copiedLocalDepth = copiedLocalDepth;
+						if ( pass.unionLocalDepth ) {
+							static bool reportedOwnershipUnion = false;
+							if ( !reportedOwnershipUnion ) {
+								reportedOwnershipUnion = true;
+								common->Printf( "Vulkan: projected shadow ownership depth union active\n" );
+							}
+						}
+						if ( copiedLocalDepth ) {
+							VK_ShadowMap_FlushProjectedSegmentParallel( cmd, ctx.slot, casterPipeline, ctx.layout,
+									ri, depth, vkShadowParallelProjItems.Ptr(), vkShadowParallelProjItems.Num(),
+									vkShadowParallelStages.Ptr() );
+							vkShadowParallelProjItems.SetNum( 0, false );
+							vkShadowParallelStages.SetNum( 0, false );
+							VK_ShadowMap_CopyLocalDepth( cmd, light );
+							depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+							static bool reportedOwnershipCopy = false;
+							if ( !reportedOwnershipCopy ) {
+								reportedOwnershipCopy = true;
+								common->Printf( "Vulkan: projected shadow ownership depth copy active\n" );
+							}
+						}
+						ctx.unsupportedCaster = false;
+						const int itemStart = vkShadowParallelProjItems.Num();
+						const int stageStart = vkShadowParallelStages.Num();
+						const int cascadeCount = idMath::ClampInt( 1, SHADOWMAP_PROJECTED_MAX_CASCADES, light.projectedState.cascadeCount );
+						const int atlasDiv = idMath::ClampInt( 1, 2, light.projectedState.atlasDiv );
+						vkShadow.atlasTilesRendered += cascadeCount;
+						vkShadow.atlasTilesAllocated += atlasDiv * atlasDiv;
+						const vkShadowChainSelect_t select = pass.composeDynamic
+								? VK_SHADOW_CHAINS_STATIC_ONLY : VK_SHADOW_CHAINS_ALL;
+						const bool localChainsOnly = copiedLocalDepth || pass.unionLocalDepth;
+						const bool drawStatic = select != VK_SHADOW_CHAINS_DYNAMIC_ONLY;
+						const bool drawDynamic = select != VK_SHADOW_CHAINS_STATIC_ONLY;
+						const bool globalOwnership = receiverPass == VK_SHADOW_RECEIVER_GLOBAL;
+						for ( int cascadeIndex = 0; cascadeIndex < cascadeCount; ++cascadeIndex ) {
+							const int cascadeTileX = pass.tileX + ( cascadeIndex % atlasDiv ) * light.tileSize;
+							const int cascadeTileY = pass.tileY + ( cascadeIndex / atlasDiv ) * light.tileSize;
+							if ( drawStatic && !localChainsOnly ) {
+								appendProjChain( i, cascadeIndex, cascadeTileX, cascadeTileY, light.tileSize,
+										vLight, windingMirrored, vLight->globalShadowMapCasters );
+							}
+							if ( drawDynamic && !localChainsOnly ) {
+								appendProjChain( i, cascadeIndex, cascadeTileX, cascadeTileY, light.tileSize,
+										vLight, windingMirrored, vLight->globalShadowMapDynamicCasters );
+							}
+							if ( globalOwnership && drawStatic ) {
+								appendProjChain( i, cascadeIndex, cascadeTileX, cascadeTileY, light.tileSize,
+										vLight, windingMirrored, vLight->localShadowMapCasters );
+							}
+							if ( globalOwnership && drawDynamic ) {
+								appendProjChain( i, cascadeIndex, cascadeTileX, cascadeTileY, light.tileSize,
+										vLight, windingMirrored, vLight->localShadowMapDynamicCasters );
+							}
+						}
+						if ( ctx.unsupportedCaster ) {
+							vkShadowParallelProjItems.SetNum( itemStart, false );
+							vkShadowParallelStages.SetNum( stageStart, false );
+							VK_ShadowMap_InvalidatePassResource( light, receiverPass );
+						}
+						static bool loggedFirstShadowPass = false;
+						if ( !loggedFirstShadowPass && pass.valid ) {
+							loggedFirstShadowPass = true;
+							common->Printf(
+									"Vulkan: first shadow-map pass: %d prepared lights, %s %d cascade(s), tile %d block at (%d,%d) of %d\n",
+									vkShadow.numLights,
+									receiverPass == VK_SHADOW_RECEIVER_LOCAL ? "LOCAL" : "GLOBAL",
+									cascadeCount, light.tileSize, pass.tileX, pass.tileY, vkShadow.atlasSize );
+						}
+					}
+				}
+				VK_ShadowMap_FlushProjectedSegmentParallel( cmd, ctx.slot, casterPipeline, ctx.layout,
+						ri, depth, vkShadowParallelProjItems.Ptr(), vkShadowParallelProjItems.Num(),
+						vkShadowParallelStages.Ptr() );
+			} else {
 			vkCmdBeginRendering( cmd, &ri );
 
 			vkCmdBindPipeline( cmd,
@@ -8563,6 +9779,7 @@ bool VK_ShadowMap_RenderAtlas( const viewDef_t *viewDef ) {
 				}
 			}
 			vkCmdEndRendering( cmd );
+			}
 			VK_ShadowGpuTiming_EndPhase( cmd,
 					VK_SHADOW_TIMING_MAP_RENDER );
 		}
@@ -9223,6 +10440,7 @@ bool VK_ShadowMap_RenderAtlas( const viewDef_t *viewDef ) {
 		vkCmdSetFrontFace( cmd, VK_FRONT_FACE_CLOCKWISE );
 
 		int boundFaceSize = 0;
+		bool primaryPointStateDirty = false;
 
 		for ( int i = 0 ; i < vkShadow.numLights ; i++ ) {
 			vkShadowLightState_t &light = vkShadow.lights[ i ];
@@ -9354,6 +10572,30 @@ bool VK_ShadowMap_RenderAtlas( const viewDef_t *viewDef ) {
 					const bool layered =
 							pointCasterLayeredPipeline != VK_NULL_HANDLE
 							&& target.layeredView != VK_NULL_HANDLE;
+					if ( layered && !classicCommit ) {
+						int parallelDrawn = 0;
+						if ( VK_ShadowMap_DrawPointCubeLayeredParallel( cmd, ctx.slot, ctx,
+								pointCasterLayeredPipeline, light, receiverPass,
+								target, loadOp, select, faceSize, pointOrigin, projRow, farClip, parallelDrawn ) ) {
+							drawnCasters += parallelDrawn;
+							boundPointPipeline = VK_NULL_HANDLE;
+							boundFaceSize = 0;
+							ctx.boundImageSet = VK_NULL_HANDLE;
+							ctx.boundCullMode = (VkCullModeFlags)~0u;
+							primaryPointStateDirty = true;
+							return;
+						}
+					}
+					if ( primaryPointStateDirty ) {
+						VK_Device_SeedSecondaryDynamicState( cmd, VK_FRONT_FACE_CLOCKWISE, VK_CULL_MODE_NONE,
+								VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS_OR_EQUAL );
+						VkViewport viewport = { 0.0f, 0.0f, (float)faceSize, (float)faceSize, 0.0f, 1.0f };
+						vkCmdSetViewport( cmd, 0, 1, &viewport );
+						VkRect2D scissor = { { 0, 0 }, { (uint32_t)faceSize, (uint32_t)faceSize } };
+						vkCmdSetScissor( cmd, 0, 1, &scissor );
+						boundFaceSize = faceSize;
+						primaryPointStateDirty = false;
+					}
 					const VkPipeline wantedPipeline = layered
 							? pointCasterLayeredPipeline : pointCasterPipeline;
 					if ( wantedPipeline != boundPointPipeline ) {
@@ -10126,6 +11368,106 @@ void VK_ShadowMap_DebugOverlayDraw( const viewDef_t *viewDef ) {
 	VK_ShadowMap_OverlayString( draw, panelX, statsY + 30.0f, 0.8f, textColor, line4 );
 
 	VK_Exec_SetViewScissor( draw.cmd, viewDef, fbHeight );
+}
+
+bool VK_ShadowMap_GetPassSampleResources( const vkShadowLightState_t *lightState,
+		const vkShadowPassState_t *passState, vkShadowPassSampleResources_t &out ) {
+	memset( &out, 0, sizeof( out ) );
+	if ( lightState == NULL || passState == NULL || !passState->valid
+			|| vkShadow.compareSampler == VK_NULL_HANDLE
+			|| vkShadow.rawSampler == VK_NULL_HANDLE ) {
+		return false;
+	}
+	out.compareSampler = vkShadow.compareSampler;
+	out.rawSampler = vkShadow.rawSampler;
+	out.isCube = lightState->pointLight;
+
+	if ( lightState->pointLight ) {
+		if ( passState->cubeIndex >= 0 && passState->cubeIndex < VK_SHADOW_MAX_POINT_CUBES ) {
+			const vkPointShadowCube_t &cube = vkShadow.pointCubes[ passState->cubeIndex ];
+			if ( cube.cubeSampleView == VK_NULL_HANDLE ) {
+				return false;
+			}
+			out.sampleView = cube.cubeSampleView;
+			out.imageLayout = ( cube.layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL )
+					? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+					: VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+			return true;
+		}
+		if ( passState->cacheEntry >= 0 && passState->cacheEntry < VK_SHADOW_MAX_CACHE_SLOTS ) {
+			const vkPointShadowCacheEntry_t &entry = vkShadow.pointCache[ passState->cacheEntry ];
+			if ( !entry.valid || entry.cube.cubeSampleView == VK_NULL_HANDLE ) {
+				return false;
+			}
+			out.sampleView = entry.cube.cubeSampleView;
+			out.imageLayout = ( entry.cube.layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL )
+					? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+					: VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+			out.isResident = true;
+			return true;
+		}
+		return false;
+	}
+
+	if ( passState->composeTileSlot > 0 && passState->composeTileSlot <= VK_SHADOW_MAX_COMPOSE_TILES ) {
+		const vkProjectedComposeTile_t &tile = vkShadow.composeTiles[ passState->composeTileSlot - 1 ];
+		if ( tile.sampleView == VK_NULL_HANDLE ) {
+			return false;
+		}
+		out.sampleView = tile.sampleView;
+		out.imageLayout = ( tile.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL )
+				? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+				: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		out.isResident = true;
+		out.invMapSize = passState->invMapSize;
+		return true;
+	}
+	if ( passState->residentSet != VK_NULL_HANDLE && passState->cacheEntry >= 0
+			&& passState->cacheEntry < VK_SHADOW_MAX_CACHE_SLOTS ) {
+		const vkProjectedShadowCacheEntry_t &entry = vkShadow.projectedCache[ passState->cacheEntry ];
+		if ( !entry.valid || entry.sampleView == VK_NULL_HANDLE ) {
+			return false;
+		}
+		out.sampleView = entry.sampleView;
+		out.imageLayout = ( entry.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL )
+				? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+				: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		out.isResident = true;
+		out.invMapSize = passState->invMapSize;
+		return true;
+	}
+	if ( vkShadow.atlasSampleView == VK_NULL_HANDLE ) {
+		return false;
+	}
+	out.sampleView = vkShadow.atlasSampleView;
+	out.imageLayout = ( vkShadow.atlasLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL )
+			? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+			: VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+	out.isResident = false;
+	out.invMapSize = lightState->invAtlasSize[ 0 ];
+	return true;
+}
+
+bool VK_ShadowMap_GetSharedAuxResources( VkImageView outMomentViews[ 3 ],
+		VkSampler &outMomentSampler, VkImageView &outBlueNoiseView,
+		VkSampler &outBlueNoiseSampler ) {
+	if ( vkShadow.momentPlaceholderView == VK_NULL_HANDLE
+			|| vkShadow.momentSampler == VK_NULL_HANDLE
+			|| vkShadow.blueNoiseView == VK_NULL_HANDLE
+			|| vkShadow.blueNoiseSampler == VK_NULL_HANDLE ) {
+		return false;
+	}
+	const bool atlas = vkShadow.momentAtlasSize > 0
+			&& vkShadow.momentViews[ 0 ] != VK_NULL_HANDLE
+			&& vkShadow.momentViews[ 1 ] != VK_NULL_HANDLE
+			&& vkShadow.momentViews[ 2 ] != VK_NULL_HANDLE;
+	for ( int i = 0; i < 3; ++i ) {
+		outMomentViews[ i ] = atlas ? vkShadow.momentViews[ i ] : vkShadow.momentPlaceholderView;
+	}
+	outMomentSampler = vkShadow.momentSampler;
+	outBlueNoiseView = vkShadow.blueNoiseView;
+	outBlueNoiseSampler = vkShadow.blueNoiseSampler;
+	return true;
 }
 
 #endif /* OPENQ4_RENDERER_VK_MODULE */

@@ -380,6 +380,11 @@ typedef struct viewEntity_s {
 	const float *		shaderRegisterMemoRegs[16];
 	int					numShaderRegisterMemos;
 
+	// REN-16: per-view frame-allocated mask of software-occluded static world
+	// surfaces (1 = occluded from camera; shadow casting remains untouched).
+	byte *				occludedSurfaceMask;
+	int					occludedSurfaceCount;
+
 	// openQ4: a GUI drawn on a surface. Its model matrix maps the GUI's
 	// y-down 640x480 plane through the surface's texture axes, a reflection
 	// for the usual mapping, and the GUI's quads are wound to suit it; the
@@ -557,6 +562,8 @@ typedef struct viewDef_s {
 	// Per-view list of in-world GUI emitters captured during R_RenderGuiSurf
 	// when r_emissiveFillLights is enabled (REN-25).
 	struct emissiveFillGuiRecord_s *emissiveFillGuiRecords;
+	// Frame-allocated tile overdraw heatmap snapshot when r_showTransparencyOverdraw 1 (REN-29).
+	struct transparencyOverdrawOverlay_s *transparencyOverdrawOverlay;
 } viewDef_t;
 
 
@@ -765,6 +772,10 @@ typedef struct frameMemoryBlock_s {
 } frameMemoryBlock_t;
 static_assert( offsetof( frameMemoryBlock_t, base ) % 16 == 0, "frame allocator payload must remain 16-byte aligned" );
 
+namespace openq4 {
+class FrameMemoryArenaPool;
+}
+
 // all of the information needed by the back end must be
 // contained in a frameData_t.  This entire structure is
 // duplicated so the front and back end can run in parallel
@@ -776,6 +787,9 @@ typedef struct {
 
 	// alloc will point somewhere into the memory chain
 	frameMemoryBlock_t	*alloc;
+
+	// lock-free per-worker frame memory arenas (REN-31)
+	openq4::FrameMemoryArenaPool *workerArenas;
 
 	srfTriangles_t *	firstDeferredFreeTriSurf;
 	srfTriangles_t *	lastDeferredFreeTriSurf;
@@ -1121,6 +1135,7 @@ public:
 	virtual void			SetPortalSkyCaptureViewCallback( renderPortalSkyCaptureViewCallback_t callback );
 	void SetDebugHudTimings( int gameMsec, int waitingMsec ) override;
 	void GetDebugHudStats( renderDebugHudStats_t &stats ) const override;
+	bool GetProfilerSnapshot( renderProfilerSnapshot_t &out ) const override;
 	virtual void			UnCrop();
 	virtual void			GetCardCaps( bool &oldCard, bool &nv10or20 );
 	virtual bool			UploadImage( const char *imageName, const byte *data, int width, int height );
@@ -1723,7 +1738,10 @@ const int MODERN_CLASSIC_SHAPE_CPU_SKINNED = 8;	// CPU-skinned and other front-e
 const int MODERN_CLASSIC_SHAPE_UNLIT_AMBIENT = 16;	// unlit classic ambient surfaces (decals, sky, glass, effects) handed to ARB2 in sort order
 const int MODERN_CLASSIC_SHAPE_TRANSLUCENT_INTERACTIONS = 32;	// lit classic translucent receivers (vLight->translucentInteractions)
 const int MODERN_CLASSIC_SHAPE_SHADOW_MAPPED = 64;	// shadow-mapped lights drawn via ARB2 shadow-map path into corridor target
-const int MODERN_CLASSIC_SHAPE_ALL = 127;
+const int MODERN_CLASSIC_SHAPE_FOG_BLEND_OVERLAYS = 128;	// defer fog/blend lights after pre-fog overlays and unlit ambient surfaces
+const int MODERN_CLASSIC_SHAPE_BAKED_ORDER_DECALS = 256;	// defer baked light-grid pass after pre-fog modulating decals
+const int MODERN_CLASSIC_SHAPE_CLUSTERED_FORWARD = 512;	// evaluate eligible classic interactions in single-pass clustered forward+
+const int MODERN_CLASSIC_SHAPE_ALL = 1023;
 extern idCVar r_rendererOwnershipCompose;	// REN-02 step 5: compose the aggregate executor with the shared world domains
 extern idCVar r_rendererModernAutoPromote;	// allow gated default modern-visible promotion
 extern idCVar r_rendererPromotionEvidence;	// Phase 8 evidence token required before auto-promotion
@@ -1914,6 +1932,14 @@ extern idCVar r_smokeDarknessFloor;		// minimum unlit smoke floor in pitch-dark 
 extern idCVar r_smokeLightStrength;		// local scene-light 6-axis cube + dominant light modulation strength (0..2)
 extern idCVar r_smokeAbsorbDensity;		// absorbing soot and dense smoke core darkening / opacity boost (0..1.5)
 extern idCVar r_smokeForwardScatter;	// Henyey-Greenstein forward-scatter anisotropy g for backlit smoke (0..0.85)
+// Opt-in screen-tile transparency overdraw capping & cross-emitter particle batching (REN-29)
+extern idCVar r_transparencyBatching;		// 0 = off (classic per-segment rollback), 1 = global depth-sorted cross-emitter absorbing/emissive batching
+extern idCVar r_transparencyOverdrawCap;	// 0 = off (uncapped), 1 = per-tile ring-buffer transparency overdraw capping dropping farthest layers
+extern idCVar r_transparencyMaxLayers;		// per-tile ring buffer capacity (layers per optical stream, 1..64)
+extern idCVar r_transparencyTileSize;		// screen-space tile size in pixels (16..256)
+extern idCVar r_transparencyMinTileCoverage;	// minimum tile coverage for ring-slot eviction (exempts tiny sparks/tracers)
+extern idCVar r_transparencyOpacityCutoff;	// conservative cumulative absorbing opacity threshold per tile (0.5..1.0)
+extern idCVar r_showTransparencyOverdraw;	// 0 = off, 1 = screen-tile heatmap overlay, 2 = periodic console telemetry
 extern idCVar r_enhancedMaterials;		// 1 = use enhanced GLSL interaction shading for stock materials when supported
 extern idCVar r_enhancedMaterialNormalScale;	// tangent-space normal XY scale when enhanced material shading is enabled
 extern idCVar r_enhancedMaterialSpecularBoost;	// specular intensity scale when enhanced material shading is enabled
@@ -1949,6 +1975,7 @@ extern idCVar r_useDeferredTangents;	// 1 = don't always calc tangents after def
 extern idCVar r_useCachedDynamicModels;	// 1 = cache snapshots of dynamic models
 extern idCVar r_useRepeatedStateReuse;	// 1 = keep model-space dynamic snapshots across transform-only entity updates
 extern idCVar r_useNewSkinning;		// 1 = use retail Quake 4's SIMD-ready MD5 skinning path
+extern idCVar r_parallelFrontEnd;	// 1 = parallelize front-end visibility, culling, and dynamic model prep on foreground jobs (REN-31)
 extern idCVar r_useFastSkinning;	// 1 = approximate MD5 skinning with single-joint tangent transforms
 extern idCVar r_deriveBiTangents;	// 1 = derive bitangents from normal/tangent after skinning
 extern idCVar r_forceConvertMD5R;	// 1 = force source-model / source-proc loading instead of prebuilt MD5R companions
@@ -2011,6 +2038,16 @@ extern idCVar r_emissiveFillWeapon;
 extern idCVar r_emissiveFillWeaponRadius;
 extern idCVar r_emissiveFillMaxDist;
 extern idCVar r_showEmissiveFillLights;
+// Opt-in software SIMD masked occlusion culling + GPU-driven Hi-Z & Multi-Draw Indirect (REN-16).
+extern idCVar r_occlusionCulling;
+extern idCVar r_occlusionSoftware;
+extern idCVar r_occlusionGpuDriven;
+extern idCVar r_occlusionTwoPhase;
+extern idCVar r_occlusionIndirectCount;
+extern idCVar r_occlusionMinEntities;
+extern idCVar r_occlusionMinSurfaces;
+extern idCVar r_occlusionDepthBias;
+extern idCVar r_showOcclusionStats;
 extern idCVar r_useLightGrid;			// enable indirect diffuse from precomputed irradiance volumes
 extern idCVar r_lightGridIntensity;		// scales baked light-grid indirect diffuse contribution
 extern idCVar r_lightGridVisibilityFloor;	// minimum light-grid probe visibility after falloff
@@ -2492,6 +2529,7 @@ void R_RenderView( viewDef_t *parms );
 
 // performs radius cull first, then corner cull
 bool R_CullLocalBox( const idBounds &bounds, const float modelMatrix[16], int numPlanes, const idPlane *planes );
+bool R_CullLocalBoxNoStats( const idBounds &bounds, const float modelMatrix[16], int numPlanes, const idPlane *planes, int cullMode, int &boxCullIn, int &boxCullOut );
 bool R_RadiusCullLocalBox( const idBounds &bounds, const float modelMatrix[16], int numPlanes, const idPlane *planes );
 bool R_CornerCullLocalBox( const idBounds &bounds, const float modelMatrix[16], int numPlanes, const idPlane *planes );
 
@@ -3015,6 +3053,24 @@ void *R_FrameAlloc( int bytes );
 void *R_ClearedFrameAlloc( int bytes );
 bool R_FrameMemoryContains( const void *data );
 void R_FrameFree( void *data );
+int R_FrameAlloc_EnterWorker( int workerSlot );
+void R_FrameAlloc_LeaveWorker( int previousSlot );
+bool R_FrameAlloc_OnWorkerThread( void );
+bool R_ParallelFrontEndEnabled( void );
+void R_FlushParallelTangentIndexCount( void );
+
+class idScopedFrameAllocWorker {
+public:
+	explicit idScopedFrameAllocWorker( unsigned int workerSlot )
+		: previousSlot( R_FrameAlloc_EnterWorker( static_cast<int>( workerSlot ) ) ) {}
+	~idScopedFrameAllocWorker() {
+		R_FrameAlloc_LeaveWorker( previousSlot );
+	}
+	idScopedFrameAllocWorker( const idScopedFrameAllocWorker & ) = delete;
+	idScopedFrameAllocWorker &operator=( const idScopedFrameAllocWorker & ) = delete;
+private:
+	int previousSlot;
+};
 
 // R_StaticAlloc/R_ClearedStaticAlloc/R_StaticFree live in the shared
 // imagetools library (declared by ../imagetools/ImageTools.h, included above);

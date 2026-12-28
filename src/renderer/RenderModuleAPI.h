@@ -138,7 +138,17 @@
 // 45 - idRenderSystem appends SetActiveViewSlot, GetActiveViewSlot,
 //      SetUIViewportOverride, GetUIViewportOverride, SetScenePresentViewport,
 //      GetScenePresentViewport and SetSplitscreenActive for MP-25 splitscreen.
-#define RENDER_API_VERSION			45
+// 46 - idCommon appends CORE-18 Phase 0 frame-job ABI (GetParallelWorkerCountForLane,
+//      GetMaxJobWorkerSlots, GetCurrentJobWorkerIndex, SubmitFrameJobs,
+//      SubmitFrameJobsAfter, WaitForJobCounter, IsJobCounterComplete,
+//      ReleaseJobCounter, RunFrameParallelFor, AllocJobFrameScratch,
+//      ResetJobFrameScratch).
+// 47 - CORE-20 / TOOL-06 (Phase 4): idCommon appends IsJobTimelineEnabled,
+//      GetJobTimelineClockMicroseconds, RecordJobTimelineSpan,
+//      SetCurrentThreadTimelineName, and RunFrameParallelForNamed;
+//      idRenderSystem appends GetProfilerSnapshot (CPU/GPU passes, VK-09
+//      parallel/async-compute telemetry, and CORE-13 asset/VRAM residency).
+#define RENDER_API_VERSION			47
 #define RENDER_API_ENTRY_POINT		"GetRenderAPI"
 
 class idSys;

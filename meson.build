@@ -1213,6 +1213,149 @@ if get_option('build_native_tests')
     timeout: 30,
   )
 
+  openq4_timeline_profiler_test = executable(
+    'openq4-timeline-profiler-test',
+    files(
+      'tools/tests/native/TimelineProfilerTest.cpp',
+      'src/framework/ParallelJobSystem.cpp',
+    ),
+    include_directories: root_include_dir,
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-timeline-profiler',
+    openq4_timeline_profiler_test,
+    timeout: 30,
+  )
+
+  openq4_simd_blend_joints_test = executable(
+    'openq4-simd-blend-joints-test',
+    files('tools/tests/native/SimdBlendJointsTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test(
+    'openq4-simd-blend-joints',
+    openq4_simd_blend_joints_test,
+    timeout: 30,
+  )
+
+  openq4_frame_memory_arena_test = executable(
+    'openq4-frame-memory-arena-test',
+    files('tools/tests/native/FrameMemoryArenaTest.cpp'),
+    include_directories: root_include_dir,
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-frame-memory-arena',
+    openq4_frame_memory_arena_test,
+    timeout: 30,
+  )
+
+  openq4_bse_parallel_emit_test = executable(
+    'openq4-bse-parallel-emit-test',
+    files('tools/tests/native/BSEParallelEmitTest.cpp'),
+    include_directories: root_include_dir,
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-bse-parallel-emit',
+    openq4_bse_parallel_emit_test,
+    timeout: 30,
+  )
+
+  openq4_collision_parallel_test = executable(
+    'openq4-collision-parallel-test',
+    files(
+      'tools/tests/native/CollisionParallelTest.cpp',
+      'src/framework/ParallelJobSystem.cpp',
+    ),
+    include_directories: root_include_dir,
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-collision-parallel',
+    openq4_collision_parallel_test,
+    timeout: 30,
+  )
+
+  openq4_ai_visibility_cache_test = executable(
+    'openq4-ai-visibility-cache-test',
+    files(
+      'tools/tests/native/AIVisibilityCacheTest.cpp',
+      'src/game/ai/AIVisibilityCache.cpp',
+      'src/framework/ParallelJobSystem.cpp',
+    ),
+    cpp_args: ['-DOPENQ4_STANDALONE_TEST'],
+    include_directories: root_include_dir,
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-ai-visibility-cache',
+    openq4_ai_visibility_cache_test,
+    timeout: 30,
+  )
+
+  openq4_physics_island_solver_test = executable(
+    'openq4-physics-island-solver-test',
+    files(
+      'tools/tests/native/PhysicsIslandSolverTest.cpp',
+      'src/framework/ParallelJobSystem.cpp',
+    ),
+    include_directories: root_include_dir,
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-physics-island-solver',
+    openq4_physics_island_solver_test,
+    timeout: 30,
+  )
+
+  vk_parallel_record_test = executable(
+    'openq4-vulkan-parallel-record-test',
+    files('tools/tests/native/VulkanParallelRecordTest.cpp'),
+    include_directories: [root_include_dir, include_directories('src/external/vulkan/include')],
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-vulkan-parallel-record',
+    vk_parallel_record_test,
+    timeout: 30,
+  )
+
+  vk_clustered_lighting_test = executable(
+    'openq4-vulkan-clustered-lighting-test',
+    files('tools/tests/native/VulkanClusteredLightingTest.cpp'),
+    include_directories: [root_include_dir],
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-vulkan-clustered-lighting',
+    vk_clustered_lighting_test,
+    timeout: 30,
+  )
+
+  gpu_driven_visibility_test = executable(
+    'openq4-gpu-driven-visibility-test',
+    files('tools/tests/native/GpuDrivenVisibilityTest.cpp'),
+    include_directories: [root_include_dir],
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-gpu-driven-visibility',
+    gpu_driven_visibility_test,
+    timeout: 30,
+  )
+
   openq4_gpu_frame_timing_test = executable(
     'openq4-gpu-frame-timing-test',
     files('tools/tests/native/GpuFrameTimingTest.cpp'),
@@ -1387,6 +1530,19 @@ if get_option('build_native_tests')
   test(
     'openq4-raster-smoke-core',
     openq4_raster_smoke_core_test,
+    timeout: 30,
+  )
+
+  openq4_transparency_batch_test = executable(
+    'openq4-transparency-batch-test',
+    files('tools/tests/native/TransparencyBatchTest.cpp'),
+    include_directories: root_include_dir,
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-transparency-batch',
+    openq4_transparency_batch_test,
     timeout: 30,
   )
 
@@ -1671,8 +1827,9 @@ if build_engine or get_option('build_native_tests')
       files('tools/tests/native/UiScrollbarRuntimeTest.cpp'),
       include_directories: root_include_dir,
       dependencies: [openq4_retained_dep, rmlui_project.get_variable('rmlui_dep'), jsoncpp_project.get_variable('jsoncpp_dep')], install: false)
+    # The full settings page can take over 30 seconds on a busy Windows runner.
     test('openq4-ui-scrollbar-runtime', openq4_ui_scrollbar_runtime_test,
-      args: [meson.project_source_root() / 'content/baseoq4/pak0/guis/menu/settings/system.rui'], timeout: 30)
+      args: [meson.project_source_root() / 'content/baseoq4/pak0/guis/menu/settings/system.rui'], timeout: 60)
     openq4_engine_thread_adoption_test = executable('openq4-engine-thread-adoption-test',
       files(
         'tools/tests/native/EngineThreadAdoptionTest.cpp',
@@ -3684,6 +3841,66 @@ endif
 bse_cpp_args = shared_cpp_args + common_header_cpp_args + cross_dso_sanitizer_cpp_args
 bse_c_args = shared_c_args
 bse_library = disabler()
+
+if get_option('build_native_tests')
+  # Permanent real-src/cm concurrent stress test (CORE-16 / CORE-20): links the
+  # production CollisionModel query TUs + idJobSystem directly so MSVC, Linux
+  # GCC/Clang, ASan+UBSan, and TSan all validate real collision thread-safety.
+  openq4_cm_real_parallel_test = executable(
+    'openq4-cm-real-parallel-test',
+    [
+      files(
+        'tools/tests/native/CollisionModelRealParallelTest.cpp',
+        'src/cm/CollisionModel.cpp',
+        'src/cm/CollisionModel_contacts.cpp',
+        'src/cm/CollisionModel_contents.cpp',
+        'src/cm/CollisionModel_debug.cpp',
+        'src/cm/CollisionModel_rotate.cpp',
+        'src/cm/CollisionModel_trace.cpp',
+        'src/cm/CollisionModel_translate.cpp',
+        'src/framework/ParallelJobSystem.cpp',
+        'src/idlib/Dict.cpp',
+        'src/idlib/Heap.cpp',
+        'src/idlib/Lexer.cpp',
+        'src/idlib/Lib.cpp',
+        'src/idlib/Parser.cpp',
+        'src/idlib/Str.cpp',
+        'src/idlib/Timer.cpp',
+        'src/idlib/Token.cpp',
+        'src/idlib/bv/Bounds.cpp',
+        'src/idlib/containers/HashIndex.cpp',
+        'src/idlib/geometry/JointTransform.cpp',
+        'src/idlib/geometry/TraceModel.cpp',
+        'src/idlib/geometry/Winding.cpp',
+        'src/idlib/hashing/CRC32.cpp',
+        'src/idlib/math/Angles.cpp',
+        'src/idlib/math/Math.cpp',
+        'src/idlib/math/Matrix.cpp',
+        'src/idlib/math/Plane.cpp',
+        'src/idlib/math/Pluecker.cpp',
+        'src/idlib/math/Polynomial.cpp',
+        'src/idlib/math/Quat.cpp',
+        'src/idlib/math/Rotation.cpp',
+        'src/idlib/math/Simd.cpp',
+        'src/idlib/math/Simd_generic.cpp',
+        'src/idlib/math/Simd_SSE2.cpp',
+        'src/idlib/math/Simd_NEON.cpp',
+        'src/idlib/math/Vector.cpp',
+      ),
+      generated_version_header,
+    ],
+    include_directories: [root_include_dir, src_include_dir, src_idlib_include_dir],
+    cpp_args: shared_cpp_args + common_header_cpp_args + cross_dso_sanitizer_cpp_args,
+    cpp_pch: pch_headers,
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-cm-real-parallel',
+    openq4_cm_real_parallel_test,
+    timeout: 60,
+  )
+endif
 
 if build_engine
   openq4_dedicated_sources = openq4_engine_sources

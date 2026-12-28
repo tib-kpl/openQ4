@@ -213,8 +213,23 @@ static bool VK_Device_ServiceWithheldImages(){++withheldCalls;return withheldOka
 static void VK_ShadowMap_BeginFrame(){}
 // ray-tracing slot retirement and ring growth are not this double's business
 static void VK_RayTracing_BeginFrame(int){}
+static void VK_Clustered_BeginFrame(int){}
+static void VK_GpuDriven_BeginFrame(int){}
+static void VK_GpuDriven_InvalidateHistory(){}
 static void VK_Ring_MaybeGrowVertexRing(int){}
 static void VK_Ring_MaybeGrowIndexRing(int){}
+static bool VK_Device_WaitSlotAsyncComputeIdle(int){return true;}
+static void VK_Device_ResetAsyncComputeSlot(int){}
+static void VK_Device_ResetWorkerCommandPools(int){}
+static void VK_Device_ArmPriorFrameSSAOWait(){}
+static uint32_t VK_Exec_BuildGfxWaitSemaphores(int slot, VkSemaphoreSubmitInfo outWaits[3]){
+    std::memset(outWaits,0,sizeof(VkSemaphoreSubmitInfo)*3u);
+    if(!vkExec.acquireWaitPending)return 0u;
+    outWaits[0].sType=VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+    outWaits[0].semaphore=vkCtx.acquireSemaphores[slot];
+    outWaits[0].stageMask=VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    return 1u;
+}
 static VkResult vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice,VkSurfaceKHR,VkSurfaceCapabilitiesKHR* caps){
     std::memset(caps,0,sizeof(*caps));caps->currentExtent=surfaceExtent;return VK_SUCCESS;
 }

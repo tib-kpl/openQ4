@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Preserved from openQ4-game; Quake 4 SDK EULA applies. See docs/dev/game-test-coverage.md.
-"""Static contract checks for pushers that move further than a trace can sweep."""
+"""Check teleport and scripted-overlap handling in the active mover code."""
 
 from __future__ import annotations
 
@@ -83,6 +83,28 @@ def check_source_root(source_root: str) -> str:
             "TryTranslatePushEntity(",
         ),
         f"{source_root} teleport guard ahead of every swept push trace",
+    )
+
+    # In hub1 the truck's joint-bound solid starts inside the Harvester.
+    # Only a missed sweep can reach the overlap fallback. Check the starting
+    # pose before relinking the solid, and keep riders and real hits separate.
+    translate = function(push[live:], "int idPush::TryTranslatePushEntity(", push_path)
+    require_order(
+        normalized(translate),
+        (
+            "if ( physics->IsGroundClipModel(",
+            "ClipEntityTranslation( results, check, clipModel, NULL, -move );",
+            "if ( results.fraction >= 1.0f ) {",
+            "if ( !gameLocal.isMultiplayer && ( move * -physics->GetGravityNormal() ) <= 0.0f ) { return PUSH_NO; }",
+            "if ( !gameLocal.isMultiplayer && clipModel->GetEntity()->GetBindJoint() != INVALID_JOINT && "
+            "check->IsType( idAI::GetClassType() ) && static_cast<idAI *>( check )->aifl.scripted && "
+            "physics->ClipContents( clipModel ) ) { return PUSH_NO; }",
+            "newOrigin, clipAxis );",
+            "const bool overlapsAtDestination = physics->ClipContents( clipModel );",
+            "oldClipOrigin, clipAxis );",
+            "if ( !overlapsAtDestination ) { return PUSH_NO; }",
+        ),
+        f"{source_root} Nexus Hub scripted overlap and rising platform fallback",
     )
 
     clip_path = f"{source_root}/physics/Clip.cpp"

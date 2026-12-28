@@ -88,6 +88,61 @@ Completion substeps must keep three forms of evidence distinct:
   rerun on OpenGL, which again passes all 62 loads in order with no errors.
   None is an openQ4 defect. Gameplay between triggers remains unplayed.
 
+  **Vehicle protection ([#270](https://github.com/openQ4/openQ4/issues/270), 27 December 2026).**
+  With `developer 0`, a quicksave and quickload returned the player to the
+  driver's seat in both vehicles. With `god` enabled, 12 scaled machinegun
+  hits left the Hover Tank at 500 hull health and the Walker at 1,000.
+  One more hit with protection off left 350 and 850 respectively. Turning
+  it back on held those values through the next hit. Shields can still
+  drain and scripted damage can bypass protection. Companions on foot
+  remain vulnerable. The request for optional escort protection stays open.
+
+  **Automatic fire ([#315](https://github.com/openQ4/openQ4/issues/315), 27 December 2026).**
+  On Windows, held fire in `game/airdefense2` and `game/convoy2b` gave
+  the same intervals on OpenGL and Vulkan. The unzoomed machinegun and
+  Hover Tank machinegun took seven ticks per shot (116.6–116.7 ms), and the
+  nailgun without the fire-rate upgrade took ten (166.7 ms). Each tick
+  advances game time by 16 ms, but the default clock runs 60 ticks per
+  wall second. The retail 1.4.2 frame logs measured 62.53 and 62.51 ticks
+  per second on those maps. Running openQ4 at that pace gave 112 ms and
+  160 ms between shots.
+
+  Retail single-player command demos confirmed the same tick counts.
+  Matching each player fire request in `s_showStartSound` to its
+  `g_frametime` tick gave 29 intervals of 112 ms for each machinegun
+  and 19 of 160 ms for the nailgun. The tank uses the shared
+  `vehicle_walker_machinegun` sound. Releasing the trigger for the same
+  replay removed all 30 requests. Playback ran faster than real time, so
+  the clock measurements above come from ordinary gameplay. The difference
+  predicts 4% fewer shots per second in openQ4 without any difference in
+  weapon delays. Check campaign timing before tuning individual weapons.
+
+  The reporter’s [two 30 fps clips](https://github.com/openQ4/openQ4/issues/315#issuecomment-8124742618)
+  confirm that difference. From 39 rounds to empty, the HUD took 4.37 s
+  in GOG and 4.57 s in openQ4. Matching both layers of the stock gunshot
+  to the recordings gave [40 shots in each](https://github.com/openQ4/openQ4/issues/315#issuecomment-8125095890).
+  GOG averaged 111.9 ms between shots, with 31 gaps near 93 ms and eight
+  near 186 ms. In openQ4, 37 gaps were near 117 ms and two near 107 ms,
+  averaging 116.8 ms. The recordings show a steadier rhythm in openQ4.
+  They do not establish that the sound mixer dropped shots or let them
+  overlap.
+
+  **Nexus Hub ambush ([#310](https://github.com/openQ4/openQ4/issues/310), 27 December 2026).**
+  The convoy truck’s joint-bound collision box (`truck_clip_1`) already
+  overlapped the Harvester. After a missed sweep, the rising-platform
+  fallback pushed the Harvester off course. Single player now ignores
+  that existing overlap for scripted AI. Riders and new contacts keep
+  their usual behavior.
+
+  On Windows x64, an observer in the retail `game/hub1` map called
+  `map_hub1::eventSwitch` and fired `main_event_trigger` to play the ambush.
+  On both OpenGL and Vulkan, the left rear spike crossed Sgt. Bidwell’s
+  chest as he fell. At chest height the ankle-to-toe line passed within
+  10 map units of his chest joint in all 11 samples from 13.376 to 14.336
+  seconds, coming closest at 1.13 units. The blood effect followed Bidwell,
+  his health reached zero and he stayed down after the Harvester left.
+  The squad continued the scene.
+
   **Vehicle flashlights ([#311](https://github.com/openQ4/openQ4/issues/311), 27 December 2026).**
   The vehicle light now responds to the flashlight button in both modes.
   In single player on Windows x64, the retail `game/convoy2b` script put
@@ -135,6 +190,27 @@ Completion substeps must keep three forms of evidence distinct:
   OpenGL and Vulkan, including nonzero particle/trace activity and quiet frames
   after stop/delete. Immediate resaves contain no unresolved references. This is
   scoped lifecycle evidence, not visual/audio parity or the whole list above.
+
+  **Sentry explosions ([#300](https://github.com/openQ4/openQ4/issues/300), 27 December 2026).**
+  Ordinary kills applied blast damage and removed the drone without playing
+  the explosion. The Sentry now plays its stock `fx_gib` at the body joint.
+  Hits that already trigger the actor’s gib effect still use that path.
+
+  In single player on Windows x64, trigger `monster_sentry_10` in the retail
+  `game/hub1` map, then run `damage monster_sentry_10 7 damage_machinegun`.
+  Health fell from 100 to −5. Before the fix, Vulkan showed no explosion
+  and spawned no debris. Afterward, `bse_debug 1` logged one explosion per
+  kill, three metal fragments on Vulkan and four on OpenGL, plus one
+  organic fragment on each. With `com_fixedTic 1`, all pieces moved away
+  from the body joint and reached 31–96 map units by tick ten. None
+  remained after their five-second lifetime.
+
+  A second test used `testMission shot monster_sentry_10 body 0 0 0 damage_machinegun 1`
+  from inside the passage at `2147 -5472 -2666`. On both renderers the
+  eighth hit left 4 health and the ninth killed the Sentry with one
+  explosion. Separate Vulkan checks at exactly 0 health and with
+  `damage_gib` also produced one explosion each.
+
 - [ ] **Q4-04 — P1, qualification: Awakening campaign closure.** Play all thirteen
   maps and restore saves during unique weapon/status/vehicle/boss states; qualify
   freeze persistence, damage gates, animation speed, and turret effects. Recheck
@@ -625,6 +701,17 @@ Completion substeps must keep three forms of evidence distinct:
   when rejecting invalid
   saved numbers, duplicate master-table entries and interrupted registrations;
   see [restore identity evidence](../savegame-reliability.md#restore-identity-and-partial-registration).
+  On 27 December, returning to the main menu and loading the same Air Defense 2
+  save reproduced [#301](https://github.com/openQ4/openQ4/issues/301) on Windows
+  OpenGL. The menu had cleared user info while `ui_showGun` stayed at 1. Reading
+  live settings before restore kept the shotgun visible or hidden as requested
+  across eight manual loads. Four more loads of the chapter autosave kept the
+  machinegun visible. Both checks covered OpenGL and Vulkan.
+  [Script restart](../savegame-reliability.md#script-restart-after-a-failed-load)
+  now keeps the active compiler's cleanup boundaries through failed loads.
+  The local Awakening chapter autosave and a fresh `game/m02_trianfac` start
+  both reached play and disconnected cleanly on Windows Vulkan before and
+  after the change. The reporter's rebuilt map and mod mix remain unverified.
   [Factory-object lifetime tracking](../savegame-reliability.md#ownership-during-an-interrupted-restore)
   now releases remaining objects after map cleanup and retires attached objects
   already deleted by another owner. Native lifecycle/failure controls and a real

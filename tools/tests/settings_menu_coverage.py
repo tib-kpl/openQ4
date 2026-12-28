@@ -727,11 +727,21 @@ def validate_scripted_pseudo_setting_adapters(game_gui: str, session_menu: str) 
         "g_gunY",
         "g_gunZ",
         "g_weaponFovEffect",
-        "1.0f, 2.0f, -1.0f",
-        "1.0f, 0.0f, -1.0f, true, 1",
-        "1.0f, 0.0f, -1.0f, true, 2",
     ):
         require(session_menu, token, "Gun Position typed adapter")
+
+    # Values are indices shared by the stock and retained menus. The Right
+    # hold must sit above Lower Right without moving toward the center (#308).
+    presets = session_menu.split("MAINMENU_GUN_POSITION_PRESETS[] = {", 1)[1].split("};", 1)[0]
+    rows = [tuple(value.strip() for value in row.split(","))
+            for row in re.findall(r"\{([^{}]+)\}", presets)]
+    if rows != [
+        ("1.0f", "0.0f", "0.0f", "true", "0"),   # Right
+        ("1.0f", "0.0f", "-1.0f", "true", "1"),  # Centered
+        ("1.0f", "0.0f", "-1.0f", "true", "0"),  # Lower Right
+        ("1.0f", "0.0f", "-1.0f", "true", "2"),  # Left
+    ]:
+        raise AssertionError(f"Unexpected Gun Position menu order or offsets: {rows}")
 
     require(game_gui, 'set "cmd" "applyCorpseTimeChoice"', "Corpse Time typed adapter command")
     reject(game_gui, 'consoleCMD "seta g_corpseRemoveDelaySP', "Corpse Time GUI SP cvar ladder")
@@ -1343,6 +1353,8 @@ def main() -> None:
         "set_game_screenshotformat",
         "set_game_autoskipcinematics",
         "set_game_skiplogos",
+        "set_game_screenfilter",
+        "set_game_filterstrength",
         "set_game_viewweapon",
         "set_game_cl_gunfov",
         "set_game_cl_gunfov_adjust",
@@ -1436,11 +1448,11 @@ def main() -> None:
     for token in (
         "rect\t204,104,377,16",
         "rect\t0,128,640,256",
-        "rect\t-24,-41,640,2810",
+        "rect\t-24,-41,640,2858",
         "rect\t613,128,16,256",
-        "high\t104",
+        "high\t106",
         "cvar\tgui_set_game_scroll",
-        "640,2810",
+        "640,2858",
     ):
         require(game_gui + mainmenu, token, "Game Options scroll coverage")
     for token in (
@@ -1471,7 +1483,7 @@ def main() -> None:
     reject(audio_gui + mainmenu, "set gui_set_audio_scroll", "Audio scroll cvar command")
     for token in (
         'gui_set_sys_scroll( "gui_set_sys_scroll", "0", CVAR_GUI | CVAR_INTEGER, "display menu scroll step", 0, 29 )',
-        'gui_set_game_scroll( "gui_set_game_scroll", "0", CVAR_GUI | CVAR_INTEGER, "game menu scroll step", 0, 104 )',
+        'gui_set_game_scroll( "gui_set_game_scroll", "0", CVAR_GUI | CVAR_INTEGER, "game menu scroll step", 0, 106 )',
         "HandleMainMenuSettingsScrollInput( guiActive, event->evValue )",
         'MainMenuWindowStateEqualsInt( gui, "desktop::curr", page.expectedPage )',
         "MainMenuSettingsPopupIsVisible( gui )",

@@ -31,6 +31,9 @@ struct vkDeviceSelection_t {
 	uint32_t queueFamily;
 	uint32_t transferQueueFamily;
 	bool hasDedicatedTransferQueue;
+	uint32_t computeQueueFamily;
+	uint32_t computeTimestampValidBits;
+	bool hasDedicatedComputeQueue;
 	uint32_t timestampValidBits;
 	char id[33];
 	uint64_t score;
@@ -72,6 +75,7 @@ struct vkDeviceSelection_t {
 	bool hasBufferDeviceAddress;
 	bool hasDescriptorIndexing;
 	bool hasScalarBlockLayout;
+	bool hasDrawIndirectCount;
 	bool hasAccelerationStructure;
 	bool hasDeferredHostOperations;
 	bool hasRayQuery;
@@ -121,9 +125,11 @@ struct vkDeviceProbeInfo_t {
 	uint32_t index;
 	uint32_t graphicsQueueFamily;
 	uint32_t transferQueueFamily;
+	uint32_t computeQueueFamily;
 	VkDeviceSize deviceLocalBytes;
 	bool hasGraphicsQueue;
 	bool hasDedicatedTransferQueue;
+	bool hasDedicatedComputeQueue;
 	bool hasSwapchain;
 	bool hasPortabilitySubset;
 	bool hasLowLatency2;

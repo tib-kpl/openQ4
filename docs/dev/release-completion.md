@@ -22,6 +22,269 @@ player-facing notes are [releases/v0.15.0.md](releases/v0.15.0.md).
   spent 28 to 31 ms a frame in combat with 41 to 47 lights; desktop defaults are unchanged (`r_shadows 1`, `r_maxViewLights 0`).
   The settings stay available in the menu and the console. The cvar-default baseline records both variants.
 
+## Unreleased — Server browser (#319)
+
+Moving the mouse down a full server list is smoother in Join Game.
+Map previews are ready when you hover, and selecting a server keeps
+its details pinned while you browse the other rows.
+
+## Unreleased — Putrification Center (#318)
+
+With Enhanced Physics on, the marines now swing clear of the conveyor
+without jerking or stretching as the hooks lift them.
+
+## Unreleased — Lightning Gun ammo (#316)
+
+The single-player weapon wheel now shows how many coils you have left,
+even after you switch away from the Lightning Gun. In Turbo mode, the
+wheel shows one ammo count for each gun because you never need to reload.
+
+## Unreleased — Color vision
+
+Open **Settings → Game Options → Accessibility** to try the new
+[color vision controls](../user/gameplay-settings.md#color-vision).
+On desktop OpenGL and Vulkan, choose Protan, Deutan or Tritan and adjust
+the strength across the entire picture. The filter starts off and works
+with Classic too. In the stock interface, scroll to the bottom of Game Options.
+
+## Unreleased — Frame timing in the console (#258)
+
+Turning on `com_speeds` now waits for a complete frame interval before
+printing timings. The first line no longer counts time spent in the game
+before you started logging.
+
+## Unreleased — Controller rumble diagnostics (#262)
+
+If your gamepad stays quiet, the [rumble log](../user/input-settings.md#rumble-triggers-and-lights)
+now helps you tell whether vibration is turned off, strength is set to zero
+or the controller lacks motor support. Use **Test Rumble** to check the
+motors directly.
+
+## Unreleased — Script cleanup during save recovery (#296)
+
+Loading a save with different scripts can no longer replace the current
+map's script cleanup boundaries. The [restore checks](savegame-reliability.md#script-restart-after-a-failed-load)
+cover mismatches, interrupted loads and a subsequent successful reload.
+
+## Unreleased — Show Gun after loading a save (#301)
+
+Returning to the menu and loading a save now respects Show Gun without
+toggling it again. The [campaign checks](roadmap/retail-and-campaigns.md#q4-task-evidence-and-acceptance)
+cover both a manual save and a chapter autosave. Existing saves need no changes.
+
+## Unreleased — Consecutive map builds (#297)
+
+Map authors can compile several levels in one session without earlier
+builds occupying collision slots. The [four-room check](dmap-compilation.md#collision-slots-across-consecutive-builds-297)
+covers both collision and tactical navigation generation.
+
+## Screen-tile transparency overdraw capping & cross-emitter particle batching (REN-29), 27 December 2026
+
+- **Opt-in cross-emitter BSE particle batching & screen-tile transparency overdraw capping (`REN-29`; `r_transparencyBatching` default `0`, `r_transparencyOverdrawCap` default `0`, `r_transparencyMaxLayers` default `8`, `r_transparencyTileSize` default `64`, `r_transparencyMinTileCoverage` default `0.20`, `r_transparencyOpacityCutoff` default `0.96`, `r_showTransparencyOverdraw` default `0`, `rendererTransparencyStatus [verbose]`):**
+  - Added a clean-room, backend-neutral transparency batching and screen-tile overdraw capping core (`src/renderer/TransparencyBatchCore.h`, `src/renderer/TransparencyBatch.{h,cpp}`) wired identically into OpenGL and Vulkan (after `R_SortDrawSurfs` in `R_RenderView`) with a race-free frame-allocated tile heatmap overlay (`r_showTransparencyOverdraw 1` in `tr_rendertools.cpp` / `vk_DebugTools.cpp`), while leaving stock BSE simulation and the default classic per-segment path (`0`) strictly untouched.
+  - Globally depth-sorts eligible BSE particle quads across overlapping emitters within each integer sort band (preserving pre-fog `< SS_MEDIUM` vs post-fog `>= SS_MEDIUM` ordering and leaving static translucent world geometry untouched), cooperates with `REN-24` (`RasterSmokeCore.h` optical classification and 256-unit spatial smoke lighting cells), `BSE_ParallelEmit.h` deterministic prefix sums, and `CORE-18` `idJobSystem` parallel workers coordinated with `bse_parallelEmit`, and packs surviving geometry into one shared frame-temp vertex stream with separate absorbing and emissive index streams scheduled via a depth-band-coherent screen-overlap-safe bucket flusher (eliminating overlapping-smoke sort pops while preventing deeper fireballs from bleeding through foreground dark smoke).
+  - Bounds worst-case combat and Horde mode particle fill-rate spikes via independent per-tile fixed top-`K` ring buffers (`1..64` layers per stream, O(1) farthest-layer eviction, resolution-proportional angular tile scaling at 1440p/4K, small-particle spark/tracer exemption, and O(1) AABB/half-space tile coverage) paired with zero-seam majority eviction and `C0`-continuous bilinear corner-weight feathered border clipping so capped smoke and fire keep smooth silhouettes without hard 64×64 grid seams.
+  - **Verification (Windows x64 RTX 4060 + Intel Iris Xe + WSL2 Linux Clang 18 TSan/ASan+UBSan; `REN-29` promoted to `Partial` and kept opt-in `0` by default):**
+    - Native + sanitizers + contracts: `11/11` MSVC native tests pass (`openq4-transparency-batch` `11/11`, registered in `meson.build` and `.github/workflows/commit-validation.yml` Clang TSan lane); WSL2 Linux Clang 18 TSan (`15/15`, `0` races) and ASan+UBSan (`15/15`, `0` errors; LSan `detect_leaks=1` `0` leaks on `openq4-transparency-batch`) pass; `vk_shader_header_pin.py`, `performance_cvar_defaults.py` (`1,051` cvars), `roadmap_index_contract.py`, `repository_path_portability.py`, `source_charset_integrity.py`, `renderer_vulkan_state_cache.py`, `renderer_vulkan_shadow_compatibility.py`, `renderer_display_presentation.py`, `renderer_render_thread_runtime.py`, `renderer_vulkan_frame_rings.py`, `bse_retail_parity.py`, `multithreading_parity_gate.py`, and `audit_source_provenance.py --check` pass.
+    - Live headless validation & visual parity: Khronos Core + SyncVal + ThreadSafety validation (`r_vkValidation 1`) passes with `0` errors on NVIDIA RTX 4060 and Intel Iris Xe (`r_vkDevice 2`), and OpenGL (`r_glDebugContext 1`, `r_glDebugOutput 1`, `r_ignoreGLErrors 0`) passes with `0` errors across dense 18-emitter fire/smoke (`effects_airdefense1`), stock `game/mcc_landing` burning wreck (`r_smokeLighting 1`), `game/hub2` (MSAA 4× + `r_smokeLighting 1` + `r_vkRenderThread 2` + `r_vkClusteredForwardPlus 1`), `mp/q4dm1` (Clustered Forward+ + `r_occlusionCulling 2` + MSAA 4× + live resize `1280×720 → 1600×900 → 1280×720` + `vid_restart`), `r_rayTracing 1` + `r_rtLitParticles 1`, `r_vkParallelRecord 1` + `r_vkRenderThread 2`, `1366×768` + `r_renderScale 0.5 → 1.0` + `tileSize 16/256` + `K=1/64`, 54-emitter (`11,113` quad) stress, `r_stereo3D 1` (`10×12` per-eye tile grid, `-54.3%` fill saved), and live 2-wave Horde mode (`mp_horde_smoke.py --client` PASS on Vulkan `-80.0%` draws / `-36.5%` fill and OpenGL `-63.6%` draws / `-15.9%` fill). Master-off rollback (`0 → 1 → 0`) and same-frame `r_vkRenderThread 0` vs `2` (capped explosions + tile heatmap) are bit-exact (`0` changed pixels, `SHA-256` match); uncapped batching matches classic luminance within `0.0128–0.0170` MAE on 18-emitter fire/smoke (`-54.8%` to `-57.8%` draws, `max_delta` reduced from `102` to `46` via back-to-front final flush), with reviewed captures confirming smooth blend-aware zero-seam overdraw capping and tile heatmaps.
+    - Honest paired ABBA (`OFF → ON → ON → OFF`) benchmarks: compact `208 B` `PreparedPrim_t` + 8-byte L1 sort keys + hoisted division-free 2D SAT cut front-end CPU time to `456–509 µs` on `1,750–1,884` heavy quads (`2.7×–5.6×` faster), while Vulkan `worldAmbientPost` translucent GPU time drops `-28.6%` to `-79.3%` across RTX 4060 (`effects` 720p `102.7 → 21.3 µs`, `-79.3%`; `effects` 1440p `335.2 → 90.1 µs`, `-73.1%`; `combat` 1440p `959.2 → 685.2 µs`, `-28.6%`) and Intel Iris Xe (`effects` 720p `730.4 → 241.7 µs`, `-66.9%`; `effects` 1440p `2,694.7 → 1,423.5 µs`, `-47.2%`; `combat` 720p `1,746.7 → 1,078.9 µs`, `-38.2%`), cutting BSE particle draws `-64.4%` to `-69.2%` and pixel fill `-35.8%` to `-79.8%`. Delivers clean low-drift whole-frame wins at 1440p on RTX 4060 Vulkan (`effects`: GPU `5.138 → 4.897 ms`, `-4.68%` / CPU `5.055 → 4.809 ms`, `-4.86%`, `drift 0.22–1.03%`), RTX 4060 OpenGL (`combat`: GPU `7.194 → 6.755 ms`, `-6.10%` / CPU `7.158 → 6.290 ms`, `-12.12%`, `drift 0.24–0.38%`), and Intel Iris Xe (`effects` 1440p: GPU `34.826 → 32.987 ms`, `-5.28%` / CPU `34.622 → 32.818 ms`, `-5.21%`, `drift 0.09–0.77%`; `combat` 720p: GPU `-5.06%` / CPU `-7.11%`). On ultra-fast discrete-GPU 720p frames where `worldAmbientPost` is only `~103 µs`, CPU binning still adds net wall time (`+1.56 ms` CPU on RTX 4060 720p), so both CVars remain opt-in (`0`) pending SIMD/GPU-compute tile binning and physical Linux/macOS/mobile/VR qualification.
+
+## GPU-driven visibility, Hi-Z occlusion culling & Multi-Draw Indirect (REN-16), 27 December 2026
+
+- **Opt-in GPU-driven visibility, conservative Hi-Z occlusion culling & Multi-Draw Indirect (`REN-16`; `r_occlusionCulling` default `0`, `1 = auto`, `2 = force`; `r_occlusionSoftware` default `1`; `r_occlusionGpuDriven` default `1`; `r_occlusionTwoPhase` default `1`; `r_occlusionIndirectCount` default `1`; `r_occlusionMinEntities` default `12`; `r_occlusionMinSurfaces` default `48`; `r_occlusionDepthBias` default `0.00005`; `r_showOcclusionStats` default `0`; `rendererOcclusionStatus`):**
+  - Added a backend-neutral SIMD masked software occlusion rasterizer (`src/renderer/OcclusionCullingCore.h`, `OcclusionCulling.{h,cpp}`) running on `CORE-18` `idJobSystem` workers (`OccPrep`, `OccRaster`, `OccEntQuery`, `OccLightQuery`, `OccSurfQuery`) with an L1-resident `512×288` 1-texel guard-banded two-layer masked depth hierarchy (`36 KiB`, SSE2/NEON/scalar, frustum-culled solid-angle-sorted occluders with coplanar quad merging, watertight pixel-center edge rasterization + ±1-texel query dilation, and constant-register / alpha-test material filtering) that prunes occluded entities, non-global lights, and static world sub-surfaces on both OpenGL and Vulkan while auto-skipping tight indoor portal-bounded rooms in mode `1`.
+  - Added Vulkan 5-mip-per-dispatch LDS conservative MAX Hi-Z pyramid construction (`VK_RESOLVE_MODE_MAX_BIT` under MSAA, 3 dispatches, cached descriptor sets) and GPU compute frustum + Hi-Z occlusion culling producing compacted `VkDrawIndexedIndirectCommand` streams executed via `vkCmdDrawIndexedIndirectCount` (with live-verified `vkCmdDrawIndexedIndirect` fallback via `r_occlusionIndirectCount 0`) across per-`VkRect2D` scissor-bucketed two-phase depth prepass (`prevHiZ` Phase 1 + `currHiZ` Phase 2 disocclusion rescue, cleanly gated on `r_occlusionTwoPhase` and MAX resolve support), single-phase Clustered Forward+ (Set 0 bindless surface textures + quad-derivative-safe per-draw `scissorRect` clipping inside 1 MDI call/frame), and projected/CSM shadow casters (`src/renderer/Vulkan/VulkanGpuDrivenMath.h`, `vk_GpuDriven.{h,cpp}`, `vk_ClusteredLighting.cpp`, `vk_ShadowMap.cpp`, `vk_GuiExecutor.cpp`, `VulkanDeviceSelection.{h,cpp}`, `VulkanDevice.{h,cpp}`, and 11 pinned SPIR-V shaders in `gpu_driven_shaders_spv.h`), integrating cleanly with `r_vkClusteredForwardPlus`, `VK-09` parallel recording & async compute, `r_vkRenderThread` (0/1/2), MSAA 0×/4×, HDR/SSAO/volumetrics, mirrors/subviews, stereo (`r_stereo3D 1`), live resize & `vid_restart`, and Intel Iris Xe single-queue fallback.
+  - Added desktop OpenGL 4.3/4.6 5-mip LDS conservative Hi-Z pyramid (per-eye stereo pyramids for `r_stereo3D 1`, automatic cross-map mesh-cache reset, static `ambientCache` tag guard, zero-stall sample lookup via `R_DefaultFramebufferSamples()`) and scissor-bucketed `GL_ARB_multi_draw_indirect` / `glMultiDrawElementsIndirectCount` two-phase depth prepass (`src/renderer/OpenGL/gl_GpuDriven.{h,cpp}`, `draw_common.cpp`) with `invariant ftransform()` depth parity and a dual-slot fence-retired non-blocking GPU stats readback ring.
+  - **Verification (Windows x64 RTX 4060 + Intel Iris Xe + WSL2 Linux Clang 18 TSan/ASan+UBSan; `REN-16` promoted to `Partial` and kept opt-in `0` by default):**
+    - Native + sanitizers + contracts: `395/395` MSVC native tests pass (including `openq4-gpu-driven-visibility` `9/9` registered in `meson.build` and `.github/workflows/commit-validation.yml`); WSL2 Linux Clang 18 TSan (`13/13`, `0` races), ASan+UBSan (`13/13`, `0` errors; LSan `0` leaks on `openq4-gpu-driven-visibility`), and scalar `-mno-sse2` (`9/9`) pass; `vk_shader_header_pin.py`, `performance_cvar_defaults.py` (`1,044` cvars), `renderer_display_presentation.py`, `renderer_render_thread_runtime.py`, `renderer_vulkan_shadow_compatibility.py`, `renderer_vulkan_world_interaction_compatibility.py`, `renderer_vulkan_frame_rings.py`, `renderer_vulkan_state_cache.py`, `roadmap_index_contract.py`, `repository_path_portability.py`, `source_charset_integrity.py`, `multithreading_parity_gate.py`, and `audit_source_provenance.py --check` pass.
+    - Live headless validation & parity: Khronos Core + Synchronization + ThreadSafety validation (`r_vkValidation 1`) passes with `0` errors on NVIDIA RTX 4060 and Intel Iris Xe across `airdefense1`, `airdefense2`, `mcc_1`, `mcc_landing`, `convoy1`, `hub2`, `mp/q4dm1`, MSAA 4×, `ui_showGun 1`, `r_vkClusteredForwardPlus 1`, `r_vkRenderThread 0/1/2`, `r_occlusionIndirectCount 0` live fallback (RTX, Intel Xe, OpenGL), `r_stereo3D 1` (`twoPhase=1`, `p2Rescue=0` on Vulkan and OpenGL), 4-map consecutive OpenGL reload, live resize & `vid_restart`, live Horde wave 1 (`96` frames, `21.0%` SW entities culled, `0` errors), and 4-cascade CSM shadow MDI (`196 -> 4` calls/frame, `49×` compaction); OpenGL `r_glDebug 1` passes with `0` errors. Exact `0.000000` SHA-256 master-off rollback and same-tick frozen parity hold on both Vulkan and OpenGL including MSAA 4× portal-jamb scissor stress views (`setviewpos -3216 3760 260 90`); 1-frame rapid-snap camera sweeps (`+90°`, `+180°`, strafe) confirm Phase 2 disocclusion rescue (`p2Rescue=5–7`) with zero false-occlusion popping; `r_occlusionCulling 1` auto-skips tight indoor `hub2` (`0` SW views, `0` Hi-Z builds).
+    - Honest paired ABBA (`OFF -> ON -> ON -> OFF`) timing note: in GPU-only mode (`r_occlusionSoftware 0`), 5-mip LDS Hi-Z + MDI achieves a verified low-drift (`2.22%`) net wall-clock win on `convoy1` 2560×1440 (`6.216 -> 5.503 ms`, **`-11.48%` wall-clock / `+12.97%` FPS**, `-8.97%` CPU, `+0.053 ms` GPU, culling `26.0%` depth / `26.2%` Clustered draws and `3.34M` / `16.8%` GPU triangles), with `convoy1` 720p (`-1.75%` wall, `+0.010 ms` GPU) and `q4dm1` 1440p (`-0.60%` wall, `-1.44%` GPU, `141×` Clustered compaction) at parity or ahead, and `q4dm1` 720p GPU overhead cut to `+0.092 ms` (`+7.86%` wall, `drift=5.05%`). With `512×288` SW occlusion enabled (`r_occlusionSoftware 1`), SW entity culling reaches `21.7%` (`q4dm1`), `16.7%` (`airdefense1` hall), `29.4%` (`mcc_1`), and `21.0%` (Horde wave 1), and OpenGL `q4dm1` GPU delta is `+0.075 ms` (`+2.09%`, `drift=3.13%`), while `260–881 µs` SW CPU rasterization still produces `+11.2%–33.8%` net wall-clock cost on fast stock views (`1.3–5.1 ms` baseline); `r_occlusionCulling` therefore stays opt-in (`0`) pending lower-cost SW occlusion or GPU-only auto tiering, physical Linux GPU validation, Awakening `m01_stranarus_trench1`, and physical VR headset (`VR-04`) qualification.
+
+## Clustered Forward+ single-pass lighting on Vulkan and OpenGL (VK-09, REN-02), 27 December 2026
+
+- **Opt-in native Vulkan Clustered Forward+ direct lighting (`VK-09`; `r_vkClusteredForwardPlus`, default `0`; `r_vkClusteredAsyncCompute` default `1`; `r_vkClusteredSubgroup` default `1`; `r_vkClusteredDebug` default `0`):**
+  - Added a native Vulkan Clustered Forward+ direct-lighting path (`src/renderer/Vulkan/VulkanClusteredMath.h`, `vk_ClusteredLighting.{h,cpp}`, `vk_ShadowMap.{h,cpp}`, `vk_Interactions.cpp`, `vk_GuiExecutor.cpp`, `vk_Backend.cpp`, `VulkanDevice.{h,cpp}`, and pinned Vulkan 1.2 SPIR-V shaders in `clustered_shaders_spv.h`) that collapses per-light multipass direct lighting into a single pass directly inside Vulkan's native LDR/HDR/MSAA scene target (`2.0×–4.5×` fewer lighting draw calls, zero offscreen copy, zero `ScenePackets` rebuild overhead) while keeping instant runtime rollback to classic multipass (`r_vkClusteredForwardPlus 0`) and seamless per-light/per-surface fallback for stencil shadows, RT shadows, and custom authored shaders.
+  - Runs 3D frustum cluster light binning (`32×18×24 = 13,824` clusters, lossless 256-bit masks, register-only zero-spill outer-word loop with `maskWords`-bounded writes) in compute on the `VK-09` dedicated async compute queue overlapped with shadow-map rasterization via strictly serialized per-slot Vulkan 1.2 timeline semaphores (with multi-view `gpuSkinning` serialization), automatically falling back to inline graphics-queue compute on single-queue GPUs such as Intel Iris Xe (with decoupled Vulkan 1.2 `descriptorIndexing` enablement).
+  - Specializes fragment pipelines via `VkSpecializationInfo` (unshadowed, projected-only, point-only, mixed, PCSS-9 vs PCSS-13 vs hardware-compare, and dead-code-eliminated moments/contact-shadows/extras), enables hardware `early_fragment_tests`, uses `subgroupOr` warp-uniform early unlit-cluster exit & light loop with full-rate `texture()` and cached word-0 masks (`3.6×` faster lighting on Intel Iris Xe), removes `nonuniformEXT` `textureSize` queries from projected shadow loops, applies smooth centered contact shadows and conservative filter-padded `TR_CLAMP_TO_ZERO` cookie early-out, preserves exact `cl_gunfov_adjust` non-orthonormal viewmodel parity in both classic and PBR parallax occlusion mapping, and hardens residual surface fallbacks (parallel draw flush, receiver readiness validation, and `r_enhancedMaterials` preservation).
+  - **Verification (Windows x64 RTX 4060 + Intel Iris Xe + WSL2 Linux Clang 18 ASan/UBSan/TSan):** `VulkanClusteredLightingTest` `7/7` and `VulkanParallelRecordTest` (`8` groups) pass under MSVC `/W2 /WX` and Clang 18 `-Wall -Wextra -Werror` ASan+UBSan and TSan (`0` errors/races); `vk_shader_header_pin.py`, `performance_cvar_defaults.py`, `renderer_vulkan_state_cache.py`, `roadmap_index_contract.py`, `repository_path_portability.py`, `source_charset_integrity.py`, and `multithreading_parity_gate.py` pass; live headless Khronos Core + Synchronization + ThreadSafety Validation (`r_vkValidation 1`, `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true`) passes with `0` errors across NVIDIA RTX 4060 (MSAA 4×, all secondary effects, live resize + `vid_restart`, multi-view `renderDef` + `r_gpuSkinning 1`, `mcc_1` subviews, live `r_rayTracing` toggle, procedural PBR+HDR, PBR `heightMap` parallax non-ortho weapon, and live 2-wave Horde mode) and Intel Iris Xe; same-process frozen parity achieves `0.018–0.285/255` MAE (`40.93–58.00 dB` PSNR); paired ABBA whole-frame benchmarks win `3/3` GPU/`worldLights` on Intel Iris Xe 1280×720 (`-6.3%` to `-17.1%` `worldLights`, `-3.1%` to `-4.3%` GPU), `6/7` GPU on RTX 4060 1280×720/MSAA4/RT0 (`-4.1%` to `-19.4%` GPU, up to `+27.3%` FPS), and `4/5` FPS / `5/5` CPU on RTX 4060 2560×1440 (`+3.2%` to `+41.0%` FPS, `-5.5%` to `-23.4%` CPU), while remaining opt-in (`0`) by default pending AMD/Linux/MoltenVK qualification and isolated 4K-bound `worldLights` tuning.
+- **OpenGL modern Clustered Forward+ classic lighting & stock-map ownership (`REN-02`; `r_rendererModernClassicShapes` default `127` → `1023`):**
+  - Expanded the opt-in modern OpenGL executor shape mask (`r_rendererModernClassicShapes`, active only when `r_rendererModernExecutor 1` / `r_rendererModernVisible 1`, which remain off by default) from `127` to `1023` to include deferred fog/blend overlays (bit 128), deferred baked light-grid decals with zero-copy depth sharing (bit 256), and lean GLSL 430 Clustered Forward+ single-pass classic lighting (bit 512) backed by a 32-slot persistent LRU point-cube shadow pool and 16 MiB persistent static IBO arena, bringing stock `game/airdefense1`, `game/hub2`, and `mp/q4dm1` to `0.044–0.419/255` frozen parity vs ARB2.
+
+## Phase 4 timeline instrumentation, TSan/parity gates, power scaling & developer profiler overlay (CORE-20, TOOL-06), 26 December 2026
+
+- **Lock-free per-thread timeline ring buffer & Chrome/Perfetto JSON export (`CORE-20`):**
+  - Added lazily allocated, cache-line-aligned per-thread atomic seqlock timeline ring buffers (`src/framework/ParallelJobSystem.{h,cpp}`, `src/framework/JobTypes.h`, `48` slots × `512` events) with fair-share bounded snapshots (prioritizing `Main` and `RenderThread` so chatty workers never starve primary lanes), zero heap allocation and `0` recorded events when `jobs_trace 0` and `com_showProfiler 0`, and `jobsTraceClear` / `jobsTraceExport` emitting valid Chrome/Perfetto Trace Event JSON (`schema: "core20-timeline-v1"`).
+  - Appended cross-module POD instrumentation entry points to `idCommon` (`RENDER_API_VERSION = 47`, `GAME_API_VERSION = 71`, `idScopedJobTimeline`, `RunFrameParallelForNamed`) and instrumented engine frame phases, renderer front-end/back-end, Vulkan `RenderThread` / secondary recording / async compute, 60 Hz simulation waves (`SimAnim`, `SimPhysics`, `SimDebris`, `AIPercept`, `BotSight`, `HordePercept`), and BSE emission/render waves.
+- **Cross-platform core/power scaling profiles & permanent sanitizer/parity gates (`CORE-20`):**
+  - Added `jobs_powerProfile` (`auto|performance|balanced|powersave`, default `auto`, resolving handheld/Steam Deck/Android/iOS/explicit low-power/Raspberry Pi hosts to `powersave` with `spinUs=0` and capped automatic workers while honoring explicit `jobs_numThreads` and `OPENQ4_DISABLE_STEAMDECK_AUTODETECT`).
+  - Registered permanent Meson native targets `openq4-timeline-profiler` (`TimelineProfilerTest.cpp`), real-`src/cm` `openq4-cm-real-parallel` (`CollisionModelRealParallelTest.cpp`), and engine-independent `openq4-vulkan-parallel-record`; added `tools/tests/multithreading_parity_gate.py` (wired into `openq4_validate.py`, `commit-validation.yml`, and `push-verification.yml`) and an automated Clang ThreadSanitizer step (`-Db_sanitize=thread`) running all 11 multithreading native tests inside `linux-sanitizer` in `.github/workflows/commit-validation.yml`.
+- **Opt-in in-engine developer profiler overlay (`TOOL-06`, `com_showProfiler 0|1|2`):**
+  - Added an off-by-default, allocation-free developer overlay (`src/framework/DeveloperProfilerMath.h`, `src/framework/Console.cpp`, `src/framework/WarningSummary.h`, `src/renderer/RenderSystem.{h,cpp}`, `src/renderer/RendererMetrics.{h,cpp}`, `src/renderer/Vulkan/VulkanDevice.{h,cpp}`, localized across all 12 language tables via `#str_234430`–`#str_234441` with UTF-8 codepoint-safe clipping) showing live stacked CPU-phase + GPU frame-time graphs with non-overlapping budget pills and level-load history resets, Vulkan `VK-09` parallel-recording/async-compute and OpenGL pass-timer telemetry, live per-thread `CORE-18`/`CORE-20` job-system timeline lanes, unified `CORE-13` texture/model/audio & VRAM/LRU residency bars, and live-filterable `CORE-17` warning summaries (including while paused) with an unobstructed center viewport.
+- **Verification (Windows x64 i7-13700H / RTX 4060 + WSL2 Linux Clang 18 TSan/ASan+UBSan + ARM64; `CORE-20` & `TOOL-06` promoted to `Partial`):**
+  - Native + sanitizers + contracts: `12/12` MSVC native multithreading/profiler tests pass; real Meson Linux Clang 18 **ThreadSanitizer (`11/11`, `0` data races)** and **ASan+UBSan (`11/11`, `0` errors)** pass across all multithreading targets including `openq4-timeline-profiler`, `openq4-job-system`, real-`src/cm` `openq4-cm-real-parallel` (`1,800` queries × `4` passes × `8` workers, `100%` bit-exact), and `openq4-vulkan-parallel-record`; Linux ARM64 `aarch64-linux-gnu-g++ -Wall -Wextra -Werror` + `qemu-aarch64` passes `TimelineProfilerTest`; `24/24` Python ABI/contract/encoding suites (`multithreading_parity_gate.py`, `linux_sanitizer_ci.py`, `lang_table_encoding.py`, `openxr_vr_contract.py`, `performance_cvar_defaults.py` `1,031` cvars, `roadmap_index_contract.py`, etc.) and CI YAML validation pass.
+  - Live staged `.install/` verification: `multithreading_parity_gate.py --runtime` passes on **both Vulkan and OpenGL** with 3-way bit-exact SP `game/hub2` parity (`SIM_DIGEST 79da9c58c8e13f09`, `PHYSICS_DIGEST f8cdc37718e26eaa`), dedicated `mp/q4dm1` parity (`351` entities), and `game/airdefense1` scaling (`serial-0 3,857 ms -> threads-8 3,163 ms`, `powersave-cap workers=4 spinUs=0`); live SP `game/airdefense1` & `game/hub2` `TOOL-06` captures (`com_showProfiler 1` & `2` across `1920×1080`, `1280×720`, and `800×600` in English, Russian, and Ukrainian with live audio residency, warnings, filter match/zero-match, pause, and `vid_restart`) pass cleanly on both Vulkan (`r_vkValidation 1`, `r_vkRenderThread 2`, `0` errors) and OpenGL (`r_ignoreGLErrors 0`, `0` errors), export valid Chrome/Perfetto JSON traces (`7,863` events / `21` threads on Vulkan; `7,507` events / `20` threads on OpenGL), reject unsafe `jobsTraceExport` paths cleanly, and record `timeline=off(0 events)` when inactive.
+
+## Phase 3 stateless lock-free collision, deferred AI visibility cache & deterministic parallel 60 Hz simulation (CORE-16, CORE-19), 26 December 2026
+
+- **Stateless lock-free collision, opt-in contact manifold reduction & deferred AI/bot LOS cache (`CORE-16`):**
+  - Refactored `idCollisionModelManagerLocal` (`src/cm/CollisionModel_local.h`, `CollisionModel_contacts.cpp`, `CollisionModel_contents.cpp`, `CollisionModel_translate.cpp`, `CollisionModel_rotate.cpp`, `CollisionModel_load.cpp`, `CollisionModel_debug.cpp`) to move all mutable query state into pooled `thread_local` `cm_scopedTraceContext_t` / stamped `cm_traceVisitedTable_t` tables (eliminating all shared `checkcount`/`side`/`sideSet` writes) with a 3-frame deferred TRM recycler advanced via `CM_AdvanceFrame()` in `idCommonLocal::Frame()`; converted `idMatX`/`idVecX` temp stacks to `thread_local`, eliminated shared `idClipModel::checked` and `TraceRenderModel` mutations in `idClip` (`Clip.*`) with `idClipScopedParallelReadOnly` guards, and protected `idAASLocal` routing caches (`AAS_local.h`, `AAS_routing.cpp`, `AAS_pathing.cpp`).
+  - Added header-only opt-in normal-clustered max-area contact manifold reduction and 6-axis omni-directional proximity contacts (`src/cm/CollisionManifold.h`, `idClip::OmniContacts`, `rb_enhancedManifoldReduction` / `rb_enhancedOmniContacts` / `af_enhancedManifoldReduction` default `0`, preserving bit-exact `g_enhancedPhysics 0` legacy physics).
+  - Added quantized frame-throttled LRU deferred AI/bot LOS visibility caching (`src/game/ai/AIVisibilityCache.*`, `ai_visCache` default `1`, `ai_visCacheCellSize 16`, `ai_visCacheTTLFrames 3`, `ai_visCacheCapacity 1024`, `ai_visCacheBudgetPerFrame 256`) plus an AAS-masked 8×8 player visibility grid (`ai_visGrid 1`, `ai_visGridStride 96`) wired into `rvAIManager`, `idActor::CanSeeFrom`, and Horde (`MP-26`) spawn/stall checks with exact synchronous fallback and `aiVisCacheStats`.
+- **Deterministic parallel 60 Hz game simulation & opt-in multi-core dedicated server (`CORE-19`):**
+  - Implemented strict **Gather → Parallel Compute → Deterministic Commit** simulation waves on `CORE-18` `JOB_LANE_FOREGROUND` frame jobs and `CORE-16` stateless collision: (1) batched SP AI, MP bot 7-sample visibility (`BotCombatPrecomputeSightBatch`), and Horde (`Horde.cpp`) monster-to-fighter LOS + AAS routing pre-warm (`g_parallelPerception` default `1`) committed in deterministic entity order; (2) deterministic X-sweep + contact-graph + barrier-aware Union-Find physics island partitioning (`src/game/physics/PhysicsIslandSolver.h`, `g_parallelPhysics` default `1`, strictly bypassed under `g_enhancedPhysics 0`) driving contiguous passive `idPhysics_RigidBody`, `idPhysics_AF`/ragdoll (with exact two-phase read-only self-collision and deferred `Link`/`DisableClip`/`SwapStates` commit), and client debris waves with honest wall-clock `physicsStats` attribution; (3) game-side authoritative `TH_ANIMATE` pose wave (`PrepareParallelAuthoritativePoseCommand`) and cross-effect BSE render batching (`rvBSEManagerLocal::RenderEffectsBatch` in `R_AddEffectSurfaces`); and (4) opt-in multi-core dedicated server execution (`+set jobs_enable 1 +set jobs_deterministic 0`) preserving default deterministic server behavior (`jobs_deterministic 1`), retail campaign save format, and MP wire compatibility, plus `parallelSimStats` and `simDigest` console diagnostics.
+- **Verification (Windows x64 i7-13700H / RTX 4060 + WSL2 Linux Clang 18 TSan/ASan+UBSan; `CORE-16` & `CORE-19` promoted to `Partial`):**
+  - Native + sanitizers + contracts: `openq4-collision-parallel`, `openq4-ai-visibility-cache`, `openq4-physics-island-solver` (plus `openq4-job-system`, `openq4-simd-blend-joints`, `openq4-frame-memory-arena`, `openq4-vulkan-parallel-record`, `openq4-monster-navigation-core`, `8/8`) pass under MSVC with active release-mode checks; Linux Clang 18 `-Wall -Wextra -Werror` TSan (`0` data races) and ASan+UBSan (`0` errors/leaks) pass across all three concurrent suites; `physics_enhanced_solver.py`, `savegame_restore_physics.py`, `game_retail_parity_contract.py`, `ai_combat_parity_contract.py`, `bse_retail_parity.py`, `mp_bot_combat.py`, `mp_bot_team_balance.py`, `mp_bot_team_orders.py`, `mp_bot_objectives.py`, `mp_bot_hazards.py`, `mp_bot_death_policy.py`, `performance_cvar_defaults.py` (`1,029` cvars, `0` unrecorded default shifts), `parallel_job_system.py`, `repository_path_portability.py`, `source_charset_integrity.py`, and `roadmap_index_contract.py` pass.
+  - Live staged `.install/` verification: `physics_workloads.py` confirms bit-exact workload digests across `jobs_enable 0/1` for both `legacy` (`g_enhancedPhysics 0`) and `enhanced` (`g_enhancedPhysics 1`) on `sp-ragdolls` (`406.99 -> 166.06 ms`, `2.45×` speedup; `p99 5.83 -> 1.82 ms`, `3.2×`) and `sp-explosion`, plus clean opt-in manifold-reduction + omni-contact execution; live SP `game/airdefense1` (Vulkan `r_vkValidation 1`: `0` errors; OpenGL) & `game/hub2` (bit-exact `SIM_DIGEST` `993c7f68e3ebe94e` and `PHYSICS_DIGEST` `f8cdc37718e26eaa` across `jobs_enable 0/1` with `4,751` parallel poses); `mp/q4dm1` bots & dedicated server (`openQ4-ded_x64`: `default`, `jobs_enable 0`, and opt-in multi-core `fgWorkers=11 bgWorkers=8`, `jobsSelfTest PASS v1`, `jobsShutdown PASS v1`); and Horde waves 4–5 (`mp_horde_smoke.py --client` PASS in both deterministic and opt-in multi-core modes: `84.0%` LOS cache hit rate, `165` grid hits, `29,352` unreachable cells pruned via AAS, `670` physics waves, `1,475` AF solves, `39,704` parallel poses, `123,635` batched perception rays).
+
+## Phase 2 Vulkan multi-threaded secondary command buffer recording & async compute queue overlap (VK-09), 26 December 2026
+
+- **Multi-threaded Vulkan secondary command buffer recording (`VK-09`, `r_vkParallelRecord` default `1`, `r_vkParallelRecordMinDraws` default `384`, `r_vkParallelRecordMaxWorkers` default `4`):**
+  - Added per-worker `VkCommandPool`s (`16` workers × `VK_FRAMES_IN_FLIGHT`, hard-capped at `64` secondary command buffers per worker per slot, lazily allocated in 4-buffer chunks with thread-safe stack naming) and deterministic bucket partitioning + Vulkan 1.3 dynamic-rendering secondary inheritance (`src/renderer/Vulkan/VulkanParallelRecord.h`, `VulkanDevice.*`, `vk_GuiExecutor.cpp`, `vk_ShadowMap.cpp`, `vk_Interactions.cpp`).
+  - Parallelized projected shadow-atlas caster passes, 6-face layered point-light shadow cubes (with fast O(N) pointer pre-counts before geometry staging and inline fallback on secondary failure), main-view depth prepass, and non-stencil/RT-shadowed direct lighting interactions (with full `interPass` dynamic-state cache restoration across primary/secondary transitions and scratch cleanup on shutdown) on `CORE-18` `JOB_LANE_FOREGROUND` frame jobs with deterministic primary `vkCmdExecuteCommands` submission, MSAA-aware high-draw gating (`baseMinDraws * 2` under MSAA > 1×), and instant runtime rollback via `r_vkParallelRecord 0`.
+- **Dedicated Vulkan async compute queue overlap (`VK-09`, `r_vkAsyncCompute` default `1`, `r_vkAsyncComputeSSAO` / `r_vkAsyncComputeSkinning` / `r_vkAsyncComputeRT` default `1`):**
+  - Added dedicated `COMPUTE`-without-`GRAPHICS` queue family selection with automatic single-queue fallback (`src/renderer/Vulkan/VulkanAsyncCompute.h`, `VulkanDeviceSelection.*`, `VulkanBringup.cpp`, `VulkanDevice.*`), dedicated Vulkan 1.2 timeline semaphores (`ssaoTimeline`, per-slot `asyncComputeTimelines[slot]`, and `graphicsTimeline`, with `vkLastWaitedGlobalSSAOValue` retirement eliminating spurious waits once disabled), `CONCURRENT` queue-family sharing for cross-queue depth/ring/RT buffers, and split graphics command-buffer submission (`vk_Image.cpp`, `vk_GuiExecutor.cpp`).
+  - Added compute-shader GTAO/HBAO/SSAO (`src/renderer/Vulkan/shaders/post_ssao_async.comp`, pinned in `post_shaders_spv.h`) executed on `computeQueue` in a true two-split schedule overlapping with Segment 1 (shadow maps, direct lighting, volumetrics, ambient, fog), hardened `currentDepthClean` + `currentDepthSerial` + `specScale` validation, splitscreen/multi-view slot safety, and cross-queue `_currentDepth` WAR guards (`0` dirty invalidations), routed `gpu_skinning.comp` onto `computeQueue` without interrupting the main render pass, and offloaded RT prepare (`vk_RayTracing.cpp`: BLAS compactions/builds/refits, `rt_skin_pack` chained behind async skinning on per-slot `asyncComputeTimelines[slot]`, TLAS build, and cascaded `rt_light_grid`) onto `computeQueue` while guarding single-buffered/one-shot paths and non-async skinning permutations cleanly.
+  - Exposed live parallel-recording and async-compute telemetry in `rendererVulkanMemoryInfo` and `gfxInfo`.
+- **Verification (Windows x64 RTX 4060 + Intel Iris Xe + Linux Clang 18 ASan/UBSan/TSan; `VK-09` remains `Partial` pending Linux/Lavapipe and shadowed volumetrics overlap):**
+  - Native + sanitizers + contracts: `openq4-vulkan-parallel-record` (8 test groups including separate `ssaoTimeline` vs per-slot compute timeline coverage), `openq4-vulkan-device-selection` (`74` renderer + `47` probe + `25` instance cases), `openq4-vulkan-render-pass-trim`, `openq4-job-system`, and `openq4-frame-memory-arena` pass under MSVC; Clang 18 `-Wall -Wextra -Werror` ASan+UBSan and TSan pass with `0` errors/races; `vk_shader_header_pin.py`, `performance_cvar_defaults.py` (`1029` cvars, `7` added, `0` pending), `renderer_vulkan_state_cache.py`, `repository_path_portability.py`, `source_charset_integrity.py`, and `roadmap_index_contract.py` pass.
+  - Live staged `.install/` Vulkan Core + Khronos Synchronization Validation (`r_vkValidation 1`, `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true`): `0` core validation errors/warnings and `0` VK-09 sync hazards across RTX 4060 Laptop (`compute family 2 <-> graphics family 0`) and Intel Iris Xe (`single-queue fallback family 0`), covering `game/airdefense1`, `game/hub2` 55 shadowing point lights (`shProj=3 shPoint=78 depth=30 inter=30` at `minDraws=24`; `shPoint=5` at `minDraws=384`), real MSAA 4× parallel recording (`r_multiSamples 4` + HDR + decals + volumetrics + multi-step swapchain resizes `1280×720 -> 1600×900 -> 1024×576 -> 1280×720` + `vid_restart`), real stencil shadow volumes (`r_useShadowMap 0`), all SSAO modes/resolutions (`r_ssaoMethod 0..3`, `r_ssaoResolution 1/2`, `r_vkReuseCurrentDepth 0`, `r_renderScale 0.75`), `r_rayTracing 1` & `2` + `r_gpuSkinning 0/1`, `r_vkRenderThread 0` & `2`, live `r_vkAsyncCompute 0` confirming `timeline(sig=0 wait=0)`, and a 3-map soak (`airdefense1 -> hub2 -> airdefense1`).
+  - Pixel parity (frozen `g_stopTime 1` camera, `r_vkParallelRecord 1 + r_vkAsyncCompute 1` vs `0 + 0` rollback): `100.0%` bit-exact (`max_delta=0`, `MAE=0.0`, `PSNR=INF`) on real MSAA 4× + HDR + decals + volumetrics, real stencil (`r_useShadowMap 0`), `airdefense1` SSAO, and `hub2` (`minDraws=384`); `max_delta=1` (`109.54 dB`, `2` pixels) on `hub2` 55-point-light atrium (`minDraws=24`); `max_delta=1` (`78.93–103.38 dB`, `0` pixels `>2`) across all 7 raw `r_ssaoDebug 1` modes; and control-equivalent parity (`81.17 dB` vs `83.21 dB` control; `70.86 dB` vs `70.94 dB` control) on `airdefense1` Hybrid RT.
+  - Frame-time benchmarks (`performance_suite.py`, RTX 4060 1920×1080 Ultra, paired toggle ladder at the final `r_vkParallelRecordMinDraws=384` default): consistent wins on `combat_airdefense1` (`-0.14` / `-0.15 ms`, `+2.7%` in both rounds; `188` vs `181` FPS, `base2` `1%` low `108` vs `90`, worst `16.8` vs `20.9 ms`) and `indoor_hub2` (`-0.06` / `-0.04 ms`, `+0.9–1.4%` in both rounds; `226` vs `221` FPS), with `outdoor_airdefense1` at parity within laptop thermal and scripted-wave variance (`+2.0%` R1, `p50` `3.70–3.76` vs `3.65 ms`).
+
+## Phase 1 parallel renderer front-end, SIMD/jobified animation & BSE emission, and Vulkan render-thread hardening (REN-31, CORE-15, REN-07), 26 December 2026
+
+- **Lock-free per-worker `R_FrameAlloc` & parallel renderer front-end (`REN-31`, `r_parallelFrontEnd` default `1`):**
+  - Added `src/renderer/FrameMemoryArena.h` (`openq4::FrameMemoryArenaPool`: 128
+    cache-line-aligned worker slots with lazy 256 KiB 16-byte-aligned C++17 heap
+    blocks avoiding non-thread-safe `Mem_Alloc16`, plus mutex-guarded overflow
+    fallback) and wired worker-slab scoping (`idScopedFrameAllocWorker`) into
+    `R_FrameAlloc` (`tr_main.cpp`, `RenderSystem_init.cpp`).
+  - Parallelized portal entity box culling (`>= 512`, `grain=128`) and light
+    portal culling (`>= 48`, `grain=16`) in `RenderWorld_portals.cpp` using
+    RAII-guarded two-phase capture with reusable scratch vectors and
+    deterministic main-thread commit (`R_CullLocalBoxNoStats` preserving exact
+    `viewEntitys`/`viewLights`/scissor ordering and cull stats); parallelized
+    non-sound light shader register/scissor/depth-bounds prep
+    (`R_AddLightSurfaces`, `>= 32`, `grain=16`, fast count skip below threshold),
+    entity scissor/coverage LOD (`>= 256`, `grain=64`), two-wave MD5
+    `MultiplyJoints` (`>= 16`, `grain=4`) and worker-safe CPU skinning
+    (`>= 4` meshes & `>= 4,096` verts, `grain=2`, routing `TransformScaledVerts`
+    through lock-free worker `R_FrameAlloc`, avoiding `Mem_Alloc16(0)` in
+    `R_DeriveTangents`, validating `cachedDynamicModel`, and preserving
+    single-callback semantics), and ambient shader register pre-eval (`>= 64`,
+    `grain=16`) in `tr_light.cpp`, `Model_md5.cpp`, and `RenderGeometryTriSurf.cpp`.
+- **SIMD warped-NLERP `BlendJoints`, parallel skeletal poses, and two-phase BSE particle emission (`CORE-15`, `g_parallelAnimPose` default `1`, `bse_parallelEmit` default `1`):**
+  - Implemented shared quadratic counter-warped SIMD NLERP `BlendJoints`
+    (`src/idlib/math/Simd_BlendJoints.h`), wired into `idSIMD_SSE2` (`Simd_SSE2.*`)
+    and a new ARM64 NEON SIMD backend (`Simd_NEON.*`, `Simd.cpp`); built-in
+    `testSIMD` measures `289 -> 43` clocks (`85%` reduction / `6.72×`, `ok`), and
+    all 9 `idSIMD_NEON` overrides cross-compile warning-free under
+    `aarch64-linux-gnu-g++ -Wall -Wextra` and match `idSIMD_Generic` on
+    `qemu-aarch64` (`fails=0`).
+  - Added flat POD command-buffer two-wave skeletal pose evaluation (`Anim.h`,
+    `Anim_Blend.cpp`, `Entity.cpp`, `Game_local.cpp`, `>= 8`, `grain=4`) using
+    `CORE-18` per-worker frame scratch slabs while preserving virtual
+    `UpdatePresentationPose()` dispatch, preserving precomputed tokens across
+    no-op parent `CreateFrame` queries, keeping AF blend counters exact, and
+    preserving exact `jobs_enable 0` fallback.
+  - Added two-phase gather/count → exclusive prefix-sum → parallel-write BSE
+    particle vertex emission (`src/bse/BSE_ParallelEmit.h`, `BSE_Segment.cpp`,
+    `>= 256` particles, `grain=128`) across sprite, line, oriented, linked,
+    oriented-linked, and model segments without burn trails.
+- **Vulkan `r_vkRenderThread` Stage 2 concurrency hardening (`REN-07`, `src/renderer/Vulkan/vk_Image.cpp`):**
+  - Added `vkSamplerMutex` around `VK_Image_GetSampler` / `VK_Image_Shutdown`,
+    converted `vkImageGenerationCounter` to `std::atomic<unsigned int>`, added
+    missing `R_RenderThread_Sync("image")` calls in `VK_Image_UseExplicitMipChain`
+    and `VK_Image_MakeDepthCopyTarget`, and moved sync ahead of
+    `VK_Image_TrySwapOrParkSplitResize` in `idImage::Resize` /
+    `RespecifyColorCopyTarget`.
+- **Verification (Windows x64 + Linux TSan/ASan/ARM64 native; all three tasks remain `Partial` pending broader workloads & cross-platform builds):**
+  - Native + sanitizer + ARM64: `openq4-render-frame-ownership` (updated to
+    exercise concurrent 4-worker `FrameMemoryArenaPool` isolation & reset alongside
+    backend consumer ownership), `openq4-simd-blend-joints`,
+    `openq4-frame-memory-arena`, `openq4-bse-parallel-emit`, `openq4-job-system`,
+    `openq4-anim-frame`, `openq4-bse-particle-order`, and
+    `openq4-bse-particle-math` pass under MSVC (8/8); Linux Clang 18 TSan passes
+    with `0` races (`FrameMemoryArenaTest`, `BSEParallelEmitTest`); Linux Clang 18
+    ASan+UBSan passes with `0` errors (`SimdBlendJointsTest` `maxQuatErr=0.003660`,
+    `FrameMemoryArenaTest`, `BSEParallelEmitTest`); ARM64 `aarch64-linux-gnu-g++`
+    + `qemu-aarch64` passes `SimdBlendJointsTest` and full 9-method `idSIMD_NEON`
+    vs `idSIMD_Generic` verification (`0` warnings, `fails=0`). Contract tests
+    (`performance_cvar_defaults.py` `1022` cvars, `roadmap_index_contract.py`,
+    `parallel_job_system.py`, `renderer_render_thread_runtime.py`,
+    `linux_arm64_source_portability.py`, `repository_path_portability.py`,
+    `source_charset_integrity.py`, `interaction_cull_bits_test.py`) pass.
+  - Live staged `.install/` Windows x64 (RTX 4060, `1280×720`, retail assets):
+    SP Vulkan `game/airdefense1` (`r_vkValidation 1`, `r_vkRenderThread 2`,
+    `r_gpuSkinning 1`, `r_md5Subdivision 1`, mid-level `vid_restart`,
+    `jobs_enable 1`: `0` errors, `11` GPU-skinned surfaces / `16,505` verts,
+    `4,662` frame jobs, `249` overlapped RT2 front-ends, both ownership self-tests
+    PASS, `jobsSelfTest PASS`, `jobsShutdown PASS`), SP Vulkan `game/airdefense1`
+    legacy skinning (`r_useNewSkinning 0`, `r_useDeferredTangents 0`,
+    `r_checkBounds 1`: `0` validation errors), SP OpenGL `game/hub2`
+    (`r_ignoreGLErrors 0`: `0` errors, `1,339` frame jobs), MP Vulkan `mp/q4dm1`
+    lit parity (`jobs_enable 1 + r_vkRenderThread 2` vs `jobs_enable 0 +
+    jobs_deterministic 1 + r_vkRenderThread 0`), and dedicated
+    `openQ4-ded_x64.exe` (`jobs_enable 1`, `0`, `jobs_deterministic 1`: all
+    `jobsSelfTest PASS`, `jobsShutdown PASS`).
+  - Hardened timing (`OPENQ4_FRAME_TIMING_V1`, 256 samples, `r_vkValidation 0`,
+    1280×720 Vulkan): `game/airdefense1` `j1_rt0` beats serial (`cpuP50Us=3,829`
+    vs `4,213`, `-9.1%`; `cpuP95Us=8,014` vs `11,317`, `-29.2%`; wakes cut to
+    `4,343`), while `hub2` intro stays near parity (`1,628` vs `1,511 us` p50).
+
+## Phase 0 work-stealing job system foundation (CORE-18) & multi-threading roadmap, 26 December 2026
+
+- **Multi-threading roadmap (`CORE-18`, `REN-31`, `VK-09`, `CORE-19`, `CORE-20`):**
+  Recorded the five-phase multi-threading program in `docs/dev/roadmap.md` and
+  its category files (`86 / 212` tasks), covering the Phase 0 sub-millisecond
+  job system (`CORE-18`), Phase 1 parallel renderer front-end and per-worker
+  `R_FrameAlloc` (`REN-31` coordinating with `REN-07`/`CORE-15`/`REN-16`/`OPT-02`),
+  Phase 2 Vulkan secondary command buffer recording and async compute queue
+  overlap (`VK-09`), Phase 3 deterministic parallel 60 Hz simulation (`CORE-19`
+  with `CORE-16`/`MP-26`), and Phase 4 timeline instrumentation, TSan/parity
+  gates and cross-platform core/power scaling (`CORE-20`/`TOOL-06`).
+- **Phase 0 (`CORE-18`) work-stealing `idJobSystem` & cross-module POD ABI (`src/framework/JobTypes.h`, `src/framework/ParallelJobSystem.*`, `src/framework/Common.*`, `src/renderer/tr_fontTTF.cpp`):**
+  - Added lock-free per-worker Chase-Lev work-stealing deques (`4,096` slots),
+    bounded Vyukov MPMC injection/slot/counter rings, zero-allocation frame jobs
+    with 64-bit generation-tagged atomic counters and lock-free continuation
+    chains, caller-helps wait, bounded adaptive spin-pause-park
+    (`jobs_spinMicroseconds`, default `50`), hybrid P/E-core topology detection
+    with foreground/background QoS lanes (`jobs_hybridQoS`, default `1`), and
+    per-worker linear frame scratch slabs (`jobs_scratchKB`, default `256`, with
+    epoch-validated thread identity and automatic slot reclamation on thread
+    exit) alongside the existing `idJobList` service and exact `jobs_enable 0` /
+    `jobs_deterministic 1` parity.
+  - Appended 11 POD frame-job/scratch entry points to `idCommon`
+    (`RENDER_API_VERSION = 46`, `GAME_API_VERSION = 70`), routed non-pumping
+    `idCommon::RunParallelFor` onto the lock-free frame-job path, and
+    consolidated `R_TTFForEachGlyphBlock` onto `JOB_LANE_BACKGROUND`.
+- **Verification (Windows x64 + Linux x64/ARM64 native; full Linux/macOS/FreeBSD/Android engine builds remain open):**
+  24/24 native `openq4-job-system` suites pass under MSVC (`0.38 s`, 5/5),
+  Windows Clang 20 (`0.45–1.12 µs` `ParallelForFrame(64, grain=8)`, 5/5), Linux
+  GCC 13, Linux Clang 18 ThreadSanitizer (`0` data races), Linux Clang 18
+  ASan+UBSan (`detect_stack_use_after_return=1`, `0` errors), and Linux ARM64
+  `aarch64-linux-gnu-g++` + `qemu-aarch64`; `openq4-level-load-pipeline`,
+  `openq4-level-load-cache-format`, `openq4-engine-thread-adoption`,
+  `openq4-checkpoint-{commit,preview,storage}`, `audio_decode_budget.py`,
+  `performance_cvar_defaults.py` (`1020` cvars), and all 22 contract suites
+  pass; live staged `.install/` SP `game/airdefense1` (Vulkan `r_vkValidation 1`
+  `0` errors, Vulkan `jobs_enable 0`, OpenGL `jobs_enable 1`) matches `1777`
+  entities / `28313` interactions (`gameInit 4,808 -> 1,292 ms`) and MP
+  dedicated `mp/q4dm1` matches `351` entities across `jobs_enable 1/0` and
+  `jobs_deterministic 1` with `jobsSelfTest PASS v1` and `jobsShutdown PASS v1`.
+  See [parallel job system](parallel-job-system.md#phase-0-work-stealing-frame-job-foundation-core-18-26-december-2026).
+
+## Unreleased — Sentry explosions (#300)
+
+Destroying a flying Sentry with ordinary gunfire now triggers the explosion
+and scatters debris. Previously, the drone could disappear on the spot.
+
+## Unreleased — Nexus Hub ambush (#310)
+
+The Harvester now impales Sgt. Bidwell during the ambush in Nexus Hub.
+Previously, a convoy truck could push the Harvester off course, leaving
+Bidwell to fall while the spike missed him.
+
 ## Unreleased — Hover Tank and Walker flashlights (#311)
 
 Use your usual flashlight button to switch the headlights on and off in
@@ -305,7 +568,10 @@ files when you distribute the map. The original campaign needs no changes.
 ## First-person weapon position (post-0.16.0), 25 December 2026
 
 Gun Position now offers Left and lines up Centered with each weapon's barrel.
-Lower Right remains the default. The setting applies to the flat-screen
+Right raises the weapon above the default Lower Right position without
+pulling it toward the crosshair ([#308](https://github.com/openQ4/openQ4/issues/308)).
+Reselect Right or Centered once to replace the offset saved in 0.16.0.
+The setting applies to the flat-screen
 view in both game modes and leaves VR controller selection alone.
 See [view weapon settings](../user/display-settings.md#view-weapon-position-and-field-of-view).
 

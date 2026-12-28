@@ -33,10 +33,12 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "tr_local.h"
 #include "LightGridPortal.h"
+#include "ColorVision.h"
 #include "GaussianBlurCore.h"
 #include "VolumetricLighting.h"
 #include "draw_pbr.h"
 #include "OpenGL/FramebufferSamples.h"
+#include "OpenGL/gl_GpuDriven.h"
 #include "CelShading.h"
 #include "ClassicGuiDomain.h"
 #include "ClassicCinematicPostDomain.h"
@@ -2718,6 +2720,7 @@ static bool rbLightGridIndirectStageInitialized = false;
 static bool rbLightGridDepthCompareAvailable = false;
 static int rbLightGridDepthCompareWidth = 0;
 static int rbLightGridDepthCompareHeight = 0;
+static GLuint rbLightGridModernDepthTex = 0;
 
 enum rbPlayerRimlightUniformIndex_t {
 	RB_PLAYER_RIMLIGHT_UNIFORM_MODEL_MATRIX_ROW0 = 0,
@@ -8881,6 +8884,8 @@ static GLint rbColorMappingBrightnessLocation = -1;
 static GLint rbColorMappingGammaLocation = -1;
 static GLint rbColorMappingBlueNoiseLocation = -1;
 static GLint rbColorMappingDitherParamsLocation = -1;
+static GLint rbVisionAxisLocation = -1;
+static GLint rbVisionShiftLocation = -1;
 // The context a build of the program failed in. Without it a program that
 // would not compile or link was built again, with its warning, at every swap
 // while gamma or brightness was off neutral.
@@ -8908,6 +8913,7 @@ static void RB_FreeColorMappingProgram( void ) {
 	rbColorMappingGammaLocation = -1;
 	rbColorMappingBlueNoiseLocation = -1;
 	rbColorMappingDitherParamsLocation = -1;
+	rbVisionAxisLocation = rbVisionShiftLocation = -1;
 }
 
 static bool RB_EnsureColorMappingProgram( void ) {
@@ -8937,12 +8943,20 @@ static bool RB_EnsureColorMappingProgram( void ) {
 		"uniform float brightness;\n"
 		"uniform float gamma;\n"
 		"uniform vec2 ditherParams;\n"
+		"uniform vec4 visionAxis;\n"
+		"uniform vec4 visionShift;\n"
 		"\n"
 		"void main() {\n"
 		"	vec4 sampleColor = texture2D( Scene, gl_TexCoord[0].st );\n"
 		"	vec3 color = clamp( sampleColor.rgb * brightness, 0.0, 1.0 );\n"
 		"	float safeGamma = max( gamma, 0.001 );\n"
 		"	color = pow( color, vec3( 1.0 / safeGamma ) );\n"
+		"\tif (visionAxis.w > 0.0) {\n"
+		"\t    vec3 light = color * color;\n"
+		"\t    float delta = dot(light, visionAxis.rgb);\n"
+		"\t    vec3 adjusted = sqrt(clamp(light + visionShift.rgb * delta, 0.0, 1.0));\n"
+		"\t    color = mix(color, adjusted, visionAxis.w);\n"
+		"\t}\n"
 		"	if ( ditherParams.x > 0.0 ) {\n"
 		"		vec3 bn = fract( texture2D( BlueNoiseMap, gl_FragCoord.xy * ( 1.0 / 64.0 ) ).rgb + vec3( ditherParams.y ) );\n"
 		"		vec3 orig = bn * 2.0 - 1.0;\n"
@@ -9015,7 +9029,10 @@ static bool RB_EnsureColorMappingProgram( void ) {
 	rbColorMappingGammaLocation = glGetUniformLocationARB( programObject, "gamma" );
 	rbColorMappingBlueNoiseLocation = glGetUniformLocationARB( programObject, "BlueNoiseMap" );
 	rbColorMappingDitherParamsLocation = glGetUniformLocationARB( programObject, "ditherParams" );
-	if ( rbColorMappingSceneLocation < 0 || rbColorMappingBrightnessLocation < 0 || rbColorMappingGammaLocation < 0 ) {
+	rbVisionAxisLocation = glGetUniformLocationARB( programObject, "visionAxis" );
+	rbVisionShiftLocation = glGetUniformLocationARB( programObject, "visionShift" );
+	if ( rbColorMappingSceneLocation < 0 || rbColorMappingBrightnessLocation < 0 || rbColorMappingGammaLocation < 0 ||
+		rbVisionAxisLocation < 0 || rbVisionShiftLocation < 0 ) {
 		common->Warning( "GLSL builtin/final_color_mapping is missing required uniforms" );
 		RB_FreeColorMappingProgram();
 		return false;
@@ -9032,13 +9049,11 @@ static bool RB_ColorMappingsAreNeutral( float brightness, float gamma ) {
 }
 
 void RB_ApplyColorMappingsToBackBuffer( void ) {
-	if ( GLimp_UseNativeGammaRamps() ) {
-		return;
-	}
-
-	const GLfloat brightness = idMath::ClampFloat( 0.0f, 16.0f, r_brightness.GetFloat() );
-	const GLfloat gamma = Max( r_gamma.GetFloat(), 0.001f );
-	if ( RB_ColorMappingsAreNeutral( brightness, gamma ) ) {
+	const colorVisionFilter_t vision = R_ColorVisionFilter();
+	const bool nativeGamma = GLimp_UseNativeGammaRamps();
+	const GLfloat brightness = nativeGamma ? 1.0f : idMath::ClampFloat( 0.0f, 16.0f, r_brightness.GetFloat() );
+	const GLfloat gamma = nativeGamma ? 1.0f : Max( r_gamma.GetFloat(), 0.001f );
+	if ( !vision.Active() && RB_ColorMappingsAreNeutral( brightness, gamma ) ) {
 		return;
 	}
 
@@ -9055,7 +9070,7 @@ void RB_ApplyColorMappingsToBackBuffer( void ) {
 	const bool ditherActive = r_dither.GetBool() && r_ditherStrength.GetFloat() > 0.0001f
 		&& glConfig.maxTextureImageUnits >= 2
 		&& globalImages != NULL && globalImages->blueNoiseImage != NULL;
-	if ( !ditherActive && idMath::Fabs( gamma - 1.0f ) <= 0.0001f && brightness <= 2.0f ) {
+	if ( !vision.Active() && !ditherActive && idMath::Fabs( gamma - 1.0f ) <= 0.0001f && brightness <= 2.0f ) {
 		RB_LogComment( "---------- RB_ApplyColorMappingsToBackBuffer (brightness-only) ----------\n" );
 		idRenderTexture::BindNull();
 		backEnd.renderTexture = NULL;
@@ -9129,6 +9144,8 @@ void RB_ApplyColorMappingsToBackBuffer( void ) {
 	glUniform1iARB( rbColorMappingSceneLocation, 0 );
 	glUniform1fARB( rbColorMappingBrightnessLocation, brightness );
 	glUniform1fARB( rbColorMappingGammaLocation, gamma );
+	glUniform4fvARB( rbVisionAxisLocation, 1, vision.axis );
+	glUniform4fvARB( rbVisionShiftLocation, 1, vision.shift );
 	if ( rbColorMappingBlueNoiseLocation >= 0 ) {
 		glUniform1iARB( rbColorMappingBlueNoiseLocation, ditherActive ? 1 : 0 );
 	}
@@ -11585,6 +11602,17 @@ void RB_STD_FillDepthBuffer( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 	glEnable( GL_STENCIL_TEST );
 	glStencilFunc( GL_ALWAYS, 1, 255 );
 
+	static idList<drawSurf_t *> glMdiFallback;
+	int glMdiHandled = 0;
+	if ( GL_GpuDriven_BeginDepthPhase( drawSurfs, numDrawSurfs, NULL, true, glMdiFallback, glMdiHandled ) ) {
+		GL_GpuDriven_DrawDepthPhase1();
+		if ( glMdiFallback.Num() > 0 ) {
+			RB_RenderDrawSurfListWithFunction( glMdiFallback.Ptr(), glMdiFallback.Num(), RB_T_FillDepthBuffer );
+		}
+		GL_GpuDriven_FinishDepthPhase();
+		return;
+	}
+
 	RB_RenderDrawSurfListWithFunction( drawSurfs, numDrawSurfs, RB_T_FillDepthBuffer );
 
 }
@@ -11702,6 +11730,19 @@ static int RB_STD_FillDepthBufferFiltered( drawSurf_t **drawSurfs, int numDrawSu
 	GL_State( GLS_DEPTHFUNC_LESS );
 	glEnable( GL_STENCIL_TEST );
 	glStencilFunc( GL_ALWAYS, 1, 255 );
+
+	static idList<drawSurf_t *> glMdiFallback;
+	int glMdiHandled = 0;
+	const bool isMainWorldFilter = ( filter == RB_SSAOWorldDepthSurfFilter );
+	if ( GL_GpuDriven_BeginDepthPhase( drawSurfs, numDrawSurfs, filter, isMainWorldFilter, glMdiFallback, glMdiHandled ) ) {
+		GL_GpuDriven_DrawDepthPhase1();
+		int fallbackRendered = 0;
+		if ( glMdiFallback.Num() > 0 ) {
+			fallbackRendered = RB_RenderDrawSurfListWithFilter( glMdiFallback.Ptr(), glMdiFallback.Num(), RB_T_FillDepthBuffer, NULL );
+		}
+		GL_GpuDriven_FinishDepthPhase();
+		return glMdiHandled + fallbackRendered;
+	}
 
 	const int rendered = RB_RenderDrawSurfListWithFilter( drawSurfs, numDrawSurfs, RB_T_FillDepthBuffer, filter );
 
@@ -13237,7 +13278,16 @@ static bool RB_DrawSharedGuiViewForScope( const viewDef_t *viewDef,
 			preparedPass.image->SetSamplerState(
 				preparedPass.filter, preparedPass.repeat );
 			preparedPass.image->Bind();
-			GL_State( preparedPass.stateBits );
+			const bool relaxModernGuiDepthEqual = inWorld && !pass.polygonOffsetEnabled
+				&& ( preparedPass.stateBits & GLS_DEPTHFUNC_EQUAL ) != 0
+				&& R_ModernGLExecutor_ClassicDepthOwnedForView( viewDef );
+			if ( relaxModernGuiDepthEqual ) {
+				GL_State( ( preparedPass.stateBits & ~GLS_DEPTHFUNC_EQUAL ) | GLS_DEPTHFUNC_LESS );
+				glEnable( GL_POLYGON_OFFSET_FILL );
+				glPolygonOffset( -0.5f, -4.0f );
+			} else {
+				GL_State( preparedPass.stateBits );
+			}
 			glBlendEquation( GL_FUNC_ADD );
 			if ( pass.alphaTestEnabled ) {
 				glEnable( GL_ALPHA_TEST );
@@ -13249,6 +13299,9 @@ static bool RB_DrawSharedGuiViewForScope( const viewDef_t *viewDef,
 			}
 			RB_SharedGuiGLLoadTextureMatrix( pass );
 			RB_DrawElementsWithCounters( tri );
+			if ( relaxModernGuiDepthEqual ) {
+				glDisable( GL_POLYGON_OFFSET_FILL );
+			}
 			drawnPasses++;
 			RB_SharedGuiGLFinishPass( pass );
 		}
@@ -14548,7 +14601,7 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 		if ( relaxModernDepthEqual ) {
 			GL_State( ( stageStateBits & ~GLS_DEPTHFUNC_EQUAL ) | GLS_DEPTHFUNC_LESS );
 			glEnable( GL_POLYGON_OFFSET_FILL );
-			glPolygonOffset( 0.0f, -1.0f );
+			glPolygonOffset( -0.5f, -4.0f );
 		} else {
 			GL_State( stageStateBits );
 		}
@@ -15288,7 +15341,13 @@ static void RB_BlendLight( const drawSurf_t *drawSurfs,  const drawSurf_t *drawS
 			continue;
 		}
 
-		GL_State( GLS_DEPTHMASK | stage->drawStateBits | GLS_DEPTHFUNC_EQUAL );
+		const bool relaxModernDepthEqual = R_ModernGLExecutor_ClassicDepthOwnedForView( backEnd.viewDef );
+		GL_State( GLS_DEPTHMASK | stage->drawStateBits
+			| ( relaxModernDepthEqual ? GLS_DEPTHFUNC_LESS : GLS_DEPTHFUNC_EQUAL ) );
+		if ( relaxModernDepthEqual ) {
+			glEnable( GL_POLYGON_OFFSET_FILL );
+			glPolygonOffset( -0.5f, -4.0f );
+		}
 
 		GL_SelectTexture( 0 );
 		stage->texture.image->Bind();
@@ -15306,6 +15365,10 @@ static void RB_BlendLight( const drawSurf_t *drawSurfs,  const drawSurf_t *drawS
 
 		RB_RenderDrawSurfChainWithFunction( drawSurfs, RB_T_BlendLight );
 		RB_RenderDrawSurfChainWithFunction( drawSurfs2, RB_T_BlendLight );
+
+		if ( relaxModernDepthEqual ) {
+			glDisable( GL_POLYGON_OFFSET_FILL );
+		}
 
 		if ( stage->texture.hasMatrix ) {
 			GL_SelectTexture( 0 );
@@ -15416,7 +15479,16 @@ static void RB_FogPass( const drawSurf_t *drawSurfs,  const drawSurf_t *drawSurf
 	// calculate the falloff planes
 	const float a = RB_FogDistanceScale( backEnd.lightColor[3] );
 
-	GL_State( GLS_DEPTHMASK | GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA | GLS_DEPTHFUNC_EQUAL );
+	// REN-02: when the modern GLSL depth prepass wrote sceneDepth, fixed-function
+	// fog draws can differ by 1 ULP in depth on grazing surfaces. Relax GL_EQUAL
+	// to GL_LEQUAL with a -1 ULP bias matching RB_STD_DrawShaderPasses.
+	const bool relaxModernDepthEqual = R_ModernGLExecutor_ClassicDepthOwnedForView( backEnd.viewDef );
+	GL_State( GLS_DEPTHMASK | GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA
+		| ( relaxModernDepthEqual ? GLS_DEPTHFUNC_LESS : GLS_DEPTHFUNC_EQUAL ) );
+	if ( relaxModernDepthEqual ) {
+		glEnable( GL_POLYGON_OFFSET_FILL );
+		glPolygonOffset( -0.5f, -4.0f );
+	}
 
 	// The fog pass is fixed-function. Reassert the classic state here so
 	// hybrid ARB2 / MD5R stage work can't leak texture-combine or program
@@ -15484,6 +15556,9 @@ static void RB_FogPass( const drawSurf_t *drawSurfs,  const drawSurf_t *drawSurf
 	// draw it
 	RB_RenderDrawSurfChainWithFunction( drawSurfs, RB_T_BasicFog );
 	RB_RenderDrawSurfChainWithFunction( drawSurfs2, RB_T_BasicFog );
+	if ( relaxModernDepthEqual ) {
+		glDisable( GL_POLYGON_OFFSET_FILL );
+	}
 
 	// the light frustum bounding planes aren't in the depth buffer, so use depthfunc_less instead
 	// of depthfunc_equal
@@ -16429,7 +16504,16 @@ static bool RB_ClassicFogBlend_GLDrawPreparedView( const viewDef_t *viewDef, boo
 		glVertexPointer( 3, GL_FLOAT, sizeof( idDrawVert ),
 			RB_DrawVertAttributePointer( ambientVertices,
 				offsetof( idDrawVert, xyz ) ) );
-		GL_State( draw.stateBits );
+		const bool relaxModernDepthEqual = vertexProgram == 0
+			&& ( draw.stateBits & GLS_DEPTHFUNC_EQUAL ) != 0
+			&& R_ModernGLExecutor_ClassicDepthOwnedForView( viewDef );
+		if ( relaxModernDepthEqual ) {
+			GL_State( ( draw.stateBits & ~GLS_DEPTHFUNC_EQUAL ) | GLS_DEPTHFUNC_LESS );
+			glEnable( GL_POLYGON_OFFSET_FILL );
+			glPolygonOffset( -0.5f, -4.0f );
+		} else {
+			GL_State( draw.stateBits );
+		}
 		GL_Cull( draw.cullType );
 		if ( stage.alphaTestEnabled ) {
 			glEnable( GL_ALPHA_TEST );
@@ -16450,6 +16534,9 @@ static bool RB_ClassicFogBlend_GLDrawPreparedView( const viewDef_t *viewDef, boo
 			}
 		}
 		RB_DrawElementsWithCounters( draw.geometry );
+		if ( relaxModernDepthEqual ) {
+			glDisable( GL_POLYGON_OFFSET_FILL );
+		}
 	}
 
 	for ( int unit = 1; unit >= 0; --unit ) {
@@ -17704,11 +17791,24 @@ static bool RB_STD_DrawLightGridSurface( const drawSurf_t *surf, const LightGrid
 		globalImages->blackImage->Bind();
 	}
 	GL_SelectTextureNoClient( 5 );
-	if ( useDepthTextureCompare && globalImages->currentDepthImage != NULL ) {
+	if ( useDepthTextureCompare && rbLightGridModernDepthTex != 0 ) {
+		glBindTexture( GL_TEXTURE_2D, rbLightGridModernDepthTex );
+		backEnd.glState.tmu[5].current2DMap = -1;
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE );
+		if ( glConfig.backendCaps.hasFixedFunctionCompatibility ) {
+			glTexParameteri( GL_TEXTURE_2D, GL_DEPTH_TEXTURE_MODE, GL_LUMINANCE );
+		}
+	} else if ( useDepthTextureCompare && globalImages->currentDepthImage != NULL ) {
 		globalImages->currentDepthImage->SetSamplerState( TF_NEAREST, TR_CLAMP );
 		globalImages->currentDepthImage->Bind();
 		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE );
-		glTexParameteri( GL_TEXTURE_2D, GL_DEPTH_TEXTURE_MODE, GL_LUMINANCE );
+		if ( glConfig.backendCaps.hasFixedFunctionCompatibility ) {
+			glTexParameteri( GL_TEXTURE_2D, GL_DEPTH_TEXTURE_MODE, GL_LUMINANCE );
+		}
 	} else {
 		globalImages->whiteImage->Bind();
 	}
@@ -17783,7 +17883,11 @@ static bool RB_STD_DrawLightGridSurface( const drawSurf_t *surf, const LightGrid
 			RB_LeaveDepthHack();
 		}
 		if ( shader->TestMaterialFlag( MF_POLYGONOFFSET ) ) {
-			glDisable( GL_POLYGON_OFFSET_FILL );
+			if ( R_ModernGLExecutor_ClassicDepthOwnedForView( backEnd.viewDef ) ) {
+				glPolygonOffset( -0.5f, -8.0f );
+			} else {
+				glDisable( GL_POLYGON_OFFSET_FILL );
+			}
 		}
 		if ( useAlphaToCoverage ) {
 			glDisable( GL_SAMPLE_ALPHA_TO_COVERAGE );
@@ -17848,7 +17952,11 @@ static bool RB_STD_DrawLightGridSurface( const drawSurf_t *surf, const LightGrid
 		RB_LeaveDepthHack();
 	}
 	if ( shader->TestMaterialFlag( MF_POLYGONOFFSET ) ) {
-		glDisable( GL_POLYGON_OFFSET_FILL );
+		if ( R_ModernGLExecutor_ClassicDepthOwnedForView( backEnd.viewDef ) ) {
+			glPolygonOffset( -0.5f, -8.0f );
+		} else {
+			glDisable( GL_POLYGON_OFFSET_FILL );
+		}
 	}
 	if ( useAlphaToCoverage ) {
 		glDisable( GL_SAMPLE_ALPHA_TO_COVERAGE );
@@ -17923,15 +18031,17 @@ int RB_LightGridClassicAlbedoStages( const drawSurf_t *surf, idImage **bumpImage
 }
 
 static bool RB_LightGridUseDepthTextureCompare( void ) {
-	return rbLightGridDepthCompareAvailable && globalImages != NULL && globalImages->currentDepthImage != NULL;
+	return rbLightGridDepthCompareAvailable && ( rbLightGridModernDepthTex != 0
+		|| ( globalImages != NULL && globalImages->currentDepthImage != NULL ) );
 }
 
 static void RB_PrepareLightGridDepthTexture( void ) {
 	rbLightGridDepthCompareAvailable = false;
 	rbLightGridDepthCompareWidth = 0;
 	rbLightGridDepthCompareHeight = 0;
+	rbLightGridModernDepthTex = 0;
 
-	if ( !r_useLightGrid.GetBool() || !glConfig.GLSLProgramAvailable || backEnd.viewDef == NULL || globalImages == NULL || globalImages->currentDepthImage == NULL ) {
+	if ( !r_useLightGrid.GetBool() || !glConfig.GLSLProgramAvailable || backEnd.viewDef == NULL || globalImages == NULL ) {
 		return;
 	}
 
@@ -17956,6 +18066,27 @@ static void RB_PrepareLightGridDepthTexture( void ) {
 	const int viewportWidth = backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1;
 	const int viewportHeight = backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1;
 	if ( viewportWidth <= 0 || viewportHeight <= 0 ) {
+		return;
+	}
+
+	// REN-02 zero-copy fast path: bind ModernGLExecutor's already-resolved
+	// sceneDepth texture directly instead of stalling the GPU with a full-res
+	// glCopyTexSubImage2D(GL_DEPTH_COMPONENT) right after ComposeVisibleSceneForPost.
+	if ( RB_TileOffsetX() == 0 && RB_TileOffsetY() == 0
+			&& backEnd.viewDef->viewport.x1 == 0 && backEnd.viewDef->viewport.y1 == 0 ) {
+		int modernDepthW = 0, modernDepthH = 0;
+		const GLuint modernDepthTex = static_cast<GLuint>(
+			R_ModernGLExecutor_SceneDepthTexture( backEnd.viewDef, modernDepthW, modernDepthH ) );
+		if ( modernDepthTex != 0 && modernDepthW == viewportWidth && modernDepthH == viewportHeight ) {
+			rbLightGridModernDepthTex = modernDepthTex;
+			rbLightGridDepthCompareWidth = modernDepthW;
+			rbLightGridDepthCompareHeight = modernDepthH;
+			rbLightGridDepthCompareAvailable = true;
+			return;
+		}
+	}
+
+	if ( globalImages->currentDepthImage == NULL ) {
 		return;
 	}
 
@@ -17989,7 +18120,9 @@ static void RB_STD_SetLightGridDrawState( const bool inlineSurface ) {
 	const bool disableHardwareDepth = debugCoverageNoDepth || ( depthTextureCompare && debugDepthTexture );
 	const float lightGridDepthBiasFactor = inlineSurface ? 0.0f : r_lightGridDepthBiasFactor.GetFloat();
 	const float lightGridDepthBiasUnits = inlineSurface ? 0.0f : r_lightGridDepthBiasUnits.GetFloat();
-	const bool useLightGridDepthBias = !debugCoverageNoDepth && !depthTextureCompare && ( lightGridDepthBiasFactor != 0.0f || lightGridDepthBiasUnits != 0.0f );
+	const bool explicitDepthBias = !debugCoverageNoDepth && !depthTextureCompare && ( lightGridDepthBiasFactor != 0.0f || lightGridDepthBiasUnits != 0.0f );
+	const bool modernDepthRelax = !debugCoverageNoDepth && !disableHardwareDepth && R_ModernGLExecutor_ClassicDepthOwnedForView( backEnd.viewDef );
+	const bool useLightGridDepthBias = explicitDepthBias || modernDepthRelax;
 	const int blendState = debugIrradianceReplace ? ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO ) : ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE );
 	const int depthState = disableHardwareDepth ? GLS_DEPTHFUNC_ALWAYS : ( useLightGridDepthBias ? GLS_DEPTHFUNC_LESS : GLS_DEPTHFUNC_EQUAL );
 
@@ -18011,7 +18144,7 @@ static void RB_STD_SetLightGridDrawState( const bool inlineSurface ) {
 		glEnable( GL_DEPTH_TEST );
 	}
 	if ( useLightGridDepthBias ) {
-		glPolygonOffset( lightGridDepthBiasFactor, lightGridDepthBiasUnits );
+		glPolygonOffset( explicitDepthBias ? lightGridDepthBiasFactor : -0.5f, explicitDepthBias ? lightGridDepthBiasUnits : -8.0f );
 		glEnable( GL_POLYGON_OFFSET_FILL );
 	}
 	glDisable( GL_STENCIL_TEST );
@@ -18023,11 +18156,13 @@ static void RB_STD_FinishLightGridDrawState( const bool inlineSurface ) {
 	const bool debugDepthTexture = debugMode == 6 || debugMode == 7;
 	const bool depthTextureCompare = !debugCoverageNoDepth && RB_LightGridUseDepthTextureCompare();
 	const bool disableHardwareDepth = debugCoverageNoDepth || ( depthTextureCompare && debugDepthTexture );
-	const bool useLightGridDepthBias =
+	const bool explicitDepthBias =
 		!inlineSurface &&
 		!debugCoverageNoDepth &&
 		!depthTextureCompare &&
 		( r_lightGridDepthBiasFactor.GetFloat() != 0.0f || r_lightGridDepthBiasUnits.GetFloat() != 0.0f );
+	const bool modernDepthRelax = !debugCoverageNoDepth && !disableHardwareDepth && R_ModernGLExecutor_ClassicDepthOwnedForView( backEnd.viewDef );
+	const bool useLightGridDepthBias = explicitDepthBias || modernDepthRelax;
 
 	glUseProgramObjectARB( 0 );
 	if ( useLightGridDepthBias ) {
@@ -20527,6 +20662,7 @@ void	RB_STD_DrawView( void ) {
 	rbLightGridDepthCompareAvailable = false;
 	rbLightGridDepthCompareWidth = 0;
 	rbLightGridDepthCompareHeight = 0;
+	rbLightGridModernDepthTex = 0;
 
 	RB_MarkPortalSkyBackdropForSceneTarget( backEnd.viewDef );
 
@@ -20642,18 +20778,27 @@ void	RB_STD_DrawView( void ) {
 
 	// fill the depth buffer and clear color buffer to black except on
 	// subviews
-	if ( R_ModernGLExecutor_LegacyPassCanSkipForView( RENDER_PASS_DEPTH, backEnd.viewDef ) ) {
+	const bool modernDepthSkipped = R_ModernGLExecutor_LegacyPassCanSkipForView( RENDER_PASS_DEPTH, backEnd.viewDef );
+	if ( modernDepthSkipped ) {
 		R_ModernGLExecutor_RecordLegacyPassSkipped( RENDER_PASS_DEPTH );
 	} else if ( mergedSSAODepthPrepass ) {
 		RB_STD_FillDepthBufferWithSSAO( drawSurfs, numDrawSurfs );
 	} else {
 		RB_STD_FillDepthBuffer( drawSurfs, numDrawSurfs );
 	}
-	RB_PrepareSSAOIndirectField();
-	RB_PrepareLightGridDepthTexture();
+	if ( !modernDepthSkipped ) {
+		RB_PrepareSSAOIndirectField();
+		RB_PrepareLightGridDepthTexture();
+	} else {
+		rbLightGridDepthCompareAvailable = false;
+		rbLightGridDepthCompareWidth = 0;
+		rbLightGridDepthCompareHeight = 0;
+		rbLightGridModernDepthTex = 0;
+	}
 	// REN-19: capture scene depth once before direct interactions when opt-in
 	// contact shadows are active for this view (reused by SSAO/particles/haze).
-	if ( glConfig.GLSLProgramAvailable
+	if ( !modernDepthSkipped
+			&& glConfig.GLSLProgramAvailable
 			&& glConfig.maxTextureImageUnits > 12
 			&& !backEnd.currentDepthCopied
 			&& R_ContactShadowsViewActive( backEnd.viewDef, false ) ) {
@@ -20708,14 +20853,25 @@ void	RB_STD_DrawView( void ) {
 	// before either ambient walk; failure leaves every tagged drawSurf for the
 	// unchanged legacy filters below.
 	if ( r_rendererSharedInWorldGui.GetBool() ) {
+		if ( R_ModernGLExecutor_LegacyPassCanSkipForView( RENDER_PASS_AMBIENT, backEnd.viewDef ) ) {
+			R_ModernGLExecutor_ComposeVisibleSceneForPost();
+			backEnd.currentRenderCopied = false;
+			backEnd.currentDepthCopied = false;
+		}
 		(void)RB_DrawSharedInWorldGuiView( backEnd.viewDef );
 	}
 
 	// Decide complete ambient/material ownership once, before either authored
-	// phase changes the framebuffer. A rejected view retains both untouched
-	// classic walks; a committed view can no longer fall back between phases.
+	// phase changes the framebuffer. Under r_rendererOwnershipCompose, the
+	// aggregate modern executor was asked first and has already composed the
+	// view when ambientLegacySkipped is true; do not let the shared world-ambient
+	// domain overwrite or double-draw a modern-owned view.
+	const bool modernAmbientOwned =
+		R_ModernGLExecutor_LegacyPassCanSkipForView(
+			RENDER_PASS_AMBIENT, backEnd.viewDef );
 	const bool sharedWorldAmbientOwned =
-		r_rendererSharedWorldAmbient.GetBool()
+		!modernAmbientOwned
+		&& r_rendererSharedWorldAmbient.GetBool()
 		&& RB_PrepareSharedWorldAmbientView( backEnd.viewDef );
 
 	// Draw the non-light dependent base shading that retail Q4 submits before
@@ -20734,9 +20890,7 @@ void	RB_STD_DrawView( void ) {
 			wetClearcoatCaptureReady = backEnd.currentRenderCopied;
 		}
 	}
-	const bool ambientLegacySkipped = !sharedWorldAmbientOwned
-		&& R_ModernGLExecutor_LegacyPassCanSkipForView(
-			RENDER_PASS_AMBIENT, backEnd.viewDef );
+	const bool ambientLegacySkipped = !sharedWorldAmbientOwned && modernAmbientOwned;
 	const bool preFogFeedback = ambientLegacySkipped && RB_HasLegacyFeedbackDrawSurfs( drawSurfs, processed, RB_DrawSurfIsPreFogMaterialPass );
 	const bool postFogFeedback = ambientLegacySkipped && RB_HasLegacyFeedbackDrawSurfs( drawSurfs, processed, RB_DrawSurfIsPostFogMaterialPass );
 	const bool classicOverlays = ambientLegacySkipped && R_ModernGLExecutor_ClassicOverlaysPending( backEnd.viewDef );
@@ -20771,11 +20925,21 @@ void	RB_STD_DrawView( void ) {
 	// Add precomputed indirect diffuse from irradiance-volume atlases after
 	// ambient/material shading. This matches the render graph and keeps the
 	// baked contribution visible instead of letting later material passes bury
-	// it.
-	if ( R_ModernGLExecutor_LegacyPassCanSkipForView( RENDER_PASS_LIGHT_GRID, backEnd.viewDef ) ) {
+	// it. When REN-02 defers baked light-grid after pre-fog modulating decals
+	// (or multi-grid portal surfaces), execute RB_STD_LightGridIndirect here
+	// against the composed color and depth targets.
+	const bool modernLightGridOwned = R_ModernGLExecutor_LegacyPassCanSkipForView( RENDER_PASS_LIGHT_GRID, backEnd.viewDef );
+	if ( modernLightGridOwned && !R_ModernGLExecutor_ClassicDeferredBakedGridPending( backEnd.viewDef ) ) {
 		R_ModernGLExecutor_RecordLegacyPassSkipped( RENDER_PASS_LIGHT_GRID );
 	} else {
+		if ( R_ModernGLExecutor_LegacyPassCanSkipForView( RENDER_PASS_DEPTH, backEnd.viewDef ) ) {
+			backEnd.currentDepthCopied = false;
+			RB_PrepareLightGridDepthTexture();
+		}
 		RB_STD_LightGridIndirect();
+		if ( modernLightGridOwned ) {
+			R_ModernGLExecutor_RecordLegacyPassSkipped( RENDER_PASS_LIGHT_GRID );
+		}
 	}
 
 	// REN-26: shadow-gated wet-blood clearcoat specular + meniscus normal relief
@@ -20807,13 +20971,18 @@ void	RB_STD_DrawView( void ) {
 
 	// fog and blend lights
 	const bool modernFogBlendOwned = R_ModernGLExecutor_LegacyPassCanSkipForView( RENDER_PASS_FOG_BLEND, backEnd.viewDef );
-	const bool sharedFogBlendOwned = !modernFogBlendOwned && r_rendererSharedWorldFogBlend.GetBool()
+	const bool modernDeferredFogBlend = modernFogBlendOwned && R_ModernGLExecutor_ClassicDeferredFogBlendPending( backEnd.viewDef );
+	const bool sharedFogBlendOwned = ( !modernFogBlendOwned || modernDeferredFogBlend )
+		&& r_rendererSharedWorldFogBlend.GetBool()
 		&& RB_ClassicFogBlend_PreflightView( backEnd.viewDef );
 	if ( sharedFogBlendOwned ) {
 		RB_ClassicFogBlend_DrawOwnedView( backEnd.viewDef );
 		backEnd.currentRenderCopied = false;
 		backEnd.currentDepthCopied = false;
-	} else if ( modernFogBlendOwned ) {
+		if ( modernDeferredFogBlend ) {
+			R_ModernGLExecutor_RecordLegacyPassSkipped( RENDER_PASS_FOG_BLEND );
+		}
+	} else if ( modernFogBlendOwned && !modernDeferredFogBlend ) {
 		R_ModernGLExecutor_RecordLegacyPassSkipped( RENDER_PASS_FOG_BLEND );
 	} else {
 		RB_STD_FogAllLights();
@@ -20822,6 +20991,9 @@ void	RB_STD_DrawView( void ) {
 		// them (the light grid's) still serves the surfaces drawn after.
 		if ( !r_lightGridDepthOnDemand.GetBool() ) {
 			backEnd.currentDepthCopied = false;
+		}
+		if ( modernDeferredFogBlend ) {
+			R_ModernGLExecutor_RecordLegacyPassSkipped( RENDER_PASS_FOG_BLEND );
 		}
 	}
 

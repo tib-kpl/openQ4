@@ -33,6 +33,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "Model_local.h"
 #include "ShadowMapClassification.h"
 #include "../sound/sound.h"
+#include <atomic>
+#include <vector>
 #ifdef OPENQ4_RENDERER_VK_MODULE
 #include "Vulkan/vk_MaterialPrograms.h"
 #endif
@@ -1550,7 +1552,7 @@ The light screen bounds will be used to crop the scissor rect during
 stencil clears and interaction drawing
 ==================
 */
-int	c_clippedLight, c_unclippedLight;
+static std::atomic<int> c_clippedLight( 0 ), c_unclippedLight( 0 );
 
 idScreenRect	R_CalcLightScissorRectangle( viewLight_t *vLight ) {
 	idScreenRect	r;
@@ -1586,7 +1588,7 @@ idScreenRect	R_CalcLightScissorRectangle( viewLight_t *vLight ) {
 
 		// if it is near clipped, clip the winding polygons to the view frustum
 		if ( clip[3] <= 1 ) {
-			c_clippedLight++;
+			c_clippedLight.fetch_add( 1, std::memory_order_relaxed );
 			if ( r_useClippedLightScissors.GetInteger() ) {
 				return R_ClippedLightScissorRectangle( vLight );
 			} else {
@@ -1619,7 +1621,7 @@ idScreenRect	R_CalcLightScissorRectangle( viewLight_t *vLight ) {
 	// add the fudge boundary
 	r.Expand();
 
-	c_unclippedLight++;
+	c_unclippedLight.fetch_add( 1, std::memory_order_relaxed );
 
 	return r;
 }
@@ -2934,6 +2936,140 @@ Create any new interactions needed between the viewLights
 and the viewEntitys due to game movement
 =================
 */
+struct lightSurfacePrepItem_t {
+	viewLight_t *		vLight;
+	bool				specularProbeRequested;
+	bool				needsMainThreadEval;
+	bool				active;
+	bool				hasScissor;
+	bool				hasDepthBounds;
+	const float *		shaderRegisters;
+	idScreenRect		scissorRect;
+	float				lightZMin;
+	float				lightZMax;
+};
+
+struct lightSurfacePrepBatch_t {
+	lightSurfacePrepItem_t *	items;
+	bool						useLightScissors;
+	bool						useDepthBoundsTest;
+};
+
+static void R_ParallelPrepLightSurfacesJob( const idFrameJobContext &ctx ) {
+	idScopedFrameAllocWorker workerAlloc( ctx.workerIndex );
+	lightSurfacePrepBatch_t *batch = static_cast<lightSurfacePrepBatch_t *>( ctx.data );
+	const bool useLightScissors = batch->useLightScissors;
+	const bool useDepthBoundsTest = batch->useDepthBoundsTest;
+
+	for ( int idx = ctx.rangeStart; idx < ctx.rangeEnd; ++idx ) {
+		lightSurfacePrepItem_t &item = batch->items[idx];
+		viewLight_t *vLight = item.vLight;
+		idRenderLightLocal *light = vLight->lightDef;
+		const idMaterial *lightShader = light->lightShader;
+
+		item.active = true;
+		item.hasScissor = false;
+		item.hasDepthBounds = false;
+		item.shaderRegisters = NULL;
+
+		if ( !item.needsMainThreadEval ) {
+			const float *constRegs = lightShader->ConstantRegisters();
+			float *writableLightRegs = NULL;
+			const float *lightRegs = constRegs;
+			if ( constRegs == NULL ) {
+				writableLightRegs = (float *)R_FrameAlloc( lightShader->GetNumRegisters() * sizeof( float ) );
+				lightShader->EvaluateRegisters( writableLightRegs, light->parms.shaderParms, tr.viewDef, NULL );
+				lightRegs = writableLightRegs;
+			}
+
+			if ( !item.specularProbeRequested && !lightShader->IsFogLight() && !lightShader->IsBlendLight() ) {
+				int lightStageNum = 0;
+				const int lightStageCount = lightShader->GetNumStages();
+				for ( ; lightStageNum < lightStageCount; ++lightStageNum ) {
+					const shaderStage_t *lightStage = lightShader->GetStage( lightStageNum );
+					if ( !lightRegs[ lightStage->conditionRegister ] ) {
+						continue;
+					}
+					const int *registers = lightStage->color.registers;
+					const bool needsSnap =
+						( lightRegs[ registers[0] ] < 0.001f && lightRegs[ registers[0] ] != 0.0f ) ||
+						( lightRegs[ registers[1] ] < 0.001f && lightRegs[ registers[1] ] != 0.0f ) ||
+						( lightRegs[ registers[2] ] < 0.001f && lightRegs[ registers[2] ] != 0.0f );
+					if ( needsSnap ) {
+						if ( writableLightRegs == NULL ) {
+							const int numRegs = lightShader->GetNumRegisters();
+							writableLightRegs = (float *)R_FrameAlloc( numRegs * sizeof( float ) );
+							memcpy( writableLightRegs, constRegs, numRegs * sizeof( float ) );
+							lightRegs = writableLightRegs;
+						}
+						if ( writableLightRegs[ registers[0] ] < 0.001f ) {
+							writableLightRegs[ registers[0] ] = 0.0f;
+						}
+						if ( writableLightRegs[ registers[1] ] < 0.001f ) {
+							writableLightRegs[ registers[1] ] = 0.0f;
+						}
+						if ( writableLightRegs[ registers[2] ] < 0.001f ) {
+							writableLightRegs[ registers[2] ] = 0.0f;
+						}
+					}
+					if ( lightRegs[ registers[0] ] > 0.0f
+							|| lightRegs[ registers[1] ] > 0.0f
+							|| lightRegs[ registers[2] ] > 0.0f ) {
+						break;
+					}
+				}
+				if ( lightStageNum == lightStageCount ) {
+					item.active = false;
+					continue;
+				}
+			}
+			item.shaderRegisters = lightRegs;
+		}
+
+		if ( useLightScissors ) {
+			item.scissorRect = R_CalcLightScissorRectangle( vLight );
+			item.hasScissor = true;
+		}
+
+		if ( useDepthBoundsTest && !tr.viewDef->obliqueNearPlane
+				&& light->falloffImage != NULL && light->falloffImage->GetRepeat() == TR_CLAMP_TO_ZERO
+				&& !lightShader->IsAmbientLight()
+				&& light->frustumTris != NULL && light->frustumTris->numVerts > 0 ) {
+			const float *mv = tr.viewDef->worldSpace.modelViewMatrix;
+			float minEyeZ = 1.0e30f;
+			float maxEyeZ = -1.0e30f;
+			for ( int i = 0; i < light->frustumTris->numVerts; ++i ) {
+				const idVec3 &v = light->frustumTris->verts[i].xyz;
+				const float eyeZ = v.x * mv[2] + v.y * mv[6] + v.z * mv[10] + mv[14];
+				if ( eyeZ < minEyeZ ) {
+					minEyeZ = eyeZ;
+				}
+				if ( eyeZ > maxEyeZ ) {
+					maxEyeZ = eyeZ;
+				}
+			}
+			const float eyePad = Max( 4.0f, ( maxEyeZ - minEyeZ ) * 0.025f );
+			maxEyeZ += eyePad;
+			minEyeZ -= eyePad;
+			float lightZMin = 0.0f;
+			float lightZMax = 1.0f;
+			if ( maxEyeZ < -1.0e-3f ) {
+				R_TransformEyeZToWin( maxEyeZ, tr.viewDef->projectionMatrix, lightZMin );
+			}
+			if ( minEyeZ < -1.0e-3f ) {
+				R_TransformEyeZToWin( minEyeZ, tr.viewDef->projectionMatrix, lightZMax );
+			} else {
+				lightZMax = 0.0f;
+			}
+			lightZMin = idMath::ClampFloat( 0.0f, 1.0f, lightZMin );
+			lightZMax = idMath::ClampFloat( lightZMin, 1.0f, lightZMax );
+			item.lightZMin = lightZMin;
+			item.lightZMax = lightZMax;
+			item.hasDepthBounds = true;
+		}
+	}
+}
+
 /*
 =================
 R_ViewLightBudgetRank
@@ -3014,6 +3150,175 @@ void R_AddLightSurfaces( void ) {
 				}
 			}
 			( void )limit; ( void )kept;
+		}
+	}
+
+	if ( R_ParallelFrontEndEnabled() ) {
+		int viewLightCount = 0;
+		for ( vLight = tr.viewDef->viewLights; vLight != NULL; vLight = vLight->next ) {
+			viewLightCount++;
+		}
+		if ( viewLightCount >= 32 ) {
+			static thread_local std::vector<lightSurfacePrepItem_t> items;
+			items.clear();
+			items.reserve( static_cast<size_t>( viewLightCount ) );
+
+			// Filter suppressed/invalid lights first on main thread, preserving exact order.
+			ptr = &tr.viewDef->viewLights;
+			while ( *ptr ) {
+				vLight = *ptr;
+				light = vLight->lightDef;
+				const idMaterial *lightShader = light->lightShader;
+				if ( !lightShader ) {
+					common->Error( "R_AddLightSurfaces: NULL lightShader" );
+				}
+				const bool authoredSpecularProbe = lightShader->HasSpecularProbe();
+				const bool specularProbeRequested = authoredSpecularProbe
+					&& r_rendererModernQuality.GetBool()
+					&& r_rendererReflectionProbes.GetBool()
+					&& vLight->pointLight
+					&& !vLight->parallel;
+				if ( authoredSpecularProbe && !specularProbeRequested ) {
+					*ptr = vLight->next;
+					light->viewCount = -1;
+					continue;
+				}
+				if ( R_ShouldSuppressViewLightForLevelshot( tr.viewDef->renderView.viewID, light->parms.allowLightInViewID ) ) {
+					*ptr = vLight->next;
+					light->viewCount = -1;
+					continue;
+				}
+				if ( !r_skipSuppress.GetBool() ) {
+					if ( light->parms.suppressLightInViewID
+							&& light->parms.suppressLightInViewID == tr.viewDef->renderView.viewID ) {
+						*ptr = vLight->next;
+						light->viewCount = -1;
+						continue;
+					}
+					if ( light->parms.allowLightInViewID
+							&& light->parms.allowLightInViewID != tr.viewDef->renderView.viewID ) {
+						*ptr = vLight->next;
+						light->viewCount = -1;
+						continue;
+					}
+				}
+
+				lightSurfacePrepItem_t item;
+				item.vLight = vLight;
+				item.specularProbeRequested = specularProbeRequested;
+				item.needsMainThreadEval = ( lightShader->ConstantRegisters() == NULL && light->parms.referenceSoundHandle != 0 );
+				item.active = true;
+				item.hasScissor = false;
+				item.hasDepthBounds = false;
+				item.shaderRegisters = NULL;
+				item.scissorRect.Clear();
+				item.lightZMin = 0.0f;
+				item.lightZMax = 1.0f;
+				items.push_back( item );
+				ptr = &vLight->next;
+			}
+
+			const int numItems = static_cast<int>( items.size() );
+			if ( numItems >= 32 ) {
+				R_RenderThread_SyncFrontEnd( "frame memory" );
+				lightSurfacePrepBatch_t batch;
+				batch.items = items.data();
+				batch.useLightScissors = r_useLightScissors.GetBool();
+				batch.useDepthBoundsTest = r_useDepthBoundsTest.GetBool();
+				common->RunFrameParallelForNamed( numItems, R_ParallelPrepLightSurfacesJob, &batch, 16, JOB_LANE_FOREGROUND, "LightSurfPrep", JOB_TRACE_CAT_RENDER );
+
+				const bool showLightScissors = r_showLightScissors.GetBool();
+				ptr = &tr.viewDef->viewLights;
+				for ( int idx = 0; idx < numItems; ++idx ) {
+					lightSurfacePrepItem_t &item = items[idx];
+					vLight = item.vLight;
+					light = vLight->lightDef;
+					const idMaterial *lightShader = light->lightShader;
+
+					if ( item.needsMainThreadEval ) {
+						float *writableLightRegs = (float *)R_FrameAlloc( lightShader->GetNumRegisters() * sizeof( float ) );
+						idSoundEmitter *lightSoundEmitter = R_GetShaderSoundEmitter( light->parms.referenceSoundHandle );
+						lightShader->EvaluateRegisters( writableLightRegs, light->parms.shaderParms, tr.viewDef, lightSoundEmitter );
+						item.shaderRegisters = writableLightRegs;
+
+						if ( !item.specularProbeRequested && !lightShader->IsFogLight() && !lightShader->IsBlendLight() ) {
+							int lightStageNum = 0;
+							const int lightStageCount = lightShader->GetNumStages();
+							for ( ; lightStageNum < lightStageCount; ++lightStageNum ) {
+								const shaderStage_t *lightStage = lightShader->GetStage( lightStageNum );
+								if ( !writableLightRegs[ lightStage->conditionRegister ] ) {
+									continue;
+								}
+								const int *registers = lightStage->color.registers;
+								if ( writableLightRegs[ registers[0] ] < 0.001f ) {
+									writableLightRegs[ registers[0] ] = 0.0f;
+								}
+								if ( writableLightRegs[ registers[1] ] < 0.001f ) {
+									writableLightRegs[ registers[1] ] = 0.0f;
+								}
+								if ( writableLightRegs[ registers[2] ] < 0.001f ) {
+									writableLightRegs[ registers[2] ] = 0.0f;
+								}
+								if ( writableLightRegs[ registers[0] ] > 0.0f
+										|| writableLightRegs[ registers[1] ] > 0.0f
+										|| writableLightRegs[ registers[2] ] > 0.0f ) {
+									break;
+								}
+							}
+							if ( lightStageNum == lightStageCount ) {
+								item.active = false;
+							}
+						}
+					}
+
+					if ( !item.active ) {
+						*ptr = vLight->next;
+						light->viewCount = -1;
+						continue;
+					}
+
+					vLight->shaderRegisters = item.shaderRegisters;
+					if ( item.hasScissor ) {
+						vLight->scissorRect.Intersect( item.scissorRect );
+						if ( showLightScissors ) {
+							R_ShowColoredScreenRect( vLight->scissorRect, light->index );
+						}
+					}
+					if ( item.hasDepthBounds ) {
+						if ( item.lightZMin > vLight->scissorRect.zmin ) {
+							vLight->scissorRect.zmin = item.lightZMin;
+						}
+						if ( item.lightZMax < vLight->scissorRect.zmax ) {
+							vLight->scissorRect.zmax = item.lightZMax;
+						}
+					}
+
+					ptr = &vLight->next;
+					if ( item.specularProbeRequested ) {
+						tr.pc.c_viewLights++;
+						continue;
+					}
+
+					if ( r_lightSourceRadius.GetFloat() != 0.0f ) {
+						for ( int i = 0; i < 3; ++i ) {
+							light->globalLightOrigin[i] += r_lightSourceRadius.GetFloat() * ( -1 + 2 * ( rand() & 0xfff ) / (float)0xfff );
+						}
+					}
+
+					tr.viewDef->renderWorld->CreateLightDefInteractions( light );
+					tr.pc.c_viewLights++;
+
+					if ( lightShader->IsFogLight() ) {
+						if ( !light->frustumTris->ambientCache ) {
+							if ( !R_CreateAmbientCache( light->frustumTris, false ) ) {
+								continue;
+							}
+						}
+						R_TouchVertexCache( light->frustumTris->ambientCache );
+					}
+				}
+				return;
+			}
 		}
 	}
 
@@ -3530,7 +3835,6 @@ R_SetupDrawSurfShaderRegisters
 */
 const float *R_SetupDrawSurfShaderRegisters( const viewEntity_t *space, const renderEntity_t *renderEntity,
 		const idMaterial *shader ) {
-	static float refRegs[MAX_EXPRESSION_REGISTERS];	// don't put on stack, or VC++ will do a page touch
 	static const float defaultShaderParms[MAX_ENTITY_SHADER_PARMS] = { 0.0f };
 	const float *shaderParms = defaultShaderParms;
 	float generatedShaderParms[MAX_ENTITY_SHADER_PARMS];
@@ -3580,6 +3884,7 @@ const float *R_SetupDrawSurfShaderRegisters( const viewEntity_t *space, const re
 	if ( renderEntity != NULL && renderEntity->referenceShader != NULL
 			&& renderEntity->referenceShader->GetNumStages() > 0 ) {
 		const shaderStage_t *pStage;
+		float *refRegs = (float *)R_FrameAlloc( renderEntity->referenceShader->GetNumRegisters() * sizeof( float ) );
 
 		renderEntity->referenceShader->EvaluateRegisters( refRegs, renderEntity->shaderParms, tr.viewDef, soundEmitter );
 		pStage = renderEntity->referenceShader->GetStage( 0 );
@@ -3806,6 +4111,10 @@ static void R_AddAmbientDrawsurfs( viewEntity_t *vEntity ) {
 
 		// for debugging, only show a single surface at a time
 		if ( r_singleSurface.GetInteger() >= 0 && i != r_singleSurface.GetInteger() ) {
+			continue;
+		}
+		if ( vEntity->occludedSurfaceMask != NULL && i < vEntity->occludedSurfaceCount
+				&& vEntity->occludedSurfaceMask[ i ] != 0 ) {
 			continue;
 		}
 
@@ -4271,6 +4580,10 @@ void R_AddEffectSurfaces(void) {
 	effectSubmit_t *pending = (effectSubmit_t *)R_FrameAlloc( pendingCapacity * sizeof( effectSubmit_t ) );
 	int numPending = 0;
 
+	int renderCandidateCap = Max( 1, world->effectsDef.Num() );
+	rvRenderEffectLocal **renderCandidates = (rvRenderEffectLocal **)R_FrameAlloc( renderCandidateCap * sizeof( rvRenderEffectLocal * ) );
+	int numRenderCandidates = 0;
+
 	for (int i = 0; i < world->effectsDef.Num(); i++) {
 		rvRenderEffectLocal* def = world->effectsDef[i];
 		if (!def) {
@@ -4390,7 +4703,23 @@ void R_AddEffectSurfaces(void) {
 			}
 		}
 
-		def->dynamicModel = bse->RenderEffect(def, tr.viewDef);
+		if ( numRenderCandidates == renderCandidateCap ) {
+			rvRenderEffectLocal **grown = (rvRenderEffectLocal **)R_FrameAlloc( renderCandidateCap * 2 * sizeof( rvRenderEffectLocal * ) );
+			memcpy( grown, renderCandidates, numRenderCandidates * sizeof( rvRenderEffectLocal * ) );
+			renderCandidates = grown;
+			renderCandidateCap *= 2;
+		}
+		renderCandidates[ numRenderCandidates++ ] = def;
+	}
+
+	// CORE-15 / CORE-19: Render surviving effect geometries in one batch across
+	// CORE-18 foreground workers when eligible (serial fallback for stateful effects).
+	if ( numRenderCandidates > 0 ) {
+		bse->RenderEffectsBatch( renderCandidates, numRenderCandidates, tr.viewDef );
+	}
+
+	for ( int ci = 0; ci < numRenderCandidates; ++ci ) {
+		rvRenderEffectLocal* def = renderCandidates[ ci ];
 		def->cachedRenderBoundsModel = NULL;
 		def->cachedRenderBoundsFrame = -1;
 		if (!def->dynamicModel) {
@@ -4874,6 +5203,468 @@ shadows are generated, since dynamic models will typically be lit by
 two or more lights.
 ===================
 */
+struct entityScissorBatch_t {
+	viewEntity_t **	sortedEntities;
+	bool			useEntityScissors;
+	bool			lodEntities;
+	float			lodEntitiesPercent;
+	int				viewW;
+	int				viewH;
+};
+
+static void R_ParallelEntityScissorJob( const idFrameJobContext &ctx ) {
+	idScopedFrameAllocWorker workerAlloc( ctx.workerIndex );
+	entityScissorBatch_t *batch = static_cast<entityScissorBatch_t *>( ctx.data );
+	for ( int i = ctx.rangeStart; i < ctx.rangeEnd; ++i ) {
+		viewEntity_t *vEntity = batch->sortedEntities[i];
+		if ( batch->useEntityScissors && !vEntity->scissorRect.IsEmpty() ) {
+			idScreenRect scissorRect = R_CalcEntityScissorRectangle( vEntity );
+			vEntity->scissorRect.Intersect( scissorRect );
+		}
+		if ( vEntity->scissorRect.IsEmpty() || batch->viewW <= 0 || batch->viewH <= 0 ) {
+			vEntity->screenCoverage = 0.0f;
+		} else {
+			const float sizeY = static_cast<float>( vEntity->scissorRect.y2 - vEntity->scissorRect.y1 );
+			const float sizeX = static_cast<float>( vEntity->scissorRect.x2 - vEntity->scissorRect.x1 );
+			vEntity->screenCoverage = 0.5f * ( sizeY / static_cast<float>( batch->viewH ) + sizeX / static_cast<float>( batch->viewW ) );
+		}
+		if ( batch->lodEntities && vEntity->screenCoverage < batch->lodEntitiesPercent ) {
+			vEntity->scissorRect.Clear();
+		}
+	}
+}
+
+struct md5ParallelEntityPrep_t {
+	int						sortedIndex;
+	idRenderEntityLocal *	def;
+	viewEntity_t *			vEntity;
+	idRenderModelMD5 *		md5Model;
+	idRenderModelStatic *	staticModel;
+	idJointMat *			transformedJoints;
+	const idJointMat *		skinSpaceToLocalMats;
+	int						numJoints;
+	bool					useNewSkinning;
+	bool					replacesSnapshot;
+	bool					computeJointsHash;
+	unsigned long long		jointsHash;
+	int						firstMeshWork;
+	int						numMeshWork;
+};
+
+static void R_ParallelMd5JointsJob( const idFrameJobContext &ctx ) {
+	md5ParallelEntityPrep_t *entities = static_cast<md5ParallelEntityPrep_t *>( ctx.data );
+	for ( int i = ctx.rangeStart; i < ctx.rangeEnd; ++i ) {
+		md5ParallelEntityPrep_t &e = entities[i];
+		if ( e.useNewSkinning && e.transformedJoints != NULL && e.skinSpaceToLocalMats != NULL ) {
+			SIMDProcessor->MultiplyJoints( e.transformedJoints, e.def->parms.joints, e.skinSpaceToLocalMats, e.numJoints );
+		}
+		if ( e.computeJointsHash ) {
+			e.jointsHash = R_HashJointMatrices( e.def->parms.joints, e.numJoints );
+		}
+	}
+}
+
+static void R_ParallelMd5SkinJob( const idFrameJobContext &ctx ) {
+	idScopedFrameAllocWorker workerAlloc( ctx.workerIndex );
+	md5MeshSkinWork_t *workItems = static_cast<md5MeshSkinWork_t *>( ctx.data );
+	for ( int i = ctx.rangeStart; i < ctx.rangeEnd; ++i ) {
+		workItems[i].mesh->SkinPreparedSurface( workItems[i] );
+	}
+}
+
+static void R_PrewarmDynamicMD5ModelsParallel( viewEntity_t **sortedEntities, int numViewEntities,
+		std::vector<idRenderModel *> &prewarmedModels, std::vector<byte> &prewarmedHandled ) {
+	if ( numViewEntities <= 0 || r_showSkel.GetInteger() != 0 ) {
+		return;
+	}
+
+	// Quick count of visible MD5 dynamic entities so scenes with 0-1 MD5 models
+	// pay zero overhead and take the standard serial path.
+	int visibleMd5Candidates = 0;
+	for ( int i = numViewEntities - 1; i >= 0; --i ) {
+		viewEntity_t *vEntity = sortedEntities[i];
+		if ( vEntity->scissorRect.IsEmpty() ) {
+			continue;
+		}
+		idRenderEntityLocal *def = vEntity->entityDef;
+		if ( def->parms.hModel != NULL && dynamic_cast<idRenderModelMD5 *>( def->parms.hModel ) != NULL ) {
+			visibleMd5Candidates++;
+		}
+	}
+	if ( visibleMd5Candidates < 2 ) {
+		return;
+	}
+
+	prewarmedModels.assign( static_cast<size_t>( numViewEntities ), NULL );
+	prewarmedHandled.assign( static_cast<size_t>( numViewEntities ), 0 );
+
+	const bool useCachedDynamicModels = r_useCachedDynamicModels.GetBool();
+	const bool useNewSkinning = r_useNewSkinning.GetBool();
+	const bool useRepeatedStateReuse = r_useRepeatedStateReuse.GetBool();
+	const bool useDeformedFrameTempCache = r_deformedFrameTempCache.GetBool();
+	const bool skipOverlays = r_skipOverlays.GetBool();
+	const bool checkBounds = r_checkBounds.GetBool();
+
+	static thread_local std::vector<md5ParallelEntityPrep_t> prepEntities;
+	prepEntities.clear();
+	prepEntities.reserve( static_cast<size_t>( visibleMd5Candidates ) );
+
+	bool syncedRenderThread = false;
+	const auto syncOnce = [&]() {
+		if ( !syncedRenderThread ) {
+			R_RenderThread_SyncFrontEnd( "dynamic model" );
+			syncedRenderThread = true;
+		}
+	};
+
+	// Stage 1 (Main thread): issue callbacks, clear expired snapshots, allocate
+	// staticModel + transformedJoints buffers in exact R_AddModelSurfaces order.
+	for ( int i = numViewEntities - 1; i >= 0; --i ) {
+		viewEntity_t *vEntity = sortedEntities[i];
+		if ( vEntity->scissorRect.IsEmpty() ) {
+			continue;
+		}
+		idRenderEntityLocal *def = vEntity->entityDef;
+		if ( def->parms.hModel == NULL || dynamic_cast<idRenderModelMD5 *>( def->parms.hModel ) == NULL ) {
+			continue;
+		}
+
+		bool callbackUpdate = false;
+		const deferredEntityCallback_t savedCallback = def->parms.callback;
+		if ( savedCallback != NULL ) {
+			syncOnce();
+			callbackUpdate = R_IssueEntityDefCallback( def );
+		}
+
+		idRenderModel *model = def->parms.hModel;
+		if ( model == NULL ) {
+			common->Error( "R_PrewarmDynamicMD5ModelsParallel: NULL model" );
+		}
+		idRenderModelMD5 *md5Model = dynamic_cast<idRenderModelMD5 *>( model );
+		if ( md5Model == NULL ) {
+			// Callback switched this entity to a non-MD5 model; resolve it
+			// once here without re-invoking def->parms.callback in the main loop.
+			if ( callbackUpdate ) {
+				R_ClearEntityDefDynamicModel( def );
+			}
+			struct CallbackRestoreGuard {
+				deferredEntityCallback_t *slot;
+				deferredEntityCallback_t saved;
+				~CallbackRestoreGuard() { *slot = saved; }
+			} restoreCallback = { &def->parms.callback, savedCallback };
+			def->parms.callback = NULL;
+			idRenderModel *resolved = R_EntityDefDynamicModel( def );
+			prewarmedModels[i] = resolved;
+			prewarmedHandled[i] = 1;
+			continue;
+		}
+		if ( md5Model->IsPurgedModel() ) {
+			common->DWarning( "model %s instantiated while purged", md5Model->Name() );
+			md5Model->LoadModel();
+		}
+
+		model->SetViewEntity( def->viewCount == tr.viewCount ? def->viewEntity : NULL );
+
+		const bool upgradeFromShadowOnly = ( def->dynamicModel != NULL && def->dynamicModelShadowOnly );
+		const bool promoteTempCache = ( def->dynamicModel != NULL && def->dynamicModelHasTempCache && def->dynamicModelFrameCount != tr.frameCount );
+
+		if ( callbackUpdate || def->dynamicModel == NULL || upgradeFromShadowOnly || promoteTempCache
+				|| ( model->IsDynamicModel() == DM_CONTINUOUS && def->dynamicModelFrameCount != tr.frameCount ) ) {
+			syncOnce();
+		}
+
+		if ( callbackUpdate || upgradeFromShadowOnly
+				|| ( model->IsDynamicModel() == DM_CONTINUOUS && def->dynamicModelFrameCount != tr.frameCount ) ) {
+			R_ClearEntityDefDynamicModel( def );
+			if ( upgradeFromShadowOnly ) {
+				def->stencilReceiverGeneration = -1;
+			}
+		} else if ( promoteTempCache ) {
+			const int numSurfaces = def->dynamicModel->NumSurfaces();
+			for ( int s = 0; s < numSurfaces; ++s ) {
+				const modelSurface_t *surf = def->dynamicModel->Surface( s );
+				if ( surf != NULL && surf->geometry != NULL && surf->geometry->tempAmbientCache ) {
+					surf->geometry->ambientCache = NULL;
+					surf->geometry->tempAmbientCache = false;
+					surf->geometry->tempAmbientCacheFrame = 0;
+				}
+			}
+			for ( idInteraction *inter = def->firstInteraction; inter != NULL && !inter->IsEmpty(); inter = inter->entityNext ) {
+				if ( inter->surfaces == NULL || inter->numSurfaces <= 0 ) {
+					continue;
+				}
+				for ( int s = 0; s < inter->numSurfaces; ++s ) {
+					srfTriangles_t *lightTris = inter->surfaces[s].lightTris;
+					if ( lightTris != NULL && lightTris != LIGHT_TRIS_DEFERRED && lightTris->tempAmbientCache ) {
+						lightTris->ambientCache = NULL;
+						lightTris->tempAmbientCache = false;
+						lightTris->tempAmbientCacheFrame = 0;
+					}
+				}
+			}
+			def->dynamicModelHasTempCache = false;
+		}
+
+		if ( def->dynamicModel != NULL ) {
+			if ( model->DepthHack() != 0.0f && tr.viewDef != NULL ) {
+				idPlane eye, clip;
+				idVec3 ndc;
+				R_TransformModelToClip( def->parms.origin, tr.viewDef->worldSpace.modelViewMatrix, tr.viewDef->projectionMatrix, eye, clip );
+				R_TransformClipToDevice( clip, tr.viewDef, ndc );
+				def->parms.modelDepthHack = model->DepthHack() * ( 1.0f - ndc.z );
+			}
+			prewarmedModels[i] = def->dynamicModel;
+			prewarmedHandled[i] = 1;
+			continue;
+		}
+
+		if ( def->parms.joints == NULL || def->parms.numJoints != md5Model->NumJoints() ) {
+			if ( def->parms.joints == NULL ) {
+				common->Printf( "idRenderModelMD5::InstantiateDynamicModel: NULL joints on renderEntity for '%s'\n", md5Model->Name() );
+			} else {
+				common->Printf( "idRenderModelMD5::InstantiateDynamicModel: renderEntity has different number of joints than model for '%s'\n", md5Model->Name() );
+			}
+			delete def->cachedDynamicModel;
+			def->cachedDynamicModel = NULL;
+			def->dynamicModel = NULL;
+			def->dynamicModelFrameCount = tr.frameCount;
+			def->dynamicModelShadowOnly = false;
+			def->dynamicModelHasTempCache = false;
+			def->dynamicModelJointsHashValid = false;
+			prewarmedModels[i] = NULL;
+			prewarmedHandled[i] = 1;
+			continue;
+		}
+
+		if ( def->cachedDynamicModel != NULL && !useCachedDynamicModels ) {
+			delete def->cachedDynamicModel;
+			def->cachedDynamicModel = NULL;
+		}
+
+		idRenderModelStatic *staticModel = NULL;
+		if ( def->cachedDynamicModel != NULL ) {
+			idRenderModelStatic *cachedStatic = dynamic_cast<idRenderModelStatic *>( def->cachedDynamicModel );
+			if ( cachedStatic != NULL && idStr::Icmp( cachedStatic->Name(), "_MD5_Snapshot_" ) == 0 ) {
+				staticModel = cachedStatic;
+			} else {
+				delete def->cachedDynamicModel;
+				def->cachedDynamicModel = NULL;
+			}
+		}
+		const bool replacesSnapshot = ( staticModel != NULL );
+		if ( staticModel == NULL ) {
+			staticModel = new idRenderModelStatic;
+			staticModel->InitEmpty( "_MD5_Snapshot_" );
+		}
+		def->cachedDynamicModel = staticModel;
+
+		const int numJoints = md5Model->NumJoints();
+		const bool entityUseNewSkinning = useNewSkinning && md5Model->HasSkinSpaceToLocalMats();
+		const idJointMat *skinSpaceMats = entityUseNewSkinning ? md5Model->GetSkinSpaceToLocalMats() : NULL;
+		idJointMat *transformedJoints = entityUseNewSkinning
+			? static_cast<idJointMat *>( R_FrameAlloc( numJoints * static_cast<int>( sizeof( idJointMat ) ) ) )
+			: NULL;
+
+		md5ParallelEntityPrep_t entry;
+		entry.sortedIndex = i;
+		entry.def = def;
+		entry.vEntity = vEntity;
+		entry.md5Model = md5Model;
+		entry.staticModel = staticModel;
+		entry.transformedJoints = transformedJoints;
+		entry.skinSpaceToLocalMats = skinSpaceMats;
+		entry.numJoints = numJoints;
+		entry.useNewSkinning = entityUseNewSkinning;
+		entry.replacesSnapshot = replacesSnapshot;
+		entry.computeJointsHash = useRepeatedStateReuse && numJoints > 0;
+		entry.jointsHash = 0;
+		entry.firstMeshWork = 0;
+		entry.numMeshWork = 0;
+		prepEntities.push_back( entry );
+	}
+
+	const int numPrep = static_cast<int>( prepEntities.size() );
+	if ( numPrep == 0 ) {
+		return;
+	}
+
+	// Stage 2 (Parallel Wave 1): multiply joint palettes & hash joints per entity.
+	if ( numPrep >= 16 ) {
+		common->RunFrameParallelForNamed( numPrep, R_ParallelMd5JointsJob, prepEntities.data(), 4, JOB_LANE_FOREGROUND, "MD5Joints", JOB_TRACE_CAT_RENDER );
+	} else {
+		idFrameJobContext inlineCtx = { prepEntities.data(), 0, numPrep, 0, 0 };
+		R_ParallelMd5JointsJob( inlineCtx );
+	}
+
+	// Stage 3 (Main thread): allocate/reuse mesh surfaces, run UpdateLod, attach
+	// GPU skinning contracts against the computed palettes, and emit mesh jobs.
+	idList<md5MeshSkinWork_t> meshWork;
+	meshWork.SetGranularity( 32 );
+	for ( int e = 0; e < numPrep; ++e ) {
+		md5ParallelEntityPrep_t &entry = prepEntities[e];
+		entry.firstMeshWork = meshWork.Num();
+		const idJointMat *entJoints = entry.useNewSkinning ? entry.transformedJoints : entry.def->parms.joints;
+		entry.md5Model->PrepareParallelSurfaces( &entry.def->parms, entry.vEntity,
+			entJoints, entry.useNewSkinning, entry.staticModel, meshWork );
+		entry.numMeshWork = meshWork.Num() - entry.firstMeshWork;
+	}
+
+	// Stage 4 (Parallel Wave 2): CPU vertex/tangent skinning & back-side copy.
+	const int numMeshWork = meshWork.Num();
+	int totalSkinVerts = 0;
+	for ( int wi = 0; wi < numMeshWork; ++wi ) {
+		totalSkinVerts += meshWork[wi].tri->numVerts;
+	}
+	if ( numMeshWork >= 4 && totalSkinVerts >= 4096 ) {
+		R_RenderThread_SyncFrontEnd( "frame memory" );
+		common->RunFrameParallelForNamed( numMeshWork, R_ParallelMd5SkinJob, meshWork.Ptr(), 2, JOB_LANE_FOREGROUND, "MD5Skin", JOB_TRACE_CAT_RENDER );
+	} else if ( numMeshWork > 0 ) {
+		R_RenderThread_SyncFrontEnd( "frame memory" );
+		idFrameJobContext inlineCtx = { meshWork.Ptr(), 0, numMeshWork, 0, 0 };
+		R_ParallelMd5SkinJob( inlineCtx );
+	}
+	R_FlushParallelTangentIndexCount();
+
+	// Stage 5 (Main thread): deterministic bounds fold, overlays, cache flags, depth hack.
+	for ( int e = 0; e < numPrep; ++e ) {
+		md5ParallelEntityPrep_t &entry = prepEntities[e];
+		idRenderEntityLocal *def = entry.def;
+		entry.md5Model->FinalizeParallelSurfaces( entry.staticModel,
+			entry.numMeshWork > 0 ? &meshWork[entry.firstMeshWork] : NULL, entry.numMeshWork );
+
+		if ( def->overlay != NULL && !skipOverlays ) {
+			def->overlay->AddOverlaySurfacesToModel( entry.staticModel );
+		} else {
+			idRenderModelOverlay::RemoveOverlaySurfacesFromModel( entry.staticModel );
+		}
+
+		if ( checkBounds ) {
+			idBounds b = entry.staticModel->Bounds( NULL );
+			if ( b[0][0] < def->referenceBounds[0][0] - CHECK_BOUNDS_EPSILON ||
+					b[0][1] < def->referenceBounds[0][1] - CHECK_BOUNDS_EPSILON ||
+					b[0][2] < def->referenceBounds[0][2] - CHECK_BOUNDS_EPSILON ||
+					b[1][0] > def->referenceBounds[1][0] + CHECK_BOUNDS_EPSILON ||
+					b[1][1] > def->referenceBounds[1][1] + CHECK_BOUNDS_EPSILON ||
+					b[1][2] > def->referenceBounds[1][2] + CHECK_BOUNDS_EPSILON ) {
+				common->Printf( "entity %i dynamic model exceeded reference bounds\n", def->index );
+			}
+		}
+
+		def->dynamicModel = entry.staticModel;
+		def->dynamicModelFrameCount = tr.frameCount;
+		def->dynamicModelShadowOnly = false;
+		def->dynamicModelHasTempCache = useDeformedFrameTempCache;
+		if ( entry.replacesSnapshot ) {
+			def->dynamicModelRegenFrame = tr.frameCount;
+		}
+		if ( entry.computeJointsHash ) {
+			def->dynamicModelJointsHash = entry.jointsHash;
+			def->dynamicModelJointsHashValid = true;
+		} else {
+			def->dynamicModelJointsHashValid = false;
+		}
+
+		if ( entry.md5Model->DepthHack() != 0.0f && tr.viewDef != NULL ) {
+			idPlane eye, clip;
+			idVec3 ndc;
+			R_TransformModelToClip( def->parms.origin, tr.viewDef->worldSpace.modelViewMatrix, tr.viewDef->projectionMatrix, eye, clip );
+			R_TransformClipToDevice( clip, tr.viewDef, ndc );
+			def->parms.modelDepthHack = entry.md5Model->DepthHack() * ( 1.0f - ndc.z );
+		}
+
+		prewarmedModels[entry.sortedIndex] = def->dynamicModel;
+		prewarmedHandled[entry.sortedIndex] = 1;
+	}
+}
+
+struct ambientShaderPreEvalBatch_t {
+	viewEntity_t **			entities;
+	const idMaterial *		globalOverrideMaterial;
+	int						cullMode;
+	int						singleSurface;
+	bool					disableEntityCulling;
+};
+
+static void R_ParallelAmbientShaderEvalJob( const idFrameJobContext &ctx ) {
+	idScopedFrameAllocWorker workerAlloc( ctx.workerIndex );
+	ambientShaderPreEvalBatch_t *batch = static_cast<ambientShaderPreEvalBatch_t *>( ctx.data );
+	const int maxMemos = static_cast<int>( sizeof( ( (viewEntity_t *)0 )->shaderRegisterMemoMaterials )
+		/ sizeof( ( (viewEntity_t *)0 )->shaderRegisterMemoMaterials[0] ) );
+
+	for ( int e = ctx.rangeStart; e < ctx.rangeEnd; ++e ) {
+		viewEntity_t *vEntity = batch->entities[e];
+		idRenderEntityLocal *def = vEntity->entityDef;
+		const idRenderModel *model = def->dynamicModel != NULL ? def->dynamicModel : def->parms.hModel;
+		if ( model == NULL ) {
+			continue;
+		}
+		const int total = model->NumSurfaces();
+		for ( int i = 0; i < total && vEntity->numShaderRegisterMemos < maxMemos; ++i ) {
+			const modelSurface_t *surf = model->Surface( i );
+			if ( surf == NULL || surf->geometry == NULL || surf->geometry->numIndexes <= 0 ) {
+				continue;
+			}
+			if ( surf->id >= 0 && surf->id < static_cast<int>( sizeof( unsigned int ) * 8 )
+					&& ( static_cast<unsigned int>( def->parms.suppressSurfaceMask ) & ( 1u << surf->id ) ) != 0 ) {
+				continue;
+			}
+			if ( batch->singleSurface >= 0 && i != batch->singleSurface ) {
+				continue;
+			}
+			if ( vEntity->occludedSurfaceMask != NULL && i < vEntity->occludedSurfaceCount
+					&& vEntity->occludedSurfaceMask[ i ] != 0 ) {
+				continue;
+			}
+
+			const idMaterial *shader = R_RemapShaderBySkin( surf->shader, def->parms.customSkin, def->parms.customShader );
+			if ( shader == NULL || !shader->IsDrawn() ) {
+				continue;
+			}
+			if ( batch->globalOverrideMaterial != NULL ) {
+				shader = batch->globalOverrideMaterial;
+				if ( !shader->IsDrawn() ) {
+					continue;
+				}
+			}
+
+			int dummyIn = 0, dummyOut = 0;
+			if ( !batch->disableEntityCulling
+					&& R_CullLocalBoxNoStats( surf->geometry->bounds, vEntity->modelMatrix, 5, tr.viewDef->frustum,
+						batch->cullMode, dummyIn, dummyOut ) ) {
+				continue;
+			}
+
+			const auto preEvalShader = [&]( const idMaterial *mat ) {
+				if ( mat == NULL || mat->ConstantRegisters() != NULL || vEntity->numShaderRegisterMemos >= maxMemos ) {
+					return;
+				}
+				for ( int m = 0; m < vEntity->numShaderRegisterMemos; ++m ) {
+					if ( vEntity->shaderRegisterMemoMaterials[m] == mat ) {
+						return;
+					}
+				}
+				float *regs = (float *)R_FrameAlloc( mat->GetNumRegisters() * sizeof( float ) );
+				mat->EvaluateRegisters( regs, def->parms.shaderParms, tr.viewDef, NULL );
+				vEntity->shaderRegisterMemoMaterials[vEntity->numShaderRegisterMemos] = mat;
+				vEntity->shaderRegisterMemoRegs[vEntity->numShaderRegisterMemos] = regs;
+				vEntity->numShaderRegisterMemos++;
+			};
+
+			preEvalShader( shader );
+
+			const idMaterial *overlayShader = def->parms.overlayShader;
+			if ( overlayShader != NULL && !shader->HasGui() && shader->AllowOverlays() ) {
+				if ( batch->globalOverrideMaterial != NULL && overlayShader->IsDrawn() ) {
+					overlayShader = batch->globalOverrideMaterial;
+				}
+				if ( overlayShader != NULL && overlayShader->IsDrawn() ) {
+					preEvalShader( overlayShader );
+				}
+			}
+		}
+	}
+}
+
 void R_AddModelSurfaces( void ) {
 	viewEntity_t		**sortedEntities;
 	idInteraction		*inter, *next;
@@ -4883,45 +5674,142 @@ void R_AddModelSurfaces( void ) {
 	const bool			showEntityScissors = r_showEntityScissors.GetBool();
 	const bool			lodEntities = r_lod_entities.GetBool();
 	const float			lodEntitiesPercent = r_lod_entities_percent.GetFloat();
+	const int			viewW = tr.viewDef->viewport.x2 - tr.viewDef->viewport.x1 + 1;
+	const int			viewH = tr.viewDef->viewport.y2 - tr.viewDef->viewport.y1 + 1;
+	const bool			parallelFrontEnd = R_ParallelFrontEndEnabled();
 
 	// clear the ambient surface list
 	tr.viewDef->numDrawSurfs = 0;
 	tr.viewDef->maxDrawSurfs = 0;	// will be set to INITIAL_DRAWSURFS on R_AddDrawSurf
 
+	// Pass 1 (REN-31): parallel entity scissor projection & coverage LOD.
+	const bool didParallelScissors = parallelFrontEnd && numViewEntities >= 256;
+	if ( didParallelScissors ) {
+		entityScissorBatch_t scissorBatch;
+		scissorBatch.sortedEntities = sortedEntities;
+		scissorBatch.useEntityScissors = useEntityScissors;
+		scissorBatch.lodEntities = lodEntities;
+		scissorBatch.lodEntitiesPercent = lodEntitiesPercent;
+		scissorBatch.viewW = viewW;
+		scissorBatch.viewH = viewH;
+		common->RunFrameParallelForNamed( static_cast<int>( numViewEntities ), R_ParallelEntityScissorJob,
+			&scissorBatch, 64, JOB_LANE_FOREGROUND, "EntScissor", JOB_TRACE_CAT_RENDER );
+
+		if ( showEntityScissors && useEntityScissors ) {
+			for ( int i = static_cast<int>( numViewEntities ) - 1; i >= 0; --i ) {
+				if ( !sortedEntities[i]->scissorRect.IsEmpty() ) {
+					R_ShowColoredScreenRect( sortedEntities[i]->scissorRect, sortedEntities[i]->entityDef->index );
+				}
+			}
+		}
+	}
+
+	// Pass 2 (CORE-15 + REN-31): parallel dynamic MD5 joint & vertex skinning.
+	static thread_local std::vector<idRenderModel *> prewarmedModels;
+	static thread_local std::vector<byte> prewarmedHandled;
+	prewarmedModels.clear();
+	prewarmedHandled.clear();
+	if ( parallelFrontEnd && numViewEntities >= 2 ) {
+		if ( !didParallelScissors ) {
+			// Compute scissors first so MD5 prewarm only skins entities that survive scissor/LOD culling.
+			for ( int i = static_cast<int>( numViewEntities ) - 1; i >= 0; --i ) {
+				viewEntity_t *vEntity = sortedEntities[i];
+				if ( useEntityScissors && !vEntity->scissorRect.IsEmpty() ) {
+					idScreenRect scissorRect = R_CalcEntityScissorRectangle( vEntity );
+					vEntity->scissorRect.Intersect( scissorRect );
+					if ( showEntityScissors ) {
+						R_ShowColoredScreenRect( vEntity->scissorRect, vEntity->entityDef->index );
+					}
+				}
+				if ( vEntity->scissorRect.IsEmpty() || viewW <= 0 || viewH <= 0 ) {
+					vEntity->screenCoverage = 0.0f;
+				} else {
+					const float sizeY = static_cast<float>( vEntity->scissorRect.y2 - vEntity->scissorRect.y1 );
+					const float sizeX = static_cast<float>( vEntity->scissorRect.x2 - vEntity->scissorRect.x1 );
+					vEntity->screenCoverage = 0.5f * ( sizeY / static_cast<float>( viewH ) + sizeX / static_cast<float>( viewW ) );
+				}
+				if ( lodEntities && vEntity->screenCoverage < lodEntitiesPercent ) {
+					vEntity->scissorRect.Clear();
+				}
+			}
+		}
+		R_PrewarmDynamicMD5ModelsParallel( sortedEntities, static_cast<int>( numViewEntities ),
+			prewarmedModels, prewarmedHandled );
+	}
+	const bool scissorsAlreadyComputed = didParallelScissors || ( parallelFrontEnd && numViewEntities >= 2 );
+
+	// Pass 3 (REN-31): parallel ambient shader register evaluation into
+	// viewEntity_t memos using lock-free per-worker R_FrameAlloc slabs.
+	if ( parallelFrontEnd && r_useRedundantStateFiltering.GetBool() && numViewEntities >= 64 ) {
+		static thread_local std::vector<viewEntity_t *> preEvalEntities;
+		preEvalEntities.clear();
+		preEvalEntities.reserve( numViewEntities );
+		for ( int i = static_cast<int>( numViewEntities ) - 1; i >= 0; --i ) {
+			viewEntity_t *vEntity = sortedEntities[i];
+			if ( vEntity->scissorRect.IsEmpty() ) {
+				continue;
+			}
+			idRenderEntityLocal *def = vEntity->entityDef;
+			if ( def->parms.referenceSoundHandle != 0 || def->parms.referenceShader != NULL ) {
+				continue;
+			}
+			if ( def->dynamicModel != NULL || ( def->parms.hModel != NULL && def->parms.hModel->IsDynamicModel() == DM_STATIC ) ) {
+				preEvalEntities.push_back( vEntity );
+			}
+		}
+		if ( preEvalEntities.size() >= 64 ) {
+			R_RenderThread_SyncFrontEnd( "frame memory" );
+			const idMaterial *globalOverride = tr.primaryRenderView.globalMaterial;
+			if ( globalOverride == NULL && r_materialOverride.GetString()[0] != '\0' ) {
+				globalOverride = declManager->FindMaterial( r_materialOverride.GetString() );
+			}
+			ambientShaderPreEvalBatch_t evalBatch;
+			evalBatch.entities = preEvalEntities.data();
+			evalBatch.globalOverrideMaterial = globalOverride;
+			evalBatch.cullMode = r_useCulling.GetInteger();
+			evalBatch.singleSurface = r_singleSurface.GetInteger();
+			evalBatch.disableEntityCulling = R_ShouldDisableEntityCullingForLevelshot();
+			common->RunFrameParallelForNamed( static_cast<int>( preEvalEntities.size() ),
+				R_ParallelAmbientShaderEvalJob, &evalBatch, 16, JOB_LANE_FOREGROUND, "AmbientEval", JOB_TRACE_CAT_RENDER );
+		}
+	}
+
 	for ( int i = static_cast<int>( numViewEntities ) - 1; i >= 0; --i ) {
 		viewEntity_t *vEntity = sortedEntities[i];
 
-		// An entity that is in the view only to cast a shadow has an empty
-		// rectangle already; intersecting anything into it leaves it empty,
-		// so its bounds are not projected.
-		if ( useEntityScissors && !vEntity->scissorRect.IsEmpty() ) {
-			// calculate the screen area covered by the entity
-			idScreenRect scissorRect = R_CalcEntityScissorRectangle( vEntity );
-			// intersect with the portal crossing scissor rectangle
-			vEntity->scissorRect.Intersect( scissorRect );
+		if ( !scissorsAlreadyComputed ) {
+			// An entity that is in the view only to cast a shadow has an empty
+			// rectangle already; intersecting anything into it leaves it empty,
+			// so its bounds are not projected.
+			if ( useEntityScissors && !vEntity->scissorRect.IsEmpty() ) {
+				// calculate the screen area covered by the entity
+				idScreenRect scissorRect = R_CalcEntityScissorRectangle( vEntity );
+				// intersect with the portal crossing scissor rectangle
+				vEntity->scissorRect.Intersect( scissorRect );
 
-			if ( showEntityScissors ) {
-				R_ShowColoredScreenRect( vEntity->scissorRect, vEntity->entityDef->index );
+				if ( showEntityScissors ) {
+					R_ShowColoredScreenRect( vEntity->scissorRect, vEntity->entityDef->index );
+				}
 			}
-		}
 
-		const int viewW = tr.viewDef->viewport.x2 - tr.viewDef->viewport.x1 + 1;
-		const int viewH = tr.viewDef->viewport.y2 - tr.viewDef->viewport.y1 + 1;
-		if ( vEntity->scissorRect.IsEmpty() || viewW <= 0 || viewH <= 0 ) {
-			vEntity->screenCoverage = 0.0f;
-		} else {
-			const float sizeY = static_cast<float>( vEntity->scissorRect.y2 - vEntity->scissorRect.y1 );
-			const float sizeX = static_cast<float>( vEntity->scissorRect.x2 - vEntity->scissorRect.x1 );
-			vEntity->screenCoverage = 0.5f * ( sizeY / static_cast<float>( viewH ) + sizeX / static_cast<float>( viewW ) );
-		}
+			if ( vEntity->scissorRect.IsEmpty() || viewW <= 0 || viewH <= 0 ) {
+				vEntity->screenCoverage = 0.0f;
+			} else {
+				const float sizeY = static_cast<float>( vEntity->scissorRect.y2 - vEntity->scissorRect.y1 );
+				const float sizeX = static_cast<float>( vEntity->scissorRect.x2 - vEntity->scissorRect.x1 );
+				vEntity->screenCoverage = 0.5f * ( sizeY / static_cast<float>( viewH ) + sizeX / static_cast<float>( viewW ) );
+			}
 
-		if ( lodEntities && vEntity->screenCoverage < lodEntitiesPercent ) {
-			vEntity->scissorRect.Clear();
+			if ( lodEntities && vEntity->screenCoverage < lodEntitiesPercent ) {
+				vEntity->scissorRect.Clear();
+			}
 		}
 
 		// add the ambient surface if it has a visible rectangle
 		if ( !vEntity->scissorRect.IsEmpty() ) {
-			model = R_EntityDefDynamicModel( vEntity->entityDef );
+			model = ( !prewarmedHandled.empty() && prewarmedHandled[i] != 0 )
+				? prewarmedModels[i]
+				: R_EntityDefDynamicModel( vEntity->entityDef );
 			if ( model == NULL || model->NumSurfaces() <= 0 ) {
 				continue;
 			}

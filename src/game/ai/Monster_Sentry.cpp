@@ -256,7 +256,14 @@ rvMonsterSentry::OnDeath
 void rvMonsterSentry::OnDeath ( void ) {
 	strafeTime = 0;
 	idAI::OnDeath ( );
-	
+
+	// The Sentry's gib effect carries the explosion and debris. Start it at
+	// the body joint while the flight origin is still below the model.
+	// On a gibbing hit idActor::Damage already schedules it after Killed.
+	if ( !gibbed ) {
+		gameLocal.PlayEffect( spawnArgs, "fx_gib", GetChestPosition(), GetPhysics()->GetAxis() );
+	}
+
 	Explode ( true );
 }
 

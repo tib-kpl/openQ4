@@ -30,7 +30,11 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include "FrameMemoryArena.h"
 #include "EmissiveFillLights.h"
+#include "OcclusionCulling.h"
+#include "TransparencyBatch.h"
+#include <atomic>
 #include "RayTracingScene.h"
 #include "LevelShotDepth.h"
 #include "RendererMetrics.h"
@@ -185,7 +189,7 @@ viewport, and that Intersect takes the min either way. The one pixel of slack
 matches idScreenRect::Expand.
 ======================
 */
-static int r_screenRectClampReports = 0;
+static std::atomic<int> r_screenRectClampReports( 0 );
 
 static short R_ClampedScreenCoord( float coord, int dimension, bool &clamped ) {
 	const float low = -1.0f;
@@ -241,13 +245,15 @@ idScreenRect R_ScreenRectFromViewFrustumBounds( const idBounds &bounds ) {
 	// wrapped into a plausible-looking rect instead of an obviously broken one.
 	// If the frozen-frame bug reproduces without these lines in the log, the
 	// cause is somewhere else and this fix is not it.
-	if ( clamped && r_screenRectClampReports < 8 ) {
-		r_screenRectClampReports++;
-		common->Printf( "R_ScreenRectFromViewFrustumBounds: bounds out of range, clamped -- "
-				"y %f..%f z %f..%f, viewport %ix%i, rect %i,%i..%i,%i\n",
-				bounds[0].y, bounds[1].y, bounds[0].z, bounds[1].z,
-				width, height,
-				screenRect.x1, screenRect.y1, screenRect.x2, screenRect.y2 );
+	if ( clamped && !R_FrameAlloc_OnWorkerThread()
+			&& r_screenRectClampReports.load( std::memory_order_relaxed ) < 8 ) {
+		if ( r_screenRectClampReports.fetch_add( 1, std::memory_order_relaxed ) < 8 ) {
+			common->Printf( "R_ScreenRectFromViewFrustumBounds: bounds out of range, clamped -- "
+					"y %f..%f z %f..%f, viewport %ix%i, rect %i,%i..%i,%i\n",
+					bounds[0].y, bounds[1].y, bounds[0].z, bounds[1].z,
+					width, height,
+					screenRect.x1, screenRect.y1, screenRect.x2, screenRect.y2 );
+		}
 	}
 
 	// An oblique near plane makes depth depend on more than eye z; the rect
@@ -327,6 +333,9 @@ void R_AdvanceFrameData( void ) {
 	for ( frameMemoryBlock_t *block = frameData->memory; block; block = block->next ) {
 		block->used = 0;
 	}
+	if ( frameData->workerArenas != NULL ) {
+		frameData->workerArenas->Reset();
+	}
 	R_ClearCommandChain();
 }
 
@@ -350,6 +359,10 @@ void R_ShutdownFrameData( void ) {
 		frameData_t *frame = smpFrames[i];
 		if ( frame == NULL ) {
 			continue;
+		}
+		if ( frame->workerArenas != NULL ) {
+			delete frame->workerArenas;
+			frame->workerArenas = NULL;
 		}
 		for ( frameMemoryBlock_t *block = frame->memory; block; ) {
 			frameMemoryBlock_t *next = block->next;
@@ -376,6 +389,7 @@ void R_InitFrameData( void ) {
 		block->used = 0;
 		block->next = NULL;
 		frame->memory = frame->alloc = block;
+		frame->workerArenas = new openq4::FrameMemoryArenaPool();
 		frame->slot = i;
 		smpFrames[i] = frame;
 	}
@@ -400,6 +414,9 @@ int R_CountFrameData( void ) {
 		if ( block == frame->alloc ) {
 			break;
 		}
+	}
+	if ( frame->workerArenas != NULL ) {
+		count += frame->workerArenas->TotalUsed();
 	}
 
 	// note if this is a new highwater mark
@@ -462,8 +479,39 @@ static bool R_GeoShadowsEnabled( void ) {
 	return r_shadows.GetBool();
 }
 
+static thread_local int r_frameAllocWorkerSlot = -1;
+static std::atomic<int> r_parallelTangentIndexes( 0 );
+
+int R_FrameAlloc_EnterWorker( int workerSlot ) {
+	const int prev = r_frameAllocWorkerSlot;
+	r_frameAllocWorkerSlot = workerSlot;
+	return prev;
+}
+
+void R_FrameAlloc_LeaveWorker( int previousSlot ) {
+	r_frameAllocWorkerSlot = previousSlot;
+}
+
+bool R_FrameAlloc_OnWorkerThread( void ) {
+	return r_frameAllocWorkerSlot >= 0;
+}
+
+bool R_ParallelFrontEndEnabled( void ) {
+	return r_parallelFrontEnd.GetBool()
+		&& common != NULL
+		&& common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) > 0;
+}
+
+void R_FlushParallelTangentIndexCount( void ) {
+	const int delta = r_parallelTangentIndexes.exchange( 0, std::memory_order_relaxed );
+	if ( delta != 0 ) {
+		tr.pc.c_tangentIndexes += delta;
+	}
+}
+
 static void R_GeoCountTangentIndexes( int amount ) {
 	if ( R_RenderThread_OnRenderThread() ) { R_BackEndFrameData()->backendTangentIndexes += amount; return; }
+	if ( r_frameAllocWorkerSlot >= 0 ) { r_parallelTangentIndexes.fetch_add( amount, std::memory_order_relaxed ); return; }
 	tr.pc.c_tangentIndexes += amount;
 }
 
@@ -580,10 +628,6 @@ void *R_FrameAlloc( int bytes ) {
 	frameMemoryBlock_t	*block;
 	void			*buf;
 
-	// a frame on the render thread owns frame memory until it completes;
-	// the backend's own allocations run on that thread
-	R_RenderThread_SyncFrontEnd( "frame memory" );
-
 	// A negative size (an overflowed count*sizeof in a caller) would round to a
 	// still-negative value, pass the first-fit test below, rewind block->used,
 	// and silently hand back overlapping live memory. Reject it, and fold the
@@ -592,6 +636,22 @@ void *R_FrameAlloc( int bytes ) {
 	if ( bytes < 0 || bytes > idMath::INT_MAX - 16 ) {
 		common->FatalError( "R_FrameAlloc: invalid size %i", bytes );
 	}
+
+	// Parallel front-end worker waves (REN-31): the caller synced the front-end
+	// once before launching the wave, and each active worker allocates lock-free
+	// from its own cache-line-isolated arena attached to the current frameData.
+	const int workerSlot = r_frameAllocWorkerSlot;
+	if ( workerSlot >= 0 && !R_RenderThread_OnRenderThread() ) {
+		frame = frameData;
+		if ( frame != NULL && frame->workerArenas != NULL ) {
+			return frame->workerArenas->Alloc( workerSlot, bytes );
+		}
+	}
+
+	// a frame on the render thread owns frame memory until it completes;
+	// the backend's own allocations run on that thread
+	R_RenderThread_SyncFrontEnd( "frame memory" );
+
 	bytes = (bytes+16)&~15;
 	// see if it can be satisfied in the current block
 	frame = R_BackEndFrameData();
@@ -659,6 +719,9 @@ bool R_FrameMemoryContains( const void *data ) {
 			// later blocks hold nothing from this frame
 			break;
 		}
+	}
+	if ( frame->workerArenas != NULL && frame->workerArenas->Contains( data ) ) {
+		return true;
 	}
 	return false;
 }
@@ -819,8 +882,7 @@ Performs quick test before expensive test
 Returns true if the box is outside the given global frustum, (positive sides are out)
 =================
 */
-bool R_CullLocalBox( const idBounds &bounds, const float modelMatrix[16], int numPlanes, const idPlane *planes ) {
-	const int cullMode = r_useCulling.GetInteger();
+bool R_CullLocalBoxNoStats( const idBounds &bounds, const float modelMatrix[16], int numPlanes, const idPlane *planes, int cullMode, int &boxCullIn, int &boxCullOut ) {
 	if ( cullMode == 0 ) {
 		return false;
 	}
@@ -849,13 +911,22 @@ bool R_CullLocalBox( const idBounds &bounds, const float modelMatrix[16], int nu
 			idMath::Fabs( normal * axisY ) +
 			idMath::Fabs( normal * axisZ );
 		if ( frust.Distance( worldCenter ) > projectedRadius ) {
-			tr.pc.c_box_cull_out++;
+			boxCullOut++;
 			return true;
 		}
 	}
 
-	tr.pc.c_box_cull_in++;
+	boxCullIn++;
 	return false;
+}
+
+bool R_CullLocalBox( const idBounds &bounds, const float modelMatrix[16], int numPlanes, const idPlane *planes ) {
+	int cullIn = 0;
+	int cullOut = 0;
+	const bool culled = R_CullLocalBoxNoStats( bounds, modelMatrix, numPlanes, planes, r_useCulling.GetInteger(), cullIn, cullOut );
+	tr.pc.c_box_cull_in += cullIn;
+	tr.pc.c_box_cull_out += cullOut;
+	return culled;
 }
 
 /*
@@ -1535,6 +1606,8 @@ void R_RenderView( viewDef_t *parms ) {
 		return;
 	}
 
+	idScopedJobTimeline frontEndScope( "FrontEnd", JOB_TRACE_CAT_RENDER );
+
 	tr.viewCount++;
 
 	// save view in case we are a subview
@@ -1543,6 +1616,7 @@ void R_RenderView( viewDef_t *parms ) {
 	tr.viewDef = parms;
 	parms->hasSubviewSurfaces = false;
 	parms->emissiveFillGuiRecords = NULL;
+	parms->transparencyOverdrawOverlay = NULL;
 
 	tr.sortOffset = 0;
 
@@ -1619,6 +1693,9 @@ void R_RenderView( viewDef_t *parms ) {
 
 	// constrain the view frustum to the view lights and entities
 	R_ConstrainViewFrustum();
+	if ( r_occlusionCulling.GetInteger() > 0 ) {
+		R_Occlusion_CullViewFrontEnd( tr.viewDef );
+	}
 	if ( reportViewBuildTimes ) {
 		const int now = Sys_Milliseconds();
 		viewBuildConstrainMsec = now - viewBuildLastMark;
@@ -1683,6 +1760,9 @@ void R_RenderView( viewDef_t *parms ) {
 
 	// sort all the ambient surfaces for translucency ordering
 	R_SortDrawSurfs();
+	if ( R_TransparencyBatch_Active( tr.viewDef ) ) {
+		R_TransparencyBatch_ProcessView( tr.viewDef );
+	}
 	if ( globalImages->PendingMipStreams() > 0 && tr.viewDef != NULL ) {
 		const idVec3 viewOrg = tr.viewDef->renderView.vieworg;
 		const uint32_t visFrame = static_cast<uint32_t>( tr.frameCount );
@@ -1748,6 +1828,9 @@ void R_RenderView( viewDef_t *parms ) {
 	R_AddSpecialEffects( parms );
 	R_RayTracing_BuildSceneSet( parms );
 	R_AddDrawViewCmd( parms );
+	if ( !parms->isSubview && parms == tr.primaryView ) {
+		R_Occlusion_MaybePrintPeriodicStats( tr.frameCount );
+	}
 	if ( reportViewBuildTimes ) {
 		const int now = Sys_Milliseconds();
 		viewBuildCommandMsec = now - viewBuildLastMark;

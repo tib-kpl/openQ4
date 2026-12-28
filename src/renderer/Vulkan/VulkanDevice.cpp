@@ -82,6 +82,27 @@ static idCVar r_vkGpuPipelineStatistics( "r_vkGpuPipelineStatistics", "0", CVAR_
 	"enable optional projected-shadow pipeline counters in r_vkGpuPhaseProfile; set before renderer startup" );
 static idCVar r_vkDedicatedTransferQueue( "r_vkDedicatedTransferQueue", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE,
 	"opt-in: submit Vulkan whole-texture uploads on a dedicated DMA transfer queue when the GPU exposes one (0 uses the graphics queue, faster during idle-GPU level loads; applies on renderer restart)" );
+static idCVar r_vkParallelRecord( "r_vkParallelRecord", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE,
+	"enable multi-threaded Vulkan secondary command buffer recording on CORE-18 frame jobs (0 = primary-buffer rollback; VK-09)" );
+static idCVar r_vkParallelRecordMinDraws( "r_vkParallelRecordMinDraws", "384", CVAR_RENDERER | CVAR_INTEGER,
+	"minimum draw items in a pass before fanning out Vulkan secondary command buffer recording across worker pools (VK-09)", 2, 4096 );
+static idCVar r_vkParallelRecordMaxWorkers( "r_vkParallelRecordMaxWorkers", "4", CVAR_RENDERER | CVAR_INTEGER,
+	"maximum concurrent Vulkan secondary command buffer recording buckets per pass (1..16; clamped to job system workers; VK-09)", 1, 16 );
+static idCVar r_vkAsyncCompute( "r_vkAsyncCompute", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE,
+	"enable dedicated Vulkan async compute queue overlap via timeline semaphores when exposed by the adapter (0 = single graphics queue rollback; VK-09)" );
+static idCVar r_vkAsyncComputeSSAO( "r_vkAsyncComputeSSAO", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE,
+	"overlap GTAO/SSAO depth-pack, occlusion, and bilateral filter on the dedicated async compute queue while raster shadow/lighting passes run (VK-09)" );
+static idCVar r_vkAsyncComputeSkinning( "r_vkAsyncComputeSkinning", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE,
+	"dispatch Vulkan GPU skinning compute workloads on the dedicated async compute queue via timeline semaphores (VK-09)" );
+static idCVar r_vkAsyncComputeRT( "r_vkAsyncComputeRT", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE,
+	"dispatch Vulkan ray-tracing BLAS/TLAS builds/refits and light-grid compute on the dedicated async compute queue via timeline semaphores (VK-09)" );
+
+static std::mutex vkProfilerStatsMutex;
+static vkParallelRecordStats_t vkParallelStats;
+static vkAsyncComputeStats_t vkAsyncStats;
+static uint64_t vkLastGlobalSSAOComputeValue = 0;
+static uint64_t vkLastWaitedGlobalSSAOValue = 0;
+static uint64_t vkPendingPriorFrameSSAOWait = 0;
 static idCVar r_vkDiagnosticCheckpoints( "r_vkDiagnosticCheckpoints", "0", CVAR_RENDERER | CVAR_BOOL,
 	"diagnostic: record GPU command-buffer breadcrumbs (VK_NV_device_diagnostic_checkpoints) and dump active queue checkpoints on VK_ERROR_DEVICE_LOST; applies on Vulkan device restart (vid_restart)" );
 static idCVar r_vkPipelineExecutableInfo( "r_vkPipelineExecutableInfo", "0", CVAR_RENDERER | CVAR_INTEGER,
@@ -3147,7 +3168,12 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 			&& selected.hasDedicatedTransferQueue
 			&& vrDevice < 0
 			&& selected.transferQueueFamily != vkCtx.graphicsQueueFamily;
-	VkDeviceQueueCreateInfo qci[ 2 ];
+	const bool wantDedicatedCompute = selected.hasDedicatedComputeQueue
+			&& selected.hasTimelineSemaphore
+			&& vrDevice < 0
+			&& selected.computeQueueFamily != vkCtx.graphicsQueueFamily
+			&& ( !wantDedicatedTransfer || selected.computeQueueFamily != selected.transferQueueFamily );
+	VkDeviceQueueCreateInfo qci[ 3 ];
 	memset( qci, 0, sizeof( qci ) );
 	uint32_t queueInfoCount = 0;
 	qci[ queueInfoCount ].sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
@@ -3158,6 +3184,13 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 	if ( wantDedicatedTransfer ) {
 		qci[ queueInfoCount ].sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
 		qci[ queueInfoCount ].queueFamilyIndex = selected.transferQueueFamily;
+		qci[ queueInfoCount ].queueCount = 1;
+		qci[ queueInfoCount ].pQueuePriorities = &queuePriority;
+		queueInfoCount++;
+	}
+	if ( wantDedicatedCompute ) {
+		qci[ queueInfoCount ].sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+		qci[ queueInfoCount ].queueFamilyIndex = selected.computeQueueFamily;
 		qci[ queueInfoCount ].queueCount = 1;
 		qci[ queueInfoCount ].pQueuePriorities = &queuePriority;
 		queueInfoCount++;
@@ -3289,6 +3322,42 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 	VkPhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures;
 	memset( &rayQueryFeatures, 0, sizeof( rayQueryFeatures ) );
 	rayQueryFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+	bool enableDescriptorIndexing = false;
+	vkCtx.maxBindlessSampledImages = 0u;
+	vkCtx.fragmentSubgroupArithmeticSupported = false;
+	if ( selected.hasDescriptorIndexing ) {
+		VkPhysicalDeviceDescriptorIndexingProperties diProps;
+		memset( &diProps, 0, sizeof( diProps ) );
+		diProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES;
+		VkPhysicalDeviceSubgroupProperties sgProps;
+		memset( &sgProps, 0, sizeof( sgProps ) );
+		sgProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+		diProps.pNext = &sgProps;
+		VkPhysicalDeviceProperties2 diPropsQuery;
+		memset( &diPropsQuery, 0, sizeof( diPropsQuery ) );
+		diPropsQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+		diPropsQuery.pNext = &diProps;
+		vkGetPhysicalDeviceProperties2( vkCtx.physicalDevice, &diPropsQuery );
+
+		vkCtx.fragmentSubgroupArithmeticSupported =
+				( sgProps.supportedStages & VK_SHADER_STAGE_FRAGMENT_BIT ) != 0u
+				&& ( sgProps.supportedOperations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT ) != 0u;
+
+		uint32_t maxUab = Min( diProps.maxDescriptorSetUpdateAfterBindSampledImages,
+				diProps.maxDescriptorSetUpdateAfterBindSamplers );
+		maxUab = Min( maxUab, diProps.maxPerStageDescriptorUpdateAfterBindSampledImages );
+		maxUab = Min( maxUab, diProps.maxPerStageDescriptorUpdateAfterBindSamplers );
+		vkCtx.maxBindlessSampledImages = maxUab;
+		if ( maxUab >= 384u ) {
+			enableDescriptorIndexing = true;
+			features12.descriptorIndexing = VK_TRUE;
+			features12.runtimeDescriptorArray = VK_TRUE;
+			features12.descriptorBindingPartiallyBound = VK_TRUE;
+			features12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+			features12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+		}
+	}
+
 	bool enableRayTracing = false;
 	vkCtx.rtSubgroupBallotSupported = false;
 	vkCtx.rtBlueNoiseFormat = VK_FORMAT_UNDEFINED;
@@ -3483,7 +3552,8 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 		common->Printf( "Vulkan: presented-frame timing %s\n", presentTiming ? "enabled (VK_KHR_present_wait)" : "unavailable on this device" );
 	}
 	const bool enableLowLatency2 = candidateLowLatency2 && enablePresentId;
-	if ( enableLowLatency2 ) {
+	const bool enableTimelineSemaphore = selected.hasTimelineSemaphore && ( enableLowLatency2 || wantDedicatedCompute );
+	if ( enableTimelineSemaphore ) {
 		features12.timelineSemaphore = VK_TRUE;
 	}
 
@@ -3501,7 +3571,11 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 		enableAntiLag = antiLagFeatures.antiLag == VK_TRUE;
 	}
 
-	const bool enableFeatures12 = enableCoreShaderOutputLayer || enableRayTracing || enableLowLatency2;
+	const bool enableDrawIndirectCount = selected.hasDrawIndirectCount;
+	if ( enableDrawIndirectCount ) {
+		features12.drawIndirectCount = VK_TRUE;
+	}
+	const bool enableFeatures12 = enableCoreShaderOutputLayer || enableDescriptorIndexing || enableRayTracing || enableTimelineSemaphore || enableDrawIndirectCount;
 	if ( enableFeatures12 && selected.hasShaderViewportIndexLayer ) {
 		// VUID-VkDeviceCreateInfo-ppEnabledExtensionNames-02835: when
 		// VK_EXT_shader_viewport_index_layer is enabled alongside Vulkan12Features,
@@ -3665,6 +3739,9 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 	features2.features.largePoints = supported.largePoints;
 	// r_showShadows 1/3 draws the volumes as wireframe, like GLS_POLYMODE_LINE
 	features2.features.fillModeNonSolid = supported.fillModeNonSolid;
+	// REN-16: GPU-driven multi-draw indirect and gl_InstanceIndex base-instance addressing
+	features2.features.multiDrawIndirect = supported.multiDrawIndirect;
+	features2.features.drawIndirectFirstInstance = supported.drawIndirectFirstInstance;
 	vkCtx.depthClampSupported = supported.depthClamp == VK_TRUE;
 
 	// OpenGL-convention clip depth in hardware. Remapping each projection's
@@ -3749,8 +3826,31 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 	volkLoadDevice( vkCtx.device );
 	vkCtx.depthClipNegativeOneToOne = depthClipControl;
 	vkCtx.bufferDeviceAddressEnabled = enableRayTracing;
-	vkCtx.descriptorIndexingEnabled = enableRayTracing;
+	vkCtx.descriptorIndexingEnabled = enableDescriptorIndexing || enableRayTracing;
 	vkCtx.scalarBlockLayoutEnabled = enableRayTracing && selected.hasScalarBlockLayout;
+	vkCtx.multiDrawIndirectSupported = supported.multiDrawIndirect == VK_TRUE;
+	vkCtx.drawIndirectFirstInstanceSupported = supported.drawIndirectFirstInstance == VK_TRUE;
+	vkCtx.drawIndirectCountSupported = enableDrawIndirectCount && vkCmdDrawIndexedIndirectCount != NULL;
+	{
+		VkPhysicalDeviceDepthStencilResolveProperties dsResolveProps;
+		memset( &dsResolveProps, 0, sizeof( dsResolveProps ) );
+		dsResolveProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES;
+		VkPhysicalDeviceProperties2 dsPropsQuery;
+		memset( &dsPropsQuery, 0, sizeof( dsPropsQuery ) );
+		dsPropsQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+		dsPropsQuery.pNext = &dsResolveProps;
+		vkGetPhysicalDeviceProperties2( vkCtx.physicalDevice, &dsPropsQuery );
+		vkCtx.depthResolveMaxSupported =
+				( dsResolveProps.supportedDepthResolveModes & VK_RESOLVE_MODE_MAX_BIT ) != 0u;
+	}
+	common->Printf( "Vulkan: descriptor indexing %s (uabBindlessCap=%u)\n",
+			vkCtx.descriptorIndexingEnabled ? "enabled" : "unavailable",
+			vkCtx.maxBindlessSampledImages );
+	common->Printf( "Vulkan: GPU-driven indirect (multiDraw=%d firstInstance=%d indirectCount=%d depthResolveMax=%d)\n",
+			vkCtx.multiDrawIndirectSupported ? 1 : 0,
+			vkCtx.drawIndirectFirstInstanceSupported ? 1 : 0,
+			vkCtx.drawIndirectCountSupported ? 1 : 0,
+			vkCtx.depthResolveMaxSupported ? 1 : 0 );
 	vkCtx.rayTracingSupported = enableRayTracing
 			&& vkCreateAccelerationStructureKHR != NULL
 			&& vkDestroyAccelerationStructureKHR != NULL
@@ -3844,6 +3944,19 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 			VK_Debug_SetObjectName( VK_OBJECT_TYPE_QUEUE, (uint64_t)vkCtx.transferQueue, "openQ4.transferQueue" );
 		}
 	}
+	vkCtx.computeQueueFamily = wantDedicatedCompute ? selected.computeQueueFamily : vkCtx.graphicsQueueFamily;
+	vkCtx.computeTimestampValidBits = wantDedicatedCompute ? selected.computeTimestampValidBits : vkCtx.graphicsTimestampValidBits;
+	vkCtx.computeQueue = VK_NULL_HANDLE;
+	vkCtx.timelineSemaphoreEnabled = enableTimelineSemaphore
+			&& vkWaitSemaphores != NULL
+			&& vkGetSemaphoreCounterValue != NULL;
+	vkCtx.dedicatedComputeQueueActive = false;
+	if ( wantDedicatedCompute && vkCtx.timelineSemaphoreEnabled ) {
+		vkGetDeviceQueue( vkCtx.device, vkCtx.computeQueueFamily, 0, &vkCtx.computeQueue );
+		if ( vkCtx.computeQueue != VK_NULL_HANDLE ) {
+			VK_Debug_SetObjectName( VK_OBJECT_TYPE_QUEUE, (uint64_t)vkCtx.computeQueue, "openQ4.computeQueue" );
+		}
+	}
 	VK_Debug_SetObjectName( VK_OBJECT_TYPE_DEVICE, (uint64_t)vkCtx.device, "openQ4.device" );
 	VK_Debug_SetObjectName( VK_OBJECT_TYPE_QUEUE, (uint64_t)vkCtx.graphicsQueue, "openQ4.graphicsQueue" );
 
@@ -3873,6 +3986,173 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 	}
 	for ( int i = 0; i < VK_FRAMES_IN_FLIGHT; i++ ) {
 		VK_Debug_SetObjectName( VK_OBJECT_TYPE_COMMAND_BUFFER, (uint64_t)vkCtx.commandBuffers[ i ], va( "openQ4.frameCmd[%d]", i ) );
+	}
+
+	// Pre-allocate bounded mid-frame split graphics primary command buffers
+	// for async compute handoffs (VK-09).
+	for ( int i = 0; i < VK_FRAMES_IN_FLIGHT; i++ ) {
+		VkCommandBufferAllocateInfo splitAlloc;
+		memset( &splitAlloc, 0, sizeof( splitAlloc ) );
+		splitAlloc.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+		splitAlloc.commandPool = vkCtx.commandPool;
+		splitAlloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+		splitAlloc.commandBufferCount = VK_MAX_GFX_SPLIT_SEGMENTS;
+		if ( vkAllocateCommandBuffers( vkCtx.device, &splitAlloc, vkCtx.splitCommandBuffers[ i ] ) != VK_SUCCESS ) {
+			memset( vkCtx.splitCommandBuffers[ i ], 0, sizeof( vkCtx.splitCommandBuffers[ i ] ) );
+			common->Warning( "Vulkan: split graphics command buffer allocation failed; mid-frame async compute splits disabled" );
+			break;
+		}
+		for ( uint32_t s = 0; s < VK_MAX_GFX_SPLIT_SEGMENTS; ++s ) {
+			VK_Debug_SetObjectName( VK_OBJECT_TYPE_COMMAND_BUFFER,
+					(uint64_t)vkCtx.splitCommandBuffers[ i ][ s ], va( "openQ4.frameSplitCmd[%d][%u]", i, s ) );
+		}
+	}
+
+	// Per-worker, per-frame-slot command pools for multi-threaded secondary
+	// command buffer recording (VK-09). Secondary buffers themselves are lazily
+	// allocated in small chunks up to VK_MAX_SECONDARY_CMDS_PER_WORKER and
+	// reset via vkResetCommandPool once per slot fence retirement.
+	vkParallelStats.Reset();
+	vkParallelStats.totalSecondaryCmdsAllocated = 0;
+	vkAsyncStats.Reset();
+	vkLastGlobalSSAOComputeValue = 0;
+	vkLastWaitedGlobalSSAOValue = 0;
+	vkPendingPriorFrameSSAOWait = 0;
+	{
+		const uint32_t jobSlots = ( common != NULL ) ? common->GetMaxJobWorkerSlots() : 2u;
+		const uint32_t poolCount = Min( VK_MAX_PARALLEL_RECORD_WORKERS, Max( 2u, jobSlots ) );
+		bool poolsOk = true;
+		for ( int slot = 0; slot < VK_FRAMES_IN_FLIGHT && poolsOk; ++slot ) {
+			for ( uint32_t w = 0; w < poolCount; ++w ) {
+				VkCommandPoolCreateInfo wcpci;
+				memset( &wcpci, 0, sizeof( wcpci ) );
+				wcpci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+				wcpci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+				wcpci.queueFamilyIndex = vkCtx.graphicsQueueFamily;
+				if ( vkCreateCommandPool( vkCtx.device, &wcpci, NULL,
+						&vkCtx.workerCommandPools[ slot ][ w ].pool ) != VK_SUCCESS ) {
+					poolsOk = false;
+					break;
+				}
+				VK_Debug_SetObjectName( VK_OBJECT_TYPE_COMMAND_POOL,
+						(uint64_t)vkCtx.workerCommandPools[ slot ][ w ].pool,
+						va( "openQ4.workerPool[%d][%u]", slot, w ) );
+			}
+		}
+		if ( poolsOk ) {
+			vkCtx.workerCommandPoolCount = poolCount;
+			common->Printf( "Vulkan: parallel secondary recording ready (%u per-worker pools x %d slots, cap %u cmds/worker, r_vkParallelRecord=%d)\n",
+					vkCtx.workerCommandPoolCount, VK_FRAMES_IN_FLIGHT, VK_MAX_SECONDARY_CMDS_PER_WORKER,
+					r_vkParallelRecord.GetBool() ? 1 : 0 );
+		} else {
+			for ( int slot = 0; slot < VK_FRAMES_IN_FLIGHT; ++slot ) {
+				for ( uint32_t w = 0; w < VK_MAX_PARALLEL_RECORD_WORKERS; ++w ) {
+					if ( vkCtx.workerCommandPools[ slot ][ w ].pool != VK_NULL_HANDLE ) {
+						vkDestroyCommandPool( vkCtx.device, vkCtx.workerCommandPools[ slot ][ w ].pool, NULL );
+						vkCtx.workerCommandPools[ slot ][ w ].pool = VK_NULL_HANDLE;
+					}
+				}
+			}
+			vkCtx.workerCommandPoolCount = 0;
+			common->Warning( "Vulkan: per-worker command pool creation failed; secondary recording disabled" );
+		}
+	}
+
+	// Dedicated async compute queue pools + Vulkan 1.2 timeline semaphores (VK-09).
+	if ( wantDedicatedCompute && vkCtx.computeQueue != VK_NULL_HANDLE && vkCtx.timelineSemaphoreEnabled ) {
+		bool computeOk = true;
+		VkSemaphoreTypeCreateInfo timelineType;
+		memset( &timelineType, 0, sizeof( timelineType ) );
+		timelineType.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
+		timelineType.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+		timelineType.initialValue = 0;
+		VkSemaphoreCreateInfo timelineInfo;
+		memset( &timelineInfo, 0, sizeof( timelineInfo ) );
+		timelineInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+		timelineInfo.pNext = &timelineType;
+		if ( vkCreateSemaphore( vkCtx.device, &timelineInfo, NULL, &vkCtx.ssaoTimeline ) != VK_SUCCESS
+				|| vkCreateSemaphore( vkCtx.device, &timelineInfo, NULL, &vkCtx.graphicsTimeline ) != VK_SUCCESS ) {
+			computeOk = false;
+		} else {
+			VK_Debug_SetObjectName( VK_OBJECT_TYPE_SEMAPHORE, (uint64_t)vkCtx.ssaoTimeline, "openQ4.ssaoTimeline" );
+			VK_Debug_SetObjectName( VK_OBJECT_TYPE_SEMAPHORE, (uint64_t)vkCtx.graphicsTimeline, "openQ4.graphicsTimeline" );
+		}
+		for ( int slot = 0; slot < VK_FRAMES_IN_FLIGHT && computeOk; ++slot ) {
+			if ( vkCreateSemaphore( vkCtx.device, &timelineInfo, NULL, &vkCtx.asyncComputeTimelines[ slot ] ) != VK_SUCCESS ) {
+				computeOk = false;
+				break;
+			}
+			vkCtx.asyncComputeTimelineValues[ slot ] = 0u;
+			char semName[ 64 ];
+			idStr::snPrintf( semName, sizeof( semName ), "openQ4.asyncComputeTimeline[%d]", slot );
+			VK_Debug_SetObjectName( VK_OBJECT_TYPE_SEMAPHORE, (uint64_t)vkCtx.asyncComputeTimelines[ slot ], semName );
+
+			VkCommandPoolCreateInfo ccpci;
+			memset( &ccpci, 0, sizeof( ccpci ) );
+			ccpci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+			ccpci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+			ccpci.queueFamilyIndex = vkCtx.computeQueueFamily;
+			if ( vkCreateCommandPool( vkCtx.device, &ccpci, NULL, &vkCtx.computeCommandPools[ slot ] ) != VK_SUCCESS ) {
+				computeOk = false;
+				break;
+			}
+			char poolName[ 64 ];
+			idStr::snPrintf( poolName, sizeof( poolName ), "openQ4.asyncComputePool[%d]", slot );
+			VK_Debug_SetObjectName( VK_OBJECT_TYPE_COMMAND_POOL,
+					(uint64_t)vkCtx.computeCommandPools[ slot ], poolName );
+			VkCommandBufferAllocateInfo ccbai;
+			memset( &ccbai, 0, sizeof( ccbai ) );
+			ccbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+			ccbai.commandPool = vkCtx.computeCommandPools[ slot ];
+			ccbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+			ccbai.commandBufferCount = VK_MAX_ASYNC_COMPUTE_BATCHES;
+			if ( vkAllocateCommandBuffers( vkCtx.device, &ccbai, vkCtx.computeCommandBuffers[ slot ] ) != VK_SUCCESS ) {
+				computeOk = false;
+				break;
+			}
+			for ( uint32_t b = 0; b < VK_MAX_ASYNC_COMPUTE_BATCHES; ++b ) {
+				char cmdName[ 64 ];
+				idStr::snPrintf( cmdName, sizeof( cmdName ), "openQ4.asyncComputeCmd[%d][%u]", slot, b );
+				VK_Debug_SetObjectName( VK_OBJECT_TYPE_COMMAND_BUFFER,
+						(uint64_t)vkCtx.computeCommandBuffers[ slot ][ b ], cmdName );
+			}
+			vkCtx.asyncComputeSlots[ slot ].Reset();
+		}
+		if ( computeOk ) {
+			vkCtx.dedicatedComputeQueueActive = true;
+			common->Printf( "Vulkan: dedicated async compute queue active (compute family %u <-> graphics family %u, timeline semaphores ready, r_vkAsyncCompute=%d)\n",
+					vkCtx.computeQueueFamily, vkCtx.graphicsQueueFamily, r_vkAsyncCompute.GetBool() ? 1 : 0 );
+		} else {
+			if ( vkCtx.ssaoTimeline != VK_NULL_HANDLE ) {
+				vkDestroySemaphore( vkCtx.device, vkCtx.ssaoTimeline, NULL );
+				vkCtx.ssaoTimeline = VK_NULL_HANDLE;
+			}
+			if ( vkCtx.graphicsTimeline != VK_NULL_HANDLE ) {
+				vkDestroySemaphore( vkCtx.device, vkCtx.graphicsTimeline, NULL );
+				vkCtx.graphicsTimeline = VK_NULL_HANDLE;
+			}
+			for ( int slot = 0; slot < VK_FRAMES_IN_FLIGHT; ++slot ) {
+				if ( vkCtx.asyncComputeTimelines[ slot ] != VK_NULL_HANDLE ) {
+					vkDestroySemaphore( vkCtx.device, vkCtx.asyncComputeTimelines[ slot ], NULL );
+					vkCtx.asyncComputeTimelines[ slot ] = VK_NULL_HANDLE;
+				}
+				vkCtx.asyncComputeTimelineValues[ slot ] = 0u;
+				if ( vkCtx.computeCommandPools[ slot ] != VK_NULL_HANDLE ) {
+					vkDestroyCommandPool( vkCtx.device, vkCtx.computeCommandPools[ slot ], NULL );
+					vkCtx.computeCommandPools[ slot ] = VK_NULL_HANDLE;
+				}
+				memset( vkCtx.computeCommandBuffers[ slot ], 0, sizeof( vkCtx.computeCommandBuffers[ slot ] ) );
+			}
+			vkCtx.computeQueue = VK_NULL_HANDLE;
+			vkCtx.computeQueueFamily = vkCtx.graphicsQueueFamily;
+			vkCtx.dedicatedComputeQueueActive = false;
+			common->Warning( "Vulkan: dedicated async compute setup failed; falling back to graphics queue" );
+		}
+	} else {
+		common->Printf( "Vulkan: async compute using single-queue graphics fallback (dedicatedCompute=%d timelineSemaphore=%d vr=%d)\n",
+				selected.hasDedicatedComputeQueue ? 1 : 0,
+				vkCtx.timelineSemaphoreEnabled ? 1 : 0,
+				vrDevice >= 0 ? 1 : 0 );
 	}
 
 	// VMA allocator over the volk-loaded entry points
@@ -4113,6 +4393,35 @@ void VK_Device_Shutdown( void ) {
 			vkDestroySemaphore( vkCtx.device, vkCtx.latencySleepSemaphore, NULL );
 			vkCtx.latencySleepSemaphore = VK_NULL_HANDLE;
 		}
+		if ( vkCtx.ssaoTimeline != VK_NULL_HANDLE ) {
+			vkDestroySemaphore( vkCtx.device, vkCtx.ssaoTimeline, NULL );
+			vkCtx.ssaoTimeline = VK_NULL_HANDLE;
+		}
+		if ( vkCtx.graphicsTimeline != VK_NULL_HANDLE ) {
+			vkDestroySemaphore( vkCtx.device, vkCtx.graphicsTimeline, NULL );
+			vkCtx.graphicsTimeline = VK_NULL_HANDLE;
+		}
+		for ( int i = 0; i < VK_FRAMES_IN_FLIGHT; i++ ) {
+			if ( vkCtx.asyncComputeTimelines[ i ] != VK_NULL_HANDLE ) {
+				vkDestroySemaphore( vkCtx.device, vkCtx.asyncComputeTimelines[ i ], NULL );
+				vkCtx.asyncComputeTimelines[ i ] = VK_NULL_HANDLE;
+			}
+			vkCtx.asyncComputeTimelineValues[ i ] = 0u;
+			if ( vkCtx.computeCommandPools[ i ] != VK_NULL_HANDLE ) {
+				vkDestroyCommandPool( vkCtx.device, vkCtx.computeCommandPools[ i ], NULL );
+				vkCtx.computeCommandPools[ i ] = VK_NULL_HANDLE;
+			}
+			for ( uint32_t w = 0; w < VK_MAX_PARALLEL_RECORD_WORKERS; ++w ) {
+				if ( vkCtx.workerCommandPools[ i ][ w ].pool != VK_NULL_HANDLE ) {
+					vkDestroyCommandPool( vkCtx.device, vkCtx.workerCommandPools[ i ][ w ].pool, NULL );
+					vkCtx.workerCommandPools[ i ][ w ].pool = VK_NULL_HANDLE;
+				}
+			}
+		}
+		vkParallelStats.totalSecondaryCmdsAllocated = 0;
+		vkLastGlobalSSAOComputeValue = 0;
+		vkLastWaitedGlobalSSAOValue = 0;
+		vkPendingPriorFrameSSAOWait = 0;
 		for ( int i = 0; i < VK_FRAMES_IN_FLIGHT; i++ ) {
 			if ( vkCtx.acquireSemaphores[ i ] != VK_NULL_HANDLE ) {
 				vkDestroySemaphore( vkCtx.device, vkCtx.acquireSemaphores[ i ], NULL );
@@ -5655,6 +5964,540 @@ void VK_Diagnostics_PrintSummary( void ) {
 			r_vkPipelineExecutableInfo.GetInteger(),
 			static_cast<unsigned int>( pipeCount ),
 			static_cast<unsigned int>( execCount ) );
+}
+
+/*
+===============================================================================
+
+	Multi-threaded secondary command buffer pools & async compute queue (VK-09)
+
+===============================================================================
+*/
+
+bool VK_Device_ParallelRecordActive( void ) {
+	return vkCtx.initialized
+			&& vkCtx.device != VK_NULL_HANDLE
+			&& vkCtx.workerCommandPoolCount >= 2u
+			&& r_vkParallelRecord.GetBool()
+			&& common != NULL
+			&& common->GetParallelWorkerCountForLane( JOB_LANE_FOREGROUND ) >= 1;
+}
+
+int VK_Device_ParallelRecordMinDraws( void ) {
+	return Max( 2, r_vkParallelRecordMinDraws.GetInteger() );
+}
+
+int VK_Device_ParallelRecordMaxWorkers( void ) {
+	const int req = idMath::ClampInt( 1, static_cast<int>( VK_MAX_PARALLEL_RECORD_WORKERS ),
+			r_vkParallelRecordMaxWorkers.GetInteger() );
+	const int poolCap = static_cast<int>( vkCtx.workerCommandPoolCount );
+	return Min( req, poolCap );
+}
+
+bool VK_Device_AcquireWorkerSecondaryCmds( int slot, int bucketCount, VkCommandBuffer *outCmds ) {
+	if ( !vkCtx.initialized || vkCtx.device == VK_NULL_HANDLE || outCmds == NULL
+			|| slot < 0 || slot >= VK_FRAMES_IN_FLIGHT
+			|| bucketCount < 2 || bucketCount > static_cast<int>( vkCtx.workerCommandPoolCount ) ) {
+		return false;
+	}
+	for ( int b = 0; b < bucketCount; ++b ) {
+		const vkWorkerCommandPool_t &pool = vkCtx.workerCommandPools[ slot ][ b ];
+		if ( pool.pool == VK_NULL_HANDLE || pool.usedCount >= VK_MAX_SECONDARY_CMDS_PER_WORKER ) {
+			++vkParallelStats.fallbacksCapacity;
+			return false;
+		}
+	}
+	for ( int b = 0; b < bucketCount; ++b ) {
+		vkWorkerCommandPool_t &pool = vkCtx.workerCommandPools[ slot ][ b ];
+		if ( pool.usedCount >= pool.allocatedCount ) {
+			const uint32_t remaining = VK_MAX_SECONDARY_CMDS_PER_WORKER - pool.allocatedCount;
+			const uint32_t chunk = Min( VK_SECONDARY_CMD_ALLOC_CHUNK, remaining );
+			if ( chunk == 0u ) {
+				++vkParallelStats.fallbacksCapacity;
+				return false;
+			}
+			VkCommandBufferAllocateInfo cbai;
+			memset( &cbai, 0, sizeof( cbai ) );
+			cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+			cbai.commandPool = pool.pool;
+			cbai.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+			cbai.commandBufferCount = chunk;
+			if ( vkAllocateCommandBuffers( vkCtx.device, &cbai, &pool.cmds[ pool.allocatedCount ] ) != VK_SUCCESS ) {
+				++vkParallelStats.fallbacksCapacity;
+				return false;
+			}
+			for ( uint32_t k = 0; k < chunk; ++k ) {
+				// Not va(): its shared ring is not thread-safe and this runs on the render thread.
+				char secName[ 64 ];
+				idStr::snPrintf( secName, sizeof( secName ), "openQ4.workerSecCmd[%d][%d][%u]",
+						slot, b, pool.allocatedCount + k );
+				VK_Debug_SetObjectName( VK_OBJECT_TYPE_COMMAND_BUFFER,
+						(uint64_t)pool.cmds[ pool.allocatedCount + k ], secName );
+			}
+			pool.allocatedCount += chunk;
+			vkParallelStats.totalSecondaryCmdsAllocated += chunk;
+		}
+		outCmds[ b ] = pool.cmds[ pool.usedCount ];
+	}
+	// Commit reservations only after every bucket succeeded.
+	for ( int b = 0; b < bucketCount; ++b ) {
+		vkWorkerCommandPool_t &pool = vkCtx.workerCommandPools[ slot ][ b ];
+		pool.usedCount++;
+		if ( pool.usedCount > vkParallelStats.peakCmdsPerWorkerInSlot ) {
+			vkParallelStats.peakCmdsPerWorkerInSlot = pool.usedCount;
+		}
+	}
+	return true;
+}
+
+void VK_Device_ResetWorkerCommandPools( int slot ) {
+	if ( !vkCtx.initialized || vkCtx.device == VK_NULL_HANDLE
+			|| slot < 0 || slot >= VK_FRAMES_IN_FLIGHT ) {
+		return;
+	}
+	for ( uint32_t w = 0; w < vkCtx.workerCommandPoolCount; ++w ) {
+		vkWorkerCommandPool_t &pool = vkCtx.workerCommandPools[ slot ][ w ];
+		if ( pool.pool != VK_NULL_HANDLE && pool.usedCount > 0u ) {
+			const VkResult res = vkResetCommandPool( vkCtx.device, pool.pool, 0 );
+			if ( res != VK_SUCCESS ) {
+				common->Warning( "Vulkan: vkResetCommandPool failed on worker pool[%d][%u] (%d)",
+						slot, w, static_cast<int>( res ) );
+			}
+			pool.usedCount = 0u;
+		}
+	}
+}
+
+void VK_Device_RecordParallelPassStats( vkParallelPassKind_t kind, int secondaryCount, int drawCount ) {
+	std::lock_guard<std::mutex> lock( vkProfilerStatsMutex );
+	if ( kind >= 0 && kind < VK_PARALLEL_PASS_KIND_COUNT ) {
+		vkParallelStats.passesRecorded[ kind ]++;
+	}
+	if ( secondaryCount > 0 ) {
+		vkParallelStats.secondaryCmdsRecorded += static_cast<uint64_t>( secondaryCount );
+	}
+	if ( drawCount > 0 ) {
+		vkParallelStats.secondaryDrawsRecorded += static_cast<uint64_t>( drawCount );
+	}
+}
+
+void VK_Device_NoteParallelFallback( bool capacity ) {
+	std::lock_guard<std::mutex> lock( vkProfilerStatsMutex );
+	if ( capacity ) {
+		vkParallelStats.fallbacksCapacity++;
+	} else {
+		vkParallelStats.fallbacksThreshold++;
+	}
+}
+
+void VK_Device_SeedSecondaryDynamicState( VkCommandBuffer cmd, VkFrontFace frontFace,
+		VkCullModeFlags cullMode, VkBool32 depthTest, VkBool32 depthWrite, VkCompareOp depthCompare ) {
+	vkCmdSetDepthTestEnable( cmd, depthTest );
+	vkCmdSetDepthWriteEnable( cmd, depthWrite );
+	vkCmdSetDepthCompareOp( cmd, depthCompare );
+	vkCmdSetCullMode( cmd, cullMode );
+	vkCmdSetFrontFace( cmd, frontFace );
+	vkCmdSetDepthBiasEnable( cmd, VK_FALSE );
+	vkCmdSetDepthBias( cmd, 0.0f, 0.0f, 0.0f );
+	if ( vkCtx.depthBoundsSupported ) {
+		vkCmdSetDepthBoundsTestEnable( cmd, VK_FALSE );
+		vkCmdSetDepthBounds( cmd, 0.0f, 1.0f );
+	}
+	vkCmdSetStencilTestEnable( cmd, VK_FALSE );
+	vkCmdSetStencilOp( cmd, VK_STENCIL_FACE_FRONT_AND_BACK, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP,
+			VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS );
+	vkCmdSetStencilCompareMask( cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 255u );
+	vkCmdSetStencilWriteMask( cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 255u );
+	vkCmdSetStencilReference( cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 128u );
+}
+
+bool VK_Device_AsyncComputeActive( void ) {
+	return vkCtx.initialized
+			&& vkCtx.dedicatedComputeQueueActive
+			&& vkCtx.timelineSemaphoreEnabled
+			&& vkCtx.computeQueue != VK_NULL_HANDLE
+			&& vkCtx.asyncComputeTimelines[ 0 ] != VK_NULL_HANDLE
+			&& vkCtx.ssaoTimeline != VK_NULL_HANDLE
+			&& vkCtx.graphicsTimeline != VK_NULL_HANDLE
+			&& r_vkAsyncCompute.GetBool();
+}
+
+bool VK_Device_AsyncComputeSSAOEnabled( void ) {
+	return VK_Device_AsyncComputeActive() && r_vkAsyncComputeSSAO.GetBool();
+}
+
+bool VK_Device_AsyncComputeSkinningEnabled( void ) {
+	return VK_Device_AsyncComputeActive() && r_vkAsyncComputeSkinning.GetBool();
+}
+
+bool VK_Device_AsyncComputeRTEnabled( void ) {
+	return VK_Device_AsyncComputeActive() && r_vkAsyncComputeRT.GetBool();
+}
+
+void VK_Device_ApplyAsyncComputeBufferSharing( VkBufferCreateInfo &bci, uint32_t queueFamilies[ 2 ] ) {
+	if ( !vkCtx.dedicatedComputeQueueActive
+			|| vkCtx.computeQueueFamily == vkCtx.graphicsQueueFamily ) {
+		return;
+	}
+	queueFamilies[ 0 ] = vkCtx.graphicsQueueFamily;
+	queueFamilies[ 1 ] = vkCtx.computeQueueFamily;
+	bci.sharingMode = VK_SHARING_MODE_CONCURRENT;
+	bci.queueFamilyIndexCount = 2u;
+	bci.pQueueFamilyIndices = queueFamilies;
+}
+
+void VK_Device_ApplyAsyncComputeImageSharing( VkImageCreateInfo &ici, uint32_t queueFamilies[ 2 ] ) {
+	if ( !vkCtx.dedicatedComputeQueueActive
+			|| vkCtx.computeQueueFamily == vkCtx.graphicsQueueFamily ) {
+		return;
+	}
+	queueFamilies[ 0 ] = vkCtx.graphicsQueueFamily;
+	queueFamilies[ 1 ] = vkCtx.computeQueueFamily;
+	ici.sharingMode = VK_SHARING_MODE_CONCURRENT;
+	ici.queueFamilyIndexCount = 2u;
+	ici.pQueueFamilyIndices = queueFamilies;
+}
+
+VkCommandBuffer VK_Device_BeginAsyncComputeCmd( int slot ) {
+	if ( !VK_Device_AsyncComputeActive() || vkCtx.presentationBlocked
+			|| slot < 0 || slot >= VK_FRAMES_IN_FLIGHT ) {
+		++vkAsyncStats.fallbacksNoQueue;
+		return VK_NULL_HANDLE;
+	}
+	vkAsyncComputeSlotState_t &state = vkCtx.asyncComputeSlots[ slot ];
+	if ( state.computeCmdUsed >= VK_MAX_ASYNC_COMPUTE_BATCHES ) {
+		++vkAsyncStats.fallbacksBudget;
+		return VK_NULL_HANDLE;
+	}
+	VkCommandBuffer cmd = vkCtx.computeCommandBuffers[ slot ][ state.computeCmdUsed ];
+	if ( cmd == VK_NULL_HANDLE ) {
+		return VK_NULL_HANDLE;
+	}
+	VkCommandBufferBeginInfo cbbi;
+	memset( &cbbi, 0, sizeof( cbbi ) );
+	cbbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+	cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	if ( vkBeginCommandBuffer( cmd, &cbbi ) != VK_SUCCESS ) {
+		return VK_NULL_HANDLE;
+	}
+	state.computeCmdUsed++;
+	return cmd;
+}
+
+uint64_t VK_Device_SubmitAsyncComputeCmd( int slot, VkCommandBuffer computeCmd,
+		uint64_t waitGfxTimelineValue, VkPipelineStageFlags2 waitGfxStage,
+		VkPipelineStageFlags2 signalComputeStage, VkPipelineStageFlags2 gfxConsumeStage,
+		const char *workloadTag, bool waitPriorSlotCompute,
+		VkPipelineStageFlags2 waitPriorComputeStage, bool useSSAOTimeline ) {
+	if ( computeCmd == VK_NULL_HANDLE || !VK_Device_AsyncComputeActive()
+			|| vkCtx.presentationBlocked || slot < 0 || slot >= VK_FRAMES_IN_FLIGHT ) {
+		return 0;
+	}
+	VkSemaphore targetTimeline = useSSAOTimeline
+			? vkCtx.ssaoTimeline : vkCtx.asyncComputeTimelines[ slot ];
+	if ( targetTimeline == VK_NULL_HANDLE ) {
+		return 0;
+	}
+	const VkResult endRes = vkEndCommandBuffer( computeCmd );
+	if ( endRes != VK_SUCCESS ) {
+		VK_Device_BlockPresentation( RDP_RECORD_FAILED, endRes,
+				workloadTag != NULL ? workloadTag : "async compute command end" );
+		return 0;
+	}
+
+	const uint64_t priorComputeVal = ( waitPriorSlotCompute && !useSSAOTimeline )
+			? vkCtx.asyncComputeSlots[ slot ].submittedComputeValue : 0u;
+	const uint64_t signalValue = useSSAOTimeline
+			? VK_AsyncCompute_AdvanceTimeline( vkCtx.ssaoTimelineValue )
+			: VK_AsyncCompute_AdvanceTimeline( vkCtx.asyncComputeTimelineValues[ slot ] );
+
+	VkSemaphoreSubmitInfo waitInfos[ 2 ];
+	memset( waitInfos, 0, sizeof( waitInfos ) );
+	uint32_t waitCount = 0u;
+	if ( waitGfxTimelineValue > 0u ) {
+		waitInfos[ waitCount ].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+		waitInfos[ waitCount ].semaphore = vkCtx.graphicsTimeline;
+		waitInfos[ waitCount ].value = waitGfxTimelineValue;
+		waitInfos[ waitCount ].stageMask = ( waitGfxStage != 0 ) ? waitGfxStage : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+		++waitCount;
+	}
+	if ( priorComputeVal > 0u ) {
+		waitInfos[ waitCount ].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+		waitInfos[ waitCount ].semaphore = vkCtx.asyncComputeTimelines[ slot ];
+		waitInfos[ waitCount ].value = priorComputeVal;
+		waitInfos[ waitCount ].stageMask = ( waitPriorComputeStage != 0 )
+				? waitPriorComputeStage : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+		++waitCount;
+	}
+
+	VkSemaphoreSubmitInfo signalInfo;
+	memset( &signalInfo, 0, sizeof( signalInfo ) );
+	signalInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+	signalInfo.semaphore = targetTimeline;
+	signalInfo.value = signalValue;
+	signalInfo.stageMask = ( signalComputeStage != 0 ) ? signalComputeStage : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+
+	VkCommandBufferSubmitInfo cmdInfo;
+	memset( &cmdInfo, 0, sizeof( cmdInfo ) );
+	cmdInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+	cmdInfo.commandBuffer = computeCmd;
+
+	VkSubmitInfo2 si;
+	memset( &si, 0, sizeof( si ) );
+	si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+	si.waitSemaphoreInfoCount = waitCount;
+	si.pWaitSemaphoreInfos = ( waitCount > 0u ) ? waitInfos : NULL;
+	si.commandBufferInfoCount = 1u;
+	si.pCommandBufferInfos = &cmdInfo;
+	si.signalSemaphoreInfoCount = 1u;
+	si.pSignalSemaphoreInfos = &signalInfo;
+
+	VkResult subRes = VK_SUCCESS;
+	{
+		idScopedJobTimeline asyncSubScope(
+			( workloadTag != NULL && workloadTag[ 0 ] != '\0' ) ? workloadTag : "VkAsyncCompute",
+			JOB_TRACE_CAT_VULKAN, JOB_TRACE_FLAG_ASYNC_GPU );
+		subRes = vkQueueSubmit2( vkCtx.computeQueue, 1u, &si, VK_NULL_HANDLE );
+	}
+	if ( subRes != VK_SUCCESS ) {
+		VK_Device_BlockPresentation( RDP_SUBMIT_FAILED, subRes,
+				workloadTag != NULL ? workloadTag : "async compute queue submit" );
+		return 0;
+	}
+	if ( useSSAOTimeline ) {
+		VK_AsyncCompute_NoteSSAOSubmit( vkCtx.asyncComputeSlots[ slot ], signalValue, gfxConsumeStage );
+	} else {
+		VK_AsyncCompute_NoteComputeSubmit( vkCtx.asyncComputeSlots[ slot ], signalValue, gfxConsumeStage );
+	}
+	{
+		std::lock_guard<std::mutex> lock( vkProfilerStatsMutex );
+		vkAsyncStats.computeSubmits++;
+		vkAsyncStats.timelineSignals++;
+		if ( waitCount > 0u ) {
+			vkAsyncStats.timelineWaits += waitCount;
+		}
+	}
+	return signalValue;
+}
+
+void VK_Device_QueueGfxAsyncComputeWait( int slot, uint64_t computeValue,
+		VkPipelineStageFlags2 gfxStage, bool isSSAOTimeline ) {
+	if ( slot < 0 || slot >= VK_FRAMES_IN_FLIGHT || computeValue == 0u || gfxStage == 0u ) {
+		return;
+	}
+	if ( isSSAOTimeline ) {
+		VK_AsyncCompute_NoteSSAOSubmit( vkCtx.asyncComputeSlots[ slot ], computeValue, gfxStage );
+	} else {
+		VK_AsyncCompute_NoteComputeSubmit( vkCtx.asyncComputeSlots[ slot ], computeValue, gfxStage );
+	}
+}
+
+bool VK_Device_WaitSlotAsyncComputeIdle( int slot ) {
+	if ( !vkCtx.initialized || !vkCtx.dedicatedComputeQueueActive
+			|| slot < 0 || slot >= VK_FRAMES_IN_FLIGHT ) {
+		return true;
+	}
+	const vkAsyncComputeSlotState_t &state = vkCtx.asyncComputeSlots[ slot ];
+	VkSemaphore waitSems[ 2 ];
+	uint64_t waitVals[ 2 ];
+	uint32_t waitCount = 0u;
+	if ( state.submittedComputeValue > 0u && vkCtx.asyncComputeTimelines[ slot ] != VK_NULL_HANDLE ) {
+		uint64_t curVal = 0u;
+		const bool alreadyDone = vkGetSemaphoreCounterValue != NULL
+				&& vkGetSemaphoreCounterValue( vkCtx.device, vkCtx.asyncComputeTimelines[ slot ], &curVal ) == VK_SUCCESS
+				&& curVal >= state.submittedComputeValue;
+		if ( !alreadyDone ) {
+			waitSems[ waitCount ] = vkCtx.asyncComputeTimelines[ slot ];
+			waitVals[ waitCount ] = state.submittedComputeValue;
+			++waitCount;
+		}
+	}
+	if ( state.submittedSSAOValue > 0u && vkCtx.ssaoTimeline != VK_NULL_HANDLE ) {
+		uint64_t curVal = 0u;
+		const bool alreadyDone = vkGetSemaphoreCounterValue != NULL
+				&& vkGetSemaphoreCounterValue( vkCtx.device, vkCtx.ssaoTimeline, &curVal ) == VK_SUCCESS
+				&& curVal >= state.submittedSSAOValue;
+		if ( !alreadyDone ) {
+			waitSems[ waitCount ] = vkCtx.ssaoTimeline;
+			waitVals[ waitCount ] = state.submittedSSAOValue;
+			++waitCount;
+		} else if ( state.submittedSSAOValue > vkLastWaitedGlobalSSAOValue ) {
+			vkLastWaitedGlobalSSAOValue = state.submittedSSAOValue;
+		}
+	}
+	if ( waitCount == 0u ) {
+		return true;
+	}
+	VkSemaphoreWaitInfo wi;
+	memset( &wi, 0, sizeof( wi ) );
+	wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+	wi.semaphoreCount = waitCount;
+	wi.pSemaphores = waitSems;
+	wi.pValues = waitVals;
+	const VkResult waitRes = vkWaitSemaphores( vkCtx.device, &wi, UINT64_MAX );
+	if ( waitRes != VK_SUCCESS ) {
+		VK_Device_BlockPresentation( RDP_WAIT_FAILED, waitRes, "async compute timeline wait" );
+		return false;
+	}
+	if ( state.submittedSSAOValue > vkLastWaitedGlobalSSAOValue ) {
+		vkLastWaitedGlobalSSAOValue = state.submittedSSAOValue;
+	}
+	return true;
+}
+
+void VK_Device_ResetAsyncComputeSlot( int slot ) {
+	if ( !vkCtx.initialized || vkCtx.device == VK_NULL_HANDLE
+			|| slot < 0 || slot >= VK_FRAMES_IN_FLIGHT ) {
+		return;
+	}
+	vkAsyncComputeSlotState_t &state = vkCtx.asyncComputeSlots[ slot ];
+	if ( vkCtx.computeCommandPools[ slot ] != VK_NULL_HANDLE && state.computeCmdUsed > 0u ) {
+		const VkResult res = vkResetCommandPool( vkCtx.device, vkCtx.computeCommandPools[ slot ], 0 );
+		if ( res != VK_SUCCESS ) {
+			common->Warning( "Vulkan: vkResetCommandPool failed on async compute pool[%d] (%d)",
+					slot, static_cast<int>( res ) );
+		}
+	}
+	state.Reset();
+}
+
+void VK_Device_NoteAsyncComputeStat( int kind ) {
+	std::lock_guard<std::mutex> lock( vkProfilerStatsMutex );
+	switch ( kind ) {
+		case 0: vkAsyncStats.ssaoDispatches++; break;
+		case 1: vkAsyncStats.ssaoDepthDirtyInvalidations++; break;
+		case 2: vkAsyncStats.skinningDispatches++; break;
+		case 3: vkAsyncStats.rtPrepareDispatches++; break;
+		case 4: vkAsyncStats.splitGraphicsSubmits++; break;
+		case 5: vkAsyncStats.timelineWaits++; break;
+		case 6: vkAsyncStats.timelineSignals++; break;
+		case 7: vkAsyncStats.clusteredBinDispatches++; break;
+		default: break;
+	}
+}
+
+void VK_Device_ArmPriorFrameSSAOWait( void ) {
+	// Only arm a prior-frame depth-overwrite guard when an async SSAO dispatch
+	// has not yet been waited on by graphicsQueue or retired on the CPU.
+	if ( vkLastGlobalSSAOComputeValue > vkLastWaitedGlobalSSAOValue
+			&& vkLastGlobalSSAOComputeValue > vkPendingPriorFrameSSAOWait ) {
+		vkPendingPriorFrameSSAOWait = vkLastGlobalSSAOComputeValue;
+	}
+}
+
+bool VK_Device_ConsumePriorFrameSSAOWait( uint64_t &outValue ) {
+	if ( vkPendingPriorFrameSSAOWait == 0u
+			|| vkPendingPriorFrameSSAOWait <= vkLastWaitedGlobalSSAOValue ) {
+		vkPendingPriorFrameSSAOWait = 0u;
+		outValue = 0u;
+		return false;
+	}
+	outValue = vkPendingPriorFrameSSAOWait;
+	vkPendingPriorFrameSSAOWait = 0u;
+	return true;
+}
+
+void VK_Device_NoteSSAOComputeWaited( uint64_t value ) {
+	if ( value > vkLastWaitedGlobalSSAOValue ) {
+		vkLastWaitedGlobalSSAOValue = value;
+	}
+	if ( vkPendingPriorFrameSSAOWait <= vkLastWaitedGlobalSSAOValue ) {
+		vkPendingPriorFrameSSAOWait = 0u;
+	}
+}
+
+bool VK_Device_HasUnwaitedSSAOCompute( uint64_t &outValue ) {
+	if ( vkLastGlobalSSAOComputeValue > vkLastWaitedGlobalSSAOValue ) {
+		outValue = vkLastGlobalSSAOComputeValue;
+		return true;
+	}
+	outValue = 0u;
+	return false;
+}
+
+uint64_t VK_Device_LastSSAOComputeValue( void ) {
+	return vkLastGlobalSSAOComputeValue;
+}
+
+void VK_Device_SetLastSSAOComputeValue( int slot, uint64_t value ) {
+	if ( slot >= 0 && slot < VK_FRAMES_IN_FLIGHT && value > vkCtx.asyncComputeSlots[ slot ].submittedSSAOValue ) {
+		vkCtx.asyncComputeSlots[ slot ].submittedSSAOValue = value;
+	}
+	if ( value > vkLastGlobalSSAOComputeValue ) {
+		vkLastGlobalSSAOComputeValue = value;
+	}
+}
+
+void VK_Device_PrintParallelAndAsyncComputeInfo( bool reset ) {
+	vkParallelRecordStats_t parallelCopy;
+	vkAsyncComputeStats_t asyncCopy;
+	{
+		std::lock_guard<std::mutex> lock( vkProfilerStatsMutex );
+		parallelCopy = vkParallelStats;
+		asyncCopy = vkAsyncStats;
+		if ( reset ) {
+			vkParallelStats.Reset();
+			vkAsyncStats.Reset();
+		}
+	}
+	common->Printf( "Vulkan parallel secondary recording: active=%d cvar=%d minDraws=%d maxWorkers=%d pools=%u allocCmds=%u peakPerWorker=%u/%u passes(shProj=%llu shPoint=%llu depth=%llu inter=%llu) secCmds=%llu secDraws=%llu fallbacks(cap=%llu thr=%llu)\n",
+			VK_Device_ParallelRecordActive() ? 1 : 0,
+			r_vkParallelRecord.GetBool() ? 1 : 0,
+			VK_Device_ParallelRecordMinDraws(),
+			VK_Device_ParallelRecordMaxWorkers(),
+			vkCtx.workerCommandPoolCount,
+			parallelCopy.totalSecondaryCmdsAllocated,
+			parallelCopy.peakCmdsPerWorkerInSlot,
+			VK_MAX_SECONDARY_CMDS_PER_WORKER,
+			static_cast<unsigned long long>( parallelCopy.passesRecorded[ VK_PARALLEL_PASS_SHADOW_PROJECTED ] ),
+			static_cast<unsigned long long>( parallelCopy.passesRecorded[ VK_PARALLEL_PASS_SHADOW_POINT ] ),
+			static_cast<unsigned long long>( parallelCopy.passesRecorded[ VK_PARALLEL_PASS_DEPTH_FILL ] ),
+			static_cast<unsigned long long>( parallelCopy.passesRecorded[ VK_PARALLEL_PASS_INTERACTIONS ] ),
+			static_cast<unsigned long long>( parallelCopy.secondaryCmdsRecorded ),
+			static_cast<unsigned long long>( parallelCopy.secondaryDrawsRecorded ),
+			static_cast<unsigned long long>( parallelCopy.fallbacksCapacity ),
+			static_cast<unsigned long long>( parallelCopy.fallbacksThreshold ) );
+	common->Printf( "Vulkan async compute: active=%d dedicatedQueue=%d family=%u (gfx=%u) timeline=%d cvars(all=%d ssao=%d skin=%d rt=%d) submits=%llu splits=%llu ssao=%llu(dirty=%llu) skin=%llu rt=%llu clusterBin=%llu timeline(sig=%llu wait=%llu) fallbacks(noq=%llu cap=%llu)\n",
+			VK_Device_AsyncComputeActive() ? 1 : 0,
+			vkCtx.dedicatedComputeQueueActive ? 1 : 0,
+			vkCtx.computeQueueFamily,
+			vkCtx.graphicsQueueFamily,
+			vkCtx.timelineSemaphoreEnabled ? 1 : 0,
+			r_vkAsyncCompute.GetBool() ? 1 : 0,
+			r_vkAsyncComputeSSAO.GetBool() ? 1 : 0,
+			r_vkAsyncComputeSkinning.GetBool() ? 1 : 0,
+			r_vkAsyncComputeRT.GetBool() ? 1 : 0,
+			static_cast<unsigned long long>( asyncCopy.computeSubmits ),
+			static_cast<unsigned long long>( asyncCopy.splitGraphicsSubmits ),
+			static_cast<unsigned long long>( asyncCopy.ssaoDispatches ),
+			static_cast<unsigned long long>( asyncCopy.ssaoDepthDirtyInvalidations ),
+			static_cast<unsigned long long>( asyncCopy.skinningDispatches ),
+			static_cast<unsigned long long>( asyncCopy.rtPrepareDispatches ),
+			static_cast<unsigned long long>( asyncCopy.clusteredBinDispatches ),
+			static_cast<unsigned long long>( asyncCopy.timelineSignals ),
+			static_cast<unsigned long long>( asyncCopy.timelineWaits ),
+			static_cast<unsigned long long>( asyncCopy.fallbacksNoQueue ),
+			static_cast<unsigned long long>( asyncCopy.fallbacksBudget ) );
+}
+
+void VK_Device_FillProfilerSnapshot( renderProfilerSnapshot_t &out ) {
+	std::lock_guard<std::mutex> lock( vkProfilerStatsMutex );
+	out.isVulkan = true;
+	out.vkParallelRecordActive = VK_Device_ParallelRecordActive();
+	out.vkSecondaryCmdsTotal = vkParallelStats.secondaryCmdsRecorded;
+	out.vkSecondaryDrawsTotal = vkParallelStats.secondaryDrawsRecorded;
+	out.vkParallelPassesProj = vkParallelStats.passesRecorded[ VK_PARALLEL_PASS_SHADOW_PROJECTED ];
+	out.vkParallelPassesPoint = vkParallelStats.passesRecorded[ VK_PARALLEL_PASS_SHADOW_POINT ];
+	out.vkParallelPassesDepth = vkParallelStats.passesRecorded[ VK_PARALLEL_PASS_DEPTH_FILL ];
+	out.vkParallelPassesInter = vkParallelStats.passesRecorded[ VK_PARALLEL_PASS_INTERACTIONS ];
+	out.vkAsyncComputeActive = VK_Device_AsyncComputeActive();
+	out.vkDedicatedComputeQueue = vkCtx.dedicatedComputeQueueActive;
+	out.vkComputeQueueFamily = static_cast<int>( vkCtx.computeQueueFamily );
+	out.vkGraphicsQueueFamily = static_cast<int>( vkCtx.graphicsQueueFamily );
+	out.vkAsyncComputeSubmits = vkAsyncStats.computeSubmits;
+	out.vkAsyncSSAODispatches = vkAsyncStats.ssaoDispatches;
+	out.vkAsyncSkinDispatches = vkAsyncStats.skinningDispatches;
+	out.vkAsyncRTDispatches = vkAsyncStats.rtPrepareDispatches;
 }
 
 #endif /* OPENQ4_RENDERER_VK_MODULE */

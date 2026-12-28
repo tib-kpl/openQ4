@@ -15,20 +15,21 @@ fixes and the UI visual editor have their own items.
 
 ## CORE completion checkpoints
 
-**Estimate: 76%; 11/17 tasks closed (10 December 2026).** CORE-01, CORE-02 (not promoted), CORE-03,
-CORE-04, CORE-05, CORE-06, CORE-08, CORE-09, CORE-11, CORE-12 and CORE-13 are
+**Estimate: 76%; 12/20 tasks closed (26 December 2026).** CORE-01, CORE-02 (not promoted), CORE-03,
+CORE-04, CORE-05, CORE-06, CORE-08, CORE-09, CORE-10, CORE-11, CORE-12 and CORE-13 are
 closed. CORE-07, one game module for single-player and multiplayer, is
 implemented and qualified on Windows x64, Linux x64, Linux ARM64 (`qemu-aarch64`)
 and Android (verified ARM64 release APK and passing API 35 x86_64 emulator SP/MP
-smokes), leaving macOS and a human cross-mode session. CORE-10 (generated-cache
-v2 and single-pass DDS identity) passes Windows x64, Linux x64 and Linux ARM64
-warm/corrupt/pure checks with a recorded decision keeping
-`com_levelLoadModernization` default `0` (opt-in) while first-visit SP NTFS
-cold cache creation remains above the 5% promotion bar. CORE-14 through CORE-17
+smokes), leaving macOS and a human cross-mode session. CORE-14 through CORE-17
 track native glTF 2.0 loading, SIMD joint blending with jobified pose/BSE
 emission and compact animation caches, thread-safe collision queries with
 deferred AI visibility caching, and core `idLib` allocator/atlas/spatial
-math/diagnostic upgrades.
+math/diagnostic upgrades. CORE-18 through CORE-20 establish the phased
+multi-threading foundation (work-stealing sub-millisecond `idJobSystem`
+Phase 0, deterministic parallel 60 Hz simulation Phase 3, and timeline
+instrumentation, TSan/parity gates and cross-platform core/power scaling
+Phase 4), coordinating with `REN-07`/`REN-16`/`REN-31` (Phase 1) and
+`VK-09` (Phase 2).
 macOS, a preview platform, is qualified through its own evidence gate rather
 than CORE-01 or the desktop CORE-08..CORE-13 closures.
 
@@ -48,9 +49,12 @@ than CORE-01 or the desktop CORE-08..CORE-13 closures.
 | CORE-12 — Closed | Windows x64 & Linux x64 (`4729f632f`): parallel startup decl scanning (`Initializing Decls 477 -> 285 ms` `-40.3%`, startup-to-session `3,702 -> 2,310 ms` `-37.6%`, 100% byte-identical SHA-256 `5ea9f2ed...` across Windows & Linux), retained-UI shorthand & 24-entry content-stamped parsed document LRU cache (`loading.rui 28 -> 2–3 ms`) with off-critical-path prefetch/warm, and resident in-place `game_<arch>` SP ↔ MP mode switching (`com_residentGameModeSwitch 1`) passing `game_mode_switch_smoke.py` on Windows NVIDIA GL (`28.3 s`) and Linux x64 Mesa GL (`88.1 s`) plus live Windows SP → Arena Campaign (bots) → MP → SP tour (`516 ms` / `293 ms`, `arena_campaign.py` & `arena_restart_in_place.py` PASS, 0 errors). | — |
 | CORE-13 — Closed | Windows x64 (RTX 4060 + Iris Xe), Linux x64 & Android API 35 emulator (`3c4871718`): opt-in `image_mipStreaming` cutting blocking dynamic texture storage `-58.6%` stock (`254.6 -> 105.5 MiB`), `-66.5%` on HD/PBR pack (`686.0 -> 229.7 MiB`, `r_vkTextureMemoryLimit 256` held strictly <= 256 MiB), `-47.6%` on Awakening (`293.3 -> 153.6 MiB`, `-16.8%` entry load), and `-64.0%` on Android GLES (`1,133.7 -> 408.2 MiB`, `-725.5 MiB` saved on entry), with 0 Vulkan validation errors (RTX 4060, Iris Xe, Linux `lavapipe`) and crisp captures; unified `AssetResidency` (`listAssetResidency`); bounded `com_levelLoadAssetRetentionMB 128` LRU cutting Windows SP hub↔spoke `-26.1%`/`-28.6%`, Awakening revisit `-48.2%`, Windows MP 8-load lap 2 `-63.5%`, and Linux 8-load client lap 2 `-55.4%` at a flat `1,914–1,945` plateau while retaining `0.0 MiB` under `si_pure 1`. | — |
 | CORE-14 — Not started | None yet. | Clean-room/permissive `.gltf`/`.glb` static and skeletal model/animation loader in `idRenderModelManager` and `idAnimManager` with PBR material binding, collision/bounds extraction, top-4 normalized joint weights, explicit local-space `R/S/T` scale blending, and binary caching via `CORE-10`/`CORE-15`. |
-| CORE-15 — Not started | None yet. | SIMD NLERP `BlendJoints` (`Simd_SSE2` and NEON), flat POD command-buffer pose evaluation and CPU skinning on `idJobSystem` workers, two-phase gather/prefix-sum jobified BSE particle vertex emission (`src/bse/`), and 48-bit smallest-three quaternion + sparse-keyframe binary animation cache packing (`CORE-10`/`CORE-14`) with exact `jobs_enable 0` parity. |
-| CORE-16 — Not started | None yet. | Stateless worker-local collision trace state (`idCollisionModelManagerLocal`) with 3-frame deferred trace-model recycling, opt-in normal-clustered max-area contact manifold reduction and omni-directional contacts, and a quantized frame-throttled LRU deferred AI/bot LOS visibility cache + 8×8 visibility grid (`MP-26`). |
+| CORE-15 — Partial | Windows x64 + Linux TSan/ASan/ARM64 native (`CORE-15` Phase 1 Milestone 2, 26 December 2026): quadratic counter-warped SIMD NLERP `BlendJoints` (`src/idlib/math/Simd_BlendJoints.h`, `Simd_SSE2.*`, new ARM64 `Simd_NEON.*` wired in `Simd.cpp`) passing `openq4-simd-blend-joints` under MSVC, Clang ASan+UBSan (`maxQuatErr=0.003660`), full 9-method `idSIMD_NEON` vs `idSIMD_Generic` verification under `aarch64-linux-gnu-g++ -Wall -Wextra` (0 warnings) + `qemu-aarch64` (`fails=0`), and scoring `85%` clock reduction (`289 -> 43` clocks, `6.72×`, `ok`) in built-in `testSIMD`; flat POD command-buffer parallel skeletal pose evaluation (`g_parallelAnimPose 1`, `Anim.h`, `Anim_Blend.cpp`, `Entity.cpp`, `Game_local.cpp`, `>= 8`, `grain=4`, preserving virtual `UpdatePresentationPose`, no-op parent `CreateFrame` token survival, and exact AF blend counters); two-wave parallel MD5 `MultiplyJoints` + worker-safe CPU skinning (`Model_md5.cpp`, `RenderGeometryTriSurf.cpp`, `tr_light.cpp`); and two-phase gather/count → exclusive prefix-sum → parallel-write BSE particle emission (`bse_parallelEmit 1`, `src/bse/BSE_ParallelEmit.h`, `BSE_Segment.cpp`, `>= 256`, `grain=128`, passing `openq4-bse-parallel-emit` under MSVC and Linux Clang 18 TSan/ASan with `0` races). Live Windows x64 Vulkan (`r_vkValidation 1`, `r_gpuSkinning 1`, `r_md5Subdivision 1`, `r_vkRenderThread 2`, `vid_restart`, `0` errors) and OpenGL (`0` errors) pass on `game/airdefense1`, `game/hub2`, and `mp/q4dm1` with `jobs_enable 0` / `jobs_deterministic 1` fallback intact. | 48-bit smallest-three quaternion + sparse-keyframe binary animation caches (`CORE-10`/`CORE-14`); per-joint bounding-radius coordination with `OPT-02`; cross-effect BSE emitter batching for many small emitters; Horde 32-monster, `combat_airdefense1` and `effects_airdefense1` multi-lap profiles (`FPS-08`); physical ARM64 and non-Windows full engine builds. |
+| CORE-16 — Partial | Windows x64 + Linux Clang 18 TSan/ASan+UBSan (`CORE-16` Phase 3): refactored `idCollisionModelManagerLocal` (`src/cm/CollisionModel_*.cpp`, `CollisionModel_local.h`) to remove mutable shared query state (`checkCount`, `trmPolygons`, `trmBrushes`, `getContacts`, `contacts`, `maxContacts`, `numContacts`), zero `tw.trace` on pooled context acquire (`cm_scopedTraceContext_t`), eliminate in-place polygon/brush/edge/vertex `checkcount`/`side`/`sideSet` mutations via stamped `cm_traceVisitedTable_t` tables plus a 3-frame deferred TRM recycler (`CM_AdvanceFrame()` in `Common.cpp`), made `idMatX`/`idVecX` temp stacks `thread_local` (with standard C++17 `alignas(16)` placement), eliminated shared `idClipModel::checked` and `TraceRenderModel` mutations in `idClip` (`Clip.*`) with read-only parallel guards (`idClipScopedParallelReadOnly`), and guarded `idAASLocal` routing caches (`AAS_local.h`, `AAS_routing.cpp`, `AAS_pathing.cpp`); added header-only opt-in normal-clustered max-area contact manifold reduction and 6-axis omni-directional proximity contacts (`src/cm/CollisionManifold.h`, `idClip::OmniContacts`, `rb_enhancedManifoldReduction`/`rb_enhancedOmniContacts`/`af_enhancedManifoldReduction` default `0`, keeping `g_enhancedPhysics 0` bit-exact); and added quantized frame-throttled LRU deferred AI/bot LOS visibility caching (`ai_visCache`, `ai_visCacheCellSize`, `ai_visCacheTTLFrames`, `ai_visCacheCapacity`, `ai_visCacheBudgetPerFrame`, with duplicate-bucket-free `RebuildBuckets` and `ValidateInvariants`) plus an AAS-masked 8×8 player visibility grid (`ai_visGrid`, `ai_visGridStride`, `src/game/ai/AIVisibilityCache.*`) wired into `rvAIManager`, `idActor::CanSeeFrom` (exact 16-unit cache + sync fallback, no coarse grid short-circuit on combat LOS), and Horde (`MP-26`) with `aiVisCacheStats`. Verified via `openq4-collision-parallel`, permanent Meson target `openq4-cm-real-parallel`, and `openq4-ai-visibility-cache` under MSVC and Linux Clang 18 `-Wall -Wextra -Werror` TSan (`0` races) and ASan+UBSan (`0` errors; `1,800` real-`src/cm` queries × `4` passes across `8` `idJobSystem` workers, `100%` bit-exact), `physics_workloads.py` (`legacy`, `enhanced`, and opt-in omni+manifold `sp-ragdolls`/`sp-explosion`/`sp-stacks`/`sp-flatstacks` all `100%` bit-exact across `jobs_enable 0/1`), and live Horde waves 4–5 + wave-12 boss (`79.9%` LOS cache hit rate on waves 4–5 with `7,342` evictions and `19,806` AAS-pruned grid cells; `59.5%` / `9,254` evictions / `21,260` AAS-pruned cells on wave 12). | Full Linux/macOS/ARM64 engine builds and multi-lap 32-monster Horde / 12-bot CPU-spike benchmarks (`FPS-08`). |
 | CORE-17 — Partial | Warning summaries count repeats by exact message and support text filtering with `listWarnings`. | Core `idLib` and engine hygiene: union-backed `idBlockAlloc` with `FreeEmptyBlocks()`, 2D Morton/interleaved bitmask atlas allocator, fixed-storage 6×6 spatial math for AFs, thread-safe interned strings / `idBoundsShort` / explicit strong handles, regex warning filtering, and evaluation of a packed 32-byte GPU vertex upload stream preserving `color2[4]`. |
+| CORE-18 — Partial | Windows x64 + Linux x64/ARM64 native (`CORE-18` Phase 0): upgraded `idJobSystem` (`ParallelJobSystem.*`, `JobTypes.h`) with per-worker lock-free Chase-Lev work-stealing deques, bounded MPMC injection/slot/counter rings, zero-allocation frame jobs with generation-tagged `idJobCounter` handles and 64-bit generation-tagged lock-free continuation chains, caller-helps wait, bounded adaptive spin-pause-park (`jobs_spinMicroseconds 50`), foreground/background QoS lanes with hybrid P/E-core topology detection (`hybrid(12P/8E) -> fg=11 bg=8` + Windows EcoQoS + Linux `cpu_capacity`/`cpu_core`/`cpu_atom`), per-worker linear frame scratch slabs with epoch-validated identity, thread-exit external slot reclamation (`16` slots) and lazy frame reset (`jobs_scratchKB 256`), POD cross-module `idCommon` ABI (`RENDER_API_VERSION 46`, `GAME_API_VERSION 70`), `RunParallelFor` non-pumping frame-job fast path, and `R_TTFForEachGlyphBlock` consolidation onto `JOB_LANE_BACKGROUND`. Verified via 24 native `openq4-job-system` tests passing under Windows MSVC (`0.38 s`, 5/5), Windows Clang 20 `-Wall -Wextra -Werror` (`0.45–1.12 µs` `ParallelForFrame(64, grain=8)`, 5/5), Linux GCC 13, Linux Clang 18 **ThreadSanitizer (`0` data races)**, Linux Clang 18 **ASan+UBSan (`detect_stack_use_after_return=1`, `0` errors)**, and Linux ARM64 `aarch64-linux-gnu-g++` + `qemu-aarch64`, plus `openq4-level-load-pipeline`, `openq4-engine-thread-adoption`, `openq4-checkpoint-{commit,preview,storage}`, `audio_decode_budget.py`, 22 contract suites, `performance_cvar_defaults.py`, and live SP Vulkan/GL `game/airdefense1` (`1777` entities, `28313` interactions, `r_vkValidation 1`: `0` errors) + MP dedicated `mp/q4dm1` (`351` entities across `jobs_enable 1/0` and `jobs_deterministic 1`, `jobsSelfTest PASS v1`, `jobsShutdown PASS v1`). | Full Linux/macOS/FreeBSD/Android engine builds and macOS AppleClang QoS verification; progressive consolidation of remaining ad-hoc background pools (`PBREnvironment`, `ImageManager`, `LightGridBake`) where measured. |
+| CORE-19 — Partial | Windows x64 + Linux Clang 18 TSan/ASan+UBSan (`CORE-19` Phase 3): implemented Gather → Parallel Compute → Deterministic Commit simulation waves on `CORE-18` `JOB_LANE_FOREGROUND` frame jobs and `CORE-16` stateless collision: (1) batched parallel SP AI, MP bot 7-sample visibility (`BotCombatPrecomputeSightBatch`), and Horde (`MP-26`) monster-to-fighter LOS + AAS routing warm-up (`g_parallelPerception` default `1`, running inline parity on `jobs_enable 0` with `passEntity = monster`) committed in deterministic entity order; (2) deterministic X-sweep + contact-graph + barrier-aware Union-Find physics island partitioning (`src/game/physics/PhysicsIslandSolver.h`, `g_parallelPhysics` default `1`, strictly bypassed when `g_enhancedPhysics 0`, neighbor-overflow fail-safe) driving parallel isolated passive `idPhysics_RigidBody`, dead-ragdoll `idPhysics_AF` (with read-only two-phase self-collision, `CONTENTS_RENDERMODEL` rejection, rollback-safe mid-wave invalidation, and deferred `Link`/`DisableClip`/`SwapStates` commit), and client debris waves (`debrisConsumed=100%` verified via `parallelSimStats`) with honest wall-clock `physicsStats` attribution; (3) game-side authoritative `TH_ANIMATE` pose wave (`PrepareParallelAuthoritativePoseCommand` with full `ForceUpdate()` invalidation coverage) and cross-effect BSE render wave (`rvBSEManagerLocal::RenderEffectsBatch` in `R_AddEffectSurfaces`, pre-flushing vertex caches on main thread and verifying pre-allocated surfaces); and (4) opt-in multi-core dedicated server mode (`+set jobs_enable 1 +set jobs_deterministic 0`) preserving default deterministic dedicated server parity (`jobs_deterministic 1`), retail campaign save format, and MP wire compatibility, plus `parallelSimStats` and `simDigest` diagnostics. Verified via `openq4-physics-island-solver` (MSVC + Linux Clang 18 TSan `0` races + ASan+UBSan `0` errors), all `8/8` multithreading native tests, `27/27` Python contract/physics/savegame/bot suites (including `clip_query_fast_path_contract.py`, `linux_arm64_source_portability.py`, `mp_bot_intelligence.py`), Linux Clang 18 `-fsyntax-only` across all `20` modified game/BSE TUs, `physics_workloads.py` (`11/11` bit-exact workload digests across `jobs_enable 0/1` in `legacy`, `enhanced`, and opt-in omni+manifold modes; opt-in `sp-ragdolls` `140.92 -> 90.25 ms` / `1.56×`, `sp-stacks` `1622.5 -> 459.86 ms` / `3.53×`), live SP `game/airdefense1` (Vulkan `r_vkValidation 1`: `0` errors, `debrisConsumed=3389/3389`, OpenGL) & `game/hub2` (bit-exact `SIM_DIGEST` + `PHYSICS_DIGEST` across `jobs_enable 0/1`), `12`-bot DM dedicated server (`mp/q4dm1`, `animWaves=246` / `6,991` poses, `jobsSelfTest PASS v1`, `jobsShutdown PASS v1`), and Horde waves 4–5 + wave-12 boss (`mp_horde_smoke.py --client` PASS in deterministic and opt-in multi-core modes; wave 12 `23` monsters, `264` physics waves / `559` AF solves / `30,823` poses / `87,114` batched rays). | Multi-body coupled island parallelization (currently serialized cleanly), broader 32-monster Horde / 12-bot multi-lap 60 Hz tic-time profiling (`FPS-08`), and full Linux/macOS/ARM64 engine builds. |
+| CORE-20 — Partial | Windows x64 + Linux Clang 18 TSan/ASan+UBSan + ARM64 (`CORE-20` Phase 4, 26 December 2026): lazily allocated lock-free per-thread atomic seqlock timeline ring buffers (`ParallelJobSystem.*`, `JobTypes.h`, `48` slots × `512` events, fair-share bounded snapshots preventing external-thread starvation, zero allocations and `0` recorded events when `jobs_trace 0` and `com_showProfiler 0`), cross-module POD instrumentation ABI (`RENDER_API_VERSION 47`, `GAME_API_VERSION 71`, `idScopedJobTimeline`, `RunFrameParallelForNamed` across engine frame, portal culling, light/MD5/ambient prep, Vulkan `RenderThread` / secondary recording / async compute, 60 Hz sim perception/physics/anim, and BSE waves), `jobsTraceClear` / `jobsTraceExport` Chrome/Perfetto JSON export (`core20-timeline-v1`, verified `8,486` events / `21` threads on VK and `7,675` events / `20` threads on GL), power/core scaling profiles (`jobs_powerProfile auto|performance|balanced|powersave`, zero spin + capped workers on handheld/lowpower/powersave), permanent Meson targets `openq4-timeline-profiler` and `openq4-cm-real-parallel`, and `tools/tests/multithreading_parity_gate.py` wired into `openq4_validate.py` and CI workflows (`commit-validation.yml`, `push-verification.yml`). Verified via 12/12 MSVC native tests, Linux Clang 18 TSan (`0` races) & ASan+UBSan (`0` errors) across `TimelineProfilerTest`, `ParallelJobSystemTest`, and real-`src/cm` `CollisionModelRealParallelTest` (`1,800 × 4 × 8`, `100%` bit-exact), ARM64 `qemu-aarch64` (`TimelineProfilerTest` PASS), 21/21 contract suites + CI YAML check, and live `multithreading_parity_gate.py --runtime` on both Vulkan and OpenGL (3-way bit-exact SP `hub2` `SIM_DIGEST 79da9c58c8e13f09` + `PHYSICS_DIGEST f8cdc37718e26eaa`, dedicated `q4dm1` `351`-entity parity, and `airdefense1` scaling sweep confirming `powersave` `spinUs=0` / `4` workers and load speedup `3,923 -> 3,197 ms`). | Physical Steam Deck/handheld battery draw, macOS Apple Silicon, and physical ARM64 multi-core scaling measurements; dedicated CI TSan lane execution on GitHub runners. |
 
 ## CORE task evidence and acceptance
 
@@ -149,6 +153,8 @@ than CORE-01 or the desktop CORE-08..CORE-13 closures.
   malformed and fuzzed AAS inputs ran with no report. Linux ASan gameplay was
   not run (system-drive space).
 - [x] **CORE-05 — P1, implementation and qualification: safe compiled geometry.**
+  [Consecutive map builds](../dmap-compilation.md#collision-slots-across-consecutive-builds-297)
+  reused 561 collision slots across four rooms with and without navigation.
   The historical `hub2` 36,635,340-index failure is repaired, not an outstanding
   request to raise the 16,777,216-index safety bound or redesign the surface format.
   [T-junction sliver repair](../dmap-compilation.md#sliver-multiplication-in-t-junction-repair-31-october-2026)
@@ -574,6 +580,34 @@ than CORE-01 or the desktop CORE-08..CORE-13 closures.
   native SIMD and anim-cache unit/fuzz tests pass on x64 and ARM64; measurable
   CPU frame-time drop in `combat_airdefense1`, `effects_airdefense1` and Horde
   32-monster profiles (`FPS-08`) with zero memory growth across multi-lap tours.
+  Progress, 26 December 2026 (Milestone 2 / Phase 1): (1) implemented shared
+  quadratic counter-warped SIMD NLERP `BlendJoints` (`src/idlib/math/Simd_BlendJoints.h`),
+  overrode `idSIMD_SSE2::BlendJoints` (`Simd_SSE2.*`), and added the ARM64 NEON
+  backend (`Simd_NEON.*`, wired in `Simd.cpp`); `openq4-simd-blend-joints`
+  passes under MSVC, Linux Clang 18 ASan+UBSan (`maxQuatErr=0.003660 < 1e-2`,
+  `maxTransErr=0`, `maxNormErr=2e-7`), and Linux ARM64 `aarch64-linux-gnu-g++` +
+  `qemu-aarch64`, while live engine `testSIMD` measures `289 -> 43` clocks
+  (`85%` reduction / `6.72×`, `ok`); (2) implemented flat POD command-buffer
+  two-wave (authoritative + presentation) skeletal pose evaluation
+  (`g_parallelAnimPose 1`, `Anim.h`, `Anim_Blend.cpp`, `Entity.cpp`,
+  `Game_local.cpp`, `>= 6` candidates, `grain=2`, using `common->AllocJobFrameScratch`
+  and preserving virtual `UpdatePresentationPose()` dispatch) alongside
+  two-wave parallel MD5 `MultiplyJoints` and CPU skinning (`Model_md5.cpp`,
+  `tr_light.cpp`); and (3) implemented two-phase gather/count → exclusive
+  prefix-sum → parallel-write BSE particle emission (`bse_parallelEmit 1`,
+  `src/bse/BSE_ParallelEmit.h`, `BSE_Segment.cpp`, `>= 128` particles,
+  `grain=64`, covering sprite/line/oriented/linked/oriented-linked/model segments
+  without burn trails), passing `openq4-bse-parallel-emit` under MSVC and Linux
+  Clang 18 TSan (`0` races) and ASan+UBSan (`0` errors). Live Windows x64
+  Vulkan (`r_vkValidation 1`, `r_vkRenderThread 0/2`, `0` errors) and OpenGL
+  (`r_ignoreGLErrors 0`, `0` errors) verified across `game/airdefense1`
+  (`5,215` live BSE particles), `game/hub2`, and `mp/q4dm1` (4 bots + lit 3D
+  parity). Remaining: 48-bit smallest-three quaternion / sparse-keyframe binary
+  animation cache packing (`CORE-10`/`CORE-14`), per-joint bounding-radius
+  coordination with `OPT-02`, cross-effect BSE batching so dozens of tiny
+  emitters share one dispatch wave, Horde 32-monster / `combat_airdefense1` /
+  `effects_airdefense1` multi-lap profiles (`FPS-08`), and full Linux/macOS/
+  Android/ARM64 engine builds.
 - [ ] **CORE-16 — P2, implementation: thread-safe collision queries, contact
   manifold reduction and deferred AI visibility cache.** Remove mutable shared
   query state on `idCollisionModelManagerLocal` (`src/cm/CollisionModel_contacts.cpp`)
@@ -592,6 +626,31 @@ than CORE-01 or the desktop CORE-08..CORE-13 closures.
   digests remain byte-identical; deferred visibility caching measurably cuts AI
   trace CPU spikes in Horde 32-monster and 12-bot matches without missed enemy
   detection or target-acquisition regressions.
+  Progress, 26 December 2026: refactored `idCollisionModelManagerLocal` (`src/cm/CollisionModel_local.h`,
+  `CollisionModel_contacts.cpp`, `CollisionModel_contents.cpp`, `CollisionModel_translate.cpp`,
+  `CollisionModel_rotate.cpp`, `CollisionModel_load.cpp`, `CollisionModel_debug.cpp`) to move
+  all mutable query state into pooled `thread_local` `cm_scopedTraceContext_t` / stamped
+  `cm_traceVisitedTable_t` tables (eliminating all in-place `checkcount`/`side`/`sideSet` writes)
+  with a 3-frame deferred TRM recycler driven by `CM_AdvanceFrame()` in `idCommonLocal::Frame()`;
+  converted `idMatX`/`idVecX` temp stacks to `thread_local`, removed shared `idClipModel::checked`
+  and `TraceRenderModel` mutations in `idClip` (`Clip.*`) with read-only parallel guards, and
+  protected `idAASLocal` routing caches (`AAS_local.h`, `AAS_routing.cpp`, `AAS_pathing.cpp`).
+  Added `src/cm/CollisionManifold.h` (opt-in normal-clustered max-area contact manifold reduction
+  and 6-axis omni-directional proximity contacts via `idClip::OmniContacts`, `rb_enhancedManifoldReduction`,
+  `rb_enhancedOmniContacts`, `af_enhancedManifoldReduction` all default `0`) and
+  `src/game/ai/AIVisibilityCache.*` (quantized frame-throttled LRU deferred LOS visibility cache
+  plus AAS-masked 8×8 player visibility grid wired into `rvAIManager`, `idActor::CanSeeFrom`,
+  and Horde spawn/stall checks with exact synchronous fallback and `aiVisCacheStats`). Verified via
+  `openq4-collision-parallel` and `openq4-ai-visibility-cache` under MSVC and Linux Clang 18
+  `-Wall -Wextra -Werror` TSan (`0` races) and ASan+UBSan (`0` errors), direct Linux Clang 18 TSan and
+  ASan+UBSan stress linking the real `src/cm/CollisionModel_{trace,translate,rotate,contents,contacts,debug}.cpp`
+  (`1,800` queries × `4` passes across `8` `idJobSystem` workers, `626` hits, `114` solid contents, `800`
+  contacts, `0` races/errors, `100%` bit-exact), bit-exact `physics_workloads.py` digests across `legacy`,
+  `enhanced`, and opt-in omni+manifold (`sp-ragdolls`, `sp-explosion`, `sp-stacks`, `sp-flatstacks`), and
+  live Horde waves 4–5 + wave-12 boss (`mp_horde_smoke.py --client`: `79.9%` LOS cache hit rate / `7,342`
+  evictions / `19,806` AAS-pruned cells on waves 4–5; `59.5%` / `9,254` evictions / `21,260` AAS-pruned
+  cells on wave 12, `failures: []`). Remaining: full Linux/macOS/ARM64 engine builds, permanent Meson
+  registration of the real-`src/cm` TSan target (`CORE-20`), and multi-lap 32-monster Horde CPU-spike benchmarks.
 - [ ] **CORE-17 — P3, implementation: core `idLib` allocators, atlas packing,
   spatial math and diagnostic warning hygiene.** Clean-room low-level `idLib`
   and framework improvements: (1) upgrade `idBlockAlloc` (`src/idlib/Heap.h`)
@@ -629,10 +688,162 @@ than CORE-01 or the desktop CORE-08..CORE-13 closures.
   also cover integer and fractional ordering, initializers that point into
   a growing list, and substring replacements that reuse the source buffer.
   A failed string search no longer copies the input.
+- [ ] **CORE-18 — P2, implementation: high-frequency work-stealing `idJobSystem`
+  foundation (Phase 0).** Upgrade `src/framework/ParallelJobSystem.*` for
+  sub-millisecond per-frame parallel workloads alongside the existing coarse
+  `idJobList` API: per-worker lock-free Chase-Lev work-stealing deques and
+  bounded MPMC injection rings, zero-allocation pooled frame jobs with atomic
+  completion counters (`idJobCounter`) and lock-free continuation fan-out,
+  caller-helps `Wait` preventing nested worker deadlock, adaptive bounded
+  spin-pause-park wakeup for latency-sensitive bursts with zero idle CPU burn,
+  two priority/QoS lanes (foreground frame lane vs background throughput/I/O
+  lane with hybrid P/E-core topology detection, QoS hints, and progressive
+  consolidation of ad-hoc background thread pools), per-worker linear frame
+  scratch allocators with lazy generation reset, and a POD cross-module
+  `idCommon` frame-job ABI (`RENDER_API_VERSION`, `GAME_API_VERSION`)
+  preserving exact `jobs_enable 0` and `jobs_deterministic 1` synchronous
+  deterministic parity. Acceptance: native unit, work-stealing stress,
+  nested caller-helps, continuation DAG, scratch-allocator and latency tests
+  (`openq4-job-system`) pass under MSVC and Clang/sanitizers; `parallel_job_system.py`
+  and `audio_decode_budget.py` pass; live SP/MP runs pass `jobsSelfTest PASS v1`
+  and `jobsShutdown PASS v1` with matching `jobs_enable 0/1` behavior.
+  Progress, 26 December 2026 ([evidence](../parallel-job-system.md#phase-0-work-stealing-frame-job-foundation-core-18-26-december-2026)):
+  implemented and hardened the complete Phase 0 scheduler, cross-module POD
+  `idCommon` ABI (`JobTypes.h`, `RENDER_API_VERSION 46`, `GAME_API_VERSION 70`),
+  hybrid P/E-core topology and QoS lane split (`jobs_hybridQoS 1`, including
+  Linux `cpu_capacity` and x86-64 `cpu_core`/`cpu_atom`), bounded adaptive
+  spin-pause-park (`jobs_spinMicroseconds 50`), per-worker linear frame scratch
+  slabs (`jobs_scratchKB 256`, epoch-validated identity with 16 automatically
+  reclaimed external thread slots, reset lazily at `idCommonLocal::Frame()`),
+  64-bit generation-tagged continuation chains, RAII `ParallelForFrame` worker
+  drain guard with per-chunk `BACKGROUND` scratch scoping, non-pumping
+  `RunParallelFor` frame-job dispatch, and `R_TTFForEachGlyphBlock`
+  consolidation onto `JOB_LANE_BACKGROUND`. Verified on Windows x64
+  (i7-13700H `hybrid(12P/8E) -> fg=11 bg=8`, RTX 4060) and Linux x64/ARM64
+  (WSL Ubuntu 24.04): full MSVC `debugoptimized` build and `.install/` staging
+  clean; `openq4-job-system` (24 suites including sync→threaded & 16→2 reinit
+  epoch isolation, short-lived external-thread slot reclamation, throwing
+  `ParallelForFrame` drain/parity & per-chunk `BACKGROUND` scratch scoping,
+  concurrent multi-attacher Treiber-stack seal races, `SubmitFrameJobsAfter`
+  during `Shutdown()` ordering, 4,096-job work-stealing stress, 1/4-worker
+  nested caller-helps, and 9,000-job pool-saturation fallback) passes 5/5 under
+  MSVC (`0.38 s`, `0.39–1.91 µs` `ParallelForFrame(64, grain=8)`), 5/5 under
+  Windows Clang 20 (`0.45–1.12 µs`), Linux GCC 13 `-Wall -Wextra -Werror`,
+  Linux Clang 18 ThreadSanitizer (`0` data races), Linux Clang 18 ASan+UBSan
+  (`detect_stack_use_after_return=1`, `0` errors), and Linux ARM64
+  `aarch64-linux-gnu-g++` + `qemu-aarch64`; `openq4-level-load-pipeline`,
+  `openq4-level-load-cache-format`, `openq4-engine-thread-adoption`,
+  `openq4-checkpoint-{commit,preview,storage}`, `audio_decode_budget.py`,
+  `parallel_job_system.py`, `performance_cvar_defaults.py` (`1020` cvars) and
+  all 22 ABI/contract suites pass; live SP `game/airdefense1` (Vulkan
+  `r_vkValidation 1` with `0` errors, OpenGL, `jobs_enable 1` vs `0`) matches
+  `1777` entities / `28313` interactions (`gameInit 4,808 -> 1,292 ms`, total
+  `6,662 -> 2,702 ms`, `830–949` frame jobs, `jobsSelfTest PASS v1`,
+  `jobsShutdown PASS v1`) and MP dedicated `mp/q4dm1` matches `351` entities
+  across `jobs_enable 1`, `jobs_enable 0`, and `jobs_deterministic 1` (`752`
+  frame jobs, `0` errors). Remaining: full Linux/macOS/FreeBSD/Android engine
+  builds, macOS AppleClang QoS verification, and migrating remaining ad-hoc
+  background pools where justified.
+- [ ] **CORE-19 — P2, implementation: deterministic parallel 60 Hz game
+  simulation (Phase 3).** Parallelize heavy 60 Hz simulation stages on top of
+  `CORE-18` frame jobs and `CORE-16` stateless lock-free collision using a
+  strict **Gather → Parallel Compute → Deterministic Commit** architecture so
+  entity state, script threads, saves, demos and network wire formats remain
+  invariant: (1) batched parallel AI, bot and Horde (`MP-26`) perception,
+  sight/hearing queries and AAS pathfinding; (2) parallel independent physics
+  islands and articulated-figure/ragdoll solves (`PHYS-02`/`PHYS-03`) with
+  deterministic entity-ID-ordered commit; (3) game-side skeletal animation and
+  BSE simulation waves coordinated with `CORE-15`; and (4) opt-in multi-core
+  dedicated server execution (`jobs_deterministic 0`) preserving deterministic
+  snapshot state. Acceptance: `jobs_enable 1` and `jobs_enable 0` /
+  `jobs_deterministic 1` produce matching simulation digests across SP combat,
+  12-bot MP matches and 32-monster Horde waves; ASan/UBSan/TSan race-free
+  stress verification; unchanged save/demo/protocol compatibility; measurable
+  60 Hz tic-time reduction under `FPS-08`.
+  Progress, 26 December 2026: implemented deterministic **Gather → Parallel Compute → Deterministic Commit**
+  simulation waves across `src/game/` and `src/bse/`: (1) `rvAIManager::RunParallelPerceptionWave`,
+  `BotCombatPrecomputeSightBatch`, and Horde (`Horde.cpp`) monster-to-fighter LOS + AAS routing
+  batching (`g_parallelPerception 1`) with deterministic entity-order commit; (2) deterministic
+  Union-Find island partitioning (`src/game/physics/PhysicsIslandSolver.h`, `g_parallelPhysics 1`,
+  strictly bypassed under `g_enhancedPhysics 0`) driving contiguous passive `idPhysics_RigidBody` /
+  `idPhysics_AF` waves (with exact two-phase read-only self-collision and deferred `Link`/`DisableClip`
+  commit) plus `RunParallelClientDebrisPhysicsWave` and honest `physicsStats` wall-clock attribution;
+  (3) game-side `TH_ANIMATE` pose wave (`PrepareParallelAuthoritativePoseCommand`) and cross-effect
+  BSE render batching (`rvBSEManagerLocal::RenderEffectsBatch` in `R_AddEffectSurfaces`); and
+  (4) opt-in multi-core dedicated server mode (`+set jobs_enable 1 +set jobs_deterministic 0`)
+  preserving default `jobs_deterministic 1` server behavior, plus `parallelSimStats` and `simDigest`
+  commands. Verified via `openq4-physics-island-solver` (MSVC + Linux Clang 18 TSan `0` races +
+  ASan+UBSan `0` errors), `8/8` multithreading native tests, `27/27` Python contract/physics/savegame/bot
+  suites (including `clip_query_fast_path_contract.py`, `linux_arm64_source_portability.py`, `mp_bot_intelligence.py`,
+  `performance_cvar_defaults.py`), Linux Clang 18 `-fsyntax-only` across all `20` modified game/BSE TUs,
+  `physics_workloads.py` (`11/11` bit-exact workload digests across `jobs_enable 0/1` in `legacy`, `enhanced`,
+  and opt-in omni+manifold modes; opt-in `sp-ragdolls` `140.92 -> 90.25 ms` / `1.56×`, `sp-stacks`
+  `1622.5 -> 459.86 ms` / `3.53×`), live SP `game/airdefense1` (Vulkan `r_vkValidation 1`: `0` errors,
+  `debrisConsumed=3389/3389`; OpenGL) & `game/hub2` (bit-exact `SIM_DIGEST` `993c7f68e3ebe94e` and
+  `PHYSICS_DIGEST` `f8cdc37718e26eaa` across `jobs_enable 0/1`), `12`-bot DM `openQ4-ded_x64` (`mp/q4dm1`,
+  `animWaves=246` / `6,991` poses, `fgWorkers=11 bgWorkers=8`, `jobsSelfTest PASS v1`, `jobsShutdown PASS v1`),
+  and Horde waves 4–5 + wave-12 boss (`mp_horde_smoke.py --client` PASS in deterministic and opt-in multi-core
+  modes: wave 12 `23` monsters, `264` physics waves, `559` AF solves, `30,823` parallel poses, `87,114` batched
+  perception rays).
+  Remaining: coupled multi-body island parallelization, 32-monster Horde / 12-bot multi-lap 60 Hz
+  tic benchmarks (`FPS-08`), and full Linux/macOS/ARM64 engine builds.
+- [ ] **CORE-20 — P2, qualification: multi-threading timeline instrumentation,
+  TSan/parity gates and cross-platform scaling (Phase 4).** Provide permanent
+  observability and regression guardrails across Phases 0–3: (1) a lock-free
+  per-thread timeline ring buffer recording job-lane, worker, steal, wake and
+  pass spans (consumed by `TOOL-06`'s live developer overlay and exportable to
+  standard Chrome-trace JSON with zero cost when disabled); (2) automated
+  ThreadSanitizer (TSan) and `jobs_enable 1` vs `jobs_deterministic 1` /
+  `jobs_enable 0` deterministic parity gates in validation suites; and
+  (3) cross-platform core-topology and power-profile scaling validation across
+  high-core desktop x64, hybrid P+E CPUs, handheld/Steam Deck power budgets,
+  and ARM64 targets with zero idle battery regression. Acceptance: TSan and
+  parity gates pass cleanly on supported lanes, trace export validates with
+  zero overhead when inactive, and scaling measurements confirm positive
+  frame-time gains from 4 to 16+ cores without idle CPU burn.
+  Progress, 26 December 2026 ([evidence](../parallel-job-system.md#phase-4-timeline-instrumentation-parity-gates-and-powercore-scaling-core-20--tool-06-26-december-2026)):
+  implemented the lazily allocated lock-free per-thread atomic seqlock timeline
+  ring buffer (`48` slots × `512` events, fair-share bounded snapshots, zero
+  overhead and `0` recorded events when `jobs_trace 0` and `com_showProfiler 0`),
+  cross-module POD instrumentation ABI (`RENDER_API_VERSION 47`, `GAME_API_VERSION 71`,
+  `idScopedJobTimeline`, `RunFrameParallelForNamed` wired across engine frame,
+  renderer front-end/back-end, Vulkan `RenderThread` / secondary recording /
+  async compute, 60 Hz simulation waves, and BSE), `jobsTraceClear` and
+  `jobsTraceExport` (`core20-timeline-v1` Chrome/Perfetto JSON), power/core
+  scaling profiles (`jobs_powerProfile auto|performance|balanced|powersave` with
+  zero idle spin and bounded workers on handheld/powersave hosts), permanent
+  Meson registration of `openq4-timeline-profiler` and real-`src/cm`
+  `openq4-cm-real-parallel`, `tools/tests/multithreading_parity_gate.py` wired
+  into `openq4_validate.py`, `commit-validation.yml`, and `push-verification.yml`,
+  and an automated Clang ThreadSanitizer multithreading native-test step in
+  `commit-validation.yml` (`linux-sanitizer`, running all 11 multithreading
+  targets under `-Db_sanitize=thread`). Verified on Windows x64 (i7-13700H
+  `12P/8E`, RTX 4060) and WSL2 Linux x64/ARM64: 12/12 MSVC native tests pass;
+  real Meson Linux Clang 18 TSan (`11/11`, `0` data races) and ASan+UBSan
+  (`11/11`, `0` errors) pass across `openq4-job-system`,
+  `openq4-timeline-profiler` (including post-`ClearTimeline()` fair-share,
+  rapid toggle/re-init, and math edge-case regressions), real-`src/cm`
+  `openq4-cm-real-parallel` (`1,800` queries × `4` passes × `8` workers, `100%`
+  bit-exact), `openq4-vulkan-parallel-record`, and all Phase 1–3 concurrent
+  suites; Linux ARM64 `aarch64-linux-gnu-g++ -Wall -Wextra -Werror` +
+  `qemu-aarch64` passes `TimelineProfilerTest`; 24/24 Python contract/ABI/lang
+  suites + CI YAML validation pass; and live staged `.install/`
+  `multithreading_parity_gate.py --runtime` passes on both Vulkan
+  (`r_vkValidation 1`: `0` errors) and OpenGL (`r_ignoreGLErrors 0`: `0`
+  errors), proving 3-way bit-exact SP `game/hub2` parity (`SIM_DIGEST
+  79da9c58c8e13f09`, `PHYSICS_DIGEST f8cdc37718e26eaa`), dedicated `mp/q4dm1`
+  parity (`351` entities), rich Chrome/Perfetto JSON traces (`7,863` events
+  across `21` threads on Vulkan; `7,507` events across `20` threads on OpenGL),
+  strict `jobsTraceExport` path-traversal/backslash rejection,
+  `timeline=off(0 events)` when inactive, and `airdefense1` profile scaling
+  (`serial-0 3,857 ms -> threads-8 3,163 ms`, `powersave-cap workers=4
+  spinUs=0`). Remaining: physical handheld/Steam Deck power-draw measurements,
+  physical ARM64/macOS scaling runs, and remote GitHub Actions TSan run
+  confirmation.
 
 ## TOOL completion checkpoints
 
-**Estimate: 67%; 4/6 tasks closed (10 December 2026).** TOOL-01 through TOOL-04
+**Estimate: 72%; 4/6 tasks closed (26 December 2026).** TOOL-01 through TOOL-04
 closed on 6 November 2026 and the [level editor](../level-editor-modernization.md)
 authors, builds and plays Quake 4 maps. It stays labelled experimental; the
 legacy Radiant source remains unbuilt and separate, and the UI visual editor is
@@ -648,7 +859,7 @@ macOS, a preview platform, is qualified through its own evidence gate.
 | TOOL-03 — Closed | Sandboxed child-process builds with progress, cancel and linked diagnostics; outputs published only after a whole successful build; isolated play client; editor state kept; authored and stock maps built and played with AI on the rebuilt navigation. | — |
 | TOOL-04 — Closed | Fault-injected storage and builds, external-edit detection, atomic saves, recovery, randomized undo/redo, renderer switch and resized restart, Windows and Linux runs, declared latency budgets met; the old restart label defect no longer reproduces. | — |
 | TOOL-05 — Not started | None yet. | Native Valve 220 brush texture-projection parsing in `idMapFile`/`dmap` (and load/preview support in `editorExperimental`), plus TrenchBroom game config, `.fgd` entity-definition export, preview texture/material export and `convertMapToValve220`. |
-| TOOL-06 — Not started | None yet. | Opt-in developer-only in-engine overlay showing live CPU/GPU frame-time and per-pass graphs, watch expressions, unified per-subsystem resource residency counters (`CORE-13`), filtered warning counts (`CORE-17`), and interactive light/probe/PBR tuning backed by transactional editor saves (`TOOL-01`/`TOOL-02`). |
+| TOOL-06 — Partial | Windows x64 (`TOOL-06` / `CORE-20`, 26 December 2026): opt-in, zero-overhead-when-off developer profiler overlay (`com_showProfiler 0|1|2`, `com_profilerTimelineWindowMs`, `com_profilerWarningFilter`, `com_profilerPause`, `DeveloperProfilerMath.h`, `Console.cpp`, `RenderSystem::GetProfilerSnapshot` at `RENDER_API_VERSION 47`, `WarningSummary::CaptureSnapshot`) rendering live scrolling CPU stacked-phase + GPU frame-time graphs with non-overlapping budget pills and level-load history resets, Vulkan `VK-09` secondary-recording & async-compute / OpenGL GPU pass-timer telemetry, live per-thread `CORE-18`/`CORE-20` job-system timeline lanes (`Main`, `RenderThread`, `FG-*`, `BG-*`), unified `CORE-13` texture/model/audio & VRAM/LRU residency bars, and live-filterable `CORE-17` hashed warning summaries (including while paused) with UTF-8 codepoint-safe clipping and 12-language localization (`#str_234430`–`#str_234441`). Verified visually across `1920×1080`, `1280×720`, and `800×600` in English, Russian, and Ukrainian on live SP `game/airdefense1` & `game/hub2` (with audio enabled, `vid_restart`, live warnings, filter match/zero-match, and pause) across Vulkan (`r_vkValidation 1`, `r_vkRenderThread 2`, `0` errors) and OpenGL (`r_ignoreGLErrors 0`, `0` errors) with `0` timeline events recorded when `com_showProfiler 0`. | Console watch expressions, regex warning filtering, and interactive in-viewport light/probe/PBR tuning backed by transactional editor saves (`TOOL-01`/`TOOL-02`) with MP cheat/pure-server guards. |
 
 ## TOOL task evidence and acceptance
 
@@ -752,7 +963,8 @@ macOS, a preview platform, is qualified through its own evidence gate.
   overlay (built on the retained UI layer or a gated debug UI module, strictly
   off by default and excluded from release-play HUD budgets) providing live
   CPU/GPU frame-time and per-pass breakdown graphs (`RendererMetrics`,
-  `profileFrameWork`, and Vulkan/OpenGL GPU phase spans), live console watch
+  `profileFrameWork`, `CORE-18`/`CORE-20` lock-free per-thread job-system
+  timeline lanes, and Vulkan/OpenGL GPU phase spans), live console watch
   expressions, unified per-subsystem resource/VRAM residency counters
   (`CORE-13`), hashed warning-count/regex filter inspection (`CORE-17`), and
   interactive in-viewport light, reflection-probe, and
@@ -763,3 +975,27 @@ macOS, a preview platform, is qualified through its own evidence gate.
   Vulkan with zero validation errors; live light/probe adjustments remain
   non-destructive unless explicitly saved, and never modify retail PK4s or
   bypass multiplayer restrictions.
+  Progress, 26 December 2026: landed the opt-in, allocation-free developer
+  profiler overlay (`com_showProfiler 0|1|2`, `com_profilerTimelineWindowMs`,
+  `com_profilerWarningFilter`, `com_profilerPause`; `src/framework/DeveloperProfilerMath.h`,
+  `src/framework/Console.cpp`, `src/framework/WarningSummary.h`,
+  `src/renderer/RenderSystem.{h,cpp}`, `src/renderer/RendererMetrics.{h,cpp}`,
+  `src/renderer/Vulkan/VulkanDevice.{h,cpp}`, `RENDER_API_VERSION 47`,
+  `GAME_API_VERSION 71`, localized across all 12 language tables via
+  `#str_234430`–`#str_234441` with UTF-8 codepoint-safe clipping) providing live
+  CPU phase-stacked + GPU frame-time graphs, non-overlapping budget pills,
+  Vulkan `VK-09` parallel-recording/async-compute and OpenGL pass-timer
+  readouts, prioritized live per-thread `CORE-18`/`CORE-20` job-system timeline
+  lanes (`Main`, `RenderThread`, `FG-*`, `BG-*`), unified `CORE-13` asset/VRAM/LRU
+  residency panels (textures, models, and audio), and live-filterable `CORE-17`
+  hashed warning counts while keeping the central 3D viewport unobstructed and
+  paying zero allocations / zero timeline recording when `com_showProfiler 0`.
+  Verified via `openq4-timeline-profiler` (MSVC + Meson Linux Clang 18
+  TSan/ASan+UBSan + ARM64), `multithreading_parity_gate.py`, and live staged
+  `.install/` SP `game/airdefense1` & `game/hub2` captures across `1920×1080`,
+  `1280×720`, and `800×600` (English, Russian, Ukrainian; pause, live filter
+  updates, `vid_restart`, and audio residency) on both Vulkan
+  (`r_vkValidation 1`, `r_vkRenderThread 2`: `0` errors) and OpenGL
+  (`r_ignoreGLErrors 0`: `0` errors). Remaining: live console watch expressions,
+  regex warning filtering, and interactive in-viewport light/probe/PBR tuning
+  routed through transactional map document saves (`TOOL-01`/`TOOL-02`).
