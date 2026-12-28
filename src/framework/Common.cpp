@@ -6595,6 +6595,11 @@ bool idCommonLocal::RemountCampaign( const char *gameDir, const char *gameBase )
 	cvarSystem->SetModifiedFlags( CVAR_ARCHIVE );
 	WriteConfiguration();
 
+	// The switch holds the main thread for seconds on a desktop and minutes on a
+	// handheld, and the menu on screen would look frozen throughout: present one
+	// frame that says what is happening, before the decls it draws with detach.
+	PrintLoadingMessage( languageDict.GetString( "#str_104343" ) );
+
 	soundSystem->StopAllSounds();
 	Sound_PurgeSamplesForRemount();
 	const bool wasFileLoadingAllowed = fileSystem->GetIsFileLoadingAllowed();

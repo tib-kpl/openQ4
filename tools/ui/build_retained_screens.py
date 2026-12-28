@@ -5064,10 +5064,13 @@ SERVER_ROSTER_ROWS = 7
 SERVER_ROSTER_HEAD, SERVER_ROSTER_PITCH = 20.0, 16.0
 # The multiplayer palette (section 4): teams, spectators, notices and headers.
 MP_MARINE, MP_STROGG, MP_SPECTATOR, MP_NOTICE, MP_HEADING = "#6AA42B", "#FF7B04", "#999999", "#FFFF8D", "#8B964B"
-# Single player tips: Lowpixel 14 dp, two lines at most, from the band's riser
+# Single player tips: Lowpixel 12 dp, two lines at most, from the band's riser
 # to the bar (216-384 u); ui_retained_gate.py checks every tip in every
 # language fits.
-TIP_LEFT, TIP_WIDTH, TIP_SIZE, TIP_LINE, TIP_ALPHA = 216.0, 168.0, 14.0, 10.5, 0.7
+TIP_LEFT, TIP_WIDTH, TIP_SIZE, TIP_LINE, TIP_ALPHA = 216.0, 168.0, 12.0, 9.0, 0.7
+# The tip box runs to the band's bottom edge, three lines tall: a device's text scale
+# (Android defaults to 1.5) grows the glyphs and line height, never the box.
+TIP_BOX_HEIGHT = 41.0
 
 
 def tip_lines(text: str, language_width: float | None = None) -> list:
@@ -5429,13 +5432,13 @@ def loading_document() -> dict:
     doc.bind("arsenal.display", "arsenal", "display", {"op": "select", "args": [{"state": "loading_mp"}, "block", "none"]})
     # Single player tips (section 14.17): the thick band's leading part, where
     # multiplayer has its arsenal, holds a localized tip of at most two lines
-    # of Lowpixel 14 dp under a TIP tag while the level loads. The session
+    # of Lowpixel 12 dp under a TIP tag while the level loads. The session
     # publishes each tip's key into one of two slots every 6 s and plays tipA
     # or tipB, which cross-fade the slots over 250 ms by text alpha (no
     # composition layer). When the level is ready the continue prompt, which
     # runs across this part in most languages, takes the band.
     def tip_slot(ident: str) -> dict:
-        return label(ident, "#str_230030", {**absolute(left=U * TIP_LEFT, top=U * 12, width=U * TIP_WIDTH, height=U * 2 * TIP_LINE),
+        return label(ident, "#str_230030", {**absolute(left=U * TIP_LEFT, top=U * 12, width=U * TIP_WIDTH, height=U * TIP_BOX_HEIGHT),
                                             **typeface("lowpixel", TIP_SIZE, U * TIP_LINE, [1, 1, 1, 0]), "white-space": keyword("normal"),
                                             "overflow": keyword("hidden")})
     tips = group("tips", {"display": keyword("none"), **absolute(left=0, bottom=0, width=CANVAS_W, height=U * 54)}, [
