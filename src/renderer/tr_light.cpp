@@ -3234,7 +3234,7 @@ static void R_ParallelPrepLightSurfacesJob( const idFrameJobContext &ctx ) {
 }
 
 /*
-==========
+=================
 R_ViewLightBudgetRank
 
 How far the view is from the light's volume, squared: 0 inside it. A large
@@ -3256,7 +3256,7 @@ static float R_ViewLightBudgetRank( const viewLight_t *vLight ) {
 	const float outside = Max( 0.0f, distance - reach );
 	return outside * outside;
 }
-=======
+
 // What preparing one takes on one thread, for R_FrontEndWave_Run: a view's
 // light, an animated entity's joints, a vertex to skin, an entity's scissor,
 // and the registers of one whose materials change. Few entities have such
