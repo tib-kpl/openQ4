@@ -3,6 +3,7 @@
 #pragma hdrstop
 
 #include "tr_local.h"
+#include "CelShading.h"
 #include "MaterialResourceTable.h"
 #include "PBRNativeContract.h"
 
@@ -433,6 +434,15 @@ void R_Parallax_PrintInfo( void ) {
 		stats.admitted, stats.flat, stats.draws, stats.lastDecline != NULL ? stats.lastDecline : "none" );
 }
 
+int R_PBRNative_AlbedoUsage( const pbrMaterialInfo_t &info ) {
+	return info.autoClassified && info.albedo.image != NULL ? static_cast<int>( info.albedo.image->GetUsage() ) : static_cast<int>( TD_PBR_COLOR );
+}
+
+bool R_PBRNative_AutomaticSurfaceAllowed( const drawSurf_t *surf ) {
+	return surf != NULL && surf->material != NULL && ( !surf->material->GetPBRInfo().autoClassified
+		|| ( !RB_FlatDiffuseSurfaceActive( surf ) && !R_CelShadingSurfaceActive( surf ) ) );
+}
+
 bool R_PBRNative_Material( const drawSurf_t *surf, bool translucentAdmitted, pbrNativeMaterial_t &out ) {
 	memset( &out, 0, sizeof( out ) );
 	if ( !r_rendererModernQuality.GetBool() || !r_pbrMaterials.GetBool() || r_skipBump.GetBool()
@@ -442,7 +452,7 @@ bool R_PBRNative_Material( const drawSurf_t *surf, bool translucentAdmitted, pbr
 	}
 
 	const idMaterial *material = surf->material;
-	if ( !material->HasPBR() ) {
+	if ( !material->HasPBR() || !R_PBRNative_AutomaticSurfaceAllowed( surf ) ) {
 		return false;
 	}
 	const pbrMaterialInfo_t &info = material->GetPBRInfo();
@@ -477,10 +487,12 @@ bool R_PBRNative_Material( const drawSurf_t *surf, bool translucentAdmitted, pbr
 		default:
 			return false;
 	}
+	// An automatic block (AutoPBR.h) is made of images its classic stages keep
+	// resident, checked below, and has no resource-table record of its own.
 	const materialResourceTableRecord_t *resourceRecord =
-		R_MaterialResourceTable_FindRecordForMaterial( material );
-	if ( resourceRecord == NULL
-			|| !R_MaterialResourceTable_PBRModernPathEligible( *resourceRecord ) ) {
+		info.autoClassified ? NULL : R_MaterialResourceTable_FindRecordForMaterial( material );
+	if ( !info.autoClassified && ( resourceRecord == NULL
+			|| !R_MaterialResourceTable_PBRModernPathEligible( *resourceRecord ) ) ) {
 		return false;
 	}
 	// Quake 4 AGB normals deliberately retain the bump/RXGB upload path.
@@ -492,7 +504,7 @@ bool R_PBRNative_Material( const drawSurf_t *surf, bool translucentAdmitted, pbr
 			|| ( info.emissive.present
 				&& ( !R_MaterialResourceTable_PBREmissivePathEligible( *resourceRecord )
 					|| !R_PBRNative_ImageReady( info.emissive.image, TD_PBR_COLOR ) ) )
-			|| !R_PBRNative_ImageReady( info.albedo.image, TD_PBR_COLOR )
+			|| !R_PBRNative_ImageReady( info.albedo.image, R_PBRNative_AlbedoUsage( info ) )
 			|| ( info.normal.present && ( info.normalFormat < PBR_NORMAL_QUAKE4_AGB
 				|| info.normalFormat > PBR_NORMAL_TANGENT_XYZ
 				|| !R_PBRNative_ImageReady( info.normal.image, normalUsage ) ) )
@@ -572,6 +584,9 @@ bool R_PBRNative_Material( const drawSurf_t *surf, bool translucentAdmitted, pbr
 		out.emissiveColor[component] = Max( 0.0f,
 			R_PBRNative_RegisterValue( surf, info.emissiveColorRegisters[component], 0.0f ) );
 	}
+	out.automatic = info.autoClassified;
+	out.microShadow = info.autoClassified && info.autoMicroShadow && info.orm.present;
+	out.reflection = info.autoClassified ? idMath::ClampFloat( 0.0f, 1.0f, info.autoReflection ) : 0.0f;
 	R_PBRNative_ResolveParallax( surf, out.dataFlags, out.dataImage, out.parallax, out.parallaxScale, out.parallaxBias );
 	if ( out.blend.enabled && out.blend.parallax && !out.parallax ) {
 		R_Parallax_TouchStats();

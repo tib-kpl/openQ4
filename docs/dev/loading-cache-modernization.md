@@ -138,6 +138,10 @@ s_useCompression
 sys_lang
 ```
 
+`r_pbrInferFromLegacyMaterials` and `r_pbrSidecarMaps` follow, as `<name>=1;`,
+only while they are on. Automatic PBR adds sidecar maps to a level's images, and
+leaving the names out otherwise keeps manifests learned without it valid.
+
 Display-only settings are not part of this key. Generated-cache owners add
 their own parser/settings signatures for representation-specific choices such
 as surface merging, silhouette remapping, slop values, MD5R source/conversion

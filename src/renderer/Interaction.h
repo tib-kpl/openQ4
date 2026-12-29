@@ -186,6 +186,19 @@ public:
 	// calls R_LinkLightSurf() for each one
 	void					AddActiveInteraction( void );
 
+	// Parallel preparation (FrontEndPrep.h), on the worker that has the entity.
+	// Works out what the walk will want from this interaction in this view and
+	// leaves it here; everything else is only read.
+	void					Prepare( const struct interactionPrepEntity_s &entity, struct interactionScratch_s &scratch );
+
+	// the geometry the preparation was made from has been replaced
+	void					ForgetPreparation( void ) { preparedWave = 0; }
+
+	// True when AddActiveInteraction is certain to ask for the model of an entity
+	// that casts into this view without being drawn in it. What it takes to know
+	// is kept for that call. False says nothing: the walk finds out.
+	bool					WantsUndrawnModel( void );
+
 private:
 	enum {
 		FRUSTUM_UNINITIALIZED,
@@ -198,9 +211,22 @@ private:
 
 	int						dynamicModelFrameCount;	// so we can tell if a callback model animated
 
+	int						numDeferredLightTris;	// surfaces still at LIGHT_TRIS_DEFERRED
+	int						preparedWave;			// 0 = nothing prepared
+	const struct interactionPrep_s *prepared;		// in the frame memory of that wave
+
+	int						viewTestedView;			// view of the results below, -1 = none
+	bool					viewTestCulled;			// the view sees nothing of the frustum
+	idScreenRect			viewTestScissor;		// unless culled: where its shadows can be
+
 private:
 	// actually create the interaction
 	void					CreateInteraction( const idRenderModel *model );
+
+	// this view's preparation if there is one and its inputs still hold
+	const struct interactionPrep_s *Preparation( void ) const;
+	bool					WantsPreparation( const struct interactionPrepEntity_s &entity, struct interactionPrep_s &prep ) const;
+	void					RunPreparation( struct interactionPrep_s &prep, struct interactionScratch_s &scratch ) const;
 
 	// unlink from entity and light lists
 	void					Unlink( void );

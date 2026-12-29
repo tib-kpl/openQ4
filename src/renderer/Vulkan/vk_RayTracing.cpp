@@ -1819,7 +1819,7 @@ uint8_t VK_RT_ClassifyMaterial( const idMaterial *material ) {
 	bool hasMirrorStage = false;
 	bool hasNonMirrorSubview = false;
 	bool hasLiveScreenStage = false;
-	bool hasDiffuseLit = material->HasPBR();
+	bool hasDiffuseLit = material->HasAuthoredPBR();
 	bool hasAlphaTestStage = false;
 	const int numStages = material->GetNumStages();
 	for ( int s = 0; s < numStages; ++s ) {
@@ -1976,7 +1976,7 @@ static void VK_RT_TranslateMaterial( const idMaterial *material, const float *re
 		return img != NULL && ( img->GetOpts().format == FMT_SRGBA8 || img->GetUsage() == TD_PBR_COLOR );
 	};
 	idImage *finalDiffImg = NULL;
-	const bool isPBR = vkRTSnap.pbrMaterials && material->HasPBR()
+	const bool isPBR = vkRTSnap.pbrMaterials && material->HasAuthoredPBR()
 		&& material->GetPBRInfo().workflow == PBR_WORKFLOW_METALLIC_ROUGHNESS;
 	if ( isPBR ) {
 		const pbrMaterialInfo_t &pbr = material->GetPBRInfo();
@@ -2744,7 +2744,7 @@ static bool VK_RT_Invert4x4( const float m[ 16 ], float invOut[ 16 ] ) {
 
 static void VK_RT_BuildLightRecord( const idVec3 &origin, const idVec3 &radius, const idPlane lightProject[ 4 ],
 		const idMaterial *lightShader, const float *regs, idImage *falloffImage,
-		bool pointLight, bool parallel, bool noShadows, bool ambient, bool offscreen,
+		idImage *profileImage, bool profileByDirection, bool pointLight, bool parallel, bool noShadows, bool ambient, bool offscreen,
 		std::vector<vkRTLight_t> &outLights ) {
 	if ( lightShader == NULL || outLights.size() >= RT_MAX_LIGHTS ) {
 		return;
@@ -2813,7 +2813,8 @@ static void VK_RT_BuildLightRecord( const idVec3 &origin, const idVec3 &radius, 
 		lr.colorFlags[ 3 ] = BitsToFloat( lflags );
 
 		const uint32_t fallTex = VK_RT_RegisterBindlessImage( falloffImage != NULL ? falloffImage : globalImages->whiteImage, true );
-		const uint32_t projTex = VK_RT_RegisterBindlessImage( st->texture.image != NULL ? st->texture.image : globalImages->whiteImage, true );
+		const uint32_t projTex = VK_RT_RegisterBindlessImage( profileImage != NULL ? profileImage
+			: st->texture.image != NULL ? st->texture.image : globalImages->whiteImage, true );
 
 		lr.boxRadius[ 0 ] = radius.x;
 		lr.boxRadius[ 1 ] = radius.y;
@@ -2837,7 +2838,9 @@ static void VK_RT_BuildLightRecord( const idVec3 &origin, const idVec3 &radius, 
 		}
 		lr.projUvS[ 0 ] = 1.0f; lr.projUvS[ 1 ] = 0.0f; lr.projUvS[ 2 ] = 0.0f; lr.projUvS[ 3 ] = 0.0f;
 		lr.projUvT[ 0 ] = 0.0f; lr.projUvT[ 1 ] = 1.0f; lr.projUvT[ 2 ] = 0.0f; lr.projUvT[ 3 ] = 0.0f;
-		if ( st->texture.hasMatrix && regs != NULL ) {
+		if ( profileImage != NULL ) {
+			lr.projUvS[ 3 ] = profileByDirection ? 2.0f : 0.0f;
+		} else if ( st->texture.hasMatrix && regs != NULL ) {
 			float tm[ 16 ];
 			RB_GetShaderTextureMatrix( regs, &st->texture, tm );
 			lr.projUvS[ 0 ] = tm[ 0 ]; lr.projUvS[ 1 ] = tm[ 4 ]; lr.projUvS[ 2 ] = tm[ 12 ]; lr.projUvS[ 3 ] = 1.0f;
@@ -3184,7 +3187,7 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 		VK_RT_BuildLightRecord(
 			lightOriginOrDir, vl->lightRadius, vl->lightProject,
 			vl->lightShader, vl->shaderRegisters, vl->falloffImage,
-			vl->pointLight, vl->parallel, noShad, isAmbient, !hasVisibleInteractions,
+			vl->profileImage, vl->profileByDirection, vl->pointLight, vl->parallel, noShad, isAmbient, !hasVisibleInteractions,
 			isAmbient ? ambientLights : lights );
 	}
 	const rtSceneSet_t *sceneSet = viewDef->rtSceneSet;
@@ -3198,7 +3201,7 @@ bool VK_RayTracing_PrepareView( const viewDef_t *viewDef ) {
 			VK_RT_BuildLightRecord(
 				el.globalLightOrigin, el.lightRadius, el.lightProject,
 				el.lightShader, el.shaderRegisters, el.falloffImage,
-				el.pointLight, el.parallel, el.noShadows, el.ambient, true,
+				el.profileImage, el.profileByDirection, el.pointLight, el.parallel, el.noShadows, el.ambient, true,
 				el.ambient ? ambientLights : lights );
 		}
 	} else {

@@ -8,6 +8,7 @@
 
 #include "../tr_local.h"
 #include "../OcclusionCulling.h"
+#include "../OcclusionCullingCore.h"
 
 #undef snprintf
 #undef vsnprintf
@@ -33,10 +34,12 @@
 #include "vk_Image.h"
 #include "vk_ExecutorHooks.h"
 #include "vk_GpuDriven.h"
+#include "VulkanGpuFrameTiming.h"
 #include "shaders/gpu_driven_shaders_spv.h"
 
 // Helpers defined in vk_GuiExecutor.cpp / vk_PostProcess.cpp
 extern int VK_PostProcess_DepthFillPhase( const drawSurf_t *surf, int captures );
+extern bool VK_Clustered_ViewRequested( const viewDef_t *viewDef );
 
 namespace {
 
@@ -51,14 +54,11 @@ struct vkGpuDrivenHiZPyramid_t {
 	VkImage			image;
 	VmaAllocation	allocation;
 	VkImageView		fullView;
-	VkImageView		mipViews[ VK_GPU_DRIVEN_MAX_HIZ_MIPS ];
-	VkImageLayout	mipLayouts[ VK_GPU_DRIVEN_MAX_HIZ_MIPS ];
-	uint32_t		width0;
-	uint32_t		height0;
+	VkImageView		levelViews[ VK_GPU_DRIVEN_HIZ_LEVELS ];
+	VkImageLayout	layout;
+	vkGpuDrivenHiZLayout_t size;
 	uint32_t		vpWidth;
 	uint32_t		vpHeight;
-	uint32_t		mipCount;
-	uint64_t		generation;
 };
 
 struct vkGpuDrivenSourceDepth_t {
@@ -101,10 +101,12 @@ struct vkGpuDrivenDepthBucket_t {
 	uint32_t		candidateCount;
 };
 
+// The phases of the depth prepass share one description of its draws.
 struct vkGpuDrivenActiveDepthState_t {
 	bool			active;
-	bool			usedPrevHiZ;
-	bool			twoPhase;
+	bool			buildHiZ;			// after the first phase
+	bool			twoPhase;			// the first phase ran against the previous view's pyramid
+	bool			hostCommands;		// written by the CPU, nothing culled
 	bool			clipZeroToOne;
 	int				slot;
 	int				eye;
@@ -119,7 +121,6 @@ struct vkGpuDrivenActiveDepthState_t {
 	uint32_t		phase1CountBase;
 	vkGpuDrivenDepthBucket_t buckets[ VK_GPU_DRIVEN_MAX_BATCHES ];
 	uint32_t		bucketCount;
-	uint32_t		fallbackCount;
 };
 
 struct vkGpuDrivenState_t {
@@ -170,13 +171,13 @@ struct vkGpuDrivenState_t {
 	vkGpuDrivenBuffer_t		depthDrawDataBuffers[ VK_FRAMES_IN_FLIGHT ];
 	vkGpuDrivenBuffer_t		shadowDrawDataBuffers[ VK_FRAMES_IN_FLIGHT ];
 	vkGpuDrivenBuffer_t		indirectCmdBuffers[ VK_FRAMES_IN_FLIGHT ];
+	vkGpuDrivenBuffer_t		hostCmdBuffers[ VK_FRAMES_IN_FLIGHT ];
 	vkGpuDrivenBuffer_t		drawCountBuffers[ VK_FRAMES_IN_FLIGHT ];
 	vkGpuDrivenBuffer_t		phase2QueueBuffers[ VK_FRAMES_IN_FLIGHT ];
 	vkGpuDrivenBuffer_t		statsBuffers[ VK_FRAMES_IN_FLIGHT ];
 
-	VkDescriptorSet			hizSets[ VK_GPU_DRIVEN_MAX_EYES ][ VK_FRAMES_IN_FLIGHT ][ VK_GPU_DRIVEN_MAX_HIZ_PASSES ];
-	uint64_t				hizBoundPyrGen[ VK_GPU_DRIVEN_MAX_EYES ][ VK_FRAMES_IN_FLIGHT ];
-	VkImageView				hizBoundSrcView[ VK_GPU_DRIVEN_MAX_EYES ][ VK_FRAMES_IN_FLIGHT ];
+	VkDescriptorSet			hizSets[ VK_GPU_DRIVEN_MAX_EYES ][ VK_FRAMES_IN_FLIGHT ];
+	bool					hizSetUsed[ VK_GPU_DRIVEN_MAX_EYES ];	// in the frame being recorded
 	VkDescriptorSet			cullSets[ VK_FRAMES_IN_FLIGHT ][ VK_GPU_DRIVEN_MAX_PASSES_PER_SLOT ];
 	VkDescriptorSet			depthDrawSets[ VK_FRAMES_IN_FLIGHT ];
 	VkDescriptorSet			shadowDrawSets[ VK_FRAMES_IN_FLIGHT ];
@@ -190,15 +191,21 @@ struct vkGpuDrivenState_t {
 	uint32_t				candidatesUsed[ VK_FRAMES_IN_FLIGHT ];
 	uint32_t				batchesUsed[ VK_FRAMES_IN_FLIGHT ];
 	uint32_t				indirectCmdsUsed[ VK_FRAMES_IN_FLIGHT ];
+	uint32_t				hostCmdsUsed[ VK_FRAMES_IN_FLIGHT ];
 	uint32_t				depthDrawsUsed[ VK_FRAMES_IN_FLIGHT ];
 	uint32_t				shadowDrawsUsed[ VK_FRAMES_IN_FLIGHT ];
 	bool					statsDirty[ VK_FRAMES_IN_FLIGHT ];
 
-	uint64_t				hizGenerationCounter;
+	// Auto mode weighs the pyramid of a frame against the triangles it hid,
+	// which are known when the frame's slot comes round again.
+	openq4::occlusion::OcclusionGovernor_t hizGovernor;
+	float					hizCost[ VK_FRAMES_IN_FLIGHT ];
+	const idRenderWorld *	hizWorld;
+
 	vkGpuDrivenActiveDepthState_t activeDepth;
 };
 
-static vkGpuDrivenState_t vkGpuDriven;
+static vkGpuDrivenState_t vkGpuDriven = {};
 
 static inline bool VK_GpuDriven_UseIndirectCount( void ) {
 	return vkCtx.drawIndirectCountSupported && r_occlusionIndirectCount.GetBool();
@@ -277,9 +284,9 @@ static VkShaderModule VK_GpuDriven_CreateShaderModule( const unsigned char *code
 
 static void VK_GpuDriven_RetireHiZPyramid( vkGpuDrivenHiZPyramid_t &pyr, bool immediate ) {
 	if ( immediate ) {
-		for ( uint32_t m = 0u; m < VK_GPU_DRIVEN_MAX_HIZ_MIPS; ++m ) {
-			if ( pyr.mipViews[ m ] != VK_NULL_HANDLE && vkCtx.device != VK_NULL_HANDLE ) {
-				vkDestroyImageView( vkCtx.device, pyr.mipViews[ m ], NULL );
+		for ( uint32_t m = 0u; m < VK_GPU_DRIVEN_HIZ_LEVELS; ++m ) {
+			if ( pyr.levelViews[ m ] != VK_NULL_HANDLE && vkCtx.device != VK_NULL_HANDLE ) {
+				vkDestroyImageView( vkCtx.device, pyr.levelViews[ m ], NULL );
 			}
 		}
 		if ( pyr.fullView != VK_NULL_HANDLE && vkCtx.device != VK_NULL_HANDLE ) {
@@ -289,9 +296,9 @@ static void VK_GpuDriven_RetireHiZPyramid( vkGpuDrivenHiZPyramid_t &pyr, bool im
 			vmaDestroyImage( vkCtx.allocator, pyr.image, pyr.allocation );
 		}
 	} else {
-		for ( uint32_t m = 0u; m < VK_GPU_DRIVEN_MAX_HIZ_MIPS; ++m ) {
-			if ( pyr.mipViews[ m ] != VK_NULL_HANDLE ) {
-				VK_Device_DeferDestroy( VK_NULL_HANDLE, pyr.mipViews[ m ], VK_NULL_HANDLE, VK_NULL_HANDLE );
+		for ( uint32_t m = 0u; m < VK_GPU_DRIVEN_HIZ_LEVELS; ++m ) {
+			if ( pyr.levelViews[ m ] != VK_NULL_HANDLE ) {
+				VK_Device_DeferDestroy( VK_NULL_HANDLE, pyr.levelViews[ m ], VK_NULL_HANDLE, VK_NULL_HANDLE );
 			}
 		}
 		if ( pyr.image != VK_NULL_HANDLE || pyr.fullView != VK_NULL_HANDLE ) {
@@ -324,25 +331,19 @@ static void VK_GpuDriven_RetireSourceDepth( vkGpuDrivenSourceDepth_t &sd, bool i
 }
 
 static bool VK_GpuDriven_EnsureHiZPyramid( int eye, int slot, uint32_t vpWidth, uint32_t vpHeight ) {
+	vkGpuDrivenHiZLayout_t size;
 	if ( eye < 0 || eye >= static_cast<int>( VK_GPU_DRIVEN_MAX_EYES )
 			|| slot < 0 || slot >= VK_FRAMES_IN_FLIGHT
-			|| vpWidth == 0u || vpHeight == 0u ) {
-		return false;
-	}
-	uint32_t w0 = 0u, h0 = 0u;
-	vkGpuDrivenHiZLevel_t levels[ VK_GPU_DRIVEN_MAX_HIZ_MIPS ];
-	const uint32_t mipCount = VK_GpuDriven_ComputePow2HiZ( vpWidth, vpHeight, w0, h0, levels );
-	if ( mipCount == 0u ) {
+			|| !VK_GpuDriven_HiZLayout( vpWidth, vpHeight, size ) ) {
 		return false;
 	}
 
 	vkGpuDrivenHiZPyramid_t &pyr = vkGpuDriven.hizPyramids[ eye ][ slot ];
-	if ( pyr.image != VK_NULL_HANDLE && pyr.width0 == w0 && pyr.height0 == h0 && pyr.mipCount == mipCount ) {
+	if ( pyr.image != VK_NULL_HANDLE && pyr.size.width == size.width && pyr.size.height == size.height ) {
 		pyr.vpWidth = vpWidth;
 		pyr.vpHeight = vpHeight;
 		return true;
 	}
-
 	if ( pyr.image != VK_NULL_HANDLE ) {
 		VK_GpuDriven_RetireHiZPyramid( pyr, false );
 	}
@@ -352,10 +353,10 @@ static bool VK_GpuDriven_EnsureHiZPyramid( int eye, int slot, uint32_t vpWidth, 
 	ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 	ici.imageType = VK_IMAGE_TYPE_2D;
 	ici.format = VK_FORMAT_R32_SFLOAT;
-	ici.extent.width = w0;
-	ici.extent.height = h0;
+	ici.extent.width = size.width;
+	ici.extent.height = size.height;
 	ici.extent.depth = 1u;
-	ici.mipLevels = mipCount;
+	ici.mipLevels = VK_GPU_DRIVEN_HIZ_LEVELS;
 	ici.arrayLayers = 1u;
 	ici.samples = VK_SAMPLE_COUNT_1_BIT;
 	ici.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -381,31 +382,25 @@ static bool VK_GpuDriven_EnsureHiZPyramid( int eye, int slot, uint32_t vpWidth, 
 	vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
 	vci.format = VK_FORMAT_R32_SFLOAT;
 	vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-	vci.subresourceRange.baseMipLevel = 0u;
-	vci.subresourceRange.levelCount = mipCount;
-	vci.subresourceRange.baseArrayLayer = 0u;
+	vci.subresourceRange.levelCount = VK_GPU_DRIVEN_HIZ_LEVELS;
 	vci.subresourceRange.layerCount = 1u;
 	if ( vkCreateImageView( vkCtx.device, &vci, NULL, &pyr.fullView ) != VK_SUCCESS ) {
 		VK_GpuDriven_RetireHiZPyramid( pyr, false );
 		return false;
 	}
-
-	for ( uint32_t m = 0u; m < mipCount; ++m ) {
+	for ( uint32_t m = 0u; m < VK_GPU_DRIVEN_HIZ_LEVELS; ++m ) {
 		vci.subresourceRange.baseMipLevel = m;
 		vci.subresourceRange.levelCount = 1u;
-		if ( vkCreateImageView( vkCtx.device, &vci, NULL, &pyr.mipViews[ m ] ) != VK_SUCCESS ) {
+		if ( vkCreateImageView( vkCtx.device, &vci, NULL, &pyr.levelViews[ m ] ) != VK_SUCCESS ) {
 			VK_GpuDriven_RetireHiZPyramid( pyr, false );
 			return false;
 		}
-		pyr.mipLayouts[ m ] = VK_IMAGE_LAYOUT_UNDEFINED;
 	}
 
-	pyr.width0 = w0;
-	pyr.height0 = h0;
+	pyr.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+	pyr.size = size;
 	pyr.vpWidth = vpWidth;
 	pyr.vpHeight = vpHeight;
-	pyr.mipCount = mipCount;
-	pyr.generation = ++vkGpuDriven.hizGenerationCounter;
 	return true;
 }
 
@@ -549,15 +544,15 @@ static bool VK_GpuDriven_EnsureInit( void ) {
 		}
 	}
 
-	// 1. Hi-Z Downsample layout & compute pipeline (5-mip-per-dispatch LDS pyramid).
+	// 1. Depth pyramid layout and compute pipeline.
 	{
-		VkDescriptorSetLayoutBinding bindings[ 1u + VK_GPU_DRIVEN_HIZ_MIPS_PER_PASS ];
+		VkDescriptorSetLayoutBinding bindings[ 1u + VK_GPU_DRIVEN_HIZ_LEVELS ];
 		memset( bindings, 0, sizeof( bindings ) );
 		bindings[ 0 ].binding = 0u;
 		bindings[ 0 ].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 		bindings[ 0 ].descriptorCount = 1u;
 		bindings[ 0 ].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-		for ( uint32_t k = 0u; k < VK_GPU_DRIVEN_HIZ_MIPS_PER_PASS; ++k ) {
+		for ( uint32_t k = 0u; k < VK_GPU_DRIVEN_HIZ_LEVELS; ++k ) {
 			bindings[ 1u + k ].binding = 1u + k;
 			bindings[ 1u + k ].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
 			bindings[ 1u + k ].descriptorCount = 1u;
@@ -567,7 +562,7 @@ static bool VK_GpuDriven_EnsureInit( void ) {
 		VkDescriptorSetLayoutCreateInfo dslci;
 		memset( &dslci, 0, sizeof( dslci ) );
 		dslci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-		dslci.bindingCount = 1u + VK_GPU_DRIVEN_HIZ_MIPS_PER_PASS;
+		dslci.bindingCount = 1u + VK_GPU_DRIVEN_HIZ_LEVELS;
 		dslci.pBindings = bindings;
 		if ( vkCreateDescriptorSetLayout( vkCtx.device, &dslci, NULL, &vkGpuDriven.hizSetLayout ) != VK_SUCCESS ) {
 			return failInit( "Hi-Z set layout" );
@@ -753,6 +748,8 @@ static bool VK_GpuDriven_EnsureInit( void ) {
 				|| !VK_GpuDriven_CreateBuffer( vkGpuDriven.indirectCmdBuffers[ s ], indirectCmdBytes,
 					VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
 					false, false, va( "vk.gpuDriven.indirectCmds[%d]", s ) )
+				|| !VK_GpuDriven_CreateBuffer( vkGpuDriven.hostCmdBuffers[ s ], indirectCmdBytes,
+					VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, true, false, va( "vk.gpuDriven.hostCmds[%d]", s ) )
 				|| !VK_GpuDriven_CreateBuffer( vkGpuDriven.drawCountBuffers[ s ], drawCountBytes,
 					VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
 					false, false, va( "vk.gpuDriven.drawCounts[%d]", s ) )
@@ -771,7 +768,7 @@ static bool VK_GpuDriven_EnsureInit( void ) {
 
 	// 5. Descriptor pool & pre-allocated per-slot descriptor sets.
 	{
-		const uint32_t totalHizSets = VK_GPU_DRIVEN_MAX_EYES * VK_FRAMES_IN_FLIGHT * VK_GPU_DRIVEN_MAX_HIZ_PASSES;
+		const uint32_t totalHizSets = VK_GPU_DRIVEN_MAX_EYES * VK_FRAMES_IN_FLIGHT;
 		const uint32_t totalCullSets = VK_FRAMES_IN_FLIGHT * VK_GPU_DRIVEN_MAX_PASSES_PER_SLOT;
 		const uint32_t totalDrawSets = VK_FRAMES_IN_FLIGHT * 2u;
 
@@ -783,7 +780,7 @@ static bool VK_GpuDriven_EnsureInit( void ) {
 		poolSizes[ 2 ].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 		poolSizes[ 2 ].descriptorCount = totalHizSets + totalCullSets;
 		poolSizes[ 3 ].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-		poolSizes[ 3 ].descriptorCount = totalHizSets * VK_GPU_DRIVEN_HIZ_MIPS_PER_PASS;
+		poolSizes[ 3 ].descriptorCount = totalHizSets * VK_GPU_DRIVEN_HIZ_LEVELS;
 
 		VkDescriptorPoolCreateInfo dpci;
 		memset( &dpci, 0, sizeof( dpci ) );
@@ -796,22 +793,16 @@ static bool VK_GpuDriven_EnsureInit( void ) {
 		}
 
 		for ( int s = 0; s < VK_FRAMES_IN_FLIGHT; ++s ) {
-			VkDescriptorSetLayout hizLayouts[ VK_GPU_DRIVEN_MAX_HIZ_PASSES ];
-			for ( uint32_t p = 0u; p < VK_GPU_DRIVEN_MAX_HIZ_PASSES; ++p ) {
-				hizLayouts[ p ] = vkGpuDriven.hizSetLayout;
-			}
 			VkDescriptorSetAllocateInfo dsai;
 			memset( &dsai, 0, sizeof( dsai ) );
 			dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
 			dsai.descriptorPool = vkGpuDriven.descriptorPool;
 			for ( uint32_t e = 0u; e < VK_GPU_DRIVEN_MAX_EYES; ++e ) {
-				dsai.descriptorSetCount = VK_GPU_DRIVEN_MAX_HIZ_PASSES;
-				dsai.pSetLayouts = hizLayouts;
-				if ( vkAllocateDescriptorSets( vkCtx.device, &dsai, vkGpuDriven.hizSets[ e ][ s ] ) != VK_SUCCESS ) {
+				dsai.descriptorSetCount = 1u;
+				dsai.pSetLayouts = &vkGpuDriven.hizSetLayout;
+				if ( vkAllocateDescriptorSets( vkCtx.device, &dsai, &vkGpuDriven.hizSets[ e ][ s ] ) != VK_SUCCESS ) {
 					return failInit( "Hi-Z descriptor sets" );
 				}
-				vkGpuDriven.hizBoundPyrGen[ e ][ s ] = 0u;
-				vkGpuDriven.hizBoundSrcView[ e ][ s ] = VK_NULL_HANDLE;
 			}
 
 			VkDescriptorSetLayout cullLayouts[ VK_GPU_DRIVEN_MAX_PASSES_PER_SLOT ];
@@ -1000,240 +991,126 @@ static bool VK_GpuDriven_EnsureShadowPipeline( bool withStencil ) {
 	return true;
 }
 
-// Record 5-mip-per-dispatch LDS Hi-Z downsample compute dispatches (outside dynamic rendering).
-// Source depth image must already be in SHADER_READ_ONLY_OPTIMAL.
-static bool VK_GpuDriven_RecordBuildHiZ( VkCommandBuffer cmd, int eye, int slot,
-		VkImageView srcDepthView, uint32_t vpX, uint32_t vpYGL, uint32_t vpW, uint32_t vpH,
-		uint32_t activeFbHeight, bool lowerOrigin ) {
-	if ( !VK_GpuDriven_EnsureHiZPyramid( eye, slot, vpW, vpH ) ) {
+// Builds the pyramid of an eye from a depth image in SHADER_READ_ONLY_OPTIMAL.
+// Runs outside a rendering scope, at most once per eye and frame.
+static bool VK_GpuDriven_RecordBuildHiZ( VkCommandBuffer cmd, int eye, int slot, VkImageView depthView,
+		int viewX, int viewYGL, uint32_t vpW, uint32_t vpH, uint32_t depthHeight, bool lowerOrigin ) {
+	if ( vkGpuDriven.hizSetUsed[ eye ] || !VK_GpuDriven_EnsureHiZPyramid( eye, slot, vpW, vpH ) ) {
 		return false;
 	}
 	vkGpuDrivenHiZPyramid_t &pyr = vkGpuDriven.hizPyramids[ eye ][ slot ];
+	const VkDescriptorSet set = vkGpuDriven.hizSets[ eye ][ slot ];
+	vkGpuDriven.hizSetUsed[ eye ] = true;
 
-	// Transition all mips of this slot's Hi-Z pyramid to GENERAL for storage writes.
-	{
-		bool uniformLayout = true;
-		const VkImageLayout firstLayout = pyr.mipLayouts[ 0 ];
-		for ( uint32_t m = 1u; m < pyr.mipCount; ++m ) {
-			if ( pyr.mipLayouts[ m ] != firstLayout ) {
-				uniformLayout = false;
-				break;
-			}
-		}
-		if ( uniformLayout ) {
-			VkImageMemoryBarrier2 b;
-			memset( &b, 0, sizeof( b ) );
-			b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-			b.srcStageMask = ( firstLayout == VK_IMAGE_LAYOUT_UNDEFINED )
-					? VK_PIPELINE_STAGE_2_NONE : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-			b.srcAccessMask = ( firstLayout == VK_IMAGE_LAYOUT_UNDEFINED )
-					? VK_ACCESS_2_NONE : VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-			b.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-			b.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-			b.oldLayout = firstLayout;
-			b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-			b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-			b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-			b.image = pyr.image;
-			b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-			b.subresourceRange.baseMipLevel = 0u;
-			b.subresourceRange.levelCount = pyr.mipCount;
-			b.subresourceRange.layerCount = 1u;
-			VkDependencyInfo dep;
-			memset( &dep, 0, sizeof( dep ) );
-			dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-			dep.imageMemoryBarrierCount = 1u;
-			dep.pImageMemoryBarriers = &b;
-			vkCmdPipelineBarrier2( cmd, &dep );
-			for ( uint32_t m = 0u; m < pyr.mipCount; ++m ) {
-				pyr.mipLayouts[ m ] = VK_IMAGE_LAYOUT_GENERAL;
-			}
-		} else {
-			VkImageMemoryBarrier2 barriers[ VK_GPU_DRIVEN_MAX_HIZ_MIPS ];
-			memset( barriers, 0, sizeof( barriers ) );
-			for ( uint32_t m = 0u; m < pyr.mipCount; ++m ) {
-				VkImageMemoryBarrier2 &b = barriers[ m ];
-				b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-				b.srcStageMask = ( pyr.mipLayouts[ m ] == VK_IMAGE_LAYOUT_UNDEFINED )
-						? VK_PIPELINE_STAGE_2_NONE : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-				b.srcAccessMask = ( pyr.mipLayouts[ m ] == VK_IMAGE_LAYOUT_UNDEFINED )
-						? VK_ACCESS_2_NONE : VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-				b.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-				b.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-				b.oldLayout = pyr.mipLayouts[ m ];
-				b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-				b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-				b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-				b.image = pyr.image;
-				b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-				b.subresourceRange.baseMipLevel = m;
-				b.subresourceRange.levelCount = 1u;
-				b.subresourceRange.layerCount = 1u;
-				pyr.mipLayouts[ m ] = VK_IMAGE_LAYOUT_GENERAL;
-			}
-			VkDependencyInfo dep;
-			memset( &dep, 0, sizeof( dep ) );
-			dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-			dep.imageMemoryBarrierCount = pyr.mipCount;
-			dep.pImageMemoryBarriers = barriers;
-			vkCmdPipelineBarrier2( cmd, &dep );
-		}
+	VkDescriptorImageInfo imgInfos[ 1u + VK_GPU_DRIVEN_HIZ_LEVELS ];
+	VkWriteDescriptorSet writes[ 1u + VK_GPU_DRIVEN_HIZ_LEVELS ];
+	memset( writes, 0, sizeof( writes ) );
+	for ( uint32_t b = 0u; b < 1u + VK_GPU_DRIVEN_HIZ_LEVELS; ++b ) {
+		imgInfos[ b ].sampler = b == 0u ? vkGpuDriven.pointClampSampler : VK_NULL_HANDLE;
+		imgInfos[ b ].imageView = b == 0u ? depthView : pyr.levelViews[ b - 1u ];
+		imgInfos[ b ].imageLayout = b == 0u ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+		writes[ b ].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		writes[ b ].dstSet = set;
+		writes[ b ].dstBinding = b;
+		writes[ b ].descriptorCount = 1u;
+		writes[ b ].descriptorType = b == 0u
+				? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+		writes[ b ].pImageInfo = &imgInfos[ b ];
 	}
+	vkUpdateDescriptorSets( vkCtx.device, 1u + VK_GPU_DRIVEN_HIZ_LEVELS, writes, 0u, NULL );
 
-	// Update per-pass Hi-Z descriptor sets ONLY when the pyramid or source depth view
-	// actually changed (zero per-frame vkUpdateDescriptorSets overhead in steady state!).
-	if ( vkGpuDriven.hizBoundPyrGen[ eye ][ slot ] != pyr.generation
-			|| vkGpuDriven.hizBoundSrcView[ eye ][ slot ] != srcDepthView ) {
-		for ( uint32_t pass = 0u; pass < VK_GPU_DRIVEN_MAX_HIZ_PASSES; ++pass ) {
-			const uint32_t baseMip = pass * VK_GPU_DRIVEN_HIZ_MIPS_PER_PASS;
-			if ( baseMip >= pyr.mipCount ) {
-				break;
-			}
-			VkDescriptorImageInfo imgInfos[ 1u + VK_GPU_DRIVEN_HIZ_MIPS_PER_PASS ];
-			VkWriteDescriptorSet writes[ 1u + VK_GPU_DRIVEN_HIZ_MIPS_PER_PASS ];
-			memset( writes, 0, sizeof( writes ) );
+	// Every level is written in full, so what it held is dropped.
+	VkImageMemoryBarrier2 barrier;
+	memset( &barrier, 0, sizeof( barrier ) );
+	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+	barrier.srcStageMask = pyr.layout == VK_IMAGE_LAYOUT_UNDEFINED
+			? VK_PIPELINE_STAGE_2_NONE : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+	barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+	barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+	barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.image = pyr.image;
+	barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	barrier.subresourceRange.levelCount = VK_GPU_DRIVEN_HIZ_LEVELS;
+	barrier.subresourceRange.layerCount = 1u;
+	VkDependencyInfo dep;
+	memset( &dep, 0, sizeof( dep ) );
+	dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+	dep.imageMemoryBarrierCount = 1u;
+	dep.pImageMemoryBarriers = &barrier;
+	vkCmdPipelineBarrier2( cmd, &dep );
 
-			imgInfos[ 0 ].sampler = vkGpuDriven.pointClampSampler;
-			imgInfos[ 0 ].imageView = ( pass == 0u ) ? srcDepthView : pyr.mipViews[ baseMip - 1u ];
-			imgInfos[ 0 ].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-			writes[ 0 ].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-			writes[ 0 ].dstSet = vkGpuDriven.hizSets[ eye ][ slot ][ pass ];
-			writes[ 0 ].dstBinding = 0u;
-			writes[ 0 ].descriptorCount = 1u;
-			writes[ 0 ].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-			writes[ 0 ].pImageInfo = &imgInfos[ 0 ];
-
-			const VkImageView tailView = pyr.mipViews[ pyr.mipCount - 1u ];
-			for ( uint32_t k = 0u; k < VK_GPU_DRIVEN_HIZ_MIPS_PER_PASS; ++k ) {
-				const uint32_t m = baseMip + k;
-				imgInfos[ 1u + k ].sampler = VK_NULL_HANDLE;
-				imgInfos[ 1u + k ].imageView = ( m < pyr.mipCount ) ? pyr.mipViews[ m ] : tailView;
-				imgInfos[ 1u + k ].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-				writes[ 1u + k ].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-				writes[ 1u + k ].dstSet = vkGpuDriven.hizSets[ eye ][ slot ][ pass ];
-				writes[ 1u + k ].dstBinding = 1u + k;
-				writes[ 1u + k ].descriptorCount = 1u;
-				writes[ 1u + k ].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-				writes[ 1u + k ].pImageInfo = &imgInfos[ 1u + k ];
-			}
-			vkUpdateDescriptorSets( vkCtx.device, 1u + VK_GPU_DRIVEN_HIZ_MIPS_PER_PASS, writes, 0u, NULL );
-		}
-		vkGpuDriven.hizBoundPyrGen[ eye ][ slot ] = pyr.generation;
-		vkGpuDriven.hizBoundSrcView[ eye ][ slot ] = srcDepthView;
-	}
-
+	vkGpuDrivenHiZPush_t push;
+	push.viewWidth = static_cast<int32_t>( vpW );
+	push.viewHeight = static_cast<int32_t>( vpH );
+	push.viewX = viewX;
+	push.viewY = lowerOrigin ? viewYGL : static_cast<int32_t>( depthHeight ) - viewYGL - static_cast<int32_t>( vpH );
+	push.flipY = lowerOrigin ? 1 : 0;
 	vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vkGpuDriven.hizPipeline );
+	vkCmdBindDescriptorSets( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vkGpuDriven.hizPipelineLayout,
+			0u, 1u, &set, 0u, NULL );
+	vkCmdPushConstants( cmd, vkGpuDriven.hizPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, sizeof( push ), &push );
+	vkCmdDispatch( cmd, pyr.size.groupsX, pyr.size.groupsY, 1u );
 
-	const int32_t vpOffX = static_cast<int32_t>( vpX );
-	const int32_t vpOffY = lowerOrigin
-			? static_cast<int32_t>( vpYGL )
-			: static_cast<int32_t>( activeFbHeight > ( vpYGL + vpH ) ? ( activeFbHeight - vpYGL - vpH ) : 0u );
-
-	for ( uint32_t pass = 0u; pass < VK_GPU_DRIVEN_MAX_HIZ_PASSES; ++pass ) {
-		const uint32_t baseMip = pass * VK_GPU_DRIVEN_HIZ_MIPS_PER_PASS;
-		if ( baseMip >= pyr.mipCount ) {
-			break;
-		}
-		const uint32_t numOut = Min( VK_GPU_DRIVEN_HIZ_MIPS_PER_PASS, pyr.mipCount - baseMip );
-		const uint32_t dstW = ( pyr.width0 >> baseMip ) > 0u ? ( pyr.width0 >> baseMip ) : 1u;
-		const uint32_t dstH = ( pyr.height0 >> baseMip ) > 0u ? ( pyr.height0 >> baseMip ) : 1u;
-
-		vkGpuDrivenHiZPush_t push;
-		if ( pass == 0u ) {
-			push.srcWidth = static_cast<int32_t>( vpW );
-			push.srcHeight = static_cast<int32_t>( vpH );
-			push.srcMip = -1;
-			push.flipY = lowerOrigin ? 1 : 0;
-			push.vpOffsetX = vpOffX;
-			push.vpOffsetY = vpOffY;
-		} else {
-			const uint32_t prevW = ( pyr.width0 >> ( baseMip - 1u ) ) > 0u ? ( pyr.width0 >> ( baseMip - 1u ) ) : 1u;
-			const uint32_t prevH = ( pyr.height0 >> ( baseMip - 1u ) ) > 0u ? ( pyr.height0 >> ( baseMip - 1u ) ) : 1u;
-			push.srcWidth = static_cast<int32_t>( prevW );
-			push.srcHeight = static_cast<int32_t>( prevH );
-			push.srcMip = 0; // reading single-mip mipViews[baseMip - 1]
-			push.flipY = 0;
-			push.vpOffsetX = 0;
-			push.vpOffsetY = 0;
-		}
-		push.dstWidth = static_cast<int32_t>( dstW );
-		push.dstHeight = static_cast<int32_t>( dstH );
-		push.numOutMips = static_cast<int32_t>( numOut );
-
-		vkCmdBindDescriptorSets( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vkGpuDriven.hizPipelineLayout,
-				0u, 1u, &vkGpuDriven.hizSets[ eye ][ slot ][ pass ], 0u, NULL );
-		vkCmdPushConstants( cmd, vkGpuDriven.hizPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT,
-				0u, sizeof( push ), &push );
-		vkCmdDispatch( cmd, ( dstW + 15u ) / 16u, ( dstH + 15u ) / 16u, 1u );
-
-		// Single range barrier transitioning all `numOut` written mips GENERAL -> SHADER_READ_ONLY_OPTIMAL.
-		VkImageMemoryBarrier2 barrier;
-		memset( &barrier, 0, sizeof( barrier ) );
-		barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-		barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-		barrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-		barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-		barrier.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-		barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-		barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-		barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-		barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-		barrier.image = pyr.image;
-		barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		barrier.subresourceRange.baseMipLevel = baseMip;
-		barrier.subresourceRange.levelCount = numOut;
-		barrier.subresourceRange.layerCount = 1u;
-		for ( uint32_t k = 0u; k < numOut; ++k ) {
-			pyr.mipLayouts[ baseMip + k ] = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-		}
-
-		VkDependencyInfo dep;
-		memset( &dep, 0, sizeof( dep ) );
-		dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-		dep.imageMemoryBarrierCount = 1u;
-		dep.pImageMemoryBarriers = &barrier;
-		vkCmdPipelineBarrier2( cmd, &dep );
-	}
+	barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+	barrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+	barrier.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+	barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+	barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	vkCmdPipelineBarrier2( cmd, &dep );
+	pyr.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 	return true;
 }
 
+// Builds the pyramid of a view from the depth drawn so far and remembers whose it
+// is. Leaves the rendering scope suspended.
 static bool VK_GpuDriven_CaptureAndBuildHiZForView( const viewDef_t *viewDef, int eye, int slot ) {
-	if ( viewDef == NULL || slot < 0 || slot >= VK_FRAMES_IN_FLIGHT ) {
+	if ( viewDef == NULL || slot < 0 || slot >= VK_FRAMES_IN_FLIGHT || vkGpuDriven.hizSetUsed[ eye ] ) {
 		return false;
 	}
-	const VkFormat activeDepthFmt = VK_Exec_ActiveDepthFormat();
-	const uint32_t activeW = static_cast<uint32_t>( Max( 0, VK_Exec_ActiveFramebufferWidth() ) );
-	const uint32_t activeH = static_cast<uint32_t>( Max( 0, VK_Exec_ActiveFramebufferHeight() ) );
 	const uint32_t vpW = static_cast<uint32_t>( Max( 0, viewDef->viewport.x2 - viewDef->viewport.x1 + 1 ) );
 	const uint32_t vpH = static_cast<uint32_t>( Max( 0, viewDef->viewport.y2 - viewDef->viewport.y1 + 1 ) );
-	if ( activeDepthFmt == VK_FORMAT_UNDEFINED || activeW == 0u || activeH == 0u || vpW == 0u || vpH == 0u ) {
-		return false;
-	}
-	if ( VK_Exec_ActiveSampleCount() > VK_SAMPLE_COUNT_1_BIT && !vkCtx.depthResolveMaxSupported ) {
-		return false;
-	}
-	if ( !VK_GpuDriven_EnsureSourceDepth( eye, slot, activeDepthFmt, activeW, activeH ) ) {
+	if ( vpW == 0u || vpH == 0u || viewDef->viewport.x1 < 0 || viewDef->viewport.y1 < 0 ) {
 		return false;
 	}
 
-	vkGpuDrivenSourceDepth_t &sd = vkGpuDriven.sourceDepths[ eye ][ slot ];
+	VkImageView depthView = VK_NULL_HANDLE;
 	bool lowerOrigin = false;
-	uint32_t capturedW = 0u, capturedH = 0u;
-	if ( !VK_Exec_CaptureConservativeHiZDepth( sd.image, sd.attachView, sd.format, sd.width, sd.height,
-			sd.layout, lowerOrigin, capturedW, capturedH ) ) {
+	uint32_t depthWidth = 0u, depthHeight = 0u;
+	{
+		vkGpuPhaseScope timing( VK_Exec_ActiveCmd(), VK_GPU_PHASE_OCCLUSION_DEPTH );
+		if ( !VK_Exec_SampleActiveDepth( depthView, lowerOrigin, depthWidth, depthHeight ) ) {
+			const VkFormat format = VK_Exec_ActiveDepthFormat();
+			const uint32_t width = static_cast<uint32_t>( Max( 0, VK_Exec_ActiveFramebufferWidth() ) );
+			const uint32_t height = static_cast<uint32_t>( Max( 0, VK_Exec_ActiveFramebufferHeight() ) );
+			if ( ( VK_Exec_ActiveSampleCount() > VK_SAMPLE_COUNT_1_BIT && !vkCtx.depthResolveMaxSupported )
+					|| !VK_GpuDriven_EnsureSourceDepth( eye, slot, format, width, height ) ) {
+				return false;
+			}
+			vkGpuDrivenSourceDepth_t &sd = vkGpuDriven.sourceDepths[ eye ][ slot ];
+			if ( !VK_Exec_CaptureConservativeHiZDepth( sd.image, sd.attachView, sd.format, sd.width, sd.height,
+					sd.layout, lowerOrigin, depthWidth, depthHeight ) ) {
+				return false;
+			}
+			depthView = sd.sampledView;
+		}
+	}
+	const VkCommandBuffer cmd = VK_Exec_ActiveCmd();
+	if ( cmd == VK_NULL_HANDLE
+			|| static_cast<uint32_t>( viewDef->viewport.x1 ) + vpW > depthWidth
+			|| static_cast<uint32_t>( viewDef->viewport.y1 ) + vpH > depthHeight ) {
 		return false;
 	}
-
-	VkCommandBuffer cmd = VK_Exec_ActiveCmd();
-	if ( cmd == VK_NULL_HANDLE ) {
-		return false;
+	{
+		vkGpuPhaseScope timing( cmd, VK_GPU_PHASE_OCCLUSION_PYRAMID );
+		if ( !VK_GpuDriven_RecordBuildHiZ( cmd, eye, slot, depthView, viewDef->viewport.x1, viewDef->viewport.y1,
+				vpW, vpH, depthHeight, lowerOrigin ) ) {
+			return false;
+		}
 	}
-	const uint32_t vpX = static_cast<uint32_t>( Max( 0, static_cast<int>( viewDef->viewport.x1 ) ) );
-	const uint32_t vpYGL = static_cast<uint32_t>( Max( 0, static_cast<int>( viewDef->viewport.y1 ) ) );
-	if ( !VK_GpuDriven_RecordBuildHiZ( cmd, eye, slot, sd.sampledView,
-			vpX, vpYGL, vpW, vpH, capturedH, lowerOrigin ) ) {
-		return false;
-	}
+	vkGpuDriven.hizCost[ slot ] += VK_GpuDriven_HiZCost( vpW, vpH );
 
 	vkGpuDrivenEyeHistory_t &hist = vkGpuDriven.eyeHistory[ eye ];
 	bool clipZeroToOne = false;
@@ -1244,7 +1121,25 @@ static bool VK_GpuDriven_CaptureAndBuildHiZForView( const viewDef_t *viewDef, in
 	hist.currVpWidth = vpW;
 	hist.currVpHeight = vpH;
 	hist.currValid = true;
+
+	hist.prevValid = true;
+	hist.prevSlot = slot;
+	hist.prevFrameCount = backEnd.frameCount;
+	hist.prevVpWidth = vpW;
+	hist.prevVpHeight = vpH;
+	memcpy( hist.prevVP, hist.currVP, sizeof( hist.prevVP ) );
 	return true;
+}
+
+// Whether this view gets a depth pyramid. Auto mode leaves it out where the
+// triangles of the view could not pay for it, and where they recently did not.
+static bool VK_GpuDriven_WantsHiZ( uint32_t vpW, uint32_t vpH, uint32_t candidateTris ) {
+	if ( VK_Exec_ActiveSampleCount() > VK_SAMPLE_COUNT_1_BIT && !vkCtx.depthResolveMaxSupported ) {
+		return false;
+	}
+	return r_occlusionCulling.GetInteger() != 1
+			|| ( VK_GpuDriven_HiZSaving( candidateTris ) > VK_GpuDriven_HiZCost( vpW, vpH )
+				&& vkGpuDriven.hizGovernor.ShouldRun() );
 }
 
 static VkImageView VK_GpuDriven_FallbackHiZView( void ) {
@@ -1409,6 +1304,63 @@ static void VK_GpuDriven_RecordCullDispatch(
 	vkGpuDriven.statsDirty[ slot ] = true;
 }
 
+// Indirect commands the CPU writes itself, for draws that no pyramid tests. A
+// compute pass would have to interrupt the rendering scope for them. Candidates
+// outside the given planes are left out; without planes all are drawn.
+static bool VK_GpuDriven_WriteHostCommands(
+		int slot,
+		const vkGpuDrivenCandidate_t *candidates,
+		uint32_t candidateCount,
+		uint32_t baseDraw,
+		const vkGpuDrivenIndirectBatchIn_t *batches,
+		uint32_t batchCount,
+		const float ( *planes )[ 4 ],
+		uint32_t planeMask,
+		vkGpuDrivenIndirectBatchOut_t *outBatches ) {
+	const uint32_t base = vkGpuDriven.hostCmdsUsed[ slot ];
+	if ( base + candidateCount > vkGpuDriven.cmdCap ) {
+		return false;
+	}
+	vkGpuDrivenIndirectCmd_t *cmds = static_cast<vkGpuDrivenIndirectCmd_t *>( vkGpuDriven.hostCmdBuffers[ slot ].mapped );
+	uint32_t used = base;
+	uint32_t culled = 0u, culledTris = 0u, tris = 0u;
+	for ( uint32_t b = 0u; b < batchCount; ++b ) {
+		const uint32_t first = used;
+		for ( uint32_t i = 0u; i < batches[ b ].candidateCount; ++i ) {
+			const vkGpuDrivenCandidate_t &c = candidates[ batches[ b ].firstCandidate + i ];
+			tris += c.indexCount / 3u;
+			if ( planes != NULL && !VK_GpuDriven_FrustumIntersectsAABB( planes, c.boundsMin, c.boundsMax, planeMask ) ) {
+				++culled;
+				culledTris += c.indexCount / 3u;
+				continue;
+			}
+			uint32_t drawIndex;
+			memcpy( &drawIndex, &c.boundsMin[ 3 ], sizeof( drawIndex ) );
+			vkGpuDrivenIndirectCmd_t cmd;
+			cmd.indexCount = c.indexCount;
+			cmd.instanceCount = 1u;
+			cmd.firstIndex = c.firstIndex;
+			cmd.vertexOffset = c.vertexOffset;
+			cmd.firstInstance = baseDraw + drawIndex;
+			cmds[ used++ ] = cmd;
+		}
+		outBatches[ b ].indirectBuffer = vkGpuDriven.hostCmdBuffers[ slot ].buffer;
+		outBatches[ b ].indirectOffset = static_cast<VkDeviceSize>( first ) * sizeof( vkGpuDrivenIndirectCmd_t );
+		outBatches[ b ].countBuffer = VK_NULL_HANDLE;
+		outBatches[ b ].countOffset = 0u;
+		outBatches[ b ].maxDrawCount = used - first;
+		outBatches[ b ].useIndirectCount = false;
+	}
+	if ( used > base ) {
+		(void)vmaFlushAllocation( vkCtx.allocator, vkGpuDriven.hostCmdBuffers[ slot ].allocation,
+				static_cast<VkDeviceSize>( base ) * sizeof( vkGpuDrivenIndirectCmd_t ),
+				static_cast<VkDeviceSize>( used - base ) * sizeof( vkGpuDrivenIndirectCmd_t ) );
+	}
+	vkGpuDriven.hostCmdsUsed[ slot ] = used;
+	R_Occlusion_ReportGpuReadbackDeltas( culled, 0u, 0u, 0u, 0u, tris, culledTris, 0u );
+	return true;
+}
+
 } // namespace
 
 extern void VK_FixupClipSpaceZ( float dst[ 16 ], const float src[ 16 ] );
@@ -1438,8 +1390,8 @@ void VK_GpuDriven_BeginFrame( int slot ) {
 	if ( slot < 0 || slot >= VK_FRAMES_IN_FLIGHT ) {
 		return;
 	}
-	// Fence for `slot` has ALREADY been waited on: read back prior frame's GPU
-	// stats with zero pipeline stall, then zero stats buffer for the new frame.
+	// The slot's fence has been waited for, so what its last frame counted is final.
+	uint32_t culledTris = 0u;
 	if ( vkGpuDriven.initialized && vkGpuDriven.statsDirty[ slot ]
 			&& vkGpuDriven.statsBuffers[ slot ].mapped != NULL ) {
 		(void)vmaInvalidateAllocation( vkCtx.allocator, vkGpuDriven.statsBuffers[ slot ].allocation,
@@ -1455,21 +1407,28 @@ void VK_GpuDriven_BeginFrame( int slot ) {
 				s.counters[ VK_GPU_DRIVEN_STAT_TRIS_SUBMITTED ],
 				s.counters[ VK_GPU_DRIVEN_STAT_TRIS_CULLED ],
 				s.counters[ VK_GPU_DRIVEN_STAT_CLUSTERED_HIZ_CULLED ] );
+		culledTris = s.counters[ VK_GPU_DRIVEN_STAT_TRIS_CULLED ];
 		memset( vkGpuDriven.statsBuffers[ slot ].mapped, 0, sizeof( vkGpuDrivenStatsGpu_t ) );
 		(void)vmaFlushAllocation( vkCtx.allocator, vkGpuDriven.statsBuffers[ slot ].allocation,
 				0u, sizeof( vkGpuDrivenStatsGpu_t ) );
 		vkGpuDriven.statsDirty[ slot ] = false;
 	}
+	if ( vkGpuDriven.hizCost[ slot ] > 0.0f || !vkGpuDriven.hizGovernor.ShouldRun() ) {
+		vkGpuDriven.hizGovernor.Frame( vkGpuDriven.hizCost[ slot ], VK_GpuDriven_HiZSaving( culledTris ) );
+	}
+	vkGpuDriven.hizCost[ slot ] = 0.0f;
 	vkGpuDriven.passesUsed[ slot ] = 0u;
 	vkGpuDriven.candidatesUsed[ slot ] = 0u;
 	vkGpuDriven.batchesUsed[ slot ] = 0u;
 	vkGpuDriven.indirectCmdsUsed[ slot ] = 0u;
+	vkGpuDriven.hostCmdsUsed[ slot ] = 0u;
 	vkGpuDriven.depthDrawsUsed[ slot ] = 0u;
 	vkGpuDriven.shadowDrawsUsed[ slot ] = 0u;
 	vkGpuDriven.activeDepth.active = false;
 	for ( uint32_t e = 0u; e < VK_GPU_DRIVEN_MAX_EYES; ++e ) {
 		vkGpuDriven.eyeHistory[ e ].currValid = false;
 		vkGpuDriven.eyeHistory[ e ].currViewDef = NULL;
+		vkGpuDriven.hizSetUsed[ e ] = false;
 	}
 }
 
@@ -1548,6 +1507,7 @@ void VK_GpuDriven_Shutdown( void ) {
 		VK_GpuDriven_DestroyBuffer( vkGpuDriven.depthDrawDataBuffers[ s ] );
 		VK_GpuDriven_DestroyBuffer( vkGpuDriven.shadowDrawDataBuffers[ s ] );
 		VK_GpuDriven_DestroyBuffer( vkGpuDriven.indirectCmdBuffers[ s ] );
+		VK_GpuDriven_DestroyBuffer( vkGpuDriven.hostCmdBuffers[ s ] );
 		VK_GpuDriven_DestroyBuffer( vkGpuDriven.drawCountBuffers[ s ] );
 		VK_GpuDriven_DestroyBuffer( vkGpuDriven.phase2QueueBuffers[ s ] );
 		VK_GpuDriven_DestroyBuffer( vkGpuDriven.statsBuffers[ s ] );
@@ -1556,7 +1516,7 @@ void VK_GpuDriven_Shutdown( void ) {
 			VK_GpuDriven_RetireHiZPyramid( vkGpuDriven.hizPyramids[ e ][ s ], true );
 		}
 	}
-	memset( &vkGpuDriven, 0, sizeof( vkGpuDriven ) );
+	vkGpuDriven = {};
 }
 
 bool VK_GpuDriven_ViewHasCurrentHiZ( const viewDef_t *viewDef ) {
@@ -1638,6 +1598,11 @@ bool VK_GpuDriven_PrepareDepthPhase(
 	};
 	static idList<depthTempItem_t> tempItems;
 	tempItems.SetNum( 0, false );
+
+	if ( viewDef->renderWorld != vkGpuDriven.hizWorld ) {
+		vkGpuDriven.hizWorld = viewDef->renderWorld;
+		vkGpuDriven.hizGovernor.Reset();
+	}
 
 	vkGpuDrivenActiveDepthState_t &ad = vkGpuDriven.activeDepth;
 	ad.bucketCount = 0u;
@@ -1813,151 +1778,51 @@ bool VK_GpuDriven_PrepareDepthPhase(
 	const uint32_t cmdBase = vkGpuDriven.indirectCmdsUsed[ slot ];
 	const uint32_t passIdx = vkGpuDriven.passesUsed[ slot ];
 
-	vkGpuDrivenCandidate_t *candDst = static_cast<vkGpuDrivenCandidate_t *>( vkGpuDriven.candidateBuffers[ slot ].mapped ) + candBase;
 	vkGpuDrivenDepthDrawData_t *drawDst = static_cast<vkGpuDrivenDepthDrawData_t *>( vkGpuDriven.depthDrawDataBuffers[ slot ].mapped ) + drawDataBase;
-	vkGpuDrivenBatchRange_t *batchDst = static_cast<vkGpuDrivenBatchRange_t *>( vkGpuDriven.batchRangeBuffers[ slot ].mapped ) + batchBase;
-
-	for ( uint32_t b = 0u; b < ad.bucketCount; ++b ) {
-		ad.buckets[ b ].firstCandidate = 0u;
-		ad.buckets[ b ].candidateCount = 0u;
-	}
-
+	uint32_t numTris = 0u;
 	for ( uint32_t i = 0u; i < numMdi; ++i ) {
 		const depthTempItem_t &it = tempItems[ i ];
-		const uint32_t b = it.bucketIdx;
-		if ( ad.buckets[ b ].candidateCount == 0u ) {
-			ad.buckets[ b ].firstCandidate = i;
+		vkGpuDrivenDepthBucket_t &bucket = ad.buckets[ it.bucketIdx ];
+		if ( bucket.candidateCount == 0u ) {
+			bucket.firstCandidate = i;
 		}
-		ad.buckets[ b ].candidateCount++;
+		bucket.candidateCount++;
+		numTris += it.indexCount / 3u;
 
-		vkGpuDrivenDepthDrawData_t &dd = drawDst[ i ];
+		vkGpuDrivenDepthDrawData_t dd;
 		VK_BuildSurfMVP( viewDef, it.surf, dd.mvp );
 		dd.colorParams[ 0 ] = 0.0f;
 		dd.colorParams[ 1 ] = 0.0f;
 		dd.colorParams[ 2 ] = 0.0f;
 		dd.colorParams[ 3 ] = 1.0f;
-
-		float wMin[ 3 ], wMax[ 3 ];
-		VK_GpuDriven_TransformBounds(
-				it.surf->space->modelMatrix,
-				it.surf->geo->bounds[ 0 ].ToFloatPtr(),
-				it.surf->geo->bounds[ 1 ].ToFloatPtr(),
-				wMin, wMax );
-		const float pad = 1.0f;
-		vkGpuDrivenCandidate_t &c = candDst[ i ];
-		c.boundsMin[ 0 ] = wMin[ 0 ] - pad;
-		c.boundsMin[ 1 ] = wMin[ 1 ] - pad;
-		c.boundsMin[ 2 ] = wMin[ 2 ] - pad;
-		const uint32_t drawIndex = drawDataBase + i;
-		memcpy( &c.boundsMin[ 3 ], &drawIndex, sizeof( uint32_t ) );
-		c.boundsMax[ 0 ] = wMax[ 0 ] + pad;
-		c.boundsMax[ 1 ] = wMax[ 1 ] + pad;
-		c.boundsMax[ 2 ] = wMax[ 2 ] + pad;
-		memcpy( &c.boundsMax[ 3 ], &b, sizeof( uint32_t ) );
-		c.indexCount = it.indexCount;
-		c.firstIndex = it.firstIndex;
-		c.vertexOffset = it.vertexOffset;
-		c.flags = VK_GPU_DRIVEN_CAND_FLAG_ALLOW_FRUSTUM | VK_GPU_DRIVEN_CAND_FLAG_ALLOW_HIZ;
+		drawDst[ i ] = dd;
 	}
-
-	uint32_t runningOffset = 0u;
-	for ( uint32_t b = 0u; b < ad.bucketCount; ++b ) {
-		batchDst[ b ].outCmdOffset = runningOffset;
-		batchDst[ b ].maxCmds = ad.buckets[ b ].candidateCount;
-		batchDst[ b ].firstCandidate = ad.buckets[ b ].firstCandidate;
-		batchDst[ b ].reserved = 0u;
-		runningOffset += ad.buckets[ b ].candidateCount;
-	}
-
-	(void)vmaFlushAllocation( vkCtx.allocator, vkGpuDriven.candidateBuffers[ slot ].allocation,
-			static_cast<VkDeviceSize>( candBase ) * sizeof( vkGpuDrivenCandidate_t ),
-			static_cast<VkDeviceSize>( numMdi ) * sizeof( vkGpuDrivenCandidate_t ) );
 	(void)vmaFlushAllocation( vkCtx.allocator, vkGpuDriven.depthDrawDataBuffers[ slot ].allocation,
 			static_cast<VkDeviceSize>( drawDataBase ) * sizeof( vkGpuDrivenDepthDrawData_t ),
 			static_cast<VkDeviceSize>( numMdi ) * sizeof( vkGpuDrivenDepthDrawData_t ) );
-	(void)vmaFlushAllocation( vkCtx.allocator, vkGpuDriven.batchRangeBuffers[ slot ].allocation,
-			static_cast<VkDeviceSize>( batchBase ) * sizeof( vkGpuDrivenBatchRange_t ),
-			static_cast<VkDeviceSize>( ad.bucketCount ) * sizeof( vkGpuDrivenBatchRange_t ) );
 
-	// Determine whether previous frame's Hi-Z pyramid is valid for Phase 1 reprojection.
-	// Only reproject against prevHiZ when two-phase rescue is enabled AND current-frame
-	// Hi-Z capture is supported (so Phase 2 can ALWAYS rescue disoccluded geometry with
-	// zero popping!). When r_occlusionTwoPhase == 0, Depth Prepass runs frustum-only MDI
-	// and builds exact current-frame Hi-Z for Clustered Forward+ single-phase culling.
+	// The previous view's pyramid only decides the order: what it hides is tested
+	// again after the first phase, in the depth of this view.
 	const int eye = idMath::ClampInt( 0, static_cast<int>( VK_GPU_DRIVEN_MAX_EYES ) - 1, VK_Exec_ActiveVREye() );
 	const vkGpuDrivenEyeHistory_t &hist = vkGpuDriven.eyeHistory[ eye ];
 	bool clipZeroToOne = false;
 	VK_GpuDriven_BuildWorldVP( viewDef, ad.currVP, clipZeroToOne );
 
-	const bool canBuildHiZ = ( VK_Exec_ActiveSampleCount() == VK_SAMPLE_COUNT_1_BIT || vkCtx.depthResolveMaxSupported );
-	const bool wantTwoPhase = r_occlusionTwoPhase.GetBool() && canBuildHiZ;
-
-	bool usePrevHiZ = false;
-	VkImageView prevHiZView = VK_NULL_HANDLE;
-	uint32_t prevHiZW0 = 0u, prevHiZH0 = 0u, prevHiZMips = 0u;
-	if ( wantTwoPhase && hist.prevValid && hist.prevVpWidth == vpW && hist.prevVpHeight == vpH
+	const bool wantTwoPhase = r_occlusionTwoPhase.GetBool();
+	const bool buildHiZ = ( wantTwoPhase || VK_Clustered_ViewRequested( viewDef ) ) && VK_GpuDriven_WantsHiZ( vpW, vpH, numTris );
+	const vkGpuDrivenHiZPyramid_t *prevPyr = NULL;
+	if ( buildHiZ && wantTwoPhase && hist.prevValid && hist.prevVpWidth == vpW && hist.prevVpHeight == vpH
 			&& hist.prevFrameCount + 1 == backEnd.frameCount
 			&& hist.prevSlot >= 0 && hist.prevSlot < VK_FRAMES_IN_FLIGHT ) {
-		const float dx = viewDef->renderView.vieworg.x - hist.prevViewOrg[ 0 ];
-		const float dy = viewDef->renderView.vieworg.y - hist.prevViewOrg[ 1 ];
-		const float dz = viewDef->renderView.vieworg.z - hist.prevViewOrg[ 2 ];
-		if ( dx * dx + dy * dy + dz * dz < 1024.0f * 1024.0f ) {
-			const vkGpuDrivenHiZPyramid_t &prevPyr = vkGpuDriven.hizPyramids[ eye ][ hist.prevSlot ];
-			if ( prevPyr.image != VK_NULL_HANDLE && prevPyr.fullView != VK_NULL_HANDLE
-					&& prevPyr.vpWidth == vpW && prevPyr.vpHeight == vpH ) {
-				usePrevHiZ = true;
-				prevHiZView = prevPyr.fullView;
-				prevHiZW0 = prevPyr.width0;
-				prevHiZH0 = prevPyr.height0;
-				prevHiZMips = prevPyr.mipCount;
-				memcpy( ad.prevVP, hist.prevVP, sizeof( ad.prevVP ) );
-			}
+		const vkGpuDrivenHiZPyramid_t &pyr = vkGpuDriven.hizPyramids[ eye ][ hist.prevSlot ];
+		if ( pyr.layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL && pyr.vpWidth == vpW && pyr.vpHeight == vpH ) {
+			prevPyr = &pyr;
 		}
 	}
-	if ( !usePrevHiZ ) {
-		memcpy( ad.prevVP, ad.currVP, sizeof( ad.prevVP ) );
-	}
 
-	const bool twoPhase = usePrevHiZ;
-	const bool useIndirectCount = VK_GpuDriven_UseIndirectCount();
-
-	vkGpuDrivenCullViewUniforms_t ubo;
-	memset( &ubo, 0, sizeof( ubo ) );
-	memcpy( ubo.currVP, ad.currVP, sizeof( ubo.currVP ) );
-	memcpy( ubo.prevVP, ad.prevVP, sizeof( ubo.prevVP ) );
-	VK_GpuDriven_ExtractFrustumPlanes( ad.currVP, clipZeroToOne, ubo.frustumPlanes );
-	ubo.viewportDims[ 0 ] = static_cast<float>( vpW );
-	ubo.viewportDims[ 1 ] = static_cast<float>( vpH );
-	ubo.viewportDims[ 2 ] = static_cast<float>( prevHiZW0 );
-	ubo.viewportDims[ 3 ] = static_cast<float>( prevHiZH0 );
-	ubo.hizParams[ 0 ] = static_cast<float>( prevHiZMips );
-	ubo.hizParams[ 1 ] = usePrevHiZ ? 1.0f : 0.0f;
-	ubo.hizParams[ 2 ] = static_cast<float>( VK_GPU_DRIVEN_MODE_PHASE1 );
-	ubo.hizParams[ 3 ] = idMath::ClampFloat( 0.0f, 0.02f, r_occlusionDepthBias.GetFloat() );
-	ubo.cullCounts[ 0 ] = numMdi;
-	ubo.cullCounts[ 1 ] = ad.bucketCount;
-	ubo.cullCounts[ 2 ] = ( clipZeroToOne ? VK_GPU_DRIVEN_VIEW_FLAG_CLIP_ZERO_TO_ONE : 0u )
-			| ( useIndirectCount ? VK_GPU_DRIVEN_VIEW_FLAG_INDIRECT_COUNT : 0u )
-			| ( twoPhase ? VK_GPU_DRIVEN_VIEW_FLAG_TWO_PHASE : 0u );
-
-	// Suspend dynamic rendering to run Phase 1 compute cull, then resume for drawing.
-	VkCommandBuffer cmd = VK_Exec_SuspendRendering();
-	if ( cmd == VK_NULL_HANDLE ) {
-		outFallbackSurfs.SetNum( 0, false );
-		return false;
-	}
-	VK_GpuDriven_RecordCullDispatch( cmd, slot, passIdx, ubo,
-			candBase, numMdi, batchBase, ad.bucketCount,
-			cmdBase, numMdi, batchBase, prevHiZView,
-			true, twoPhase, !useIndirectCount );
-	if ( !VK_Exec_BeginMainRendering( false ) ) {
-		outFallbackSurfs.SetNum( 0, false );
-		return false;
-	}
-
-	ad.active = true;
-	ad.usedPrevHiZ = usePrevHiZ;
-	ad.twoPhase = twoPhase;
+	ad.buildHiZ = buildHiZ;
+	ad.twoPhase = prevPyr != NULL;
+	ad.hostCommands = prevPyr == NULL;
 	ad.clipZeroToOne = clipZeroToOne;
 	ad.slot = slot;
 	ad.eye = eye;
@@ -1968,27 +1833,125 @@ bool VK_GpuDriven_PrepareDepthPhase(
 	ad.phase1CandBase = candBase;
 	ad.phase1CmdBase = cmdBase;
 	ad.phase1CountBase = batchBase;
-	ad.fallbackCount = static_cast<uint32_t>( outFallbackSurfs.Num() );
 
-	// Advance slot cursors for Phase 1 (aligned to minStorageBufferOffsetAlignment).
-	vkGpuDriven.passesUsed[ slot ] += 1u;
-	vkGpuDriven.candidatesUsed[ slot ] += alignedCandStep;
+	const bool useIndirectCount = VK_GpuDriven_UseIndirectCount();
+	if ( ad.hostCommands ) {
+		if ( vkGpuDriven.hostCmdsUsed[ slot ] + numMdi > vkGpuDriven.cmdCap ) {
+			outFallbackSurfs.SetNum( 0, false );
+			return false;
+		}
+		const uint32_t hostBase = vkGpuDriven.hostCmdsUsed[ slot ];
+		vkGpuDrivenIndirectCmd_t *cmds = static_cast<vkGpuDrivenIndirectCmd_t *>( vkGpuDriven.hostCmdBuffers[ slot ].mapped ) + hostBase;
+		for ( uint32_t i = 0u; i < numMdi; ++i ) {
+			vkGpuDrivenIndirectCmd_t cmd;
+			cmd.indexCount = tempItems[ i ].indexCount;
+			cmd.instanceCount = 1u;
+			cmd.firstIndex = tempItems[ i ].firstIndex;
+			cmd.vertexOffset = tempItems[ i ].vertexOffset;
+			cmd.firstInstance = drawDataBase + i;
+			cmds[ i ] = cmd;
+		}
+		(void)vmaFlushAllocation( vkCtx.allocator, vkGpuDriven.hostCmdBuffers[ slot ].allocation,
+				static_cast<VkDeviceSize>( hostBase ) * sizeof( vkGpuDrivenIndirectCmd_t ),
+				static_cast<VkDeviceSize>( numMdi ) * sizeof( vkGpuDrivenIndirectCmd_t ) );
+		ad.phase1CmdBase = hostBase;
+		vkGpuDriven.hostCmdsUsed[ slot ] += numMdi;
+		R_Occlusion_ReportGpuReadbackDeltas( 0u, numMdi, 0u, 0u, 0u, numTris, 0u, 0u );
+	} else {
+		vkGpuDrivenCandidate_t *candDst = static_cast<vkGpuDrivenCandidate_t *>( vkGpuDriven.candidateBuffers[ slot ].mapped ) + candBase;
+		for ( uint32_t i = 0u; i < numMdi; ++i ) {
+			const depthTempItem_t &it = tempItems[ i ];
+			float wMin[ 3 ], wMax[ 3 ];
+			VK_GpuDriven_TransformBounds(
+					it.surf->space->modelMatrix,
+					it.surf->geo->bounds[ 0 ].ToFloatPtr(),
+					it.surf->geo->bounds[ 1 ].ToFloatPtr(),
+					wMin, wMax );
+			const float pad = 1.0f;
+			const uint32_t drawIndex = drawDataBase + i;
+			vkGpuDrivenCandidate_t c;
+			for ( int a = 0; a < 3; ++a ) {
+				c.boundsMin[ a ] = wMin[ a ] - pad;
+				c.boundsMax[ a ] = wMax[ a ] + pad;
+			}
+			memcpy( &c.boundsMin[ 3 ], &drawIndex, sizeof( uint32_t ) );
+			memcpy( &c.boundsMax[ 3 ], &it.bucketIdx, sizeof( uint32_t ) );
+			c.indexCount = it.indexCount;
+			c.firstIndex = it.firstIndex;
+			c.vertexOffset = it.vertexOffset;
+			c.flags = VK_GPU_DRIVEN_CAND_FLAG_ALLOW_FRUSTUM | VK_GPU_DRIVEN_CAND_FLAG_ALLOW_HIZ;
+			candDst[ i ] = c;
+		}
+		vkGpuDrivenBatchRange_t *batchDst = static_cast<vkGpuDrivenBatchRange_t *>( vkGpuDriven.batchRangeBuffers[ slot ].mapped ) + batchBase;
+		for ( uint32_t b = 0u; b < ad.bucketCount; ++b ) {
+			vkGpuDrivenBatchRange_t range;
+			range.outCmdOffset = ad.buckets[ b ].firstCandidate;
+			range.maxCmds = ad.buckets[ b ].candidateCount;
+			range.firstCandidate = ad.buckets[ b ].firstCandidate;
+			range.reserved = 0u;
+			batchDst[ b ] = range;
+		}
+		(void)vmaFlushAllocation( vkCtx.allocator, vkGpuDriven.candidateBuffers[ slot ].allocation,
+				static_cast<VkDeviceSize>( candBase ) * sizeof( vkGpuDrivenCandidate_t ),
+				static_cast<VkDeviceSize>( numMdi ) * sizeof( vkGpuDrivenCandidate_t ) );
+		(void)vmaFlushAllocation( vkCtx.allocator, vkGpuDriven.batchRangeBuffers[ slot ].allocation,
+				static_cast<VkDeviceSize>( batchBase ) * sizeof( vkGpuDrivenBatchRange_t ),
+				static_cast<VkDeviceSize>( ad.bucketCount ) * sizeof( vkGpuDrivenBatchRange_t ) );
+
+		vkGpuDrivenCullViewUniforms_t ubo;
+		memset( &ubo, 0, sizeof( ubo ) );
+		memcpy( ubo.currVP, ad.currVP, sizeof( ubo.currVP ) );
+		memcpy( ubo.prevVP, hist.prevVP, sizeof( ubo.prevVP ) );
+		VK_GpuDriven_ExtractFrustumPlanes( ad.currVP, clipZeroToOne, ubo.frustumPlanes );
+		ubo.viewportDims[ 0 ] = static_cast<float>( vpW );
+		ubo.viewportDims[ 1 ] = static_cast<float>( vpH );
+		ubo.hizParams[ 1 ] = 1.0f;
+		ubo.hizParams[ 2 ] = static_cast<float>( VK_GPU_DRIVEN_MODE_PHASE1 );
+		ubo.hizParams[ 3 ] = idMath::ClampFloat( 0.0f, 0.02f, r_occlusionDepthBias.GetFloat() );
+		ubo.cullCounts[ 0 ] = numMdi;
+		ubo.cullCounts[ 1 ] = ad.bucketCount;
+		ubo.cullCounts[ 2 ] = ( clipZeroToOne ? VK_GPU_DRIVEN_VIEW_FLAG_CLIP_ZERO_TO_ONE : 0u )
+				| ( useIndirectCount ? VK_GPU_DRIVEN_VIEW_FLAG_INDIRECT_COUNT : 0u )
+				| VK_GPU_DRIVEN_VIEW_FLAG_TWO_PHASE;
+
+		VkCommandBuffer cmd = VK_Exec_SuspendRendering();
+		if ( cmd == VK_NULL_HANDLE ) {
+			outFallbackSurfs.SetNum( 0, false );
+			return false;
+		}
+		{
+			vkGpuPhaseScope timing( cmd, VK_GPU_PHASE_OCCLUSION_CULL );
+			VK_GpuDriven_RecordCullDispatch( cmd, slot, passIdx, ubo,
+					candBase, numMdi, batchBase, ad.bucketCount,
+					cmdBase, numMdi, batchBase, prevPyr->fullView,
+					true, true, !useIndirectCount );
+		}
+		// Storage buffer offsets have an alignment, which the steps keep.
+		vkGpuDriven.passesUsed[ slot ] += 1u;
+		vkGpuDriven.candidatesUsed[ slot ] += alignedCandStep;
+		vkGpuDriven.batchesUsed[ slot ] += alignedBatchStep;
+		vkGpuDriven.indirectCmdsUsed[ slot ] += alignedCmdStep;
+		if ( !VK_Exec_BeginMainRendering( false ) ) {
+			outFallbackSurfs.SetNum( 0, false );
+			return false;
+		}
+	}
+
+	ad.active = true;
 	vkGpuDriven.depthDrawsUsed[ slot ] += numMdi;
-	vkGpuDriven.batchesUsed[ slot ] += alignedBatchStep;
-	vkGpuDriven.indirectCmdsUsed[ slot ] += alignedCmdStep;
 
 	outHandledSurfaces = static_cast<int>( numMdi );
 	if ( !vkGpuDriven.loggedFirstUse ) {
 		vkGpuDriven.loggedFirstUse = true;
-		common->Printf( "Vulkan: REN-16 GPU-driven Hi-Z & Multi-Draw Indirect active (indirectCount=%d twoPhase=%d)\n",
-				useIndirectCount ? 1 : 0, r_occlusionTwoPhase.GetBool() ? 1 : 0 );
+		common->Printf( "Vulkan: GPU-driven visibility active (indirectCount=%d twoPhase=%d)\n",
+				useIndirectCount ? 1 : 0, wantTwoPhase ? 1 : 0 );
 	}
 	return true;
 }
 
 static void VK_GpuDriven_DrawDepthBuckets( VkCommandBuffer cmd, int slot,
 		const VkViewport &baseViewport, const VkRect2D &viewScissor,
-		bool snapshotOnlyPhase, uint32_t cmdBase, uint32_t countBase ) {
+		bool snapshotOnlyPhase, bool hostCommands, uint32_t cmdBase, uint32_t countBase ) {
 	const vkGpuDrivenActiveDepthState_t &ad = vkGpuDriven.activeDepth;
 	VkPipeline pipe = VK_Exec_CreateGpuDrivenDepthPipeline(
 			vkGpuDriven.depthVertModule, vkGpuDriven.depthFragModule,
@@ -2015,11 +1978,12 @@ static void VK_GpuDriven_DrawDepthBuckets( VkCommandBuffer cmd, int slot,
 		vkCmdSetDepthBoundsTestEnable( cmd, VK_FALSE );
 	}
 
-	const bool useIndirectCount = VK_GpuDriven_UseIndirectCount();
+	const bool useIndirectCount = !hostCommands && VK_GpuDriven_UseIndirectCount();
+	const VkBuffer cmdBuffer = hostCommands
+			? vkGpuDriven.hostCmdBuffers[ slot ].buffer : vkGpuDriven.indirectCmdBuffers[ slot ].buffer;
 	VkBuffer boundVB = VK_NULL_HANDLE;
 	VkBuffer boundIB = VK_NULL_HANDLE;
 	VkRect2D boundScissor = viewScissor;
-	uint32_t runningOffset = 0u;
 	for ( uint32_t b = 0u; b < ad.bucketCount; ++b ) {
 		const vkGpuDrivenDepthBucket_t &bk = ad.buckets[ b ];
 		if ( bk.candidateCount == 0u ) {
@@ -2044,21 +2008,20 @@ static void VK_GpuDriven_DrawDepthBuckets( VkCommandBuffer cmd, int slot,
 		vkCmdSetCullMode( cmd, bk.cullMode );
 		vkCmdSetFrontFace( cmd, bk.frontFace );
 
-		const VkDeviceSize indirectOff = static_cast<VkDeviceSize>( cmdBase + runningOffset )
+		const VkDeviceSize indirectOff = static_cast<VkDeviceSize>( cmdBase + bk.firstCandidate )
 				* sizeof( vkGpuDrivenIndirectCmd_t );
 		const VkDeviceSize countOff = static_cast<VkDeviceSize>( countBase + b ) * sizeof( uint32_t );
 		if ( useIndirectCount ) {
 			vkCmdDrawIndexedIndirectCount( cmd,
-					vkGpuDriven.indirectCmdBuffers[ slot ].buffer, indirectOff,
+					cmdBuffer, indirectOff,
 					vkGpuDriven.drawCountBuffers[ slot ].buffer, countOff,
 					bk.candidateCount, sizeof( vkGpuDrivenIndirectCmd_t ) );
 		} else {
 			vkCmdDrawIndexedIndirect( cmd,
-					vkGpuDriven.indirectCmdBuffers[ slot ].buffer, indirectOff,
+					cmdBuffer, indirectOff,
 					bk.candidateCount, sizeof( vkGpuDrivenIndirectCmd_t ) );
 		}
 		VK_Exec_PassTraceNoteDraw();
-		runningOffset += bk.candidateCount;
 	}
 	if ( boundScissor.offset.x != viewScissor.offset.x
 			|| boundScissor.offset.y != viewScissor.offset.y
@@ -2076,7 +2039,7 @@ void VK_GpuDriven_DrawDepthPhase1( VkCommandBuffer cmd, const VkViewport &baseVi
 	}
 	const vkGpuDrivenActiveDepthState_t &ad = vkGpuDriven.activeDepth;
 	VK_GpuDriven_DrawDepthBuckets( cmd, ad.slot, baseViewport, viewScissor,
-			snapshotOnlyPhase, ad.phase1CmdBase, ad.phase1CountBase );
+			snapshotOnlyPhase, ad.hostCommands, ad.phase1CmdBase, ad.phase1CountBase );
 }
 
 void VK_GpuDriven_FinishDepthAndBuildHiZ(
@@ -2092,40 +2055,29 @@ void VK_GpuDriven_FinishDepthAndBuildHiZ(
 	vkGpuDrivenActiveDepthState_t &ad = vkGpuDriven.activeDepth;
 	const int slot = ad.slot;
 	const int eye = ad.eye;
-
-	// Build current-frame Hi-Z pyramid from Phase 1 depth (suspends rendering internally).
-	const bool hizBuilt = VK_GpuDriven_CaptureAndBuildHiZForView( viewDef, eye, slot );
-
+	const bool useIndirectCount = VK_GpuDriven_UseIndirectCount();
+	const bool hizBuilt = ad.buildHiZ && VK_GpuDriven_CaptureAndBuildHiZForView( viewDef, eye, slot );
 	uint32_t depthIndirectCalls = ad.bucketCount;
 
-	// Phase 2 Disocclusion Rescue: re-test any candidates occluded by prevHiZ against
-	// the newly built current-frame Hi-Z pyramid using currVP -> ZERO popping!
-	const uint32_t p2BatchStep = static_cast<uint32_t>( VK_GpuDriven_AlignUp( ad.bucketCount, vkGpuDriven.batchElemAlign ) );
-	const uint32_t p2CmdStep = static_cast<uint32_t>( VK_GpuDriven_AlignUp( ad.candidateCount, vkGpuDriven.cmdElemAlign ) );
-	if ( ad.twoPhase && hizBuilt
-			&& vkGpuDriven.passesUsed[ slot ] < VK_GPU_DRIVEN_MAX_PASSES_PER_SLOT
-			&& vkGpuDriven.batchesUsed[ slot ] + p2BatchStep <= vkGpuDriven.batchCap
-			&& vkGpuDriven.indirectCmdsUsed[ slot ] + p2CmdStep <= vkGpuDriven.cmdCap ) {
-		VkCommandBuffer cmd = VK_Exec_ActiveCmd();
-		const vkGpuDrivenHiZPyramid_t &currPyr = vkGpuDriven.hizPyramids[ eye ][ slot ];
+	// What the previous view's pyramid held back. PrepareDepthPhase reserved the
+	// room for this pass, and it runs even if the new pyramid could not be built:
+	// then it draws everything that waits.
+	if ( ad.twoPhase ) {
+		const VkCommandBuffer cmd = VK_Exec_SuspendRendering();
 		const uint32_t p2PassIdx = vkGpuDriven.passesUsed[ slot ]++;
 		const uint32_t p2CountBase = vkGpuDriven.batchesUsed[ slot ];
 		const uint32_t p2CmdBase = vkGpuDriven.indirectCmdsUsed[ slot ];
-		vkGpuDriven.batchesUsed[ slot ] += p2BatchStep;
-		vkGpuDriven.indirectCmdsUsed[ slot ] += p2CmdStep;
+		vkGpuDriven.batchesUsed[ slot ] += static_cast<uint32_t>( VK_GpuDriven_AlignUp( ad.bucketCount, vkGpuDriven.batchElemAlign ) );
+		vkGpuDriven.indirectCmdsUsed[ slot ] += static_cast<uint32_t>( VK_GpuDriven_AlignUp( ad.candidateCount, vkGpuDriven.cmdElemAlign ) );
 
-		const bool useIndirectCount = VK_GpuDriven_UseIndirectCount();
 		vkGpuDrivenCullViewUniforms_t ubo;
 		memset( &ubo, 0, sizeof( ubo ) );
 		memcpy( ubo.currVP, ad.currVP, sizeof( ubo.currVP ) );
-		memcpy( ubo.prevVP, ad.prevVP, sizeof( ubo.prevVP ) );
+		memcpy( ubo.prevVP, ad.currVP, sizeof( ubo.prevVP ) );
 		VK_GpuDriven_ExtractFrustumPlanes( ad.currVP, ad.clipZeroToOne, ubo.frustumPlanes );
 		ubo.viewportDims[ 0 ] = static_cast<float>( ad.vpWidth );
 		ubo.viewportDims[ 1 ] = static_cast<float>( ad.vpHeight );
-		ubo.viewportDims[ 2 ] = static_cast<float>( currPyr.width0 );
-		ubo.viewportDims[ 3 ] = static_cast<float>( currPyr.height0 );
-		ubo.hizParams[ 0 ] = static_cast<float>( currPyr.mipCount );
-		ubo.hizParams[ 1 ] = 1.0f;
+		ubo.hizParams[ 1 ] = hizBuilt ? 1.0f : 0.0f;
 		ubo.hizParams[ 2 ] = static_cast<float>( VK_GPU_DRIVEN_MODE_PHASE2 );
 		ubo.hizParams[ 3 ] = idMath::ClampFloat( 0.0f, 0.02f, r_occlusionDepthBias.GetFloat() );
 		ubo.cullCounts[ 0 ] = ad.candidateCount;
@@ -2134,40 +2086,28 @@ void VK_GpuDriven_FinishDepthAndBuildHiZ(
 				| ( useIndirectCount ? VK_GPU_DRIVEN_VIEW_FLAG_INDIRECT_COUNT : 0u )
 				| VK_GPU_DRIVEN_VIEW_FLAG_TWO_PHASE;
 
-		// Reuse Phase 1's candidates[] and batchRanges[] (same layout!), write into Phase 2 cmd/count ranges.
-		VK_GpuDriven_RecordCullDispatch( cmd, slot, p2PassIdx, ubo,
-				ad.phase1CandBase, ad.candidateCount, ad.phase1CountBase, ad.bucketCount,
-				p2CmdBase, ad.candidateCount, p2CountBase, currPyr.fullView,
-				true, false, !useIndirectCount );
-
-		if ( VK_Exec_BeginMainRendering( false ) ) {
+		if ( cmd != VK_NULL_HANDLE ) {
+			vkGpuPhaseScope timing( cmd, VK_GPU_PHASE_OCCLUSION_RESCUE );
+			VK_GpuDriven_RecordCullDispatch( cmd, slot, p2PassIdx, ubo,
+					ad.phase1CandBase, ad.candidateCount, ad.phase1CountBase, ad.bucketCount,
+					p2CmdBase, ad.candidateCount, p2CountBase,
+					hizBuilt ? vkGpuDriven.hizPyramids[ eye ][ slot ].fullView : VK_NULL_HANDLE,
+					true, false, !useIndirectCount );
+		}
+		if ( cmd != VK_NULL_HANDLE && VK_Exec_BeginMainRendering( false ) ) {
 			VK_GpuDriven_DrawDepthBuckets( VK_Exec_ActiveCmd(), slot, baseViewport, viewScissor,
-					snapshotOnlyPhase, p2CmdBase, p2CountBase );
+					snapshotOnlyPhase, false, p2CmdBase, p2CountBase );
 			depthIndirectCalls += ad.bucketCount;
 			outPhase2Ran = true;
 		}
-	} else {
-		// Resume main rendering scope cleanly after Hi-Z capture/build.
-		(void)VK_Exec_BeginMainRendering( false );
 	}
-
-	// Commit this eye's current Hi-Z pyramid as next frame's prevHiZ history.
-	if ( hizBuilt ) {
-		vkGpuDrivenEyeHistory_t &hist = vkGpuDriven.eyeHistory[ eye ];
-		hist.prevValid = true;
-		hist.prevSlot = slot;
-		hist.prevFrameCount = backEnd.frameCount;
-		hist.prevVpWidth = ad.vpWidth;
-		hist.prevVpHeight = ad.vpHeight;
-		memcpy( hist.prevVP, ad.currVP, sizeof( hist.prevVP ) );
-		hist.prevViewOrg[ 0 ] = viewDef->renderView.vieworg.x;
-		hist.prevViewOrg[ 1 ] = viewDef->renderView.vieworg.y;
-		hist.prevViewOrg[ 2 ] = viewDef->renderView.vieworg.z;
+	if ( ad.buildHiZ && !VK_Exec_MainRenderingScopeOpen() ) {
+		(void)VK_Exec_BeginMainRendering( false );
 	}
 
 	R_Occlusion_ReportGpuPass(
 			"Vulkan",
-			VK_GpuDriven_UseIndirectCount(),
+			useIndirectCount,
 			ad.twoPhase,
 			hizBuilt ? 1u : 0u,
 			depthIndirectCalls,
@@ -2191,23 +2131,25 @@ bool VK_GpuDriven_EnsureCurrentHiZ( const viewDef_t *viewDef, bool resumeRenderi
 	if ( !VK_GpuDriven_EnsureInit() ) {
 		return false;
 	}
+	const uint32_t vpW = static_cast<uint32_t>( Max( 0, viewDef->viewport.x2 - viewDef->viewport.x1 + 1 ) );
+	const uint32_t vpH = static_cast<uint32_t>( Max( 0, viewDef->viewport.y2 - viewDef->viewport.y1 + 1 ) );
+	uint32_t tris = 0u;
+	for ( int i = 0; i < viewDef->numDrawSurfs; ++i ) {
+		const drawSurf_t *ds = viewDef->drawSurfs[ i ];
+		if ( ds != NULL && ds->geo != NULL ) {
+			tris += static_cast<uint32_t>( Max( 0, ds->geo->numIndexes ) ) / 3u;
+		}
+	}
+	if ( !VK_GpuDriven_WantsHiZ( vpW, vpH, tris ) ) {
+		return false;
+	}
 	const int slot = VK_Exec_ActiveFrameSlot();
 	const int eye = idMath::ClampInt( 0, static_cast<int>( VK_GPU_DRIVEN_MAX_EYES ) - 1, VK_Exec_ActiveVREye() );
 	const bool ok = VK_GpuDriven_CaptureAndBuildHiZForView( viewDef, eye, slot );
-	if ( resumeRendering ) {
+	if ( resumeRendering && !VK_Exec_MainRenderingScopeOpen() ) {
 		(void)VK_Exec_BeginMainRendering( false );
 	}
 	if ( ok ) {
-		vkGpuDrivenEyeHistory_t &hist = vkGpuDriven.eyeHistory[ eye ];
-		hist.prevValid = true;
-		hist.prevSlot = slot;
-		hist.prevFrameCount = backEnd.frameCount;
-		hist.prevVpWidth = hist.currVpWidth;
-		hist.prevVpHeight = hist.currVpHeight;
-		memcpy( hist.prevVP, hist.currVP, sizeof( hist.prevVP ) );
-		hist.prevViewOrg[ 0 ] = viewDef->renderView.vieworg.x;
-		hist.prevViewOrg[ 1 ] = viewDef->renderView.vieworg.y;
-		hist.prevViewOrg[ 2 ] = viewDef->renderView.vieworg.z;
 		R_Occlusion_ReportGpuPass( "Vulkan", VK_GpuDriven_UseIndirectCount(),
 				r_occlusionTwoPhase.GetBool(), 1u, 0u, 0u, 0u, 0u, 0u, 0u );
 	}
@@ -2232,6 +2174,17 @@ bool VK_GpuDriven_CullSinglePhase(
 			|| batches == NULL || batchCount == 0u || outBatches == NULL ) {
 		return false;
 	}
+	if ( !useCurrentHiZ || viewDef == NULL || !VK_GpuDriven_ViewHasCurrentHiZ( viewDef ) ) {
+		if ( !VK_GpuDriven_WriteHostCommands( slot, candidates, candidateCount, 0u, batches, batchCount, NULL, 0u, outBatches ) ) {
+			return false;
+		}
+		if ( isClusteredStats ) {
+			R_Occlusion_ReportGpuPass( "Vulkan", VK_GpuDriven_UseIndirectCount(), r_occlusionTwoPhase.GetBool(),
+					0u, 0u, 0u, batchCount, candidateCount, 0u, 0u );
+		}
+		return true;
+	}
+
 	const uint32_t alignedCandStep = static_cast<uint32_t>( VK_GpuDriven_AlignUp( candidateCount, vkGpuDriven.candElemAlign ) );
 	const uint32_t alignedBatchStep = static_cast<uint32_t>( VK_GpuDriven_AlignUp( batchCount, vkGpuDriven.batchElemAlign ) );
 	const uint32_t alignedCmdStep = static_cast<uint32_t>( VK_GpuDriven_AlignUp( candidateCount, vkGpuDriven.cmdElemAlign ) );
@@ -2274,35 +2227,18 @@ bool VK_GpuDriven_CullSinglePhase(
 			static_cast<VkDeviceSize>( batchBase ) * sizeof( vkGpuDrivenBatchRange_t ),
 			static_cast<VkDeviceSize>( batchCount ) * sizeof( vkGpuDrivenBatchRange_t ) );
 
-	VkImageView hizView = VK_NULL_HANDLE;
-	uint32_t vpW = 0u, vpH = 0u, hizW0 = 0u, hizH0 = 0u, hizMips = 0u;
-	bool hizActive = false;
-	if ( useCurrentHiZ && viewDef != NULL && VK_GpuDriven_ViewHasCurrentHiZ( viewDef ) ) {
-		const int eye = idMath::ClampInt( 0, static_cast<int>( VK_GPU_DRIVEN_MAX_EYES ) - 1, VK_Exec_ActiveVREye() );
-		const vkGpuDrivenEyeHistory_t &hist = vkGpuDriven.eyeHistory[ eye ];
-		const vkGpuDrivenHiZPyramid_t &pyr = vkGpuDriven.hizPyramids[ eye ][ hist.currSlot ];
-		if ( pyr.image != VK_NULL_HANDLE && pyr.fullView != VK_NULL_HANDLE ) {
-			hizView = pyr.fullView;
-			vpW = hist.currVpWidth;
-			vpH = hist.currVpHeight;
-			hizW0 = pyr.width0;
-			hizH0 = pyr.height0;
-			hizMips = pyr.mipCount;
-			hizActive = true;
-		}
-	}
+	const int eye = idMath::ClampInt( 0, static_cast<int>( VK_GPU_DRIVEN_MAX_EYES ) - 1, VK_Exec_ActiveVREye() );
+	const vkGpuDrivenEyeHistory_t &hist = vkGpuDriven.eyeHistory[ eye ];
+	const VkImageView hizView = vkGpuDriven.hizPyramids[ eye ][ hist.currSlot ].fullView;
 
 	vkGpuDrivenCullViewUniforms_t ubo;
 	memset( &ubo, 0, sizeof( ubo ) );
 	memcpy( ubo.currVP, viewProj, sizeof( ubo.currVP ) );
 	memcpy( ubo.prevVP, viewProj, sizeof( ubo.prevVP ) );
 	VK_GpuDriven_ExtractFrustumPlanes( viewProj, clipZeroToOne, ubo.frustumPlanes );
-	ubo.viewportDims[ 0 ] = static_cast<float>( vpW );
-	ubo.viewportDims[ 1 ] = static_cast<float>( vpH );
-	ubo.viewportDims[ 2 ] = static_cast<float>( hizW0 );
-	ubo.viewportDims[ 3 ] = static_cast<float>( hizH0 );
-	ubo.hizParams[ 0 ] = static_cast<float>( hizMips );
-	ubo.hizParams[ 1 ] = hizActive ? 1.0f : 0.0f;
+	ubo.viewportDims[ 0 ] = static_cast<float>( hist.currVpWidth );
+	ubo.viewportDims[ 1 ] = static_cast<float>( hist.currVpHeight );
+	ubo.hizParams[ 1 ] = 1.0f;
 	ubo.hizParams[ 2 ] = static_cast<float>( VK_GPU_DRIVEN_MODE_SINGLE );
 	ubo.hizParams[ 3 ] = idMath::ClampFloat( 0.0f, 0.02f, r_occlusionDepthBias.GetFloat() );
 	ubo.cullCounts[ 0 ] = candidateCount;
@@ -2366,19 +2302,15 @@ bool VK_GpuDriven_UploadAndCullShadowPass(
 			static_cast<VkDeviceSize>( baseDraw ) * sizeof( vkGpuDrivenShadowDrawData_t ),
 			static_cast<VkDeviceSize>( candidateCount ) * sizeof( vkGpuDrivenShadowDrawData_t ) );
 
-	// Patch candidate drawDataIndex with baseDraw offset.
-	static idList<vkGpuDrivenCandidate_t> patched;
-	patched.SetNum( static_cast<int>( candidateCount ), false );
-	for ( uint32_t i = 0u; i < candidateCount; ++i ) {
-		patched[ i ] = candidates[ i ];
-		uint32_t relIdx = 0u;
-		memcpy( &relIdx, &patched[ i ].boundsMin[ 3 ], sizeof( uint32_t ) );
-		const uint32_t absIdx = baseDraw + relIdx;
-		memcpy( &patched[ i ].boundsMin[ 3 ], &absIdx, sizeof( uint32_t ) );
-	}
-
-	if ( !VK_GpuDriven_CullSinglePhase( slot, NULL, lightViewProj, clipZeroToOne,
-			false, false, patched.Ptr(), candidateCount, batches, batchCount, outBatches ) ) {
+	// The caster pipeline clamps depth where the device can: a caster in front of
+	// the near plane is then flattened onto it and still casts, so only the sides
+	// and the far end of the light's volume leave one out.
+	float planes[ 6 ][ 4 ];
+	VK_GpuDriven_ExtractFrustumPlanes( lightViewProj, clipZeroToOne, planes );
+	const uint32_t planeMask = vkCtx.depthClampSupported
+			? VK_GPU_DRIVEN_ALL_PLANES & ~VK_GPU_DRIVEN_NEAR_PLANE : VK_GPU_DRIVEN_ALL_PLANES;
+	if ( !VK_GpuDriven_WriteHostCommands( slot, candidates, candidateCount, baseDraw, batches, batchCount,
+			planes, planeMask, outBatches ) ) {
 		return false;
 	}
 

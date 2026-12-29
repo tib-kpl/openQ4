@@ -175,7 +175,8 @@ EXTRA_HEADERS = [
         REPO_ROOT / "src/renderer/Vulkan/shaders/volumetric_shaders_spv.h",
         [REPO_ROOT / "src/renderer/Vulkan/shaders" / name for name in
          ("volumetric_inject.frag", "volumetric_inject_projected.frag",
-          "volumetric_inject_point.frag", "volumetric_composite.frag")],
+          "volumetric_inject_point.frag", "volumetric_inject_point_split.frag",
+          "volumetric_composite.frag")],
         "__VK_VOLUMETRIC_SHADERS_SPV_H__",
     ),
     ( SCENE_COMMITTED, SCENE_SHADERS, SCENE_GUARD ),
@@ -203,7 +204,22 @@ EXTRA_HEADERS = [
          ("decal_surface.vert", "decal_surface.frag", "decal_wet_clearcoat.frag")],
         "__VK_DECAL_SURFACE_SPV_H__",
     ),
+    (
+        REPO_ROOT / "src/renderer/Vulkan/shaders/surface_buffer_spv.h",
+        [REPO_ROOT / "src/renderer/Vulkan/shaders" / name for name in
+         ("surface_buffer.vert", "surface_buffer.frag", "surface_buffer_merged.frag",
+          "surface_depth.comp", "surface_ao_occlusion.frag", "surface_ao_temporal.frag",
+          "surface_ao_filter.frag", "surface_ao_field.frag", "surface_ao_debug.frag",
+          "surface_ssr_trace.frag", "surface_ssr_temporal.frag", "surface_ssr_filter.frag",
+          "surface_ssr_composite.frag")],
+        "__VK_SURFACE_BUFFER_SPV_H__",
+    ),
 ]
+
+# The light grid pass looking up along the occlusion field's bent normals.
+LIGHTGRID_BENT_COMMITTED = REPO_ROOT / "src/renderer/Vulkan/shaders/lightgrid_bent_spv.h"
+LIGHTGRID_BENT_SHADERS = [REPO_ROOT / "src/renderer/Vulkan/shaders/lightgrid_indirect.frag"]
+LIGHTGRID_BENT_OPTIONS = ["--define", "LIGHTGRID_BENT_NORMAL", "--symbol-prefix", "vk_bent_"]
 
 
 HDR_DOMAIN_COMMITTED = REPO_ROOT / "src/renderer/Vulkan/shaders/hdr_domain_spv.h"
@@ -225,6 +241,25 @@ PBR_BLEND_HDR_OPTIONS = [
     "--define", "VK_HDR_DOMAIN_MRT",
     "--symbol-prefix", "vk_pbr_blend_hdr_",
 ]
+
+# interaction_shadow_point.frag reading a static cube and a movers cube
+# (r_shadowMapPointSplit), once for each domain the receiver itself has.
+POINT_SPLIT_HEADERS = [
+    (
+        REPO_ROOT / f"src/renderer/Vulkan/shaders/point_split{suffix}_spv.h",
+        f"__VK_POINT_SPLIT{suffix.upper()}_SPV_H__",
+        ["--define", "VK_POINT_SHADOW_SPLIT"]
+        + [option for define in defines for option in ("--define", define)]
+        + ["--symbol-prefix", f"vk_point_split{suffix}_"],
+    )
+    for suffix, defines in (
+        ("", ()),
+        ("_hdr", ("VK_HDR_DOMAIN_MRT",)),
+        ("_blend", ("VK_PBR_BLEND_LAYER",)),
+        ("_blend_hdr", ("VK_PBR_BLEND_LAYER", "VK_HDR_DOMAIN_MRT")),
+    )
+]
+POINT_SPLIT_SHADER = REPO_ROOT / "src/renderer/Vulkan/shaders/interaction_shadow_point.frag"
 
 RT_COMMITTED = REPO_ROOT / "src/renderer/Vulkan/shaders/rt_shaders_spv.h"
 RT_SHADERS = [REPO_ROOT / "src/renderer/Vulkan/shaders" / name for name in
@@ -320,12 +355,16 @@ def main() -> int:
     ok = check_header(COMMITTED, SHADERS)
     for committed, shaders, guard in EXTRA_HEADERS:
         ok = check_header(committed, shaders, guard) and ok
+    ok = check_header(LIGHTGRID_BENT_COMMITTED, LIGHTGRID_BENT_SHADERS,
+                      "__VK_LIGHTGRID_BENT_SPV_H__", LIGHTGRID_BENT_OPTIONS) and ok
     ok = check_header(HDR_DOMAIN_COMMITTED, HDR_DOMAIN_SHADERS,
                       "__VK_HDR_DOMAIN_SPV_H__", HDR_DOMAIN_OPTIONS) and ok
     ok = check_header(PBR_BLEND_COMMITTED, PBR_BLEND_SHADERS,
                       "__VK_PBR_BLEND_SPV_H__", PBR_BLEND_OPTIONS) and ok
     ok = check_header(PBR_BLEND_HDR_COMMITTED, PBR_BLEND_SHADERS,
                       "__VK_PBR_BLEND_HDR_SPV_H__", PBR_BLEND_HDR_OPTIONS) and ok
+    for committed, guard, options in POINT_SPLIT_HEADERS:
+        ok = check_header(committed, [POINT_SPLIT_SHADER], guard, options) and ok
     ok = check_header(RT_COMMITTED, RT_SHADERS,
                       "__VK_RT_SHADERS_SPV_H__", RT_OPTIONS) and ok
     ok = check_header(CLUSTERED_COMMITTED, CLUSTERED_SHADERS,

@@ -366,6 +366,10 @@ bool R_ShadowMapCachePolicySelfTest( void );
 bool R_ShadowMapCasterOutsidePointFace( const viewLight_t *vLight,
 	const float modelMatrix[ 16 ], const float boundsMin[ 3 ],
 	const float boundsMax[ 3 ], int cubeFace );
+// Adds the directions a chain of casters can shadow from the light. A caster
+// without usable bounds covers every direction.
+void R_ShadowMapAddCastersToCones( const viewLight_t *vLight,
+	const struct drawSurf_s *surf, struct pointShadowCones_s &cones );
 const char *R_ShadowMapLightClassName( shadowMapLightClass_t lightClass );
 
 #endif /* !__SHADOWMAP_CLASSIFICATION_H__ */

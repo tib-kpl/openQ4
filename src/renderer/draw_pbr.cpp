@@ -22,6 +22,8 @@
 #include "LightGridPortal.h"
 #include "MaterialLightingHelpers.h"
 #include "draw_pbr.h"
+#include "AutoPBR.h"
+#include "AutoPBRShading.h"
 #include "PBRMath.h"
 #include "ParallaxOcclusion.h"
 #include "PBRNativeContract.h"
@@ -38,6 +40,7 @@ idCVar r_glPBR( "r_glPBR", "1", CVAR_RENDERER | CVAR_BOOL,
 bool RB_GLSLInteractionVertexCache( const drawSurf_t *surf, idDrawVert *&ambientVertexPointer );
 // draw_common.cpp: the view's SSAO occlusion field, drawn before lighting
 bool RB_SSAOIndirectField( idImage **image, float invSize[2] );
+bool RB_SSAOBentNormalField( idImage **image, float invSize[2] );
 bool RB_GLSLSurfaceUsesGPUPosedGeometry( const drawSurf_t *surf );
 bool RB_GLSLInteractionsOwnedByModernPath( void );
 
@@ -185,7 +188,10 @@ static const char *glPBRVertexLibrary =
 	"uniform vec4 uPBRBlendMaterial;\n"	/* metallic2, roughness2, normal scale2, AO scalar2 */ \
 	"uniform vec4 uPBRBlendParallax;\n"	/* scale2, bias2, primaryParallax, blendParallax */ \
 	"uniform sampler2D uPBRScreenAOMap;\n" \
-	"uniform vec4 uPBRScreenAO;\n"	/* x SSAO field bound, yz 1 / its size */ \
+	"uniform vec4 uPBRScreenAO;\n"	/* x SSAO field bound, yz 1 / its size, w with bent normals */ \
+	"#ifdef OPENQ4_PBR_AUTO\n" \
+	"uniform vec4 uPBRAuto;\n"		/* reflection value (1 authored), AO micro-shadow, automatic */ \
+	"#endif\n" \
 	"varying vec3 vPBRTangent0;\n" \
 	"varying vec3 vPBRTangent1;\n" \
 	"varying vec3 vPBRNormal;\n" \
@@ -262,8 +268,21 @@ static const char *glPBRVertexLibrary =
 	"		vec3 a1 = PBR_ALBEDO_TEXTURE( uPBRMetallicMap, texCoord ).rgb;\n" \
 	"		return mix( a1, a0, blendW );\n" \
 	"	}\n" \
+	"#ifdef OPENQ4_PBR_AUTO\n" \
+	/* An automatic material samples its classic diffuse image as stored. */ \
+	"	if ( uPBRAuto.z > 0.5 ) {\n" \
+	"		a0 = vec3( PBRSRGBToLinear( a0.r ), PBRSRGBToLinear( a0.g ), PBRSRGBToLinear( a0.b ) );\n" \
+	"	}\n" \
+	"#endif\n" \
 	"	return a0;\n" \
 	"}\n" \
+	"#ifdef OPENQ4_PBR_AUTO\n" \
+	"vec3 PBRAutoSurroundings( vec3 f0, float NoV, float roughness, float ao ) {\n" \
+	"	return uPBRAuto.z > 0.5 ? vec3( AutoPBRSurroundings( f0.r, NoV, roughness, ao, uPBRAuto.x ),\n" \
+	"		AutoPBRSurroundings( f0.g, NoV, roughness, ao, uPBRAuto.x ),\n" \
+	"		AutoPBRSurroundings( f0.b, NoV, roughness, ao, uPBRAuto.x ) ) : vec3( 0.0 );\n" \
+	"}\n" \
+	"#endif\n" \
 	/* x metallic, y perceptual roughness (unfiltered), z AO */ \
 	"vec3 PBRMaterialData( vec2 dataTexCoord, float blendW ) {\n" \
 	"	float metallic = uPBRMaterial.x;\n" \
@@ -335,6 +354,14 @@ static void RB_GLPBR_AppendMaterialGLSL( idStr &source ) {
 	source += split;
 }
 
+// The automatic material's terms (AutoPBRShading.h) reach only the variants
+// built for them.
+static void RB_GLPBR_AppendAutomaticGLSL( idStr &source ) {
+	source += "\n#ifdef OPENQ4_PBR_AUTO\n";
+	source += OPENQ4_AUTO_PBR_GLSL;
+	source += "\n#endif\n";
+}
+
 static idStr glPBRFragmentLibrary;
 
 static void RB_GLPBR_BuildFragmentLibrary( void ) {
@@ -343,7 +370,7 @@ static void RB_GLPBR_BuildFragmentLibrary( void ) {
 	}
 	glPBRFragmentLibrary = "\n// openQ4 native PBR shading (draw_pbr.cpp)\n";
 	glPBRFragmentLibrary += OPENQ4_PBR_SCALAR_GLSL;
-	glPBRFragmentLibrary += "\n";
+	RB_GLPBR_AppendAutomaticGLSL( glPBRFragmentLibrary );
 	RB_GLPBR_AppendMaterialGLSL( glPBRFragmentLibrary );
 	glPBRFragmentLibrary +=
 		// The classic light term is what a white classic surface shows; PBR
@@ -367,6 +394,9 @@ static void RB_GLPBR_BuildFragmentLibrary( void ) {
 		"			PBRUniformEnvironmentSpecular( f0.b, NoV, roughness ) )\n"
 		"		* PBRMultiBounceAOColor( PBRSpecularOcclusion( NoV, ao, roughness ), f0 )\n"
 		"		* PBRHorizonOcclusion( dot( reflect( -v, n ), PBRSafeNormalize( vertexNormal ) ) );\n"
+		"#ifdef OPENQ4_PBR_AUTO\n"
+		"	specular *= uPBRAuto.x;\n"
+		"#endif\n"
 		"	vec3 diffuse = ( vec3( 1.0 ) - fresnel ) * diffuseColor * PBRMultiBounceAOColor( ao, diffuseColor );\n"
 		"	return ( diffuse + specular ) * irradiance * ( 1.0 / 3.14159265 );\n"
 		"}\n"
@@ -379,9 +409,7 @@ static void RB_GLPBR_BuildFragmentLibrary( void ) {
 		"	vec3 data = PBRMaterialData( vSpecularTexCoord, blendW );\n"
 		"	float metallic = data.x;\n"
 		"	vec3 baseRadiance = PBRClassicLightIrradianceColor(\n"
-		"		texture2DProj( uLightFalloffMap, vLightFalloffTexCoord ).rgb\n"
-		"		* texture2DProj( uLightProjectionMap, vLightProjectionTexCoord ).rgb\n"
-		"		* uDiffuseColor.rgb );\n"
+		"		SampleLightAttenuation() * uDiffuseColor.rgb );\n"
 		"	vec3 radiance = baseRadiance * shadow;\n"
 		"	float roughness = PBRRoughness( data.y );\n"
 		// A flat tangent-space normal still varies across a curved surface:
@@ -445,6 +473,14 @@ static void RB_GLPBR_BuildFragmentLibrary( void ) {
 		"			gPBRParallaxEffective, gPBRDataDx, gPBRDataDy );\n"
 		"	}\n"
 		"#endif\n"
+		"#ifdef OPENQ4_PBR_AUTO\n"
+		// The occlusion map's own relief shades the direct terms; what the
+		// surroundings send back is already occluded inside its kernel.
+		"	float microVis = uPBRAuto.y > 0.5 ? AutoPBRMicroShadow( data.z, ndotl ) : 1.0;\n"
+		"	diffuse *= microVis;\n"
+		"	specular *= microVis;\n"
+		"	specular += PBRAutoSurroundings( f0, ndotv, roughness, data.z );\n"
+		"#endif\n"
 		"#ifdef OPENQ4_PBR_SKIN_SSS\n"
 		"	if ( sssOn ) {\n"
 		"		float shadowScalar = clamp( max( shadow.r, max( shadow.g, shadow.b ) ) * parallaxVis, 0.0, 1.0 );\n"
@@ -466,12 +502,24 @@ bool RB_GLPBR_ParallaxCompiled( void ) {
 	return r_parallaxOcclusion.GetBool() && RB_GLPBR_TextureGradAvailable();
 }
 
+bool RB_GLPBR_AutomaticCompiled( void ) {
+	return R_AutoPBR_Active();
+}
+
+#define GL_PBR_AUTOMATIC_DEFINE "#define OPENQ4_PBR_AUTO 1\n"
+
 #define GL_PBR_PARALLAX_RECEIVER_DEFINES \
 	"#extension GL_ARB_shader_texture_lod : require\n" \
 	"#define OPENQ4_PBR_PARALLAX 1\n" \
 	"#define OPENQ4_TEXTURE_GRAD texture2DGradARB\n"
 
 const char *RB_GLPBR_ReceiverDefines( bool unshadowed ) {
+	if ( RB_GLPBR_AutomaticCompiled() ) {
+		static idStr defines;
+		defines = unshadowed ? "#define OPENQ4_PBR 1\n#define OPENQ4_PBR_UNSHADOWED 1\n" : "#define OPENQ4_PBR 1\n";
+		defines += RB_GLPBR_ParallaxCompiled() ? GL_PBR_PARALLAX_RECEIVER_DEFINES GL_PBR_AUTOMATIC_DEFINE : GL_PBR_AUTOMATIC_DEFINE;
+		return defines.c_str();
+	}
 	if ( RB_GLPBR_ParallaxCompiled() ) {
 		return unshadowed
 			? "#define OPENQ4_PBR 1\n#define OPENQ4_PBR_UNSHADOWED 1\n" GL_PBR_PARALLAX_RECEIVER_DEFINES
@@ -480,9 +528,17 @@ const char *RB_GLPBR_ReceiverDefines( bool unshadowed ) {
 	return unshadowed ? "#define OPENQ4_PBR 1\n#define OPENQ4_PBR_UNSHADOWED 1\n" : "#define OPENQ4_PBR 1\n";
 }
 
+#define GL_PBR_PARALLAX_ENVIRONMENT_DEFINES \
+	"#define OPENQ4_PBR_PARALLAX 1\n" \
+	"#define OPENQ4_TEXTURE_GRAD textureGrad\n"
+
 static const char *RB_GLPBR_EnvironmentDefines( void ) {
+	if ( RB_GLPBR_AutomaticCompiled() ) {
+		return RB_GLPBR_ParallaxCompiled()
+			? GL_PBR_PARALLAX_ENVIRONMENT_DEFINES GL_PBR_AUTOMATIC_DEFINE : GL_PBR_AUTOMATIC_DEFINE;
+	}
 	return RB_GLPBR_ParallaxCompiled()
-		? "#define OPENQ4_PBR_PARALLAX 1\n#define OPENQ4_TEXTURE_GRAD textureGrad\n" : NULL;
+		? GL_PBR_PARALLAX_ENVIRONMENT_DEFINES : NULL;
 }
 
 const char *RB_GLPBR_VertexLibrary( void ) {
@@ -556,6 +612,7 @@ typedef struct {
 	bool		attempted;
 	bool		valid;
 	bool		parallax;		// built with RB_GLPBR_ParallaxCompiled
+	bool		automatic;		// built with RB_GLPBR_AutomaticCompiled
 
 	GLint		localLightOrigin;
 	GLint		localViewOrigin;
@@ -743,6 +800,7 @@ void RB_GLPBR_LookupReceiverUniforms( GLhandleARB program, glPBRReceiverUniforms
 	uniforms.blendMaterial = glGetUniformLocationARB( program, "uPBRBlendMaterial" );
 	uniforms.blendParallax = glGetUniformLocationARB( program, "uPBRBlendParallax" );
 	uniforms.blendDataMap = glGetUniformLocationARB( program, "uPBRBlendDataMap" );
+	uniforms.automatic = glGetUniformLocationARB( program, "uPBRAuto" );
 	// Sampler units are program state: assign them once, at link.
 	GLhandleARB previous = glGetHandleARB( GL_PROGRAM_OBJECT_ARB );
 	glUseProgramObjectARB( program );
@@ -832,6 +890,7 @@ static void RB_GLPBR_LookupInteractionUniforms( glPBRProgram_t &program ) {
 static bool RB_GLPBR_ProgramCurrent( const glPBRProgram_t &program ) {
 	return program.attempted && program.generation == tr.videoRestartCount
 		&& program.contextGeneration == tr.glContextGeneration
+		&& program.automatic == RB_GLPBR_AutomaticCompiled()
 		&& program.parallax == RB_GLPBR_ParallaxCompiled();
 }
 
@@ -846,6 +905,7 @@ static bool RB_GLPBR_LoadUnshadowedProgram( void ) {
 	program.generation = tr.videoRestartCount;
 	program.contextGeneration = tr.glContextGeneration;
 	program.parallax = RB_GLPBR_ParallaxCompiled();
+	program.automatic = RB_GLPBR_AutomaticCompiled();
 	static const char *baseName = "glprogs/shadow_interaction";
 	char *vertexBuffer = NULL;
 	char *fragmentBuffer = NULL;
@@ -869,11 +929,13 @@ static bool RB_GLPBR_LoadUnshadowedProgram( void ) {
 		const int generation = program.generation;
 		const int contextGeneration = program.contextGeneration;
 		const bool parallax = program.parallax;
+		const bool automatic = program.automatic;
 		RB_GLPBR_FreeProgram( program );
 		program.attempted = true;
 		program.generation = generation;
 		program.contextGeneration = contextGeneration;
 		program.parallax = parallax;
+		program.automatic = automatic;
 		return false;
 	}
 	RB_GLPBR_LookupInteractionUniforms( program );
@@ -955,7 +1017,7 @@ static const char *RB_GLPBR_EnvironmentFragment( void ) {
 		"uniform sampler2D uProbeRecords;\n"	// six RGBA32F texels per record
 		"uniform sampler2D uProbeIndices;\n";	// two record indices per cluster, -1 for none
 	glPBREnvironmentFragment += OPENQ4_PBR_SCALAR_GLSL;
-	glPBREnvironmentFragment += "\n";
+	RB_GLPBR_AppendAutomaticGLSL( glPBREnvironmentFragment );
 	RB_GLPBR_AppendMaterialGLSL( glPBREnvironmentFragment );
 	// The baked light grid, sampled exactly as the modern path and Vulkan do
 	// (ModernLightGridGLSL.h). That source maps view-relative positions to
@@ -1122,6 +1184,19 @@ static const char *RB_GLPBR_EnvironmentFragment( void ) {
 		"	vec3 data = PBRMaterialData( vSpecularTexCoord, blendW );\n"
 		"	return vec3( mode == 3 ? data.x : mode == 4 ? PBRRoughness( data.y ) : data.z );\n"
 		"}\n"
+		// Where the least occluded light of the pixel comes from: the world
+		// direction in the occlusion field's b and a (surface_ao.fs FieldMain).
+		"vec3 PBRBentNormal( vec3 n ) {\n"
+		"	if ( uPBRScreenAO.w < 0.5 ) return n;\n"
+		"	vec4 field = texture2D( uPBRScreenAOMap, gl_FragCoord.xy * uPBRScreenAO.yz );\n"
+		"	if ( field.b < 0.5 || field.a > 1.5 ) return n;\n"
+		"	vec2 oct = vec2( field.b - 1.0, field.a ) * 2.0 - 1.0;\n"
+		"	vec3 bent = vec3( oct, 1.0 - abs( oct.x ) - abs( oct.y ) );\n"
+		"	float fold = max( -bent.z, 0.0 );\n"
+		"	bent.x += bent.x >= 0.0 ? -fold : fold;\n"
+		"	bent.y += bent.y >= 0.0 ? -fold : fold;\n"
+		"	return PBRSafeNormalize( bent );\n"
+		"}\n"
 		"void main() {\n"
 		"	PBRParallaxBegin();\n"
 		"	float blendW = PBRBlendFactor( vSpecularTexCoord );\n"
@@ -1152,7 +1227,11 @@ static const char *RB_GLPBR_EnvironmentFragment( void ) {
 		"	vec3 n = PBREnvironmentWorld( objectNormal );\n"
 		"	vec3 v = PBREnvironmentWorld( vViewVector );\n"
 		"	float NoV = clamp( dot( n, v ), 0.0, 1.0 );\n"
-		"	vec3 reflection = reflect( -v, n );\n"
+		// Diffuse light arrives around the bent normal; a rough reflection is
+		// wide enough to lean the same way.
+		"	vec3 ambientNormal = PBRBentNormal( n );\n"
+		"	vec3 reflection = uPBRScreenAO.w > 0.5\n"
+		"		? reflect( -v, PBRSafeNormalize( mix( n, ambientNormal, roughness * roughness ) ) ) : reflect( -v, n );\n"
 		"	float lod = roughness * 6.0;\n"
 		"	int low = int( floor( lod ) );\n"
 		// The analytic studio environment lights only the laboratory
@@ -1160,13 +1239,15 @@ static const char *RB_GLPBR_EnvironmentFragment( void ) {
 		// its environment from authored probes and baked light grids.
 		"	vec3 prefiltered = mix( PBREnvironmentLevel( 8, reflection, low ),\n"
 		"		PBREnvironmentLevel( 8, reflection, min( low + 1, 6 ) ), fract( lod ) ) * uPBREnvironment.w;\n"
-		"	vec3 octNormal = n / max( abs( n.x ) + abs( n.y ) + abs( n.z ), 1.0e-6 );\n"
+		"	vec3 octNormal = ambientNormal\n"
+		"		/ max( abs( ambientNormal.x ) + abs( ambientNormal.y ) + abs( ambientNormal.z ), 1.0e-6 );\n"
 		"	vec2 oct = octNormal.xy;\n"
-		"	if ( n.z < 0.0 ) {\n"
-		"		oct = ( 1.0 - abs( octNormal.yx ) ) * vec2( n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0 );\n"
+		"	if ( ambientNormal.z < 0.0 ) {\n"
+		"		oct = ( 1.0 - abs( octNormal.yx ) )\n"
+		"			* vec2( ambientNormal.x >= 0.0 ? 1.0 : -1.0, ambientNormal.y >= 0.0 ? 1.0 : -1.0 );\n"
 		"	}\n"
 		"	vec3 irradiance = PBREnvironmentTile( 54 + 8, oct * 0.5 + 0.5, 32.0 ) * uPBREnvironment.w;\n"
-		"	PBRProbeBlend( vWorldPosition, reflection, n, roughness, prefiltered, irradiance );\n"
+		"	PBRProbeBlend( vWorldPosition, reflection, ambientNormal, roughness, prefiltered, irradiance );\n"
 		"	vec2 brdf = PBREnvironmentTile( 63, vec2( NoV, roughness ), 128.0 ).rg;\n"
 		"	vec3 f0 = mix( vec3( 0.04 ), albedo, metallic );\n"
 		"	vec3 fresnel = f0 + ( max( vec3( 1.0 - roughness ), f0 ) - f0 ) * PBRFresnelWeight( NoV );\n"
@@ -1180,12 +1261,22 @@ static const char *RB_GLPBR_EnvironmentFragment( void ) {
 		"	vec3 diffuse = ( 1.0 - fresnel ) * diffuseColor * irradiance * diffuseAO;\n"
 		"	vec3 specular = prefiltered * ( f0 * brdf.x + brdf.y )\n"
 		"		* PBREnergyCompensationColor( f0, brdf.x + brdf.y ) * specularAO;\n"
+		"#ifdef OPENQ4_PBR_AUTO\n"
+		"	specular *= uPBRAuto.x;\n"
+		"#endif\n"
 		// A baked light grid replaces environment diffuse with its own
 		// irradiance and keeps the reflections (pbr_environment.glsl).
-		"	vec4 baked = ModernBakedIrradiance( vWorldPosition, n, true );\n"
+		"	vec4 baked = ModernBakedIrradiance( vWorldPosition, ambientNormal, true );\n"
 		"	if ( baked.x >= 0.0 ) {\n"
 		"		diffuse = ModernBakedClamp( ( 1.0 - fresnel ) * diffuseColor * baked.rgb * diffuseAO * vertexTint, "
 		"baked.w );\n"
+		"		vec3 mirrored = specular * uPBREnvironment.x;\n"
+		"#ifdef OPENQ4_PBR_AUTO\n"
+		// Where no probe covers the surface, the grid's irradiance is what its
+		// surroundings look like; the kernel takes E, the grid stores E / pi.
+		"		mirrored = max( mirrored, ModernBakedClamp( PBRAutoSurroundings( f0, PBRShadingNoV( NoV ), roughness, ao )\n"
+		"			* baked.rgb * 3.14159265, baked.w ) );\n"
+		"#endif\n"
 		// Match lightgrid_indirect.fs. Split the whole additive environment
 		// contribution so reflections are counted exactly once at the seam.
 		"		float radius = uBakedPortal[1].w;\n"
@@ -1197,7 +1288,7 @@ static const char *RB_GLPBR_EnvironmentFragment( void ) {
 		"				* ( 1.0 - smoothstep( 0.0, abs( radius ), length( vWorldPosition - nearest ) ) );\n"
 		"			weight = radius > 0.0 ? neighbor : 1.0 - neighbor;\n"
 		"		}\n"
-		"		gl_FragColor = vec4( weight * PBRDisplayOutput( diffuse + specular * uPBREnvironment.x * vertexTint ), "
+		"		gl_FragColor = vec4( weight * PBRDisplayOutput( diffuse + mirrored * vertexTint ), "
 		"alpha );\n"
 		"		return;\n"
 		"	}\n"
@@ -1217,14 +1308,17 @@ static bool RB_GLPBR_LoadEnvironmentProgram( void ) {
 	program.generation = tr.videoRestartCount;
 	program.contextGeneration = tr.glContextGeneration;
 	program.parallax = RB_GLPBR_ParallaxCompiled();
+	program.automatic = RB_GLPBR_AutomaticCompiled();
 	if ( !RB_GLPBR_LinkProgram( program, glPBREnvironmentVertex, RB_GLPBR_EnvironmentFragment(), NULL,
 			RB_GLPBR_EnvironmentDefines(), RB_GLPBR_VertexLibrary(), NULL, "builtin/pbr_environment" ) ) {
 		const bool parallax = program.parallax;
+		const bool automatic = program.automatic;
 		RB_GLPBR_FreeProgram( program );
 		program.attempted = true;
 		program.generation = tr.videoRestartCount;
 		program.contextGeneration = tr.glContextGeneration;
 		program.parallax = parallax;
+		program.automatic = automatic;
 		return false;
 	}
 	RB_GLPBR_LookupInteractionUniforms( program );
@@ -1283,6 +1377,7 @@ static bool RB_GLPBR_LoadEmissionProgram( void ) {
 	program.generation = tr.videoRestartCount;
 	program.contextGeneration = tr.glContextGeneration;
 	program.parallax = RB_GLPBR_ParallaxCompiled();
+	program.automatic = RB_GLPBR_AutomaticCompiled();
 	if ( !RB_GLPBR_LinkProgram( program, glPBREmissionVertex, RB_GLPBR_EmissionFragment(), NULL, NULL,
 			NULL, NULL, "builtin/pbr_emission" ) ) {
 		RB_GLPBR_FreeProgram( program );
@@ -1290,6 +1385,7 @@ static bool RB_GLPBR_LoadEmissionProgram( void ) {
 		program.generation = tr.videoRestartCount;
 		program.contextGeneration = tr.glContextGeneration;
 		program.parallax = RB_GLPBR_ParallaxCompiled();
+		program.automatic = RB_GLPBR_AutomaticCompiled();
 		return false;
 	}
 	RB_GLPBR_LookupInteractionUniforms( program );
@@ -1319,6 +1415,10 @@ static bool RB_GLPBR_ContextSupported( void ) {
 		&& glConfig.backendCaps.hasFixedFunctionCompatibility;
 }
 
+bool RB_GLPBR_Supported( void ) {
+	return RB_GLPBR_ContextSupported();
+}
+
 void RB_GLPBR_PrepareFrame( const idScenePacketFrame &frame ) {
 	g_glPBRProbeViews.clear();
 	g_glPBRProbeUploadedView = NULL;
@@ -1345,6 +1445,11 @@ void RB_GLPBR_PrepareFrame( const idScenePacketFrame &frame ) {
 		g_glPBRProbeViews.clear();
 	}
 	g_glPBRProbeFrameViews = static_cast<int>( g_glPBRProbeViews.size() );
+}
+
+void RB_GLPBR_SkipFrame( void ) {
+	g_glPBRProbeViews.clear();
+	g_glPBRProbeFrameViews = 0;
 }
 
 void RB_GLPBR_AdoptExecutorFrame( void ) {
@@ -1703,6 +1808,10 @@ static void RB_GLPBR_SetMaterialUniforms( const glPBRReceiverUniforms_t &uniform
 		// this owner serves, with and without HDR tone mapping.
 		glUniform4fARB( uniforms.mode, static_cast<float>( material.normalFormat ), 1.0f, 1.0f, ambientLight ? 1.0f : 0.0f );
 	}
+	if ( uniforms.automatic >= 0 ) {
+		glUniform4fARB( uniforms.automatic, material.automatic ? material.reflection : 1.0f,
+			material.microShadow ? 1.0f : 0.0f, material.automatic ? 1.0f : 0.0f, 0.0f );
+	}
 	if ( uniforms.parallax >= 0 ) {
 		// Program state persists: a flat surface states its zeros. Every pass
 		// of one surface uploads the same values and traces the same ray.
@@ -1739,11 +1848,14 @@ static void RB_GLPBR_SetMaterialUniforms( const glPBRReceiverUniforms_t &uniform
 	}
 	if ( uniforms.screenAO >= 0 ) {
 		// The field describes the opaque surface in front: a translucent or
-		// coverage draw never reads it.
+		// coverage draw never reads it. An automatic material leaves its
+		// occlusion to the classic composite (RB_SSAONativePBRSurface). Its
+		// ambient light still follows the bent normals, as a stock surface's does.
 		idImage *field = NULL;
 		float invSize[2] = { 0.0f, 0.0f };
 		const bool screenAO = alphaScale <= 0.0f && !coverageOnly && RB_SSAOIndirectField( &field, invSize );
-		glUniform4fARB( uniforms.screenAO, screenAO ? 1.0f : 0.0f, invSize[0], invSize[1], 0.0f );
+		glUniform4fARB( uniforms.screenAO, screenAO && !material.automatic ? 1.0f : 0.0f, invSize[0], invSize[1],
+			screenAO && RB_SSAOBentNormalField( &field, invSize ) ? 1.0f : 0.0f );
 		RB_GLPBR_BindRawUnit( GL_PBR_UNIT_SCREEN_AO, GL_TEXTURE_2D,
 			( screenAO ? field : globalImages->whiteImage )->GetDeviceHandle() );
 	}
@@ -2013,7 +2125,7 @@ void RB_GLPBR_DrawInteractionChain( const drawSurf_t *chain ) {
 			}
 		}
 		RB_GLPBR_SetSurfaceVertexPointers( ac );
-		RB_CreateSingleDrawInteractions( surf, RB_GLPBR_DrawUnshadowedInteraction );
+		RB_CreateSingleDrawInteractions( surf, RB_GLPBR_DrawUnshadowedInteraction, true );
 	}
 	if ( glConfig.maxTextureImageUnits > 12 ) {
 		RB_GLPBR_BindRawUnit( 12, GL_TEXTURE_2D, 0 );
@@ -2359,7 +2471,7 @@ static void RB_GLPBR_ReplayTransparentLights( const drawSurf_t *surf, float alph
 			}
 			backEnd.vLight = vLight;
 			RB_GLPBR_SetSurfaceVertexPointers( lightVerts );
-			RB_CreateSingleDrawInteractions( lightSurf, RB_GLPBR_DrawUnshadowedInteraction );
+			RB_CreateSingleDrawInteractions( lightSurf, RB_GLPBR_DrawUnshadowedInteraction, true );
 		}
 	}
 	g_glPBRDrawAlphaScale = 0.0f;

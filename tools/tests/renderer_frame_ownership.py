@@ -40,6 +40,7 @@ struct frameData_t {
  int memoryHighwater;
  void *cmdHead,*cmdTail;
  int slot;
+ struct frameLightReceipt_s *lightReceipts;
 };
 static frameData_t *frameData=nullptr,*smpFrames[2];
 static thread_local frameData_t *backEndFrameData=nullptr;
@@ -49,7 +50,10 @@ bool R_RenderThread_InFlight(){return inFlight;}
 bool R_RenderThread_OnRenderThread(){return backEndFrameData!=nullptr;}
 void R_RenderThread_Sync(const char*){assert(!inFlight);}
 void R_RenderThread_SyncFrontEnd(const char*){}
+void R_FrontEndPrep_Shutdown(){}
 struct Cvar {bool GetBool(){return false;}} r_lockSurfaces;
+static int retiredSnapshots=0;
+void R_RetireRenderSnapshots(frameData_t* frame){assert(frame->lightReceipts!=nullptr);frame->lightReceipts=nullptr;++retiredSnapshots;}
 static int retiredSurfaces=0;
 static bool requireCombinedRetirement=false;
 void R_FreeDeferredTriSurfs(frameData_t* frame){
@@ -100,13 +104,18 @@ int main(){
  smpFrames[1]->firstDeferredFreeTriSurf=smpFrames[1]->lastDeferredFreeTriSurf=&interaction;
  requireCombinedRetirement=true;
  std::mutex mutex;std::condition_variable wake;bool release=false;
- byte* consumerBytes=nullptr;
+ byte* consumerBytes=nullptr;byte* helpedBytes=nullptr;
  inFlight=true;
  std::thread worker([&]{
   R_SetBackEndFrameData(old);
   std::unique_lock<std::mutex> lock(mutex);wake.wait(lock,[&]{return release;});
   consumerBytes=static_cast<byte*>(R_FrameAlloc(64));std::memset(consumerBytes,0x42,64);
   assert(Contains(old,consumerBytes));
+  // A front-end job the consumer runs while it waits for jobs of its own
+  // belongs to the frame being built.
+  r_frameAllocWorkerSlot=7;
+  helpedBytes=static_cast<byte*>(R_FrameAlloc(64));
+  r_frameAllocWorkerSlot=-1;
   R_SetBackEndFrameData(nullptr);
  });
  R_AdvanceFrameData();assert(frameData==smpFrames[1] && retiredSurfaces==0);
@@ -135,6 +144,8 @@ int main(){
  }
  {std::lock_guard<std::mutex> lock(mutex);release=true;wake.notify_all();}
  worker.join();inFlight=false;
+ assert(frameData->workerArenas->Contains(helpedBytes));
+ assert(!Contains(old,helpedBytes) && !old->workerArenas->Contains(helpedBytes));
  for(int i=0;i<1000;++i)assert(first[i]==0x5a);
  for(int i=0;i<64;++i)assert(consumerBytes[i]==0x42);
  assert(large[0]==0x69 && large[3*MEMORY_BLOCK_SIZE-1]==0x69);
@@ -148,7 +159,17 @@ int main(){
  assert(!frameData->workerArenas->Contains(workerPtrs[0]));
  R_AdvanceFrameData();assert(frameData==smpFrames[1] && !frameData->workerArenas->Contains(workerPtrs[0]));
  R_ShutdownFrameData();assert(frameData==nullptr && smpFrames[0]==nullptr && smpFrames[1]==nullptr && liveBlocks==0);
- R_InitFrameData();R_ShutdownFrameData();assert(liveBlocks==0);
+ R_InitFrameData();
+ // A frame drawn inline for a capture leaves its light receipts to the toggle:
+ // they must not outlive the memory they are in.
+ {
+  auto* inlineFrame=frameData;
+  inlineFrame->lightReceipts=static_cast<frameLightReceipt_s*>(R_FrameAlloc(64));
+  R_ToggleSmpFrame();
+  assert(frameData!=inlineFrame && inlineFrame->lightReceipts==nullptr && retiredSnapshots==1);
+  R_ToggleSmpFrame();assert(frameData==inlineFrame && retiredSnapshots==1);
+ }
+ R_ShutdownFrameData();assert(liveBlocks==0);
  idVertexCache cache;Head(cache.freeDynamicHeaders);
  vertCache_t dynamic[2],deferred[2];
  for(int i=0;i<2;++i){Head(cache.dynamicHeaders[i]);Head(cache.deferredFreeList[i]);Link(cache.dynamicHeaders[i],dynamic[i]);Link(cache.deferredFreeList[i],deferred[i]);}
@@ -160,6 +181,18 @@ int main(){
  assert(cache.freed==2 && cache.freeDynamicHeaders.next==&dynamic[1] && dynamic[1].next==&dynamic[0]);
 }
 '''
+
+
+def check_off_view_poses() -> None:
+    """Ray tracing reads poses of monsters the view left; their temporary streams have expired by then."""
+    source = (ROOT / "src/renderer/RayTracingScene.cpp").read_text(encoding="utf-8")
+    drop = """if ( tri->tempAmbientCache && tri->tempAmbientCacheFrame != tr.frameCount ) {
+			tri->ambientCache = NULL;"""
+    for name, text, expected in (("production", source, True), ("expired-stream", source.replace(drop, "if ( false ) {"), False)):
+        body = function_body(text, "static void R_RT_AppendEntitySurfaces(")
+        found = body.find(drop)
+        if (0 <= found < body.find("R_TouchVertexCache( tri->ambientCache )")) != expected:
+            raise AssertionError(f"{name}: an expired vertex stream must be dropped before ray tracing touches it")
 
 
 def main():
@@ -179,9 +212,13 @@ def main():
         temp = Path(directory)
         for name, source, expected in (
             ("production", bodies, True),
+            ("stale-receipts", bodies.replace("R_RetireRenderSnapshots( frameData );", ""), False),
             ("shared-arena", bodies.replace("frame = R_BackEndFrameData();", "frame = frameData;"), False),
+            ("helped-job-in-consumed-frame", bodies.replace("if ( workerSlot >= 0 ) {", "if ( workerSlot >= 0 && !R_RenderThread_OnRenderThread() ) {"), False),
             ("split-tri-retirement", bodies.replace("deferred.lastDeferredFreeTriSurf->nextDeferredFree = frame->firstDeferredFreeTriSurf;", "R_FreeDeferredTriSurfs( &deferred );\n            deferred.firstDeferredFreeTriSurf = frame->firstDeferredFreeTriSurf;"), False),
         ):
+            if not expected and source == bodies:
+                raise AssertionError(f"{name}: the control changes nothing")
             cpp = temp / f"{name}.cpp"
             exe = temp / (f"{name}.exe" if os.name == "nt" else name)
             cpp.write_text(SUPPORT + source + CASES, encoding="utf-8")
@@ -189,7 +226,8 @@ def main():
             result = subprocess.run([str(exe)], capture_output=True, timeout=20)
             if (result.returncode == 0) != expected:
                 raise AssertionError(f"{name}: unexpected exit {result.returncode}: {result.stderr.decode(errors='replace')}")
-    print("Frame ownership: concurrent arenas, large/aligned allocations, shared-triangle retirement, cache slots, teardown/reinit and 2 negative controls passed")
+    check_off_view_poses()
+    print("Frame ownership: concurrent arenas, large/aligned allocations, shared-triangle retirement, cache slots, inline-capture receipts, teardown/reinit, off-view poses and negative controls passed")
 
 
 if __name__ == "__main__":

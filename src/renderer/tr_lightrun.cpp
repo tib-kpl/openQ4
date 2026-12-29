@@ -488,6 +488,7 @@ void R_ClearEntityDefDynamicModel( idRenderEntityLocal *def ) {
 	// free all the interaction surfaces
 	for( idInteraction *inter = def->firstInteraction; inter != NULL && !inter->IsEmpty(); inter = inter->entityNext ) {
 		inter->FreeSurfaces();
+		inter->ForgetPreparation();
 	}
 
 	// clear the dynamic model if present

@@ -89,6 +89,13 @@ typedef struct vkShadowPassState_s {
 									// uncached map, or the composed copy receivers
 									// sample while cacheEntry stays its static source
 	VkDescriptorSet		pointSet;		// cube set-7 descriptor set for the active frame slot (pointLight only)
+	bool				splitMovers;	// r_shadowMapPointSplit: composeDynamic without the
+									// copy. cubeIndex holds the live casters alone, and
+									// pointSet names it beside cacheEntry's cube
+	int					moversSize;		// its face size, the static cube's or a tier below
+	float				moversCones[ 4 ][ 4 ];	// the directions they cover, PointShadowCones_Pack
+	int					keptFaces;		// r_shadowMapPointFaceCache: faces of the cube an update
+									// starts from that already hold its static depth
 	VkDescriptorSet		residentSet;	// projected exact hit read where it lives: the cache
 									// entry's own set-7 descriptor set for the active frame
 									// slot. atlasRects then address that image, the pass
@@ -135,6 +142,11 @@ typedef struct vkShadowLightState_s {
 // lights.
 int		VK_ShadowMap_PrepareViewLights( const viewDef_t *viewDef,
 			bool stencilFallbackAvailable );
+
+// Whether the prepared view may hold passes with a movers cube of their own.
+// Asked of the preparation and not of r_shadowMapPointSplit, which can change
+// before the view is drawn.
+bool	VK_ShadowMap_PointSplitPrepared( void );
 
 // GPU phase: frame-scope interruption that renders every prepared light's
 // casters into the atlas / its depth cube, then resumes main rendering with

@@ -6,9 +6,10 @@ openQ4 lets mods add physically based (PBR) materials: surfaces described by
 their real colour, roughness and metalness, which light realistically under
 any light. This guide is for modders and mappers writing those materials.
 
-- Stock Quake 4 content looks exactly as before. openQ4 never converts stock
-  materials; only materials you give a `pbr` block change, and a frame with no
-  PBR material in it skips all PBR work.
+- Stock Quake 4 content looks exactly as before. Unless you ask for
+  [automatic PBR](#automatic-pbr-for-stock-materials), only materials you give
+  a `pbr` block change, and a frame with no PBR material in it skips all PBR
+  work.
 - PBR is on by default and works on both OpenGL and Vulkan (but not on
   macOS's older OpenGL; see [Checking your materials](#checking-your-materials)).
   PBR surfaces draw in ordinary gameplay next to stock ones, and every light
@@ -256,6 +257,115 @@ marks those meshes `[classic: PBR]`. The one exception is a packed MD5R surface
 whose entity skin swaps in a PBR material: that surface keeps its classic
 stages.
 
+## Automatic PBR for stock materials
+
+Two switches light ordinary Quake 4 materials as PBR without editing a single
+material. Both are off by default, both work on OpenGL and Vulkan, and turning
+them off again restores the classic picture exactly.
+
+| Setting | What it does |
+| --- | --- |
+| `r_pbrInferFromLegacyMaterials 1` | Gives each suitable stock material a roughness, a metalness and a reflection value from a table of rules, so metal walls catch the light like metal and rock stays matte. |
+| `r_pbrSidecarMaps 1` | Looks for extra texture maps beside each diffuse map and uses the ones it finds. |
+
+Either works alone. With only `r_pbrSidecarMaps`, a material changes only if it
+has such a map. Expect some rooms to look brighter, since light that skims a
+wall counts for more than it does in the classic picture.
+
+**What never changes.** A material with its own `pbr` block always keeps it.
+Screens and other GUIs, custom shader programs, skies, glass and other
+translucent surfaces, glowing (fullbright) surfaces, decals, and materials with
+vertex colours, moving or generated texture coordinates, or more than one
+bump/diffuse pair stay classic too. Solid player and item colours and cel
+shading keep their look.
+
+### Drop-in texture maps
+
+Put the map next to the diffuse map, with the same name and one of these
+endings in place of `_d`:
+
+| File | Red | Green | Blue |
+| --- | --- | --- | --- |
+| `<name>_orm` | ambient occlusion | roughness | metalness |
+| `<name>_rmao` | roughness | metalness | ambient occlusion |
+| `<name>_ao` | ambient occlusion | – | – |
+
+For `textures/hub/wall1_d.tga`, that is `textures/hub/wall1_orm.tga`. A diffuse
+map whose name does not end in `_d` simply gets the ending added. Any image
+format the game reads works.
+
+- `_orm` and `_rmao` replace the table's roughness and metalness. If both exist,
+  `_orm` is used.
+- `_ao` can go with either of them, and then provides the occlusion. It also
+  shades direct light: light that skims the surface no longer reaches into the
+  crevices the map darkens, while light from straight ahead still does.
+- Names may use letters, digits, `_` and `/`. Two maps for one surface must fit
+  one image name together, so keep the path under about 100 characters; the
+  console names a material whose maps do not.
+- Missing files cost one lookup each, once per level.
+- A damaged TGA file ends the level with an error that names it, as a damaged
+  TGA texture does anywhere in the game. Correct or remove the file and load the
+  level again.
+- **Multiplayer:** on a pure server only maps from packs the server accepts are
+  used. Loose files and packs of your own are ignored there, as for every other
+  texture.
+
+While the game is running, `reloadImages` or `pbrAuto reload` finds maps you
+added, changed or removed.
+
+### Changing the values
+
+Look at a surface and type `pbrAuto show` to see its material, the rule that
+matched and the values in use. Then try others on the spot:
+
+```text
+pbrAuto set . roughness 0.3 metalness 1 reflect 0.8
+pbrAuto set "textures/hub/*floor*" roughness 0.35
+pbrAuto set "textures/hub/sign*" off
+```
+
+| Command | What it does |
+| --- | --- |
+| `pbrAuto status` | How many materials changed, and why the others did not |
+| `pbrAuto show [material]` | What was decided for a material, or for the surface you look at |
+| `pbrAuto list [text]` | The rules in the order they are tried |
+| `pbrAuto set <selector> <values>` | Adds a live rule in front of all others; `.` is the surface you look at |
+| `pbrAuto reset [selector]` | Removes that live rule, or all of them |
+| `pbrAuto reload` | Reads the rules file again and looks for texture maps again |
+
+Put a pattern that contains `*` or `?` in double quotes.
+
+`roughness` and `metalness` are the ones described [above](#how-pbr-surfaces-are-lit).
+`reflect` (0 to 1) is how much of the light around it a surface sends back:
+stock maps have no reflection probes, so without it bare metal would look black
+between its highlights. `0` leaves only the highlights.
+
+### Keeping your rules
+
+Live rules last until you quit. To keep them, write them to
+`materials/autopbr.rules` in your mod (or in `baseoq4/` in your save folder):
+
+```text
+version 1
+
+rule { name "textures/hub/*floor*" roughness 0.35 }
+rule { type solidmetal  stage specular  roughness 0.4 metalness 0.8 reflect 0.6 }
+rule { name "textures/hub/sign*" off }
+```
+
+- A rule can select by material `name`, material `type`, `surface` type and
+  `stage` (`opaque`, `perforated`, `specular`, `nospecular`, `glow`,
+  `twosided`). Everything a rule names must match; several names in one rule
+  are alternatives.
+- The first rule that matches decides. Later matches only fill in values it left
+  open, so a rule can change just one of them.
+- Your rules are tried before the built-in ones. Add a `replaceDefaults` line to
+  drop the built-in table altogether.
+- If the file has a mistake, the console says which line and the file is not
+  used. After `pbrAuto reload` the previous rules stay in force while you correct
+  it; a level that loads with the mistake has the built-in rules only. A file can
+  hold up to 512 rules and 64 KB.
+
 ## Reflection probes
 
 A reflection probe gives PBR surfaces in its area accurate local reflections
@@ -328,6 +438,8 @@ These are console variables (cvars).
 | `r_pbrMaterials` | 1 | Draws PBR materials as PBR; `0` uses every material's classic stages. Configs saved with the old default of 0 are switched on once; after that your choice is kept. |
 | `r_rendererModernQuality` | 1 | Master switch for openQ4's modern lighting features, including PBR; `0` turns them all off. |
 | `r_glPBR` | 1 | OpenGL only: draws PBR surfaces in the normal lighting pass; `0` uses their classic stages. Not saved. |
+| `r_pbrInferFromLegacyMaterials` | 0 | [Automatic PBR](#automatic-pbr-for-stock-materials): gives suitable stock materials roughness, metalness and reflection values from a table. |
+| `r_pbrSidecarMaps` | 0 | Automatic PBR: uses `_orm`, `_rmao` and `_ao` maps found beside a diffuse map. |
 | `r_pbrIBL` | 1 | Environment lighting and reflections from probes for PBR surfaces. |
 | `r_pbrIBLIntensity` | 1 | Scales that environment lighting (0 to 4). |
 | `r_rendererReflectionProbes` | 0 | Turns on authored reflection probes. |

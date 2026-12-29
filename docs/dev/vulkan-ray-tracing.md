@@ -330,6 +330,17 @@ Every active light in the ray-tracing scene set is uploaded to `rtLightRecord_t`
   undrawn static surfaces, matched against the draw list by entity and geometry.
   An animated entity is added only when the view draws none of its surfaces (a
   shadow-only caster), because a drawn skinned surface can be a per-view copy.
+- **Poses of monsters outside the view (29 December 2026):** the off-screen walk
+  reuses the last pose of a monster, whose vertex stream usually lay in the
+  frame's temporary memory. That memory holds other vertices a frame or two later,
+  and a stream that had overflowed into a freed block could end the game with
+  `idVertexCache Touch: freed pointer` (found by reading, not seen in a run). In the
+  64-monster crowd on `airdefense1`,
+  up to 210 of 261 off-screen surfaces a frame were read from expired memory, and
+  two equal runs differed in 144,000 of 518,400 pixels. The scene set now drops an
+  expired stream, and the backend reads the pose from `tri->verts`: no expired
+  read is left, and runs with temporary and with lasting streams agree to one
+  level in 8 pixels.
 - **Invisible shadow-only brushes (`textures/common/shadow`, `shadow2`) (RT-07, 9 December 2026):**
   25 stock Quake 4 `.proc` maps embed invisible shadow-proxy surfaces
   (`!IsDrawn() && SurfaceCastsShadow()`) in `_area*` to shape shadows around

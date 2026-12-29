@@ -4036,7 +4036,17 @@ void idRenderModelStatic::FreeVertexCache( void ) {
 		}
 		// TAG_TEMP blocks live in the shared per-frame space and are recycled
 		// by the frame loop; abandoning the pointer is the correct disposal
-		// (idVertexCache::Free fatals on them)
+		// (idVertexCache::Free fatals on them). One that did not fit in there is
+		// a static block that was freed when it was made.
+		if ( tri->tempAmbientCache ) {
+			tri->ambientCache = NULL;
+			tri->tempAmbientCache = false;
+			tri->tempAmbientCacheFrame = 0;
+		}
+		if ( tri->tempShadowCacheFrame != 0 ) {
+			tri->shadowCache = NULL;
+			tri->tempShadowCacheFrame = 0;
+		}
 		if ( tri->ambientCache ) {
 			if ( tri->ambientCache->tag != TAG_TEMP ) {
 				vertexCache.Free( tri->ambientCache );

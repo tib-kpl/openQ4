@@ -71,7 +71,7 @@ dynamic-surface paths must make the same choice.
 */
 static ID_INLINE bool R_MD5R_MeshUsesPackedRuntimeSurface( const rvMD5RMesh &mesh ) {
 	return R_MD5R_UsePackedRuntimeSurfaces()
-		&& ( mesh.material == NULL || !mesh.material->HasPBR() );
+		&& ( mesh.material == NULL || !mesh.material->HasAuthoredPBR() );
 }
 
 /*

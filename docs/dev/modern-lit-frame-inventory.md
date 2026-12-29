@@ -623,6 +623,138 @@ overflows (`ClassicInteractionDomain.h`).
     fog `P * (MV * v)` fix. All 14/14 isolated (`shadowmap*`, `stencil*`,
     `compose*`), 24/24 corridor batch controls (38/38 total), and 9/9 GL
     renderer self-tests pass.
+- **29 December 2026, ordinary first-person play.** A view that shows the weapon
+  can now be modern-owned. Until now the gun's depth hack sent each of them to
+  ARB2.
+  - **Depth-hacked entities** (`MODERN_CLASSIC_SHAPE_DEPTH_HACK`, bit 1024 of
+    `r_rendererModernClassicShapes`). A command already carried the depth-hack
+    projection and depth range ARB2 uses, so the view weapon, the hands, weapon
+    GUIs, muzzle flash and `modelDepthHack` particles are admitted as they are.
+    The mask's default stays `1023`, so a session that requests the modern path
+    adds the bit itself (`r_rendererModernClassicShapes 2047`). Without it such a
+    view declines with `rollback-depth-hack:<material>`.
+  - **Foreshortened models.** Quake 4 scales a view weapon along its forward axis
+    (`g_gun*` and `cl_gunfov` change by how much). ARB2 turns light and view
+    vectors into model space with the transposed axes, which for a scaled axis is
+    not the inverse, and lights the gun there. Commands with a scaled basis use
+    their own variants of the single-pass programs, which repeat that transform.
+  - **A light at the eye.** ARB2 normalises light vectors at the vertices and
+    interpolates them. That differs visibly from a per-pixel vector only when the
+    light is much closer than the triangle is large, which is a muzzle flash
+    beside a wall. The light nearest the eye therefore gets its own varying
+    (`nearLight`).
+  - **Shadow receivers of residual lights reach the same depth.** The lights the
+    single pass leaves to ARB2's shadow-mapped receivers tested a GLSL 1.10
+    position for equality with depth from a GLSL 4.30 program. Far from the world
+    origin the two round apart, so near surfaces failed the test and stayed unlit
+    (region error `5.67/255` in `airdefense1`, now `0.0016`). The corridor builds
+    its own variants of the two receiver programs with an invariant position.
+    A receiver no shadow reaches is drawn by ARB2's GLSL material program when
+    its light has a [light profile](photometric-light-profiles.md) or a cel, contact-shadow or
+    enhanced-material effect is on. That program has the same kind of variant.
+    Point-shadow taps are compared on the triangle's plane, as in ARB2, instead of
+    the smooth normal's.
+  - **Shadow sampling state** (shared shadow code). The renderer remembers which
+    depth texture already compares. A deleted cube's texture name can be reused,
+    and `glPopAttrib` restores the parameters of textures bound at the push, so
+    the record could be wrong: ARB2 drew such lights dark and the driver called
+    the draw undefined. Both cases now drop the record. ARB2's frame after the
+    modern path was used is the frame from before it.
+  - **Material records are reused** (`r_rendererMaterialRecordReuse`, default 1).
+    A record is copied until something it was compiled from changes: the
+    declarations' generation, a flag, sort, GUI or stage image set at run time
+    (`idMaterial::GetRuntimeRevision`), the packet's own record, the bound images,
+    or the polygon offset cvars. `0` compiles every record each frame; `2` does
+    that too and compares each with the copy (`cross-check mismatch`).
+  - **The frame goes straight to the window.** A display-referred modern frame no
+    longer passes through the FP16 scene target, and residual lights add to the
+    scene colour directly (`direct=` in the `Modern classic lighting:` line)
+    instead of an accumulation target that a second pass reads. Tone mapping, the
+    HDR debug views, multisampling, eye textures and platform framebuffers still
+    use the scene target. A requested frame that declines is thereby drawn exactly
+    as ARB2 draws it with the path off; through the FP16 target it was up to two
+    levels away. `r_rendererModernSceneTarget 1` (default 0) restores both targets
+    for comparison.
+  - **Evidence.** `tools/tests/renderer_modern_lit_frame.py` freezes a stock frame
+    and draws it with ARB2, with the modern path, with bit 1024 cleared and with
+    ARB2 again, with the weapon shown and hidden. It fails on a frame the modern
+    path did not own, on a rolled-back or later ARB2 frame that is not
+    byte-identical, and on anything the debug context calls an error or undefined.
+    RTX 4060 Laptop GPU, Windows, OpenGL 4.6, 1280x720, debug context, record
+    reuse 2, mean difference from ARB2 out of 255, 0 failures and 0 GL errors:
+
+    | Map | Lights | Views | Weapon shown | Weapon's pixels | Weapon hidden |
+    | --- | --- | --- | --- | --- | --- |
+    | `game/airdefense1` | unshadowed | 10 | 0.17-0.51 | 0.14-0.39 | 0.16-0.50 |
+    | `game/airdefense1` | shadow maps | 10 | 0.04-0.43 | 0.01-0.27 | 0.03-0.35 |
+    | `game/hub2` | unshadowed | 8 | 0.18-0.45 | 0.04-0.50 | 0.18-0.45 |
+    | `game/hub2` | shadow maps | 8 | 0.05-0.33 | 0.01-0.21 | 0.05-0.32 |
+    | `mp/q4dm1` | unshadowed | 3 | 0.39-0.52 | 0.30-0.58 | 0.40-0.53 |
+    | `mp/q4dm1` | shadow maps | 3 | 0.16-0.33 | 0.19-0.40 | 0.16-0.34 |
+
+    The highest values are views with a firing weapon. The same harness keeps the
+    path on through image, declaration and shader reloads, two resizes, a
+    `vid_restart` and two map changes (`--lifetimes`), and compares the client
+    without the path with an unmodified one (`--baseline`).
+  - **More views, same build.** Weapon shown, mean difference out of 255, all
+    owned with 0 failures: stencil shadows on `airdefense1` (`0.08`, firing
+    `0.46`) and `hub2` (`0.01-0.04`), three other places on `q4dm1`
+    (`0.02-0.48`), `mp/q4dm6` (`0.34`, hidden `0.57`) and `game/waste` (`0.03`),
+    and bloom, SSAO and tone mapping on `hub2` (`0.07-0.08`). The start of
+    `game/airdefense2` declines with `baked-light-stage:<material>`, and
+    `r_useScissor 0` with `no-scissor`; both are then drawn as ARB2 draws them,
+    byte for byte.
+  - **Known differences.** Both are older than this work.
+    - With `r_shadows 0`, ARB2 still keeps a shadow-casting light with a prelight
+      model out of areas its portal flow does not reach
+      (`r_useLightPortalFlow 1`). The single pass knows a light's volume and
+      scissor but not its areas, so it lights such a surface: at the `q4dm1`
+      spawn, a strip above a door reads `69` instead of `29`. With shadow maps the
+      strip matches. Below it, the glow of a red light is up to about 20 levels
+      weaker; the cause of that is not known.
+    - At `r_screenFraction 70` the modern frame is slightly softer than ARB2's
+      (`0.41` in `airdefense1`).
+  - **Laboratory.** Its references are ARB2 frames, and ARB2 draws the volumetric
+    haze a hardware preset may enable while a modern-owned view declines it, which
+    showed as 5 to 8 levels in every pair. The laboratory now pins
+    `r_rendererFroxelVolumetrics 0`, and all display and linear controls match
+    again. Three older controls still fail, on an unmodified client as well:
+    `production-rejected` expects a refusal of a scene the classic class has owned
+    since, and `production-no-scissor` and `production-fixed-msaa-fallback`
+    decline by name as they should but are compared with a reference without PBR,
+    while ARB2 now draws PBR materials itself. The engine also warns `Non-portable:
+    path contains uppercase characters` about absolute paths at every start, which
+    the laboratory reports as a diagnostic for every case.
+  - **Cost against ARB2.** CPU submit parity is not reached, and the GPU gain
+    depends on the view. Median CPU time from the start of a frame's front end to
+    the end of its submission, and median GPU time, in ms. Three alternating
+    rounds of 240 frames in one process, weapon shown, frozen scene, no other job
+    running (9-19% CPU load before and after), RTX 4060 Laptop GPU, driver 591.74,
+    29 December:
+
+    | View | Size | ARB2 CPU | Modern CPU | ARB2 GPU | Modern GPU |
+    | --- | --- | --- | --- | --- | --- |
+    | `airdefense1`, unshadowed | 720p | 2.58 | 3.44 | 1.66 | 1.18 |
+    | `airdefense1`, unshadowed | 1440p | 1.23 | 2.48 | 1.26 | 2.53 |
+    | `airdefense1`, shadow maps | 720p | 2.91 | 4.31 | 1.95 | 1.76 |
+    | `airdefense1`, shadow maps | 1440p | 2.90 | 4.22 | 2.85 | 3.35 |
+    | `hub2`, shadow maps, fog | 720p | 1.10 | 2.06 | 1.08 | 1.92 |
+    | `hub2`, shadow maps, fog | 1440p | 2.26 | 4.18 | 2.45 | 3.98 |
+    | `q4dm1`, shadow maps, light grid | 720p | 1.88 | 2.87 | 1.68 | 1.67 |
+    | `q4dm1`, shadow maps, light grid | 1440p | 2.56 | 4.35 | 2.86 | 4.43 |
+
+    Compare within a row only. The driver answers the same calls three to four
+    times faster in some processes than in others, whatever the size, and a GPU
+    that waits for commands counts the wait. The 1440p rows are therefore the
+    better guide to GPU cost, and ARB2 is the faster path in all of them. With the
+    weapon hidden the figures differ by at most 0.52 ms and say the same.
+  - **Where the CPU time goes.** Reusing records cuts the material table from
+    0.07-0.28 to 0.03-0.09 ms a frame. That is within the noise of whole-frame
+    time, which moved between 0.11 ms worse and 0.24 ms better. The largest parts
+    ARB2 does not have are the scene packets (0.13-0.38 ms), the ownership, draw
+    and submit plans (0.1-0.35 ms) and, with shadow maps, the residual lights
+    (0.23-0.75 ms). Those lights are also the largest GPU item on `hub2`: 1.85 of
+    3.98 ms at 1440p.
 
 ## Stock views (step 6)
 
@@ -640,6 +772,7 @@ The corridor now names its first reason for refusing a view in the
 | Token | The corridor refused because |
 | --- | --- |
 | `no-submit-plan`, `modern-quality-off`, `gbuffer-pipeline`, `msaa`, `no-scissor`, `enhanced-or-cel`, `program` | a frame-level precondition failed |
+| `automatic-pbr:<material>` | the view shows a material drawn by [automatic PBR](automatic-pbr.md), which has only a classic record here; the PBR owners behind ARB2 draw it |
 | `skinned-or-deformed-geometry:<material>` | a classic receiver is GPU-skinned or deformed, or CPU-skinned with bit 8 cleared |
 | `overlay-linear-scene:<material>` | a material with overlay stages in the laboratory's linear scene, where ARB2's display-referred glow cannot be added |
 | `overlay-frame:<material>` | this frame a stage outside the overlay class is active (a burn stage once `parm7` is set), or a stage reads destination alpha its writer did not write |
@@ -647,7 +780,8 @@ The corridor now names its first reason for refusing a view in the
 | `unlit-ambient-linear-scene:<material>`, `unlit-ambient-baked-order:<material>` | an unlit/translucent ambient surface in the laboratory linear scene, or a modulating pre-fog decal over baked light-grid irradiance |
 | `rollback-unlit-ambient:<material>`, `rollback-translucent:<material>` | bit 16 (unlit ambient) or bit 32 (lit translucent) of `r_rendererModernClassicShapes` is cleared |
 | `material-shape:<material>` | a classic forward material is outside the corridor's class |
-| `depth-hack`, `negative-scale`, `second-view`, `viewport` | the draw or the frame's views are outside its single full-size root view |
+| `rollback-depth-hack:<material>` | bit 1024 is cleared and the view shows a view weapon or another depth-hacked entity |
+| `negative-scale`, `second-view`, `viewport` | the draw or the frame's views are outside its single full-size root view |
 | `cutout-stage`, `baked-light-stage`, `rollback-stages` | step 1's single-stage sampling cannot stand for the material, or bit 1 is cleared |
 | `no-classic-fixed-surface` | nothing needs the corridor (not a refusal: the forward pass owns the diffuse class) |
 | `overbright` | the light scale needs an overbright pass |
@@ -927,7 +1061,8 @@ translucent receivers.
    (`2.339` vs `2.784 ms`, 1.19×), and `q4dm1` shadowed (`2.109` vs `2.240 ms`,
    1.06×), and cut `1440p` GPU/CPU up to 5.3× vs the initial Clustered Forward+
    prototype (`hub2` GPU `27.59 -> 5.13 ms`, `q4dm1` CPU `28.93 -> 5.44 ms`).
-   Remaining before conservative-default promotion: supporting weapon viewmodel
-   `depth-hack` (`ui_showGun 1`), trimming remaining `ScenePackets` /
-   `MaterialResourceTable` per-frame CPU rebuilds (`0.8–2.1 ms`), and closing
-   the `1440p` offscreen copy + residual-corridor gap against ARB2.
+   View weapons and reused material records followed on 29 December (see
+   Progress). Remaining before any promotion: the paired timings there put ARB2
+   ahead on the CPU in every view and on the GPU at `1440p`, so the scene packets,
+   the per-frame plans and the residual shadow-mapped lights have to get cheaper
+   first. Adding bit 1024 to the mask's default is a separate decision.

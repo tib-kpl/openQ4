@@ -999,7 +999,10 @@ def main():
     if source.count('VK_StaticGeo_Shutdown();') != 1:
         raise AssertionError('the resident buffer dies with the executor')
     cache = (ROOT / 'src/renderer/VertexCache.cpp').read_text(encoding='utf-8')
-    if 'block->serial = ++vertexCacheAllocSerial;' not in cache or cache.count('block->serial = 0;') < 5:
+    # every frame temporary takes its header from one place
+    header = cache.replace('\r\n', '\n').partition('vertCache_t *idVertexCache::AllocDynamicHeader(')[2].partition('\n}\n')[0]
+    if 'block->serial = ++vertexCacheAllocSerial;' not in cache or cache.count('block->serial = 0;') < 4 \
+            or 'block->serial = 0;' not in header or cache.count('block = freeDynamicHeaders.next;') != 1:
         raise AssertionError('static allocations take a fresh serial; temporaries and freed headers carry none')
     if 'block->user = buffer;' not in cache or '\tblock->user = NULL;' not in cache.replace('\r\n', '\n'):
         raise AssertionError('a static block names the field that owns it until it is freed')

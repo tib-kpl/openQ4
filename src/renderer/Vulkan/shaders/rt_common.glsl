@@ -1,6 +1,7 @@
 // Copyright (C) 2026 DarkMatter Productions
 // Shared Vulkan Ray Tracing (RT-02..RT-05) structures, descriptors, BRDF,
 // exact id Tech 4 light evaluation, and alpha-tested ray-query helpers.
+#include "light_profile.glsl"
 
 #ifndef RT_SCENE_SET
 #define RT_SCENE_SET 0
@@ -97,7 +98,7 @@ struct RTLight {
     vec4 lightProj1;   // T plane
     vec4 lightProj2;   // Q plane
     vec4 lightProj3;   // Falloff S plane
-    vec4 projUvS;      // xy, z=offset, w=hasStageMatrix (>0.5)
+    vec4 projUvS;      // xy, z=offset, w=1 with a stage matrix, 2 for a profile looked up by direction
     vec4 projUvT;      // xy, z=offset, w=reserved
 };
 
@@ -439,6 +440,16 @@ vec4 RT_SampleBindless(uint texIdx, vec2 uv, float lod) {
 vec2 RT_ApplyUvMatrix(vec2 st, vec4 matS, vec4 matT) {
     return vec2(st.x * matS.x + st.y * matS.y + matS.z,
                 st.x * matT.x + st.y * matT.y + matT.z);
+}
+
+// Where a point inside a point light's box finds its photometric profile, and
+// with f its falloff. False outside the box's inscribed ellipsoid.
+bool RT_LightProfileLookup(vec2 st, out vec2 projUv, inout float f) {
+    vec3 box = 2.0 * vec3(st, f) - 1.0;
+    float radius = length(box);
+    projUv = LightProfileImageUV(box);
+    f = 0.5 + 0.5 * radius;
+    return radius < 1.0;
 }
 
 vec3 RT_DecodeNormalSample(vec4 s, uint matFlags) {
@@ -1263,6 +1274,7 @@ vec3 RT_EvalIdTech4Light(RTLight L, vec3 worldPos, out vec3 lightDir, out float 
     vec3 texProd = vec3(1.0);
     if (projTex != RT_TEX_INVALID) {
         vec2 projUv = (L.projUvS.w > 0.5) ? RT_ApplyUvMatrix(vec2(s, t), L.projUvS, L.projUvT) : vec2(s, t);
+        if (L.projUvS.w > 1.5 && !RT_LightProfileLookup(vec2(s, t), projUv, f)) return vec3(0.0);
         texProd = RT_SampleBindless(projTex, projUv, 0.0).rgb;
         if (max(texProd.r, max(texProd.g, texProd.b)) <= 1e-4) return vec3(0.0);
     }
@@ -1324,6 +1336,7 @@ vec3 RT_EvalIdTech4LightDirectByIdx(uint li, vec3 worldPos, vec3 N, bool skipOff
     if (projTex != RT_TEX_INVALID) {
         vec4 uvS = rtLights.lights[li].projUvS;
         vec2 projUv = (uvS.w > 0.5) ? RT_ApplyUvMatrix(vec2(s, t), uvS, rtLights.lights[li].projUvT) : vec2(s, t);
+        if (uvS.w > 1.5 && !RT_LightProfileLookup(vec2(s, t), projUv, f)) return vec3(0.0);
         texProd = RT_SampleBindless(projTex, projUv, 0.0).rgb;
         if (max(texProd.r, max(texProd.g, texProd.b)) <= 0.003) return vec3(0.0);
     }
@@ -1370,6 +1383,7 @@ vec3 RT_EvalIdTech4LightDirect(RTLight L, vec3 worldPos, vec3 N, out vec3 lightD
     vec3 texProd = vec3(1.0);
     if (projTex != RT_TEX_INVALID) {
         vec2 projUv = (L.projUvS.w > 0.5) ? RT_ApplyUvMatrix(vec2(s, t), L.projUvS, L.projUvT) : vec2(s, t);
+        if (L.projUvS.w > 1.5 && !RT_LightProfileLookup(vec2(s, t), projUv, f)) return vec3(0.0);
         texProd = RT_SampleBindless(projTex, projUv, 0.0).rgb;
         if (max(texProd.r, max(texProd.g, texProd.b)) <= 1e-4) return vec3(0.0);
     }

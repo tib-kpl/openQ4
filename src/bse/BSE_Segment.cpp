@@ -888,6 +888,26 @@ bool rvSegment::CanParallelRender(const idRenderModel* model) {
 		mParticleType == PTYPE_MODEL;
 }
 
+int rvSegment::EstimateRenderCost(void) const {
+	int particleCost;
+	switch (mParticleType) {
+	case PTYPE_LINKED:
+	case PTYPE_ORIENTEDLINKED:
+		particleCost = 60;
+		break;
+	case PTYPE_MODEL:
+		particleCost = 900;
+		break;
+	case PTYPE_ELECTRICITY:
+		particleCost = 2500;
+		break;
+	default:
+		particleCost = 100;
+		break;
+	}
+	return 40 + mUsedCount * particleCost;
+}
+
 void rvSegment::Render(rvBSE* effect, const renderEffect_s* owner, idRenderModel* model, float time) {
 	if (!effect || !owner || !model) {
 		return;

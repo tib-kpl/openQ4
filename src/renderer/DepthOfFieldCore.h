@@ -243,6 +243,7 @@ inline bool DepthOfFieldCore_Resolve( const depthOfFieldInputs_t &in, depthOfFie
 	const float request = DepthOfFieldCore_Clamp( in.requestAmount, 0.0f, 1.0f );
 	const bool weaponRequest = request > 0.001f && ( in.requestFlags & DOF_REQUEST_FOCUS_VIEW_WEAPON ) != 0;
 	bool spacedSamples = false;		// the game's focus; the r_dof camera keeps its full count
+	out.debug = DepthOfFieldCore_ClampInt( in.debug, 0, 1 );
 	if ( weaponRequest ) {
 		spacedSamples = !in.fixedSamples;
 		out.weaponFocus = true;
@@ -275,7 +276,6 @@ inline bool DepthOfFieldCore_Resolve( const depthOfFieldInputs_t &in, depthOfFie
 		out.bladeRoundness = DepthOfFieldCore_Clamp( in.bladeRoundness, 0.0f, 1.0f );
 		out.highlightBoost = DepthOfFieldCore_Clamp( in.highlights, 0.0f, 8.0f );
 		out.highlightThreshold = DepthOfFieldCore_Clamp( in.highlightThreshold, 0.0f, 16.0f );
-		out.debug = DepthOfFieldCore_ClampInt( in.debug, 0, 1 );
 		if ( out.lensScale <= 0.0f || ( out.nearScale <= 0.0f && out.farScale <= 0.0f ) ) {
 			if ( out.debug == 0 ) {
 				return false;

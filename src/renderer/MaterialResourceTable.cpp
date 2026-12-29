@@ -5,6 +5,8 @@
 #include "MaterialResourceTable.h"
 #include "GLDebugScope.h"
 
+#include <cstddef>
+
 // open-addressed material-pointer hash so per-draw record lookups stay O(1);
 // entries store record index + 1 with 0 meaning empty so a memset clears it
 const int MATERIAL_RESOURCE_TABLE_HASH_SIZE = MATERIAL_RESOURCE_TABLE_MAX_RECORDS * 2;
@@ -328,7 +330,7 @@ static bool R_MaterialResourceTable_ImageIsPostProcess( const idImage *image ) {
 		return false;
 	}
 	const char *name = image->GetName();
-	if ( name == NULL ) {
+	if ( name == NULL || ( name[0] != '_' && idStr::ToLower( name[0] ) != 'b' && idStr::ToLower( name[0] ) != 'd' ) ) {
 		return false;
 	}
 	return !idStr::Icmp( name, "_currentRender" )
@@ -883,16 +885,17 @@ static int R_MaterialResourceTable_AddTextureArrayTableHandle( unsigned int text
 	return index;
 }
 
-// The modern executor samples the table through a sampler2D array, so it holds
-// only GL_TEXTURE_2D names. A cube, volume, array or multisampled image binds
-// to another target of its unit and leaves the 2D target the shader reads
-// stale; it also spends one of the table's few slots.
-static bool R_MaterialResourceTable_TextureArrayTableImage( const idImage *image ) {
+// The modern executor samples materials through sampler2D uniforms and a
+// sampler2D array, so both hold only GL_TEXTURE_2D names. A cube, volume, array
+// or multisampled image belongs to another target of its unit: binding it as 2D
+// is an error that leaves the previous texture in place, and in the table it
+// also spends one of the few slots.
+bool R_MaterialResourceTable_ImageIsSampler2D( const idImage *image ) {
 	return image != NULL && image->GetOpts().textureType == TT_2D && image->GetOpts().numMSAASamples <= 0;
 }
 
 static void R_MaterialResourceTable_AddTextureArrayFallbackImage( const idImage *image ) {
-	if ( !R_MaterialResourceTable_TextureArrayTableImage( image ) ) {
+	if ( !R_MaterialResourceTable_ImageIsSampler2D( image ) ) {
 		return;
 	}
 	R_MaterialResourceTable_AddTextureArrayTableHandle( R_MaterialResourceTable_ImageHandleOrZero( image ) );
@@ -1088,7 +1091,7 @@ static void R_MaterialResourceTable_BuildTextureArrayTable( void ) {
 		for ( int bindingIndex = 0; bindingIndex < record.textureBindingCount; ++bindingIndex ) {
 			materialResourceTextureBinding_t &binding = record.textures[bindingIndex];
 			if ( !binding.loaded || binding.textureHandle == 0
-					|| !R_MaterialResourceTable_TextureArrayTableImage( binding.image ) ) {
+					|| !R_MaterialResourceTable_ImageIsSampler2D( binding.image ) ) {
 				binding.textureArrayCandidate = false;
 				binding.textureArrayLayer = -1;
 				continue;
@@ -2254,7 +2257,369 @@ static void R_MaterialResourceTable_ResetFrameStats( void ) {
 	R_MaterialResourceTable_SetStatus( available ? "ready" : "unavailable" );
 }
 
+/*
+===============================================================================
+
+	Record reuse between frames
+
+	Most materials in a frame were in the frame before it, and their records
+	differ only in where they sit in the table. When r_rendererMaterialRecordReuse
+	allows it, the finished record and its ordered passes are copied instead of
+	being compiled from the declaration again.
+
+	Everything a record is built from has to be able to retire the stored copy:
+
+	- the declaration: R_MaterialDeclGeneration() moves on every FreeData, which
+	  covers reloads, reparses, purges and map changes, and empties the store
+	- sort, flags, GUI and stage image set after the parse:
+	  idMaterial::GetRuntimeRevision()
+	- the scene-packet record, byte for byte, and the ordered domains using it
+	- each bound image: residency, handle, sampler state, defaulted and scratch
+	- the cvars the pass compiler and the debug names read
+
+	Shader registers need no entry: a record names registers, and its consumers
+	read their values from the draw. A PBR record also depends on the images of
+	its blend layer, so PBR materials are always compiled.
+
+===============================================================================
+*/
+
+static const size_t MATERIAL_RECORD_COUNTER_OFFSET = offsetof( materialResourceTableStats_t, sourceMaterialRecords );
+static const int MATERIAL_RECORD_COUNTERS = static_cast<int>(
+	( offsetof( materialResourceTableStats_t, debugStringTruncationSource ) - MATERIAL_RECORD_COUNTER_OFFSET ) / sizeof( int ) );
+static_assert( ( offsetof( materialResourceTableStats_t, debugStringTruncationSource ) - MATERIAL_RECORD_COUNTER_OFFSET ) % sizeof( int ) == 0,
+	"material table counters must stay contiguous ints" );
+
+// Materials of a finished frame's table that are not in the current one stay
+// stored until the store fills up; it is then emptied and refilled.
+static const int MATERIAL_RECORD_STORE_CAPACITY = MATERIAL_RESOURCE_TABLE_MAX_RECORDS * 2;
+
+typedef struct materialRecordStoreEntry_s {
+	const idMaterial			*material;
+	std::uint64_t				expressionRevision;
+	std::uint32_t				runtimeRevision;
+	materialResourceRecord_t	source;
+	bool						guiDomainReferenced;
+	bool						worldDomainReferenced;
+	unsigned int				scratchImageMask;		// one bit per texture binding
+	int							counters[MATERIAL_RECORD_COUNTERS];	// what the record adds to the table stats
+	idList<byte>				record;					// up to and including its last binding
+	idList<rendererMaterialPass_t> guiPasses;
+	idList<rendererMaterialPass_t> worldPasses;
+} materialRecordStoreEntry_t;
+
+typedef struct materialRecordStore_s {
+	idHashIndex					lookup;
+	idList<materialRecordStoreEntry_t *> entries;
+	std::uint32_t				declGeneration;
+	float						offsetFactor;
+	float						offsetUnits;
+	bool						verboseNames;
+	int							reused;					// records of the last frame that were copied
+	int							compiled;				// records of the last frame that were not
+	int							crossChecked;			// totals since the store was created
+	int							mismatches;
+	materialResourceTableRecord_t expected;				// cross-check scratch
+} materialRecordStore_t;
+
+static materialRecordStore_t *rg_materialRecordStore;
+
+static void R_MaterialResourceTable_EmptyRecordStore( materialRecordStore_t &store ) {
+	store.entries.DeleteContents( true );
+	store.lookup.Clear();
+}
+
+static void R_MaterialResourceTable_FreeRecordStore( void ) {
+	if ( rg_materialRecordStore == NULL ) {
+		return;
+	}
+	R_MaterialResourceTable_EmptyRecordStore( *rg_materialRecordStore );
+	delete rg_materialRecordStore;
+	rg_materialRecordStore = NULL;
+}
+
+static materialRecordStore_t &R_MaterialResourceTable_BeginRecordStoreFrame( void ) {
+	const std::uint32_t declGeneration = R_MaterialDeclGeneration();
+	const float offsetFactor = r_offsetFactor.GetFloat();
+	const float offsetUnits = r_offsetUnits.GetFloat();
+	const bool verboseNames = r_rendererMetrics.GetInteger() >= 2;
+	if ( rg_materialRecordStore == NULL ) {
+		rg_materialRecordStore = new materialRecordStore_t;
+		rg_materialRecordStore->crossChecked = 0;
+		rg_materialRecordStore->mismatches = 0;
+		rg_materialRecordStore->declGeneration = declGeneration;
+	}
+	materialRecordStore_t &store = *rg_materialRecordStore;
+	if ( store.entries.Num() > 0
+			&& ( store.declGeneration != declGeneration || store.offsetFactor != offsetFactor
+				|| store.offsetUnits != offsetUnits || store.verboseNames != verboseNames
+				|| store.entries.Num() > MATERIAL_RECORD_STORE_CAPACITY - MATERIAL_RESOURCE_TABLE_MAX_RECORDS ) ) {
+		R_MaterialResourceTable_EmptyRecordStore( store );
+	}
+	store.declGeneration = declGeneration;
+	store.offsetFactor = offsetFactor;
+	store.offsetUnits = offsetUnits;
+	store.verboseNames = verboseNames;
+	store.reused = 0;
+	store.compiled = 0;
+	return store;
+}
+
+static int R_MaterialResourceTable_RecordStoreKey( const idMaterial *material ) {
+	return static_cast<int>( ( reinterpret_cast<size_t>( material ) >> 4 ) & 0x7fffffff );
+}
+
+// The first surface using a material decides skinningMode, and no record reads it.
+static void R_MaterialResourceTable_StoredSource( const materialResourceRecord_t &sourceRecord, materialResourceRecord_t &stored ) {
+	memcpy( &stored, &sourceRecord, sizeof( stored ) );
+	stored.permutation.skinningMode = 0;
+}
+
+static materialRecordStoreEntry_t *R_MaterialResourceTable_FindStoredRecord( materialRecordStore_t &store, const idMaterial *material ) {
+	for ( int i = store.lookup.First( R_MaterialResourceTable_RecordStoreKey( material ) ); i >= 0; i = store.lookup.Next( i ) ) {
+		if ( store.entries[i]->material == material ) {
+			return store.entries[i];
+		}
+	}
+	return NULL;
+}
+
+static bool R_MaterialResourceTable_StoredRecordCurrent( const materialRecordStoreEntry_t &entry,
+		const materialResourceRecord_t &sourceRecord, bool guiDomainReferenced, bool worldDomainReferenced ) {
+	if ( entry.guiDomainReferenced != guiDomainReferenced || entry.worldDomainReferenced != worldDomainReferenced
+			|| entry.runtimeRevision != entry.material->GetRuntimeRevision()
+			|| entry.expressionRevision != entry.material->GetExpressionRevision() ) {
+		return false;
+	}
+	materialResourceRecord_t source;
+	R_MaterialResourceTable_StoredSource( sourceRecord, source );
+	if ( memcmp( &source, &entry.source, sizeof( source ) ) != 0 ) {
+		return false;
+	}
+	const materialResourceTableRecord_t &record = *reinterpret_cast<const materialResourceTableRecord_t *>( entry.record.Ptr() );
+	for ( int i = 0; i < record.textureBindingCount; ++i ) {
+		const materialResourceTextureBinding_t &binding = record.textures[i];
+		const idImage *image = binding.image;
+		if ( binding.loaded != image->IsLoaded()
+				|| binding.textureHandle != R_MaterialResourceTable_ImageHandleOrZero( image )
+				|| binding.filter != image->GetFilter() || binding.repeat != image->GetRepeat()
+				|| binding.defaulted != image->IsDefaulted()
+				|| ( ( entry.scratchImageMask >> i ) & 1 ) != ( image->IsScratchImage() ? 1u : 0u ) ) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Write a stored record as the table's entry tableIndex, exactly as compiling
+// it there would have left it.
+static void R_MaterialResourceTable_PlaceStoredRecord( const materialRecordStoreEntry_t &entry, int tableIndex, int sourceIndex,
+		int firstGuiPass, int firstWorldPass, materialResourceTableRecord_t &record ) {
+	const size_t bytes = static_cast<size_t>( entry.record.Num() );
+	memcpy( &record, entry.record.Ptr(), bytes );
+	memset( reinterpret_cast<byte *>( &record ) + bytes, 0, sizeof( record ) - bytes );
+	record.tableIndex = tableIndex;
+	record.tableGeneration = rg_materialResourceTable.tableGeneration;
+	record.sourceMaterialRecordIndex = sourceIndex;
+	record.firstGuiPass = record.guiPassCount > 0 ? firstGuiPass : -1;
+	record.firstWorldPass = record.worldPassCount > 0 ? firstWorldPass : -1;
+	for ( int i = 0; i < record.textureBindingCount; ++i ) {
+		record.textures[i].textureResourceId = R_MaterialResourceTable_MakeTextureResourceId( tableIndex, i );
+	}
+}
+
+static void R_MaterialResourceTable_PlaceStoredPasses( const idList<rendererMaterialPass_t> &stored, int tableIndex, rendererMaterialPass_t *passes ) {
+	for ( int i = 0; i < stored.Num(); ++i ) {
+		passes[i] = stored[i];
+		// The low half names the binding; the rest names the table entry.
+		passes[i].textureResourceId = R_MaterialResourceTable_MakeTextureResourceId(
+			tableIndex, static_cast<int>( stored[i].textureResourceId & 0xffffu ) - 1 );
+	}
+}
+
+static bool R_MaterialResourceTable_AddStoredRecord( const materialRecordStoreEntry_t &entry, int sourceIndex ) {
+	materialResourceTableState_t &table = rg_materialResourceTable;
+	const int tableIndex = table.stats.records;
+	if ( tableIndex >= MATERIAL_RESOURCE_TABLE_MAX_RECORDS
+			|| entry.guiPasses.Num() > MATERIAL_RESOURCE_TABLE_MAX_GUI_PASSES - table.guiPassCount
+			|| entry.worldPasses.Num() > MATERIAL_RESOURCE_TABLE_MAX_WORLD_PASSES - table.worldPassCount ) {
+		return false;	// compile it, which reports what ran out
+	}
+	R_MaterialResourceTable_PlaceStoredRecord( entry, tableIndex, sourceIndex, table.guiPassCount, table.worldPassCount, table.records[tableIndex] );
+	R_MaterialResourceTable_PlaceStoredPasses( entry.guiPasses, tableIndex, table.guiPasses + table.guiPassCount );
+	R_MaterialResourceTable_PlaceStoredPasses( entry.worldPasses, tableIndex, table.worldPasses + table.worldPassCount );
+	table.guiPassCount += entry.guiPasses.Num();
+	table.worldPassCount += entry.worldPasses.Num();
+	table.classicCache[tableIndex].flags = 0;
+	table.classicCache[tableIndex].overlayCount = -1;
+	R_MaterialResourceTable_HashInsert( entry.material, tableIndex );
+	int counters[MATERIAL_RECORD_COUNTERS];
+	byte *tableCounters = reinterpret_cast<byte *>( &table.stats ) + MATERIAL_RECORD_COUNTER_OFFSET;
+	memcpy( counters, tableCounters, sizeof( counters ) );
+	for ( int i = 0; i < MATERIAL_RECORD_COUNTERS; ++i ) {
+		counters[i] += entry.counters[i];
+	}
+	memcpy( tableCounters, counters, sizeof( counters ) );
+	return true;
+}
+
+static bool R_MaterialResourceTable_PassesMatch( const rendererMaterialPass_t &a, const rendererMaterialPass_t &b ) {
+	const auto same = []( const rendererRegisterRef_t &x, const rendererRegisterRef_t &y ) {
+		return x.source == y.source && x.index == y.index && x.constantValue == y.constantValue;
+	};
+	for ( int i = 0; i < 4; ++i ) {
+		if ( !same( a.color[i], b.color[i] ) ) {
+			return false;
+		}
+	}
+	for ( int i = 0; i < 6; ++i ) {
+		if ( !same( a.textureMatrix[i], b.textureMatrix[i] ) ) {
+			return false;
+		}
+	}
+	return a.order == b.order && a.sourceStageIndex == b.sourceStageIndex && a.kind == b.kind
+		&& a.textureSemantic == b.textureSemantic && a.textureResourceId == b.textureResourceId
+		&& same( a.condition, b.condition )
+		&& a.blend.enabled == b.blend.enabled
+		&& a.blend.sourceColor == b.blend.sourceColor && a.blend.destinationColor == b.blend.destinationColor
+		&& a.blend.colorOperation == b.blend.colorOperation
+		&& a.blend.sourceAlpha == b.blend.sourceAlpha && a.blend.destinationAlpha == b.blend.destinationAlpha
+		&& a.blend.alphaOperation == b.blend.alphaOperation
+		&& a.depth.testEnabled == b.depth.testEnabled && a.depth.writeEnabled == b.depth.writeEnabled
+		&& a.depth.compareOperation == b.depth.compareOperation
+		&& a.cull == b.cull && a.colorWriteMask == b.colorWriteMask
+		&& a.alphaTestEnabled == b.alphaTestEnabled && a.alphaTestCompareOperation == b.alphaTestCompareOperation
+		&& same( a.alphaTest, b.alphaTest )
+		&& a.texgen == b.texgen && a.vertexColor == b.vertexColor
+		&& a.polygonOffsetEnabled == b.polygonOffsetEnabled
+		&& same( a.polygonOffsetFactor, b.polygonOffsetFactor ) && same( a.polygonOffsetUnits, b.polygonOffsetUnits )
+		&& a.programFamily == b.programFamily && a.programKey == b.programKey;
+}
+
+// The table's newest record was just compiled. Would the stored copy have
+// produced the same record, passes and statistics?
+static bool R_MaterialResourceTable_StoredRecordMatches( materialRecordStore_t &store, const materialRecordStoreEntry_t &entry,
+		const int before[MATERIAL_RECORD_COUNTERS], int firstGuiPass, int firstWorldPass ) {
+	const materialResourceTableState_t &table = rg_materialResourceTable;
+	const int tableIndex = table.stats.records - 1;
+	const materialResourceTableRecord_t &record = table.records[tableIndex];
+	R_MaterialResourceTable_PlaceStoredRecord( entry, tableIndex, record.sourceMaterialRecordIndex, firstGuiPass, firstWorldPass, store.expected );
+	if ( memcmp( &store.expected, &record, sizeof( record ) ) != 0
+			|| table.guiPassCount - firstGuiPass != entry.guiPasses.Num()
+			|| table.worldPassCount - firstWorldPass != entry.worldPasses.Num() ) {
+		return false;
+	}
+	int after[MATERIAL_RECORD_COUNTERS];
+	memcpy( after, reinterpret_cast<const byte *>( &table.stats ) + MATERIAL_RECORD_COUNTER_OFFSET, sizeof( after ) );
+	for ( int i = 0; i < MATERIAL_RECORD_COUNTERS; ++i ) {
+		if ( after[i] - before[i] != entry.counters[i] ) {
+			return false;
+		}
+	}
+	for ( int domain = 0; domain < 2; ++domain ) {
+		const idList<rendererMaterialPass_t> &stored = domain == 0 ? entry.guiPasses : entry.worldPasses;
+		const rendererMaterialPass_t *passes = domain == 0 ? table.guiPasses + firstGuiPass : table.worldPasses + firstWorldPass;
+		for ( int i = 0; i < stored.Num(); ++i ) {
+			rendererMaterialPass_t expected = stored[i];
+			expected.textureResourceId = R_MaterialResourceTable_MakeTextureResourceId(
+				tableIndex, static_cast<int>( stored[i].textureResourceId & 0xffffu ) - 1 );
+			if ( !R_MaterialResourceTable_PassesMatch( expected, passes[i] ) ) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+// Keep the table's newest record for the next frame. A record that ran out of
+// bindings, passes or debug-name space holds less than the material asks for.
+static void R_MaterialResourceTable_StoreNewestRecord( materialRecordStore_t &store, materialRecordStoreEntry_t *entry,
+		const materialResourceRecord_t &sourceRecord, const int before[MATERIAL_RECORD_COUNTERS], int firstGuiPass, int firstWorldPass ) {
+	const materialResourceTableState_t &table = rg_materialResourceTable;
+	const materialResourceTableRecord_t &record = table.records[table.stats.records - 1];
+	int after[MATERIAL_RECORD_COUNTERS];
+	memcpy( after, reinterpret_cast<const byte *>( &table.stats ) + MATERIAL_RECORD_COUNTER_OFFSET, sizeof( after ) );
+	for ( int i = 0; i < MATERIAL_RECORD_COUNTERS; ++i ) {
+		after[i] -= before[i];
+	}
+	const auto added = [&after]( size_t statOffset ) {
+		return after[( statOffset - MATERIAL_RECORD_COUNTER_OFFSET ) / sizeof( int )];
+	};
+	if ( record.material == NULL || record.hasPBR || sourceRecord.hasPBR
+			|| record.textureBindingCount >= MATERIAL_RESOURCE_TABLE_MAX_TEXTURE_BINDINGS
+			|| added( offsetof( materialResourceTableStats_t, debugStringTruncations ) ) != 0
+			|| added( offsetof( materialResourceTableStats_t, guiPassPoolOverflows ) ) != 0
+			|| added( offsetof( materialResourceTableStats_t, worldPassPoolOverflows ) ) != 0 ) {
+		return;
+	}
+	if ( entry == NULL ) {
+		if ( store.entries.Num() >= MATERIAL_RECORD_STORE_CAPACITY ) {
+			return;
+		}
+		entry = new materialRecordStoreEntry_t;
+		entry->material = record.material;
+		store.lookup.Add( R_MaterialResourceTable_RecordStoreKey( record.material ), store.entries.Append( entry ) );
+	}
+	entry->expressionRevision = record.material->GetExpressionRevision();
+	entry->runtimeRevision = record.material->GetRuntimeRevision();
+	R_MaterialResourceTable_StoredSource( sourceRecord, entry->source );
+	entry->guiDomainReferenced = record.guiDomainReferenced;
+	entry->worldDomainReferenced = record.worldDomainReferenced;
+	entry->scratchImageMask = 0;
+	for ( int i = 0; i < record.textureBindingCount; ++i ) {
+		if ( record.textures[i].image->IsScratchImage() ) {
+			entry->scratchImageMask |= 1u << i;
+		}
+	}
+	memcpy( entry->counters, after, sizeof( entry->counters ) );
+	const int recordBytes = static_cast<int>( offsetof( materialResourceTableRecord_t, textures )
+		+ sizeof( record.textures[0] ) * record.textureBindingCount );
+	entry->record.SetNum( recordBytes );
+	memcpy( entry->record.Ptr(), &record, recordBytes );
+	entry->guiPasses.SetNum( table.guiPassCount - firstGuiPass );
+	for ( int i = 0; i < entry->guiPasses.Num(); ++i ) {
+		entry->guiPasses[i] = table.guiPasses[firstGuiPass + i];
+	}
+	entry->worldPasses.SetNum( table.worldPassCount - firstWorldPass );
+	for ( int i = 0; i < entry->worldPasses.Num(); ++i ) {
+		entry->worldPasses[i] = table.worldPasses[firstWorldPass + i];
+	}
+}
+
+static void R_MaterialResourceTable_AddReusableRecord( materialRecordStore_t &store, const materialResourceRecord_t &sourceRecord,
+		int sourceIndex, bool guiDomainReferenced, bool worldDomainReferenced, bool crossCheck ) {
+	materialRecordStoreEntry_t *entry = sourceRecord.material != NULL
+		? R_MaterialResourceTable_FindStoredRecord( store, sourceRecord.material ) : NULL;
+	const bool current = entry != NULL && R_MaterialResourceTable_StoredRecordCurrent(
+		*entry, sourceRecord, guiDomainReferenced, worldDomainReferenced );
+	if ( current && !crossCheck && R_MaterialResourceTable_AddStoredRecord( *entry, sourceIndex ) ) {
+		store.reused++;
+		return;
+	}
+
+	const int firstGuiPass = rg_materialResourceTable.guiPassCount;
+	const int firstWorldPass = rg_materialResourceTable.worldPassCount;
+	int before[MATERIAL_RECORD_COUNTERS];
+	memcpy( before, reinterpret_cast<const byte *>( &rg_materialResourceTable.stats ) + MATERIAL_RECORD_COUNTER_OFFSET, sizeof( before ) );
+	store.compiled++;
+	if ( !R_MaterialResourceTable_AddRecordFromSource( sourceRecord, sourceIndex, true, guiDomainReferenced, worldDomainReferenced ) ) {
+		return;
+	}
+	if ( current && crossCheck ) {
+		store.crossChecked++;
+		if ( R_MaterialResourceTable_StoredRecordMatches( store, *entry, before, firstGuiPass, firstWorldPass ) ) {
+			store.reused++;
+			return;
+		}
+		if ( store.mismatches++ < 16 ) {
+			common->Warning( "material record cross-check mismatch: '%s' changed without retiring its stored record", sourceRecord.material->GetName() );
+		}
+	}
+	R_MaterialResourceTable_StoreNewestRecord( store, entry, sourceRecord, before, firstGuiPass, firstWorldPass );
+}
+
 void R_MaterialResourceTable_Init( const renderBackendCaps_t &caps, const renderFeatureSet_t &features ) {
+	R_MaterialResourceTable_FreeRecordStore();
 	memset( &rg_materialResourceTable, 0, sizeof( rg_materialResourceTable ) );
 	rg_materialResourceTable.tableGeneration = 1;
 	rg_materialResourceTable.caps = caps;
@@ -2271,11 +2636,12 @@ void R_MaterialResourceTable_Init( const renderBackendCaps_t &caps, const render
 }
 
 void R_MaterialResourceTable_Shutdown( void ) {
+	R_MaterialResourceTable_FreeRecordStore();
 	memset( &rg_materialResourceTable, 0, sizeof( rg_materialResourceTable ) );
 	R_MaterialResourceTable_SetStatus( "shutdown" );
 }
 
-void R_MaterialResourceTable_PrepareFrame( const idScenePacketFrame &packetFrame ) {
+void R_MaterialResourceTable_PrepareFrame( const idScenePacketFrame &packetFrame, bool reuseRecords ) {
 	idGLDebugScope scope( "MaterialResourceTable::PrepareFrame" );
 	R_MaterialResourceTable_ResetFrameStats();
 	const int rawMaterialRecordCount = packetFrame.NumMaterialRecords();
@@ -2310,10 +2676,19 @@ void R_MaterialResourceTable_PrepareFrame( const idScenePacketFrame &packetFrame
 		return;
 	}
 	rg_materialResourceTable.stats.prepared = true;
-	for ( int i = 0; i < materialRecordCount; ++i ) {
-		R_MaterialResourceTable_AddRecordFromSource(
-			packetFrame.MaterialRecord( i ), i, true, guiDomainReferenced[i],
-			worldDomainReferenced[i] );
+	const int reuseMode = reuseRecords ? r_rendererMaterialRecordReuse.GetInteger() : 0;
+	if ( reuseMode > 0 ) {
+		materialRecordStore_t &store = R_MaterialResourceTable_BeginRecordStoreFrame();
+		for ( int i = 0; i < materialRecordCount; ++i ) {
+			R_MaterialResourceTable_AddReusableRecord( store, packetFrame.MaterialRecord( i ), i,
+				guiDomainReferenced[i], worldDomainReferenced[i], reuseMode > 1 );
+		}
+	} else {
+		for ( int i = 0; i < materialRecordCount; ++i ) {
+			R_MaterialResourceTable_AddRecordFromSource(
+				packetFrame.MaterialRecord( i ), i, true, guiDomainReferenced[i],
+				worldDomainReferenced[i] );
+		}
 	}
 	R_MaterialResourceTable_BuildTextureArrayTable();
 	if ( rg_materialResourceTable.stats.overflow ) {
@@ -2566,6 +2941,11 @@ void R_MaterialResourceTable_PrintGfxInfo( void ) {
 		stats.worldPasses,
 		MATERIAL_RESOURCE_TABLE_MAX_WORLD_PASSES,
 		stats.worldPassPoolOverflows );
+	if ( rg_materialRecordStore != NULL ) {
+		common->Printf( "Material record reuse: mode=%d reused=%d compiled=%d stored=%d crossChecked=%d mismatches=%d\n",
+			r_rendererMaterialRecordReuse.GetInteger(), rg_materialRecordStore->reused, rg_materialRecordStore->compiled,
+			rg_materialRecordStore->entries.Num(), rg_materialRecordStore->crossChecked, rg_materialRecordStore->mismatches );
+	}
 }
 
 bool R_MaterialResourceTable_ClassicModernPathEligible( const materialResourceTableRecord_t &record ) {
@@ -2803,7 +3183,7 @@ int R_MaterialResourceTable_ClassicOverlayStageCount( const idMaterial *material
 	const char *unused = NULL;
 	const char *&why = refusal != NULL ? *refusal : unused;
 	why = NULL;
-	if ( material == NULL || material->HasPBR() ) { why = "material"; return -1; }
+	if ( material == NULL || material->HasAuthoredPBR() ) { why = "material"; return -1; }
 	if ( material->TestMaterialFlag( MF_NEED_CURRENT_RENDER ) ) { why = "current-render"; return -1; }
 	if ( material->Coverage() != MC_OPAQUE && material->Coverage() != MC_PERFORATED ) { why = "coverage"; return -1; }
 	const bool perforated = material->Coverage() == MC_PERFORATED;
@@ -2892,7 +3272,7 @@ bool R_MaterialResourceTable_ClassicOverlayFrameReady( const idMaterial *materia
 }
 
 bool R_MaterialResourceTable_ClassicUnlitAmbientMaterial( const idMaterial *material ) {
-	if ( material == NULL || material->HasPBR() || !material->IsDrawn() ) { return false; }
+	if ( material == NULL || material->HasAuthoredPBR() || !material->IsDrawn() ) { return false; }
 	if ( material->GetNumStages() <= 0 || !material->HasAmbient() ) { return false; }
 	if ( material->GetSort() >= SS_POST_PROCESS || material->GetSort() == SS_SUBVIEW || material->HasSubview() ) { return false; }
 	if ( material->TestMaterialFlag( MF_NEED_CURRENT_RENDER ) || material->IsPortalSky() ) { return false; }
@@ -2957,7 +3337,7 @@ bool R_MaterialResourceTable_ClassicUnlitAmbientModulatesDest( const idMaterial 
 }
 
 bool R_MaterialResourceTable_ClassicTranslucentLitMaterial( const idMaterial *material ) {
-	if ( material == NULL || material->HasPBR() || !material->IsDrawn() ) { return false; }
+	if ( material == NULL || material->HasAuthoredPBR() || !material->IsDrawn() ) { return false; }
 	if ( material->Coverage() != MC_TRANSLUCENT ) { return false; }
 	if ( material->GetSort() >= SS_POST_PROCESS || material->GetSort() == SS_SUBVIEW || material->HasSubview() ) { return false; }
 	if ( material->TestMaterialFlag( MF_NEED_CURRENT_RENDER ) || material->IsPortalSky() ) { return false; }
@@ -2979,7 +3359,7 @@ bool R_MaterialResourceTable_ClassicCorridorOnly( const materialResourceTableRec
 }
 
 bool R_MaterialResourceTable_ClassicFixedMaterialEligible( const idMaterial *material ) {
-	if ( material == NULL || material->HasPBR()
+	if ( material == NULL || material->HasAuthoredPBR()
 			|| ( material->Coverage() != MC_OPAQUE && material->Coverage() != MC_PERFORATED ) ) { return false; }
 	const bool perforated = material->Coverage() == MC_PERFORATED;
 	int counts[3] = {};
@@ -3000,7 +3380,7 @@ bool R_MaterialResourceTable_ClassicFixedMaterialEligible( const idMaterial *mat
 }
 
 bool R_MaterialResourceTable_ClassicDiffuseMaterialEligible( const idMaterial *material ) {
-	if ( material == NULL || material->HasPBR() || globalImages == NULL
+	if ( material == NULL || material->HasAuthoredPBR() || globalImages == NULL
 			|| ( material->Coverage() != MC_OPAQUE && material->Coverage() != MC_PERFORATED ) ) { return false; }
 	const bool perforated = material->Coverage() == MC_PERFORATED;
 	int diffuseStages = 0;
@@ -4171,6 +4551,51 @@ static bool R_MaterialResourceTable_RunConditionSelfTest() {
 	return ok;
 }
 
+// A stored record must match a compiled one, and must be retired by a change to
+// the material or to the domains that use it.
+static bool R_MaterialResourceTable_RunRecordReuseSelfTest( const idScenePacketFrame &packetFrame ) {
+	const materialResourceRecord_t &source = packetFrame.MaterialRecord( 0 );
+	const idMaterial *material = source.material;
+	const float sort = material->GetSort();
+	const struct {
+		const char	*name;
+		float		sort;
+		bool		worldDomain;
+		bool		crossCheck;
+		bool		reused;
+	} steps[] = {
+		{ "first frame", sort, true, false, false },
+		{ "cross-check", sort, true, true, true },
+		{ "unchanged", sort, true, false, true },
+		{ "sort changed", sort + 1.0f, true, false, false },
+		{ "sort restored", sort, true, false, false },
+		{ "domain changed", sort, false, false, false },
+		{ "unchanged again", sort, false, false, true },
+	};
+
+	R_MaterialResourceTable_FreeRecordStore();
+	bool passed = true;
+	for ( size_t i = 0; i < sizeof( steps ) / sizeof( steps[0] ) && passed; ++i ) {
+		material->SetSort( steps[i].sort );
+		R_MaterialResourceTable_ResetFrameStats();
+		rg_materialResourceTable.stats.prepared = true;
+		materialRecordStore_t &store = R_MaterialResourceTable_BeginRecordStoreFrame();
+		R_MaterialResourceTable_AddReusableRecord( store, source, 0, false, steps[i].worldDomain, steps[i].crossCheck );
+		const materialResourceTableRecord_t *record = R_MaterialResourceTable_FindRecordForMaterial( material );
+		passed = store.reused == ( steps[i].reused ? 1 : 0 ) && store.mismatches == 0
+			&& rg_materialResourceTable.stats.records == 1 && record != NULL
+			&& record->tableGeneration == rg_materialResourceTable.tableGeneration
+			&& record->sortValue == steps[i].sort && record->worldDomainReferenced == steps[i].worldDomain;
+		if ( !passed ) {
+			common->Printf( "RendererMaterialResourceTable self-test failed: record reuse, %s (reused=%d compiled=%d mismatches=%d records=%d)\n",
+				steps[i].name, store.reused, store.compiled, store.mismatches, rg_materialResourceTable.stats.records );
+		}
+	}
+	material->SetSort( sort );
+	R_MaterialResourceTable_FreeRecordStore();
+	return passed;
+}
+
 bool RendererMaterialResourceTable_RunSelfTest( void ) {
 	if ( globalImages && globalImages->whiteImage && !R_MaterialResourceTable_RunConditionSelfTest() ) {
 		common->Printf( "RendererMaterialResourceTable self-test failed: condition detection\n" );
@@ -4260,6 +4685,10 @@ bool RendererMaterialResourceTable_RunSelfTest( void ) {
 			common->Printf( "RendererMaterialResourceTable self-test failed: packet record identity mismatch\n" );
 			return false;
 		}
+		if ( !R_MaterialResourceTable_RunRecordReuseSelfTest( packetFrame ) ) {
+			return false;
+		}
+		R_MaterialResourceTable_PrepareFrame( packetFrame );
 	}
 
 	common->Printf(

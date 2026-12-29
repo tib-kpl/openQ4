@@ -848,7 +848,9 @@ def validate_validation_wiring() -> None:
         # Runtime probes require staged binaries/assets; generators feed Meson native tests.
         "airdefense_performance.py",
         "awakening_prison_shutters_runtime.py",
+        "renderer_auto_pbr.py",
         "renderer_emissive_fill_lights.py",
+        "renderer_light_profiles.py",
         "renderer_filmic_tonemap_dither.py",
         "renderer_raster_smoke.py",
         # Regenerates the reference digests in native/Bc7CodecTest.cpp; needs pip packages.
@@ -868,8 +870,11 @@ def validate_validation_wiring() -> None:
         # Generates PngFixtures.inc and runs the openq4-png-codec native test.
         "png_codec.py",
         "renderer_ao_reference.py",
+        # Compares the images openq4-light-profile-core-test writes with its own.
+        "light_profile_reference.py",
         "renderer_parallax_occlusion.py",
         "renderer_pbr_showcase.py",
+        "renderer_transparency_batch.py",
         # The update core's committed fixtures, and the helper test the
         # openq4-updater-helper-apply Meson test runs against the built helper.
         "update_core_fixtures.py",
@@ -1150,6 +1155,7 @@ def validate_validation_wiring() -> None:
         "openxr_vr_playspace_smoke.py",
         "openxr_vr_stereo_cost.py",
         "openxr_vr_stereo_share_smoke.py",
+        "openxr_vr_surface_buffer_smoke.py",
         "openxr_vr_temporal_smoke.py",
         "openxr_vr_volumetric_smoke.py",
         "openxr_vr_wall_clearance_smoke.py",
@@ -1161,6 +1167,8 @@ def validate_validation_wiring() -> None:
         "renderer_debug_capture.py",
         "renderer_stencil_debug_capture.py",
         "renderer_tiled_capture.py",
+        "renderer_modern_lit_frame.py",
+        "renderer_occlusion_culling.py",
         "renderer_view_capture.py",
         "renderer_hdr_stock_fallback.py",
         "renderer_hdr_output.py",
@@ -1179,8 +1187,11 @@ def validate_validation_wiring() -> None:
         "renderer_vulkan_pipeline_pressure.py",
         "renderer_vulkan_uniform_pressure.py",
         "renderer_cinematic_dof.py",
+        "renderer_parallel_frontend.py",
+        "renderer_point_shadow_split.py",
         "renderer_shadow_adaptive_tiers.py",
         "renderer_shadow_vogel_pcf.py",
+        "renderer_surface_buffer.py",
         "renderer_vk07_diagnostics_capture.py",
         "renderer_vulkan_hdr_combinations.py",
         "renderer_vulkan_material_parity.py",

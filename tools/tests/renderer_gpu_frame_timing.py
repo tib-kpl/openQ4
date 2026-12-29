@@ -352,6 +352,18 @@ def main() -> int:
     unload_map = function_body(session, "void idSessionLocal::UnloadMap(")
     require(unload_map, 'ResetGpuFrameTiming( "session unload" )', "session reset")
 
+    # During a map change a print can redraw the loading screen and wait for the
+    # render thread, which takes the same lock to record a result.
+    reset = function_body(read(RENDERER / "RendererMetrics.cpp"), "void R_RendererMetrics_ResetGpuFrameTiming(")
+    require(reset, "metricsLock( rendererMetricsMutex )", "locked timing reset")
+    depth = 0
+    released = False
+    for char in reset[reset.index("metricsLock( rendererMetricsMutex )"):reset.index("common->")]:
+        depth += (char == "{") - (char == "}")
+        released = released or depth < 0
+    if not released:
+        raise AssertionError("the timing reset must release the metrics lock before it prints")
+
     vk_timing = read(RENDERER / "Vulkan" / "VulkanGpuFrameTiming.cpp")
     require(vk_timing, "VK_QUERY_RESULT_64_BIT );", "64-bit non-waiting query read")
     if "VK_QUERY_RESULT_64_BIT |" in vk_timing or "| VK_QUERY_RESULT_WAIT_BIT" in vk_timing:

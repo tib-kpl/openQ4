@@ -55,6 +55,7 @@ static const uint32_t VK_CLUSTERED_LIGHT_FLAG_CONTACT_SHADOW = 1u << 4;
 static const uint32_t VK_CLUSTERED_LIGHT_FLAG_BACKSIDES = 1u << 5;
 static const uint32_t VK_CLUSTERED_LIGHT_FLAG_FALLOFF_CLAMP_ZERO = 1u << 6;
 static const uint32_t VK_CLUSTERED_LIGHT_FLAG_PROJ_CLAMP_ZERO = 1u << 7;
+static const uint32_t VK_CLUSTERED_LIGHT_FLAG_BY_DIRECTION = 1u << 8;
 
 // Fragment specialization constant bitmask (constant_id = 0)
 static const uint32_t VK_CLUSTERED_SPEC_PROJ_SHADOW = 1u << 0;

@@ -155,6 +155,7 @@ def validate_contracts() -> None:
         "'openq4-timeline-profiler'",
         "'openq4-simd-blend-joints'",
         "'openq4-frame-memory-arena'",
+        "'openq4-front-end-prep'",
         "'openq4-bse-parallel-emit'",
         "'openq4-collision-parallel'",
         "'openq4-cm-real-parallel'",
@@ -386,6 +387,9 @@ def run_runtime_suite(install_dir: Path, build_dir: Path, render_api: str, run_s
                 ded_dir,
                 [
                     "+set", "net_serverDedicated", "1",
+                    "+set", "net_LANServer", "1",
+                    "+set", "net_ip", "127.0.0.1",
+                    "+set", "net_enableIPv6", "0",
                     "+set", "in_tty", "0",
                     "+set", "sys_consoleWindow", "0",
                     "+set", "s_noSound", "1",

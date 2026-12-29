@@ -20,6 +20,7 @@ void GL_GpuDriven_FinishDepthPhase( void ) {}
 
 #include "../GLStateCache.h"
 #include "../OcclusionCulling.h"
+#include "../OcclusionCullingCore.h"
 #include "../Vulkan/VulkanGpuDrivenMath.h"
 #include "FramebufferSamples.h"
 
@@ -68,8 +69,8 @@ struct glGpuDrivenCullUniforms_t {
 	float		currVP[ 16 ];
 	float		prevVP[ 16 ];
 	float		frustumPlanes[ 6 ][ 4 ];
-	float		viewportDims[ 4 ];		// vpW, vpH, hizW0, hizH0
-	float		hizParams[ 4 ];			// mipCount, hasHiZ, mode (0/1/2), depthBias
+	float		viewportDims[ 4 ];		// vpW, vpH, others unused
+	float		hizParams[ 4 ];			// unused, hasHiZ, mode (0/1/2), depthBias
 	uint32_t	cullCounts[ 4 ];		// candidateCount, bucketCount, flags, reserved
 };
 static_assert( sizeof( glGpuDrivenCullUniforms_t ) == 272, "glGpuDrivenCullUniforms_t layout mismatch" );
@@ -78,10 +79,7 @@ struct glGpuDrivenHiZPyramid_t {
 	GLuint		tex;
 	uint32_t	vpWidth;
 	uint32_t	vpHeight;
-	uint32_t	width0;
-	uint32_t	height0;
-	uint32_t	mipCount;
-	vkGpuDrivenHiZLevel_t levels[ VK_GPU_DRIVEN_MAX_HIZ_MIPS ];
+	vkGpuDrivenHiZLayout_t size;
 };
 
 struct glGpuDrivenEyeHistory_t {
@@ -91,14 +89,14 @@ struct glGpuDrivenEyeHistory_t {
 	uint32_t	prevVpW;
 	uint32_t	prevVpH;
 	float		prevVP[ 16 ];
-	float		prevViewOrg[ 3 ];
 };
 
 struct glGpuDrivenActivePhase_t {
 	bool		active;
 	bool		allowHiZ;
-	bool		twoPhase;
-	bool		usedPrevHiZ;
+	bool		buildHiZ;			// after the first phase
+	bool		twoPhase;			// the first phase ran against the previous view's pyramid
+	bool		hostCommands;		// written by the CPU, nothing culled
 	int			eye;
 	int			statsSlot;
 	int			vpX;
@@ -124,10 +122,8 @@ struct glGpuDrivenState_t {
 	GLuint		hizProgram;
 	GLuint		cullProgram;
 
-	GLint		hizLocSrcSize;
-	GLint		hizLocDstSize;
-	GLint		hizLocSrcMip;
-	GLint		hizLocNumOutMips;
+	GLint		hizLocViewSize;
+	GLint		hizLocViewOrigin;
 
 	GLuint		vao;
 	GLuint		megaVbo;
@@ -150,10 +146,14 @@ struct glGpuDrivenState_t {
 	uint32_t	srcDepthW;
 	uint32_t	srcDepthH;
 	GLuint		dummyHiZTex;
+	GLuint		depthSampler;
 
 	GLuint		statsReadbackSsbo[ 2 ];
 	GLsync		statsReadbackFence[ 2 ];
 	int			statsNextIdx;
+
+	float		hizCost[ 2 ];			// of the frame whose counters are on their way
+	int			hizRestFrame;
 
 	glGpuDrivenHiZPyramid_t hizPyramids[ VK_GPU_DRIVEN_MAX_EYES ][ 2 ];	// [eye][curr/prev]
 	glGpuDrivenEyeHistory_t eyeHistory[ VK_GPU_DRIVEN_MAX_EYES ];
@@ -162,6 +162,10 @@ struct glGpuDrivenState_t {
 };
 
 static glGpuDrivenState_t glGpuDriven;
+
+// Auto mode weighs the pyramid of a frame against the triangles it hid, which
+// the fence of its counters delivers a few frames later.
+static openq4::occlusion::OcclusionGovernor_t glHiZGovernor;
 
 static inline bool GL_GpuDriven_UseIndirectCount( void ) {
 	return glGpuDriven.hasIndirectCount && r_occlusionIndirectCount.GetBool();
@@ -191,156 +195,77 @@ void main() {
 }
 )";
 
-// 5-mip-per-dispatch LDS conservative MAX Hi-Z downsample (3 dispatches for 720p/1440p).
+// The depth pyramid of VulkanGpuDrivenMath.h, with its rows bottom up like the
+// framebuffer. The counterpart of hiz_downsample.comp.
 static const char *kGlHiZCompSrc = R"(
 #version 430 core
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
-layout(binding = 0) uniform sampler2D uSrcDepth;
-layout(r32f, binding = 0) uniform writeonly image2D uDstMip0;
-layout(r32f, binding = 1) uniform writeonly image2D uDstMip1;
-layout(r32f, binding = 2) uniform writeonly image2D uDstMip2;
-layout(r32f, binding = 3) uniform writeonly image2D uDstMip3;
-layout(r32f, binding = 4) uniform writeonly image2D uDstMip4;
+layout(binding = 0) uniform sampler2D uDepth;
+layout(r32f, binding = 0) uniform writeonly image2D uLevel0;
+layout(r32f, binding = 1) uniform writeonly image2D uLevel1;
+layout(r32f, binding = 2) uniform writeonly image2D uLevel2;
+layout(r32f, binding = 3) uniform writeonly image2D uLevel3;
+layout(r32f, binding = 4) uniform writeonly image2D uLevel4;
 
-uniform ivec2 uSrcSize;
-uniform ivec2 uDstSize;
-uniform int   uSrcMip;
-uniform int   uNumOutMips;
+uniform ivec2 uViewSize;
+uniform ivec2 uViewOrigin;
 
 shared float s_a[16][16];
 shared float s_b[8][8];
 
-float FetchPass0(int sx, int sy) {
-	if (sx < 0 || sy < 0 || sx >= uSrcSize.x || sy >= uSrcSize.y) {
-		return 1.0;
-	}
-	return texelFetch(uSrcDepth, ivec2(sx, sy), 0).r;
-}
-
-float FetchPrevMip(int sx, int sy) {
-	int cx = clamp(sx, 0, max(uSrcSize.x - 1, 0));
-	int cy = clamp(sy, 0, max(uSrcSize.y - 1, 0));
-	return texelFetch(uSrcDepth, ivec2(cx, cy), uSrcMip).r;
-}
-
 void main() {
-	int lx = int(gl_LocalInvocationID.x);
-	int ly = int(gl_LocalInvocationID.y);
-	int wgx = int(gl_WorkGroupID.x);
-	int wgy = int(gl_WorkGroupID.y);
+	ivec2 local = ivec2(gl_LocalInvocationID.xy);
+	ivec2 group = ivec2(gl_WorkGroupID.xy);
+	ivec2 texel = group * 16 + local;
+	vec2 texelSize = 1.0 / vec2(textureSize(uDepth, 0));
 
-	int w0 = uDstSize.x;
-	int h0 = uDstSize.y;
-	int gx0 = wgx * 16 + lx;
-	int gy0 = wgy * 16 + ly;
-	float d0 = 0.0;
-	if (gx0 < w0 && gy0 < h0) {
-		int bx = gx0 * 2;
-		int by = gy0 * 2;
-		float f00, f10, f01, f11;
-		if (uSrcMip < 0) {
-			f00 = FetchPass0(bx + 0, by + 0);
-			f10 = FetchPass0(bx + 1, by + 0);
-			f01 = FetchPass0(bx + 0, by + 1);
-			f11 = FetchPass0(bx + 1, by + 1);
-		} else {
-			f00 = FetchPrevMip(bx + 0, by + 0);
-			f10 = FetchPrevMip(bx + 1, by + 0);
-			f01 = FetchPrevMip(bx + 0, by + 1);
-			f11 = FetchPrevMip(bx + 1, by + 1);
+	float farthest = 0.0;
+	for (int y = 0; y < 8; y += 2) {
+		for (int x = 0; x < 8; x += 2) {
+			ivec2 pixel = texel * 8 + ivec2(x, y);
+			if (pixel.x >= uViewSize.x || pixel.y >= uViewSize.y) {
+				continue;
+			}
+			vec4 depths = textureGather(uDepth, vec2(uViewOrigin + pixel + 1) * texelSize);
+			farthest = max(farthest, max(max(depths.x, depths.y), max(depths.z, depths.w)));
 		}
-		d0 = max(max(f00, f10), max(f01, f11));
-		imageStore(uDstMip0, ivec2(gx0, gy0), vec4(d0, 0.0, 0.0, 0.0));
 	}
-	if (uNumOutMips <= 1) {
-		return;
-	}
-	s_a[ly][lx] = d0;
+	imageStore(uLevel0, texel, vec4(farthest));
+	s_a[local.y][local.x] = farthest;
+	memoryBarrierShared();
 	barrier();
 
-	int lw0 = min(16, w0);
-	int lh0 = min(16, h0);
-	int w1 = max(w0 >> 1, 1);
-	int h1 = max(h0 >> 1, 1);
-	if (lx < 8 && ly < 8) {
-		int gx1 = wgx * 8 + lx;
-		int gy1 = wgy * 8 + ly;
-		float d1 = 0.0;
-		if (gx1 < w1 && gy1 < h1) {
-			int x0 = lx * 2;
-			int y0 = ly * 2;
-			int x1 = min(x0 + 1, lw0 - 1);
-			int y1 = min(y0 + 1, lh0 - 1);
-			d1 = max(max(s_a[y0][x0], s_a[y0][x1]), max(s_a[y1][x0], s_a[y1][x1]));
-			imageStore(uDstMip1, ivec2(gx1, gy1), vec4(d1, 0.0, 0.0, 0.0));
-		}
-		s_b[ly][lx] = d1;
+	if (local.x < 8 && local.y < 8) {
+		ivec2 p = local * 2;
+		farthest = max(max(s_a[p.y][p.x], s_a[p.y][p.x + 1]), max(s_a[p.y + 1][p.x], s_a[p.y + 1][p.x + 1]));
+		imageStore(uLevel1, group * 8 + local, vec4(farthest));
+		s_b[local.y][local.x] = farthest;
 	}
-	if (uNumOutMips <= 2) {
-		return;
-	}
+	memoryBarrierShared();
 	barrier();
 
-	int lw1 = min(8, w1);
-	int lh1 = min(8, h1);
-	int w2 = max(w1 >> 1, 1);
-	int h2 = max(h1 >> 1, 1);
-	if (lx < 4 && ly < 4) {
-		int gx2 = wgx * 4 + lx;
-		int gy2 = wgy * 4 + ly;
-		float d2 = 0.0;
-		if (gx2 < w2 && gy2 < h2) {
-			int x0 = lx * 2;
-			int y0 = ly * 2;
-			int x1 = min(x0 + 1, lw1 - 1);
-			int y1 = min(y0 + 1, lh1 - 1);
-			d2 = max(max(s_b[y0][x0], s_b[y0][x1]), max(s_b[y1][x0], s_b[y1][x1]));
-			imageStore(uDstMip2, ivec2(gx2, gy2), vec4(d2, 0.0, 0.0, 0.0));
-		}
-		s_a[ly][lx] = d2;
+	if (local.x < 4 && local.y < 4) {
+		ivec2 p = local * 2;
+		farthest = max(max(s_b[p.y][p.x], s_b[p.y][p.x + 1]), max(s_b[p.y + 1][p.x], s_b[p.y + 1][p.x + 1]));
+		imageStore(uLevel2, group * 4 + local, vec4(farthest));
+		s_a[local.y][local.x] = farthest;
 	}
-	if (uNumOutMips <= 3) {
-		return;
-	}
+	memoryBarrierShared();
 	barrier();
 
-	int lw2 = min(4, w2);
-	int lh2 = min(4, h2);
-	int w3 = max(w2 >> 1, 1);
-	int h3 = max(h2 >> 1, 1);
-	if (lx < 2 && ly < 2) {
-		int gx3 = wgx * 2 + lx;
-		int gy3 = wgy * 2 + ly;
-		float d3 = 0.0;
-		if (gx3 < w3 && gy3 < h3) {
-			int x0 = lx * 2;
-			int y0 = ly * 2;
-			int x1 = min(x0 + 1, lw2 - 1);
-			int y1 = min(y0 + 1, lh2 - 1);
-			d3 = max(max(s_a[y0][x0], s_a[y0][x1]), max(s_a[y1][x0], s_a[y1][x1]));
-			imageStore(uDstMip3, ivec2(gx3, gy3), vec4(d3, 0.0, 0.0, 0.0));
-		}
-		s_b[ly][lx] = d3;
+	if (local.x < 2 && local.y < 2) {
+		ivec2 p = local * 2;
+		farthest = max(max(s_a[p.y][p.x], s_a[p.y][p.x + 1]), max(s_a[p.y + 1][p.x], s_a[p.y + 1][p.x + 1]));
+		imageStore(uLevel3, group * 2 + local, vec4(farthest));
+		s_b[local.y][local.x] = farthest;
 	}
-	if (uNumOutMips <= 4) {
-		return;
-	}
+	memoryBarrierShared();
 	barrier();
 
-	int lw3 = min(2, w3);
-	int lh3 = min(2, h3);
-	int w4 = max(w3 >> 1, 1);
-	int h4 = max(h3 >> 1, 1);
-	if (lx == 0 && ly == 0) {
-		int gx4 = wgx;
-		int gy4 = wgy;
-		if (gx4 < w4 && gy4 < h4) {
-			int x1 = min(1, lw3 - 1);
-			int y1 = min(1, lh3 - 1);
-			float d4 = max(max(s_b[0][0], s_b[0][x1]), max(s_b[y1][0], s_b[y1][x1]));
-			imageStore(uDstMip4, ivec2(gx4, gy4), vec4(d4, 0.0, 0.0, 0.0));
-		}
+	if (local.x == 0 && local.y == 0) {
+		farthest = max(max(s_b[0][0], s_b[0][1]), max(s_b[1][0], s_b[1][1]));
+		imageStore(uLevel4, group, vec4(farthest));
 	}
 }
 )";
@@ -426,10 +351,7 @@ bool FrustumIntersectsAABB(vec3 bMin, vec3 bMax) {
 bool HiZOccludesAABB(mat4 vp, vec3 bMin, vec3 bMax) {
 	int vpW = int(view.viewportDims.x);
 	int vpH = int(view.viewportDims.y);
-	int hizW0 = int(view.viewportDims.z);
-	int hizH0 = int(view.viewportDims.w);
-	int mipCount = int(view.hizParams.x);
-	if (vpW <= 0 || vpH <= 0 || hizW0 <= 0 || hizH0 <= 0 || mipCount <= 0) {
+	if (vpW <= 0 || vpH <= 0) {
 		return false;
 	}
 	const float nearSafety = 1.0e-2;
@@ -467,27 +389,29 @@ bool HiZOccludesAABB(mat4 vp, vec3 bMin, vec3 bMax) {
 	if (px0 > px1 || py0 > py1) {
 		return false;
 	}
-	int mip = 0;
-	int tx0 = px0 >> 1, ty0 = py0 >> 1;
-	int tx1 = px1 >> 1, ty1 = py1 >> 1;
-	while (mip + 1 < mipCount && ((tx1 - tx0) > 1 || (ty1 - ty0) > 1)) {
-		tx0 >>= 1; ty0 >>= 1;
-		tx1 >>= 1; ty1 >>= 1;
-		++mip;
+	const int lastLevel = 4;
+	const int queryTexels = 4;
+	const int queryLimit = 8;
+	ivec2 t0 = ivec2(px0, py0) >> 3;
+	ivec2 t1 = ivec2(px1, py1) >> 3;
+	int level = 0;
+	while (level < lastLevel && (t1.x - t0.x >= queryTexels || t1.y - t0.y >= queryTexels)) {
+		t0 >>= 1;
+		t1 >>= 1;
+		++level;
 	}
-	int mipW = max(1, hizW0 >> mip);
-	int mipH = max(1, hizH0 >> mip);
-	tx0 = clamp(tx0, 0, mipW - 1);
-	ty0 = clamp(ty0, 0, mipH - 1);
-	tx1 = clamp(tx1, 0, mipW - 1);
-	ty1 = clamp(ty1, 0, mipH - 1);
-	float maxZ = 0.0;
-	for (int y = ty0; y <= ty1; ++y) {
-		for (int x = tx0; x <= tx1; ++x) {
-			maxZ = max(maxZ, texelFetch(uHiZ, ivec2(x, y), mip).r);
+	if (t1.x - t0.x >= queryLimit || t1.y - t0.y >= queryLimit) {
+		return false;
+	}
+	float testZ = clamp(minZ - view.hizParams.w, 0.0, 1.0);
+	for (int y = t0.y; y <= t1.y; ++y) {
+		for (int x = t0.x; x <= t1.x; ++x) {
+			if (testZ <= texelFetch(uHiZ, ivec2(x, y), level).r) {
+				return false;
+			}
 		}
 	}
-	return (minZ - view.hizParams.w) > maxZ;
+	return true;
 }
 
 void EmitDraw(Candidate cand, uint candIndex, uint batchIdx, bool useIndirectCount) {
@@ -696,10 +620,8 @@ static bool GL_GpuDriven_EnsureInit( void ) {
 		return false;
 	}
 
-	glGpuDriven.hizLocSrcSize = glGetUniformLocation( glGpuDriven.hizProgram, "uSrcSize" );
-	glGpuDriven.hizLocDstSize = glGetUniformLocation( glGpuDriven.hizProgram, "uDstSize" );
-	glGpuDriven.hizLocSrcMip = glGetUniformLocation( glGpuDriven.hizProgram, "uSrcMip" );
-	glGpuDriven.hizLocNumOutMips = glGetUniformLocation( glGpuDriven.hizProgram, "uNumOutMips" );
+	glGpuDriven.hizLocViewSize = glGetUniformLocation( glGpuDriven.hizProgram, "uViewSize" );
+	glGpuDriven.hizLocViewOrigin = glGetUniformLocation( glGpuDriven.hizProgram, "uViewOrigin" );
 	glGpuDriven.hasIndirectCount = ( glMultiDrawElementsIndirectCount != NULL );
 
 	glGenVertexArrays( 1, &glGpuDriven.vao );
@@ -767,6 +689,15 @@ static bool GL_GpuDriven_EnsureInit( void ) {
 	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
 	glBindTexture( GL_TEXTURE_2D, 0 );
 
+	if ( glGenSamplers != NULL && glSamplerParameteri != NULL && glBindSampler != NULL && glDeleteSamplers != NULL ) {
+		glGenSamplers( 1, &glGpuDriven.depthSampler );
+		glSamplerParameteri( glGpuDriven.depthSampler, GL_TEXTURE_COMPARE_MODE, GL_NONE );
+		glSamplerParameteri( glGpuDriven.depthSampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+		glSamplerParameteri( glGpuDriven.depthSampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+		glSamplerParameteri( glGpuDriven.depthSampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+		glSamplerParameteri( glGpuDriven.depthSampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+	}
+
 	GL_GpuDriven_ResetMeshCache();
 	vertexCache.InvalidateBufferBindings();
 	R_GLStateCache_InvalidateAll( "gl_GpuDriven init" );
@@ -775,58 +706,53 @@ static bool GL_GpuDriven_EnsureInit( void ) {
 	return true;
 }
 
-static bool GL_GpuDriven_EnsureHiZTextures( uint32_t vpW, uint32_t vpH, int eye, int pyrIdx ) {
-	if ( vpW == 0u || vpH == 0u ) {
-		return false;
+static void GL_GpuDriven_EnsureSourceDepth( uint32_t vpW, uint32_t vpH ) {
+	if ( glGpuDriven.srcDepthTex != 0 && glGpuDriven.srcDepthW == vpW && glGpuDriven.srcDepthH == vpH ) {
+		return;
 	}
-	if ( glGpuDriven.srcDepthTex == 0 || glGpuDriven.srcDepthW != vpW || glGpuDriven.srcDepthH != vpH ) {
-		if ( glGpuDriven.srcDepthTex != 0 ) {
-			glDeleteTextures( 1, &glGpuDriven.srcDepthTex );
-			glGpuDriven.srcDepthTex = 0;
-		}
-		glGenTextures( 1, &glGpuDriven.srcDepthTex );
-		glActiveTexture( GL_TEXTURE0 );
-		glBindTexture( GL_TEXTURE_2D, glGpuDriven.srcDepthTex );
-		glTexStorage2D( GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT32F, static_cast<GLsizei>( vpW ), static_cast<GLsizei>( vpH ) );
-		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
-		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
-		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
-		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
-		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE );
-		glBindTexture( GL_TEXTURE_2D, 0 );
-		glGpuDriven.srcDepthW = vpW;
-		glGpuDriven.srcDepthH = vpH;
+	if ( glGpuDriven.srcDepthTex != 0 ) {
+		glDeleteTextures( 1, &glGpuDriven.srcDepthTex );
+		glGpuDriven.srcDepthTex = 0;
 	}
-
-	glGpuDrivenHiZPyramid_t &pyr = glGpuDriven.hizPyramids[ eye ][ pyrIdx ];
-	if ( pyr.tex != 0 && pyr.vpWidth == vpW && pyr.vpHeight == vpH ) {
-		return true;
-	}
-	if ( pyr.tex != 0 ) {
-		glDeleteTextures( 1, &pyr.tex );
-		memset( &pyr, 0, sizeof( pyr ) );
-	}
-	const uint32_t mips = VK_GpuDriven_ComputePow2HiZ( vpW, vpH, pyr.width0, pyr.height0, pyr.levels );
-	if ( mips == 0u ) {
-		return false;
-	}
-	glGenTextures( 1, &pyr.tex );
+	glGenTextures( 1, &glGpuDriven.srcDepthTex );
 	glActiveTexture( GL_TEXTURE0 );
-	glBindTexture( GL_TEXTURE_2D, pyr.tex );
-	glTexStorage2D( GL_TEXTURE_2D, static_cast<GLsizei>( mips ), GL_R32F,
-			static_cast<GLsizei>( pyr.width0 ),
-			static_cast<GLsizei>( pyr.height0 ) );
-	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST );
+	glBindTexture( GL_TEXTURE_2D, glGpuDriven.srcDepthTex );
+	glTexStorage2D( GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT32F, static_cast<GLsizei>( vpW ), static_cast<GLsizei>( vpH ) );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
 	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
 	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
 	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
-	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0 );
-	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>( mips - 1u ) );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE );
 	glBindTexture( GL_TEXTURE_2D, 0 );
+	glGpuDriven.srcDepthW = vpW;
+	glGpuDriven.srcDepthH = vpH;
+}
 
+static bool GL_GpuDriven_EnsurePyramid( uint32_t vpW, uint32_t vpH, glGpuDrivenHiZPyramid_t &pyr ) {
+	vkGpuDrivenHiZLayout_t size;
+	if ( !VK_GpuDriven_HiZLayout( vpW, vpH, size ) ) {
+		return false;
+	}
+	if ( pyr.tex == 0 || pyr.size.width != size.width || pyr.size.height != size.height ) {
+		if ( pyr.tex != 0 ) {
+			glDeleteTextures( 1, &pyr.tex );
+		}
+		glGenTextures( 1, &pyr.tex );
+		glActiveTexture( GL_TEXTURE0 );
+		glBindTexture( GL_TEXTURE_2D, pyr.tex );
+		glTexStorage2D( GL_TEXTURE_2D, static_cast<GLsizei>( VK_GPU_DRIVEN_HIZ_LEVELS ), GL_R32F,
+				static_cast<GLsizei>( size.width ), static_cast<GLsizei>( size.height ) );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0 );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>( VK_GPU_DRIVEN_HIZ_LEVELS - 1u ) );
+		glBindTexture( GL_TEXTURE_2D, 0 );
+		pyr.size = size;
+	}
 	pyr.vpWidth = vpW;
 	pyr.vpHeight = vpH;
-	pyr.mipCount = mips;
 	return true;
 }
 
@@ -970,12 +896,12 @@ static void GL_GpuDriven_RunCullCompute( const glGpuDrivenCullUniforms_t &ubo, i
 	glUseProgram( 0 );
 }
 
-static void GL_GpuDriven_DrawPhaseBuckets( int phaseIdx ) {
+static void GL_GpuDriven_DrawPhaseBuckets( int phaseIdx, bool hostCommands ) {
 	const glGpuDrivenActivePhase_t &ph = glGpuDriven.phase;
 	if ( ph.bucketCount == 0u ) {
 		return;
 	}
-	const bool useIndirectCount = GL_GpuDriven_UseIndirectCount();
+	const bool useIndirectCount = !hostCommands && GL_GpuDriven_UseIndirectCount();
 
 	GL_State( GLS_DEPTHFUNC_LESS );
 	glDepthRange( 0.0f, 1.0f );
@@ -1065,52 +991,67 @@ static void GL_GpuDriven_DrawPhaseBuckets( int phaseIdx ) {
 	backEnd.currentSpace = NULL;
 }
 
+// The depth texture the prepass drew into, if the pyramid can read it in place.
+static GLuint GL_GpuDriven_ReadableDepth( void ) {
+	if ( backEnd.renderTexture == NULL || glTextureBarrier == NULL || glGpuDriven.depthSampler == 0 ) {
+		return 0;
+	}
+	idImage *depth = backEnd.renderTexture->GetDepthImage();
+	if ( depth == NULL || !depth->IsLoaded() || depth->GetOpts().textureType != TT_2D
+			|| depth->GetOpts().numMSAASamples > 1 ) {
+		return 0;
+	}
+	return static_cast<GLuint>( depth->GetDeviceHandle() );
+}
+
 static bool GL_GpuDriven_BuildCurrentHiZ( int eye, int pyrIdx ) {
 	const glGpuDrivenActivePhase_t &ph = glGpuDriven.phase;
-	if ( !GL_GpuDriven_EnsureHiZTextures( ph.vpW, ph.vpH, eye, pyrIdx ) ) {
+	glGpuDrivenHiZPyramid_t &pyr = glGpuDriven.hizPyramids[ eye ][ pyrIdx ];
+	if ( !GL_GpuDriven_EnsurePyramid( ph.vpW, ph.vpH, pyr ) ) {
 		return false;
 	}
-	glGpuDrivenHiZPyramid_t &pyr = glGpuDriven.hizPyramids[ eye ][ pyrIdx ];
 
+	const GLuint attached = GL_GpuDriven_ReadableDepth();
+	if ( attached == 0 ) {
+		GL_GpuDriven_EnsureSourceDepth( ph.vpW, ph.vpH );
+	}
 	glActiveTexture( GL_TEXTURE0 );
-	glBindTexture( GL_TEXTURE_2D, glGpuDriven.srcDepthTex );
-	glCopyTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, ph.vpX, ph.vpY,
-			static_cast<GLsizei>( ph.vpW ), static_cast<GLsizei>( ph.vpH ) );
+	glBindTexture( GL_TEXTURE_2D, attached != 0 ? attached : glGpuDriven.srcDepthTex );
+	if ( attached != 0 ) {
+		glBindSampler( 0, glGpuDriven.depthSampler );
+		glTextureBarrier();
+	} else {
+		glCopyTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, ph.vpX, ph.vpY,
+				static_cast<GLsizei>( ph.vpW ), static_cast<GLsizei>( ph.vpH ) );
+	}
 
 	glUseProgram( glGpuDriven.hizProgram );
-	for ( uint32_t baseMip = 0u; baseMip < pyr.mipCount; baseMip += VK_GPU_DRIVEN_HIZ_MIPS_PER_PASS ) {
-		const uint32_t numOut = Min( VK_GPU_DRIVEN_HIZ_MIPS_PER_PASS, pyr.mipCount - baseMip );
-		const uint32_t dstW = pyr.levels[ baseMip ].width;
-		const uint32_t dstH = pyr.levels[ baseMip ].height;
-		const uint32_t srcW = ( baseMip == 0u ) ? ph.vpW : pyr.levels[ baseMip - 1u ].width;
-		const uint32_t srcH = ( baseMip == 0u ) ? ph.vpH : pyr.levels[ baseMip - 1u ].height;
-
-		glActiveTexture( GL_TEXTURE0 );
-		glBindTexture( GL_TEXTURE_2D, ( baseMip == 0u ) ? glGpuDriven.srcDepthTex : pyr.tex );
-		for ( uint32_t k = 0u; k < VK_GPU_DRIVEN_HIZ_MIPS_PER_PASS; ++k ) {
-			if ( k < numOut ) {
-				glBindImageTexture( k, pyr.tex, static_cast<GLint>( baseMip + k ), GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F );
-			} else {
-				glBindImageTexture( k, glGpuDriven.dummyHiZTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F );
-			}
-		}
-
-		glUniform2i( glGpuDriven.hizLocSrcSize, static_cast<GLint>( srcW ), static_cast<GLint>( srcH ) );
-		glUniform2i( glGpuDriven.hizLocDstSize, static_cast<GLint>( dstW ), static_cast<GLint>( dstH ) );
-		glUniform1i( glGpuDriven.hizLocSrcMip, ( baseMip == 0u ) ? -1 : static_cast<GLint>( baseMip - 1u ) );
-		glUniform1i( glGpuDriven.hizLocNumOutMips, static_cast<GLint>( numOut ) );
-
-		glDispatchCompute( ( dstW + 15u ) / 16u, ( dstH + 15u ) / 16u, 1u );
-		glMemoryBarrier( GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT );
+	for ( uint32_t k = 0u; k < VK_GPU_DRIVEN_HIZ_LEVELS; ++k ) {
+		glBindImageTexture( k, pyr.tex, static_cast<GLint>( k ), GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F );
 	}
-	for ( uint32_t k = 0u; k < VK_GPU_DRIVEN_HIZ_MIPS_PER_PASS; ++k ) {
+	glUniform2i( glGpuDriven.hizLocViewSize, static_cast<GLint>( ph.vpW ), static_cast<GLint>( ph.vpH ) );
+	glUniform2i( glGpuDriven.hizLocViewOrigin, attached != 0 ? ph.vpX : 0, attached != 0 ? ph.vpY : 0 );
+	glDispatchCompute( pyr.size.groupsX, pyr.size.groupsY, 1u );
+	glMemoryBarrier( GL_TEXTURE_FETCH_BARRIER_BIT );
+	for ( uint32_t k = 0u; k < VK_GPU_DRIVEN_HIZ_LEVELS; ++k ) {
 		glBindImageTexture( k, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F );
+	}
+	if ( attached != 0 ) {
+		glBindSampler( 0, 0 );
 	}
 	glBindTexture( GL_TEXTURE_2D, 0 );
 	glUseProgram( 0 );
 	R_GLStateCache_InvalidateAll( "gl_GpuDriven hiz" );
 	backEnd.glState.forceGlState = true;
 	return true;
+}
+
+// Whether this view gets a depth pyramid. Auto mode leaves it out where the
+// triangles of the view could not pay for it, and where they recently did not.
+static bool GL_GpuDriven_WantsHiZ( uint32_t vpW, uint32_t vpH, uint32_t candidateTris ) {
+	return r_occlusionCulling.GetInteger() != 1
+			|| ( VK_GpuDriven_HiZSaving( candidateTris ) > VK_GpuDriven_HiZCost( vpW, vpH )
+				&& glHiZGovernor.ShouldRun() );
 }
 
 } // namespace
@@ -1170,6 +1111,9 @@ void GL_GpuDriven_Shutdown( void ) {
 	if ( glGpuDriven.dummyHiZTex != 0 ) {
 		glDeleteTextures( 1, &glGpuDriven.dummyHiZTex );
 	}
+	if ( glGpuDriven.depthSampler != 0 && glDeleteSamplers != NULL ) {
+		glDeleteSamplers( 1, &glGpuDriven.depthSampler );
+	}
 	for ( uint32_t e = 0u; e < VK_GPU_DRIVEN_MAX_EYES; ++e ) {
 		for ( int i = 0; i < 2; ++i ) {
 			if ( glGpuDriven.hizPyramids[ e ][ i ].tex != 0 ) {
@@ -1178,6 +1122,7 @@ void GL_GpuDriven_Shutdown( void ) {
 		}
 	}
 	memset( &glGpuDriven, 0, sizeof( glGpuDriven ) );
+	glHiZGovernor.Reset();
 }
 
 bool GL_GpuDriven_BeginDepthPhase(
@@ -1210,6 +1155,11 @@ bool GL_GpuDriven_BeginDepthPhase(
 		GL_GpuDriven_ResetMeshCache();
 		glGpuDriven.cachedRenderWorld = viewDef->renderWorld;
 		GL_GpuDriven_InvalidateHistory();
+		glHiZGovernor.Reset();
+	}
+	if ( !glHiZGovernor.ShouldRun() && glGpuDriven.hizRestFrame != backEnd.frameCount ) {
+		glGpuDriven.hizRestFrame = backEnd.frameCount;
+		glHiZGovernor.Frame( 0.0f, 0.0f );
 	}
 
 	// Non-blocking fence-retired GPU stats readback (poll both slots; never overwrite in-flight slot or leak GLsync).
@@ -1227,6 +1177,11 @@ bool GL_GpuDriven_BeginDepthPhase(
 					glDeleteSync( glGpuDriven.statsReadbackFence[ i ] );
 					glGpuDriven.statsReadbackFence[ i ] = NULL;
 					R_Occlusion_ReportGpuReadbackDeltas( s[ 0 ], s[ 1 ], s[ 2 ], s[ 3 ], s[ 4 ], s[ 5 ], s[ 6 ], s[ 7 ] );
+					if ( glGpuDriven.hizCost[ i ] > 0.0f && glHiZGovernor.ShouldRun() ) {
+						glHiZGovernor.Frame( glGpuDriven.hizCost[ i ],
+								VK_GpuDriven_HiZSaving( s[ VK_GPU_DRIVEN_STAT_TRIS_CULLED ] ) );
+					}
+					glGpuDriven.hizCost[ i ] = 0.0f;
 				}
 			}
 		}
@@ -1353,131 +1308,127 @@ bool GL_GpuDriven_BeginDepthPhase(
 				} );
 	}
 
-	static idList<vkGpuDrivenCandidate_t> cands;
-	cands.SetNum( static_cast<int>( numMdi ), false );
-
 	uint32_t sumIdx = 0u, sumVerts = 0u;
 	for ( uint32_t i = 0u; i < numMdi; ++i ) {
 		const glTempItem_t &it = tempItems[ i ];
-		const uint32_t b = it.bucketIdx;
-		if ( ph.buckets[ b ].candidateCount == 0u ) {
-			ph.buckets[ b ].firstCandidate = i;
+		glGpuDrivenBucket_t &bucket = ph.buckets[ it.bucketIdx ];
+		if ( bucket.candidateCount == 0u ) {
+			bucket.firstCandidate = i;
 		}
-		ph.buckets[ b ].candidateCount++;
-
-		float wMin[ 3 ], wMax[ 3 ];
-		VK_GpuDriven_TransformBounds(
-				it.surf->space->modelMatrix,
-				it.surf->geo->bounds[ 0 ].ToFloatPtr(),
-				it.surf->geo->bounds[ 1 ].ToFloatPtr(),
-				wMin, wMax );
-		const float pad = 1.0f;
-		vkGpuDrivenCandidate_t &c = cands[ i ];
-		c.boundsMin[ 0 ] = wMin[ 0 ] - pad;
-		c.boundsMin[ 1 ] = wMin[ 1 ] - pad;
-		c.boundsMin[ 2 ] = wMin[ 2 ] - pad;
-		memcpy( &c.boundsMin[ 3 ], &i, sizeof( uint32_t ) );
-		c.boundsMax[ 0 ] = wMax[ 0 ] + pad;
-		c.boundsMax[ 1 ] = wMax[ 1 ] + pad;
-		c.boundsMax[ 2 ] = wMax[ 2 ] + pad;
-		memcpy( &c.boundsMax[ 3 ], &b, sizeof( uint32_t ) );
-		c.indexCount = static_cast<uint32_t>( it.surf->geo->numIndexes );
-		c.firstIndex = it.firstIndex;
-		c.vertexOffset = it.baseVertex;
-		c.flags = VK_GPU_DRIVEN_CAND_FLAG_ALLOW_FRUSTUM | VK_GPU_DRIVEN_CAND_FLAG_ALLOW_HIZ;
-
+		bucket.candidateCount++;
 		sumIdx += static_cast<uint32_t>( it.surf->geo->numIndexes );
 		sumVerts += static_cast<uint32_t>( it.surf->geo->numVerts );
 	}
 
-	vkGpuDrivenBatchRange_t ranges[ GL_GPU_DRIVEN_MAX_BUCKETS ];
-	uint32_t runningOff = 0u;
-	for ( uint32_t b = 0u; b < ph.bucketCount; ++b ) {
-		ranges[ b ].outCmdOffset = runningOff;
-		ranges[ b ].maxCmds = ph.buckets[ b ].candidateCount;
-		ranges[ b ].firstCandidate = ph.buckets[ b ].firstCandidate;
-		ranges[ b ].reserved = 0u;
-		runningOff += ph.buckets[ b ].candidateCount;
-	}
-
-	glBindBuffer( GL_SHADER_STORAGE_BUFFER, glGpuDriven.candidateSsbo );
-	glBufferSubData( GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>( numMdi ) * sizeof( vkGpuDrivenCandidate_t ), cands.Ptr() );
-	glBindBuffer( GL_SHADER_STORAGE_BUFFER, glGpuDriven.batchRangeSsbo );
-	glBufferSubData( GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>( ph.bucketCount ) * sizeof( vkGpuDrivenBatchRange_t ), ranges );
-	glBindBuffer( GL_SHADER_STORAGE_BUFFER, 0 );
-
-	// Claim an idle stats readback slot if available (otherwise route compute stats to scratch sink).
-	int chosenStatsSlot = -1;
-	if ( glFenceSync != NULL && glClientWaitSync != NULL && glDeleteSync != NULL && glGetBufferSubData != NULL ) {
-		for ( int k = 0; k < 2; ++k ) {
-			const int idx = ( glGpuDriven.statsNextIdx + k ) & 1;
-			if ( glGpuDriven.statsReadbackFence[ idx ] == NULL ) {
-				chosenStatsSlot = idx;
-				glGpuDriven.statsNextIdx = ( idx + 1 ) & 1;
-				break;
-			}
-		}
-	}
-	ph.statsSlot = chosenStatsSlot;
-
 	myGlMultMatrix( viewDef->worldSpace.modelViewMatrix, viewDef->projectionMatrix, ph.currVP );
 
+	// The previous view's pyramid only decides the order: what it hides is tested
+	// again after the first phase, in the depth of this view.
 	const int eye = GL_GpuDriven_ActiveEye();
 	const glGpuDrivenEyeHistory_t &hist = glGpuDriven.eyeHistory[ eye ];
-	const bool wantTwoPhase = r_occlusionTwoPhase.GetBool();
-	const bool canUseHiZ = allowHiZ && wantTwoPhase && GL_GpuDriven_CurrentFBOIsSingleSampled();
-	bool usePrevHiZ = false;
-	GLuint prevHiZTex = 0;
-	uint32_t prevW0 = 0u, prevH0 = 0u, prevMips = 0u;
-	const int prevPyrIdx = 1 - hist.currHiZIndex;
-	if ( canUseHiZ && hist.prevValid
-			&& hist.prevVpW == vpW && hist.prevVpH == vpH
+	const bool canUseHiZ = allowHiZ && r_occlusionTwoPhase.GetBool() && GL_GpuDriven_CurrentFBOIsSingleSampled();
+	const bool buildHiZ = canUseHiZ && GL_GpuDriven_WantsHiZ( vpW, vpH, sumIdx / 3u );
+	const glGpuDrivenHiZPyramid_t *prevPyr = NULL;
+	if ( buildHiZ && hist.prevValid && hist.prevVpW == vpW && hist.prevVpH == vpH
 			&& hist.prevFrameCount + 1 == backEnd.frameCount ) {
-		const float dx = viewDef->renderView.vieworg.x - hist.prevViewOrg[ 0 ];
-		const float dy = viewDef->renderView.vieworg.y - hist.prevViewOrg[ 1 ];
-		const float dz = viewDef->renderView.vieworg.z - hist.prevViewOrg[ 2 ];
-		const glGpuDrivenHiZPyramid_t &prevPyr = glGpuDriven.hizPyramids[ eye ][ prevPyrIdx ];
-		if ( dx * dx + dy * dy + dz * dz < 1024.0f * 1024.0f
-				&& prevPyr.tex != 0 && prevPyr.vpWidth == vpW && prevPyr.vpHeight == vpH ) {
-			usePrevHiZ = true;
-			prevHiZTex = prevPyr.tex;
-			prevW0 = prevPyr.width0;
-			prevH0 = prevPyr.height0;
-			prevMips = prevPyr.mipCount;
-			memcpy( ph.prevVP, hist.prevVP, sizeof( ph.prevVP ) );
+		const glGpuDrivenHiZPyramid_t &pyr = glGpuDriven.hizPyramids[ eye ][ 1 - hist.currHiZIndex ];
+		if ( pyr.tex != 0 && pyr.vpWidth == vpW && pyr.vpHeight == vpH ) {
+			prevPyr = &pyr;
 		}
 	}
-	if ( !usePrevHiZ ) {
-		memcpy( ph.prevVP, ph.currVP, sizeof( ph.prevVP ) );
-	}
-
-	const bool twoPhase = usePrevHiZ;
 	const bool useIndirectCount = GL_GpuDriven_UseIndirectCount();
+	ph.statsSlot = -1;
 
-	glGpuDrivenCullUniforms_t ubo;
-	memset( &ubo, 0, sizeof( ubo ) );
-	memcpy( ubo.currVP, ph.currVP, sizeof( ubo.currVP ) );
-	memcpy( ubo.prevVP, ph.prevVP, sizeof( ubo.prevVP ) );
-	VK_GpuDriven_ExtractFrustumPlanes( ph.currVP, false, ubo.frustumPlanes );
-	ubo.viewportDims[ 0 ] = static_cast<float>( vpW );
-	ubo.viewportDims[ 1 ] = static_cast<float>( vpH );
-	ubo.viewportDims[ 2 ] = static_cast<float>( prevW0 );
-	ubo.viewportDims[ 3 ] = static_cast<float>( prevH0 );
-	ubo.hizParams[ 0 ] = static_cast<float>( prevMips );
-	ubo.hizParams[ 1 ] = usePrevHiZ ? 1.0f : 0.0f;
-	ubo.hizParams[ 2 ] = static_cast<float>( VK_GPU_DRIVEN_MODE_PHASE1 );
-	ubo.hizParams[ 3 ] = idMath::ClampFloat( 0.0f, 0.02f, r_occlusionDepthBias.GetFloat() );
-	ubo.cullCounts[ 0 ] = numMdi;
-	ubo.cullCounts[ 1 ] = ph.bucketCount;
-	ubo.cullCounts[ 2 ] = ( useIndirectCount ? VK_GPU_DRIVEN_VIEW_FLAG_INDIRECT_COUNT : 0u )
-			| ( twoPhase ? VK_GPU_DRIVEN_VIEW_FLAG_TWO_PHASE : 0u );
+	if ( prevPyr == NULL ) {
+		static idList<glGpuDrivenIndirectCmd_t> cmds;
+		cmds.SetNum( static_cast<int>( numMdi ), false );
+		for ( uint32_t i = 0u; i < numMdi; ++i ) {
+			glGpuDrivenIndirectCmd_t &cmd = cmds[ i ];
+			cmd.count = static_cast<uint32_t>( tempItems[ i ].surf->geo->numIndexes );
+			cmd.instanceCount = 1u;
+			cmd.firstIndex = tempItems[ i ].firstIndex;
+			cmd.baseVertex = tempItems[ i ].baseVertex;
+			cmd.baseInstance = 0u;
+		}
+		glBindBuffer( GL_DRAW_INDIRECT_BUFFER, glGpuDriven.indirectCmdSsbo[ 0 ] );
+		glBufferSubData( GL_DRAW_INDIRECT_BUFFER, 0,
+				static_cast<GLsizeiptr>( numMdi ) * sizeof( glGpuDrivenIndirectCmd_t ), cmds.Ptr() );
+		glBindBuffer( GL_DRAW_INDIRECT_BUFFER, 0 );
+		R_Occlusion_ReportGpuReadbackDeltas( 0u, numMdi, 0u, 0u, 0u, sumIdx / 3u, 0u, 0u );
+	} else {
+		static idList<vkGpuDrivenCandidate_t> cands;
+		cands.SetNum( static_cast<int>( numMdi ), false );
+		for ( uint32_t i = 0u; i < numMdi; ++i ) {
+			const glTempItem_t &it = tempItems[ i ];
+			float wMin[ 3 ], wMax[ 3 ];
+			VK_GpuDriven_TransformBounds(
+					it.surf->space->modelMatrix,
+					it.surf->geo->bounds[ 0 ].ToFloatPtr(),
+					it.surf->geo->bounds[ 1 ].ToFloatPtr(),
+					wMin, wMax );
+			const float pad = 1.0f;
+			vkGpuDrivenCandidate_t &c = cands[ i ];
+			for ( int a = 0; a < 3; ++a ) {
+				c.boundsMin[ a ] = wMin[ a ] - pad;
+				c.boundsMax[ a ] = wMax[ a ] + pad;
+			}
+			memcpy( &c.boundsMin[ 3 ], &i, sizeof( uint32_t ) );
+			memcpy( &c.boundsMax[ 3 ], &it.bucketIdx, sizeof( uint32_t ) );
+			c.indexCount = static_cast<uint32_t>( it.surf->geo->numIndexes );
+			c.firstIndex = it.firstIndex;
+			c.vertexOffset = it.baseVertex;
+			c.flags = VK_GPU_DRIVEN_CAND_FLAG_ALLOW_FRUSTUM | VK_GPU_DRIVEN_CAND_FLAG_ALLOW_HIZ;
+		}
 
-	GL_GpuDriven_RunCullCompute( ubo, 0, prevHiZTex, numMdi, twoPhase );
+		vkGpuDrivenBatchRange_t ranges[ GL_GPU_DRIVEN_MAX_BUCKETS ];
+		for ( uint32_t b = 0u; b < ph.bucketCount; ++b ) {
+			ranges[ b ].outCmdOffset = ph.buckets[ b ].firstCandidate;
+			ranges[ b ].maxCmds = ph.buckets[ b ].candidateCount;
+			ranges[ b ].firstCandidate = ph.buckets[ b ].firstCandidate;
+			ranges[ b ].reserved = 0u;
+		}
+
+		glBindBuffer( GL_SHADER_STORAGE_BUFFER, glGpuDriven.candidateSsbo );
+		glBufferSubData( GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>( numMdi ) * sizeof( vkGpuDrivenCandidate_t ), cands.Ptr() );
+		glBindBuffer( GL_SHADER_STORAGE_BUFFER, glGpuDriven.batchRangeSsbo );
+		glBufferSubData( GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>( ph.bucketCount ) * sizeof( vkGpuDrivenBatchRange_t ), ranges );
+		glBindBuffer( GL_SHADER_STORAGE_BUFFER, 0 );
+
+		// Without an idle readback slot the counters of this view go to a sink.
+		if ( glFenceSync != NULL && glClientWaitSync != NULL && glDeleteSync != NULL && glGetBufferSubData != NULL ) {
+			for ( int k = 0; k < 2; ++k ) {
+				const int idx = ( glGpuDriven.statsNextIdx + k ) & 1;
+				if ( glGpuDriven.statsReadbackFence[ idx ] == NULL ) {
+					ph.statsSlot = idx;
+					glGpuDriven.statsNextIdx = ( idx + 1 ) & 1;
+					break;
+				}
+			}
+		}
+
+		glGpuDrivenCullUniforms_t ubo;
+		memset( &ubo, 0, sizeof( ubo ) );
+		memcpy( ubo.currVP, ph.currVP, sizeof( ubo.currVP ) );
+		memcpy( ubo.prevVP, hist.prevVP, sizeof( ubo.prevVP ) );
+		VK_GpuDriven_ExtractFrustumPlanes( ph.currVP, false, ubo.frustumPlanes );
+		ubo.viewportDims[ 0 ] = static_cast<float>( vpW );
+		ubo.viewportDims[ 1 ] = static_cast<float>( vpH );
+		ubo.hizParams[ 1 ] = 1.0f;
+		ubo.hizParams[ 2 ] = static_cast<float>( VK_GPU_DRIVEN_MODE_PHASE1 );
+		ubo.hizParams[ 3 ] = idMath::ClampFloat( 0.0f, 0.02f, r_occlusionDepthBias.GetFloat() );
+		ubo.cullCounts[ 0 ] = numMdi;
+		ubo.cullCounts[ 1 ] = ph.bucketCount;
+		ubo.cullCounts[ 2 ] = ( useIndirectCount ? VK_GPU_DRIVEN_VIEW_FLAG_INDIRECT_COUNT : 0u )
+				| VK_GPU_DRIVEN_VIEW_FLAG_TWO_PHASE;
+
+		GL_GpuDriven_RunCullCompute( ubo, 0, prevPyr->tex, numMdi, true );
+	}
 
 	ph.active = true;
 	ph.allowHiZ = canUseHiZ;
-	ph.twoPhase = twoPhase;
-	ph.usedPrevHiZ = usePrevHiZ;
+	ph.buildHiZ = buildHiZ;
+	ph.twoPhase = prevPyr != NULL;
+	ph.hostCommands = prevPyr == NULL;
 	ph.eye = eye;
 	ph.vpX = vpX;
 	ph.vpY = vpY;
@@ -1491,7 +1442,7 @@ bool GL_GpuDriven_BeginDepthPhase(
 	if ( !glGpuDriven.loggedFirstUse ) {
 		glGpuDriven.loggedFirstUse = true;
 		common->Printf( "OpenGL: REN-16 GPU-driven Hi-Z & Multi-Draw Indirect active (indirectCount=%d twoPhase=%d)\n",
-				useIndirectCount ? 1 : 0, wantTwoPhase ? 1 : 0 );
+				useIndirectCount ? 1 : 0, r_occlusionTwoPhase.GetBool() ? 1 : 0 );
 	}
 	return true;
 }
@@ -1500,7 +1451,7 @@ void GL_GpuDriven_DrawDepthPhase1( void ) {
 	if ( !glGpuDriven.phase.active ) {
 		return;
 	}
-	GL_GpuDriven_DrawPhaseBuckets( 0 );
+	GL_GpuDriven_DrawPhaseBuckets( 0, glGpuDriven.phase.hostCommands );
 	backEnd.pc.c_drawElements += static_cast<int>( glGpuDriven.phase.bucketCount );
 	backEnd.pc.c_drawIndexes += static_cast<int>( glGpuDriven.phase.totalRawIndexes );
 	backEnd.pc.c_drawVertexes += static_cast<int>( glGpuDriven.phase.totalRawVerts );
@@ -1518,11 +1469,16 @@ void GL_GpuDriven_FinishDepthPhase( void ) {
 	uint32_t depthIndirectCalls = ph.bucketCount;
 	bool hizBuilt = false;
 	const int currPyrIdx = hist.currHiZIndex;
-	if ( ph.allowHiZ ) {
+	if ( ph.buildHiZ ) {
 		hizBuilt = GL_GpuDriven_BuildCurrentHiZ( eye, currPyrIdx );
+		if ( hizBuilt && ph.statsSlot >= 0 ) {
+			glGpuDriven.hizCost[ ph.statsSlot ] = VK_GpuDriven_HiZCost( ph.vpW, ph.vpH );
+		}
 	}
 
-	if ( ph.twoPhase && hizBuilt ) {
+	// What the previous view's pyramid held back. Without a new pyramid all of it
+	// is drawn.
+	if ( ph.twoPhase ) {
 		const glGpuDrivenHiZPyramid_t &currPyr = glGpuDriven.hizPyramids[ eye ][ currPyrIdx ];
 		glGpuDrivenCullUniforms_t ubo;
 		memset( &ubo, 0, sizeof( ubo ) );
@@ -1531,18 +1487,15 @@ void GL_GpuDriven_FinishDepthPhase( void ) {
 		VK_GpuDriven_ExtractFrustumPlanes( ph.currVP, false, ubo.frustumPlanes );
 		ubo.viewportDims[ 0 ] = static_cast<float>( ph.vpW );
 		ubo.viewportDims[ 1 ] = static_cast<float>( ph.vpH );
-		ubo.viewportDims[ 2 ] = static_cast<float>( currPyr.width0 );
-		ubo.viewportDims[ 3 ] = static_cast<float>( currPyr.height0 );
-		ubo.hizParams[ 0 ] = static_cast<float>( currPyr.mipCount );
-		ubo.hizParams[ 1 ] = 1.0f;
+		ubo.hizParams[ 1 ] = hizBuilt ? 1.0f : 0.0f;
 		ubo.hizParams[ 2 ] = static_cast<float>( VK_GPU_DRIVEN_MODE_PHASE2 );
 		ubo.hizParams[ 3 ] = idMath::ClampFloat( 0.0f, 0.02f, r_occlusionDepthBias.GetFloat() );
 		ubo.cullCounts[ 0 ] = ph.candidateCount;
 		ubo.cullCounts[ 1 ] = ph.bucketCount;
 		ubo.cullCounts[ 2 ] = ( useIndirectCount ? VK_GPU_DRIVEN_VIEW_FLAG_INDIRECT_COUNT : 0u );
 
-		GL_GpuDriven_RunCullCompute( ubo, 1, currPyr.tex, ph.candidateCount, false );
-		GL_GpuDriven_DrawPhaseBuckets( 1 );
+		GL_GpuDriven_RunCullCompute( ubo, 1, hizBuilt ? currPyr.tex : 0, ph.candidateCount, false );
+		GL_GpuDriven_DrawPhaseBuckets( 1, false );
 		depthIndirectCalls += ph.bucketCount;
 		backEnd.pc.c_drawElements += static_cast<int>( ph.bucketCount );
 	}
@@ -1553,9 +1506,6 @@ void GL_GpuDriven_FinishDepthPhase( void ) {
 		hist.prevVpW = ph.vpW;
 		hist.prevVpH = ph.vpH;
 		memcpy( hist.prevVP, ph.currVP, sizeof( hist.prevVP ) );
-		hist.prevViewOrg[ 0 ] = backEnd.viewDef->renderView.vieworg.x;
-		hist.prevViewOrg[ 1 ] = backEnd.viewDef->renderView.vieworg.y;
-		hist.prevViewOrg[ 2 ] = backEnd.viewDef->renderView.vieworg.z;
 		hist.currHiZIndex = 1 - currPyrIdx;
 	} else if ( !ph.allowHiZ ) {
 		hist.prevValid = false;

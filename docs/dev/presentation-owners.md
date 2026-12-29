@@ -1808,6 +1808,11 @@ pixel, which is the scene GTAO's horizons describe. Without that radius test
 a cable well in front of a wall occluded the whole wall behind it: the
 classic screen-space halo, in the reference instead of in the method.
 
+**The surface buffer** (`r_surfaceBuffer`, REN-23, off by default) gives GTAO
+and the reference the materials' own normals, depth levels, bent normals and an
+optional history. [The surface buffer](surface-buffer.md) describes it; without
+it this section is unchanged.
+
 **Qualification** (`tools/tests/renderer_ao_reference.py`, 1280x800, three
 stock poses, both renderers). Mean absolute difference from the reference in
 8-bit levels over the pixels any method occludes; "halo" is the mean

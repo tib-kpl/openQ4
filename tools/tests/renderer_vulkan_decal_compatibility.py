@@ -54,27 +54,46 @@ def braced_body(source: str, marker: str, context: str) -> str:
 
 def validate_projected_decal_payload() -> None:
     model_decal = read("src/renderer/ModelDecal.cpp")
-    add_draw_surf = braced_body(
-        model_decal,
-        "void idRenderModelDecal::AddDecalDrawSurf(",
-        "projected decal draw-surface submission",
-    )
-
-    require_order(
-        add_draw_surf,
+    # The vertices and their colors are built apart from the submission: the
+    # front end's workers build them, and the main thread uploads the result.
+    for signature, tokens in (
         (
-            "r_skipDecals.GetBool()",
-            "const int decalColorStride = tri.numVerts * 4",
-            "R_DeriveTangents( &tri, false )",
-            "material->EvaluateStageRegisters( stage, regs, shaderParms, tr.frameShaderTime )",
-            "vertDepthFade[triVertIndex0] * 255.0f",
-            "vertexCache.AllocFrameTemp( vertexAndColorData, totalAmbientBytes )",
-            "R_AddDrawSurf(",
-            "drawSurf->decalColorCache",
-            "drawSurf->decalColorStageCount = numStages",
+            "void idRenderModelDecal::AddDecalDrawSurf(",
+            (
+                "r_skipDecals.GetBool()",
+                "payload->colorStride = tri.numVerts * 4",
+                "payload->numStages = material->GetNumStages()",
+                "BuildDrawPayload( *payload )",
+                "PublishDrawPayload( *payload )",
+                "R_AddDrawSurf(",
+                "R_PendingSurfaces_AddDecal( drawSurf, this, payload )",
+                "SetDrawPayloadColors( drawSurf, *payload )",
+            ),
         ),
-        "projected decal draw-surface submission",
-    )
+        (
+            "void idRenderModelDecal::BuildDrawPayload(",
+            (
+                "R_DeriveTangents( &tri, false )",
+                "material->EvaluateStageRegisters( stage, regs, shaderParms, tr.frameShaderTime )",
+                "vertDepthFade[triVertIndex0] * 255.0f",
+            ),
+        ),
+        (
+            "bool idRenderModelDecal::PublishDrawPayload(",
+            ("vertexCache.AllocFrameTemp( payload.data, payload.vertexBytes + payload.colorStride * payload.numStages )",),
+        ),
+        (
+            "void idRenderModelDecal::SetDrawPayloadColors(",
+            ("drawSurf->decalColorCache", "drawSurf->decalColorStageCount = payload.numStages"),
+        ),
+    ):
+        require_order(
+            braced_body(model_decal, signature, "projected decal draw-surface submission"),
+            tokens,
+            "projected decal draw-surface submission",
+        )
+    if "vertexCache" in braced_body(model_decal, "void idRenderModelDecal::BuildDrawPayload(", "decal build"):
+        raise AssertionError("a worker building a decal must not touch the vertex cache")
 
     draw_surf = read("src/renderer/tr_local.h")
     for field in (

@@ -1731,7 +1731,7 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 		R_RenderGraphResources_PrepareFrame( legacyGraph, sceneScale.width, sceneScale.height );
 		R_RendererMetrics_RecordRenderGraphResources( R_RenderGraphResources_Stats() );
 		const long long tMat0 = nowUs();
-		R_MaterialResourceTable_PrepareFrame( *scenePackets );
+		R_MaterialResourceTable_PrepareFrame( *scenePackets, r_rendererModernExecutor.GetBool() );
 		R_RendererMetrics_RecordMaterialResourceTable( R_MaterialResourceTable_Stats() );
 		const long long tDom0 = nowUs();
 		if ( r_rendererSharedGui.GetBool()
@@ -1808,6 +1808,8 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 			}
 			R_MaterialResourceTable_PrepareFrame( *scenePackets );
 			RB_GLPBR_PrepareFrame( *scenePackets );
+		} else {
+			RB_GLPBR_SkipFrame();
 		}
 #endif
 	}

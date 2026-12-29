@@ -48,6 +48,16 @@ const int NUM_DECAL_BOUNDING_PLANES = 6;
 
 class idRenderModelDecal;
 
+// One view's copy of a decal in frame memory, between adding its draw surface
+// and handing the vertices to the vertex cache.
+typedef struct decalDrawPayload_s {
+	srfTriangles_t *			tri;
+	byte *						data;			// the vertices, then a block of vertex colors for every stage
+	int							vertexBytes;
+	int							colorStride;
+	int							numStages;
+} decalDrawPayload_t;
+
 typedef struct decalProjectionInfo_s {
 	idVec3						projectionOrigin;
 	idBounds					projectionBounds;
@@ -90,6 +100,12 @@ public:
 								// Updates the vertex colors, removing any faded indexes,
 								// then copy the verts to temporary vertex cache and adds a drawSurf.
 	void						AddDecalDrawSurf( struct viewEntity_s *space );
+
+								// The two halves of that: filling the frame copy, which a front-end worker
+								// may do for a decal no other thread is reading, and caching it.
+	void						BuildDrawPayload( decalDrawPayload_t &payload );
+	static bool					PublishDrawPayload( const decalDrawPayload_t &payload );
+	static void					SetDrawPayloadColors( struct drawSurf_s *drawSurf, const decalDrawPayload_t &payload );
 
 								// Returns the next decal in the chain.
 	idRenderModelDecal *		Next( void ) const { return nextDecal; }

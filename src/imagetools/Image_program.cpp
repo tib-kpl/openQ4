@@ -777,6 +777,84 @@ static bool R_ParseImageProgram_r(idLexer& src, byte** pic, int* width, int* hei
 		return true;
 	}
 
+	// openQ4: the ORM layout from a map packed roughness, metallic, occlusion
+	// in red, green and blue.
+	if (!token.Icmp("packRMAO")) {
+		MatchAndAppendToken(src, "(");
+
+		const bool loaded = R_ParseImageProgram_r(src, pic, width, height, timestamps, usage);
+
+		if (loaded && pic && *pic) {
+			if (width && height && *width > 0 && *height > 0 && (int64)*width * *height * 4 <= 0x7FFFFFFF) {
+				const int c = *width * *height * 4;
+				for (int i = 0; i < c; i += 4) {
+					const byte roughness = (*pic)[i + 0];
+					const byte metallic = (*pic)[i + 1];
+					(*pic)[i + 0] = (*pic)[i + 2];
+					(*pic)[i + 1] = roughness;
+					(*pic)[i + 2] = metallic;
+				}
+			}
+		}
+
+		MatchAndAppendToken(src, ")");
+		return loaded;
+	}
+
+	// openQ4: an ORM image with its occlusion channel taken from another map's
+	// red channel, at the larger source size. Both images are required.
+	if (!token.Icmp("packAO")) {
+		byte* sources[2] = { NULL, NULL };
+		int		widths[2] = { 0, 0 };
+		int		heights[2] = { 0, 0 };
+
+		MatchAndAppendToken(src, "(");
+		bool parsed = R_ParseImageProgram_r(src, pic ? &sources[0] : NULL, &widths[0], &heights[0], timestamps, usage);
+		if (parsed) {
+			MatchAndAppendToken(src, ",");
+			parsed = R_ParseImageProgram_r(src, pic ? &sources[1] : NULL, &widths[1], &heights[1], timestamps, usage);
+		}
+
+		if (parsed && pic) {
+			const int outWidth = Max(widths[0], widths[1]);
+			const int outHeight = Max(heights[0], heights[1]);
+			parsed = sources[0] != NULL && sources[1] != NULL
+				&& outWidth > 0 && outHeight > 0 && (int64)outWidth * outHeight * 4 <= 0x7FFFFFFF;
+			for (int i = 0; parsed && i < 2; i++) {
+				if (widths[i] != outWidth || heights[i] != outHeight) {
+					byte* resampled = R_ResampleTexture(sources[i], widths[i], heights[i], outWidth, outHeight);
+					R_StaticFree(sources[i]);
+					sources[i] = resampled;
+					parsed = resampled != NULL;
+				}
+			}
+			if (parsed) {
+				for (int p = 0; p < outWidth * outHeight; p++) {
+					sources[0][p * 4] = sources[1][p * 4];
+				}
+				*pic = sources[0];
+				sources[0] = NULL;
+				if (width) {
+					*width = outWidth;
+				}
+				if (height) {
+					*height = outHeight;
+				}
+			}
+		}
+		for (int i = 0; i < 2; i++) {
+			if (sources[i] != NULL) {
+				R_StaticFree(sources[i]);
+			}
+		}
+		if (!parsed) {
+			return false;
+		}
+
+		MatchAndAppendToken(src, ")");
+		return true;
+	}
+
 	// openQ4: a material-data image that carries a height in its alpha, for
 	// parallax occlusion mapping. Red, green and blue come from the first
 	// source (an ORM image, or _white for scalar-only material data), alpha

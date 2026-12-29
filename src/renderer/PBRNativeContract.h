@@ -55,6 +55,13 @@ typedef struct pbrNativeMaterial_s {
 	float		parallaxBias;
 	// Optional second layer blended by vertex color in a single pass.
 	pbrNativeBlendLayer_t blend;
+	// Automatic PBR (REN-28): albedoImage is the classic diffuse image, whose
+	// colour the shader decodes; `reflection` is the share of the direct light
+	// the surroundings send back; microShadow lets the packed AO shade direct
+	// light.
+	bool		automatic;
+	bool		microShadow;
+	float		reflection;
 } pbrNativeMaterial_t;
 
 float	R_PBRNative_RegisterValue( const drawSurf_t *surf, int registerIndex, float fallback );
@@ -77,6 +84,15 @@ bool	R_PBRNative_PerforatedCoverageMatches( const drawSurf_t *surf );
 // The one authored source-alpha blend stage of a translucent PBR material,
 // provably sampling the PBR albedo; its alpha register scales the coverage.
 bool	R_PBRNative_TransparentStage( const drawSurf_t *surf, int *stageIndexOut, float *alphaScaleOut );
+
+// The texture usage an admitted material's albedo must have: linear-light PBR
+// colour, or for an automatic block whatever the classic diffuse stage loaded.
+int		R_PBRNative_AlbedoUsage( const pbrMaterialInfo_t &info );
+
+// False where an automatic material must stay classic because this surface has
+// a look of its own that only the classic path draws: a forced flat model
+// colour, or cel shading. An authored PBR material is not affected.
+bool	R_PBRNative_AutomaticSurfaceAllowed( const drawSurf_t *surf );
 
 // Complete material admission. translucentAdmitted is the owner's own view
 // decision for ordered transparency; owners without it pass false.

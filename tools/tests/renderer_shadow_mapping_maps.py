@@ -172,11 +172,16 @@ def main() -> int:
     parser.add_argument("--hidden", action="store_true", help="Use an engine-owned hidden window for unattended captures")
     parser.add_argument("--terrain-check", action="store_true", help="Check q4dm2/Air Defense 1 terrain against stencil and shadows-off controls")
     parser.add_argument("--extra-cfg", type=Path, help="Additional engine commands before the three captures")
+    parser.add_argument("--cvar", action="append", default=[], metavar="NAME=VALUE",
+                        help="Extra launch setting, in force before a scenario starts (repeatable)")
     parser.add_argument("--dry-run", action="store_true", help="Write launch/config files without starting the game")
     parser.add_argument("--timeout", type=int, default=180, help="Maximum seconds for each game process (default: 180)")
     opts = parser.parse_args()
     if opts.timeout <= 0:
         parser.error("The process timeout must be positive")
+    launch_cvars = [item.partition("=") for item in opts.cvar]
+    if not all(name and separator for name, separator, _ in launch_cvars):
+        parser.error("--cvar takes NAME=VALUE")
     configs = json.loads((ROOT / ".vscode/launch.json").read_text(encoding="utf-8"))["configurations"]
     stock_sp_maps = sorted({qualified.removeprefix("game/") for config in configs
                             if (qualified := value(config.get("args", []), "+map"))
@@ -286,6 +291,8 @@ def main() -> int:
                 setting(args, "net_allowCheats", 1)
             if map_name == "storage1":
                 setting(args, "g_openQ4Storage1NoDropPodState", 1)
+            for name, _, new_value in launch_cvars:
+                setting(args, name, new_value)
             args += ["+exec", "shadow-matrix.cfg"]
             launch = {"source": source["name"], "binary": str(opts.binary.resolve()),
                       "cwd": str(runtime), "args": args}

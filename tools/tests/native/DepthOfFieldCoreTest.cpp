@@ -141,6 +141,11 @@ static void TestScriptedLens() {
 		"a script's amount scales the blur, so a blend fades it" );
 	Check( Near( s.maxRadius, DOF_SCRIPTED_MAX_BLUR ) && s.samples == DepthOfFieldCore_SampleCount( DOF_SCRIPTED_QUALITY ),
 		"a script gets the default blur limit and quality" );
+	Check( s.debug == 0, "a script's picture is untouched by default" );
+	in.debug = 1;
+	DepthOfFieldCore_Resolve( in, full );
+	Check( full.debug == 1 && Near( full.focusDistance, s.focusDistance ), "r_dofDebug shows a script's lens as it is" );
+	in.debug = 0;
 	in.requestFocusDistance = 0.0f;
 	in.requestFocalLength = 0.0f;
 	in.requestMaxBlur = 40.0f;

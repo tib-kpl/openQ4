@@ -215,6 +215,7 @@ static void VK_ShadowMap_BeginFrame(){}
 static void VK_RayTracing_BeginFrame(int){}
 static void VK_Clustered_BeginFrame(int){}
 static void VK_GpuDriven_BeginFrame(int){}
+static void VK_SurfaceBuffer_BeginFrame(int){}
 static void VK_GpuDriven_InvalidateHistory(){}
 static void VK_Ring_MaybeGrowVertexRing(int){}
 static void VK_Ring_MaybeGrowIndexRing(int){}
@@ -240,6 +241,7 @@ static void VK_Exec_DiscardHDRReadback(int){calls.emplace_back("discard-hdr");}
 static void VK_Exec_DiscardStencilReadbacks(int){calls.emplace_back("discard-stencil");}
 static void VK_Exec_BakedBeginFrame(int){}
 static void VK_Exec_PBRBlendBeginFrame(int){}
+static void VK_Exec_PointSplitBeginFrame(int){}
 static void VK_MaterialPrograms_BeginFrame(int){}
 struct { bool active=false; } vkSharedGeometryCheckpoint;
 static void R_TemporalPresentation_InvalidateHistory(const char*){}

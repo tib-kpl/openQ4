@@ -11,6 +11,7 @@
 #include "BSE_Particle.h"
 #include "BSE.h"
 #include "BSE_SpawnDomains.h"
+#include "../framework/ParallelBatchPlan.h"
 
 namespace {
 ID_INLINE int BSE_GetFrameCounterMode(void) {
@@ -42,11 +43,16 @@ idCVar bse_particleListEarlyOut("bse_particleListEarlyOut", "1", CVAR_BOOL, "ret
 idCVar bse_fastTrig("bse_fastTrig", "1", CVAR_BOOL, "rotate sprites and oriented particles with a combined sine and cosine; 0 calls the C library for each");
 idCVar bse_particlePrefetch("bse_particlePrefetch", "1", CVAR_BOOL, "fetch the next particle into the cache while one is updated or drawn");
 idCVar bse_parallelEmit("bse_parallelEmit", "1", CVAR_BOOL, "emit large BSE particle segments with two-phase gather/prefix-sum jobs on foreground workers");
+idCVar bse_parallelMinCost("bse_parallelMinCost", "300", CVAR_INTEGER, "estimated microseconds of BSE effect geometry in a view below which the main thread builds it alone; 0 = always share it", 0, 100000);
 
 int bse_frameSpawned = 0;
 int bse_frameServiced = 0;
 int bse_frameRendered = 0;
 thread_local bool bseInParallelEffectWave = false;
+
+// A batch of effects worth less than this costs more to hand over than to build.
+static const int BSE_RENDER_BATCH_NANOSECONDS = 20000;
+static const int BSE_MAX_RENDER_BATCHES = 96;
 
 static std::atomic<int> bse_frameSpawnedAtomic(0);
 static std::atomic<int> bse_frameServicedAtomic(0);
@@ -57,6 +63,7 @@ static std::atomic<int> bse_frameRenderedAtomic(0);
 // one EndFrame to the next instead of being cleared by StartFrame.
 static double bse_speedsServiceTicks = 0.0;
 static double bse_speedsRenderTicks = 0.0;
+static int64_t bse_speedsRenderEstimate = 0;
 static int bse_speedsServiced = 0;
 static int bse_speedsSpawned = 0;
 static int bse_speedsRenderedModels = 0;
@@ -419,6 +426,7 @@ idRenderModel* rvBSEManagerLocal::RenderEffect(class rvRenderEffectLocal* def, c
 		const double start = Sys_GetClockTicks();
 		def->dynamicModel = def->effect->Render(def->dynamicModel, &def->parms, view);
 		bse_speedsRenderTicks += Sys_GetClockTicks() - start;
+		bse_speedsRenderEstimate += def->effect->EstimateRenderCost();
 		++bse_speedsRenderedModels;
 	}
 	else {
@@ -473,7 +481,28 @@ void rvBSEManagerLocal::RenderEffectsBatch(class rvRenderEffectLocal* const* def
 		}
 	}
 
-	if (parallelDefs.Num() >= 4) {
+	// Most effects are a handful of particles, far less than waking a worker
+	// costs. Consecutive effects share a job of similar estimated cost, and a
+	// view whose effects are all small stays on this thread.
+	const int numParallelDefs = parallelDefs.Num();
+	const int minWaveCost = bse_parallelMinCost.GetInteger();
+	idList<int> costs;
+	costs.SetNum(numParallelDefs);
+	int64_t totalCost = 0;
+	for (int i = 0; i < numParallelDefs; ++i) {
+		costs[i] = parallelDefs[i]->effect->EstimateRenderCost();
+		totalCost += costs[i];
+	}
+	openq4::parallelBatch_t batches[BSE_MAX_RENDER_BATCHES];
+	int numBatches = 0;
+	if (numParallelDefs >= 2 && totalCost >= static_cast<int64_t>(minWaveCost) * 1000) {
+		numBatches = openq4::ParallelBatch_Plan(numParallelDefs, [&costs](int i) { return costs[i]; },
+			minWaveCost > 0 ? BSE_RENDER_BATCH_NANOSECONDS : 1,
+			openq4::ParallelBatch_MaxForWorkers(common->GetParallelWorkerCountForLane(JOB_LANE_FOREGROUND), BSE_MAX_RENDER_BATCHES),
+			batches);
+	}
+
+	if (numBatches >= 2) {
 		// Release any renderer vertex-cache handles on the main thread before worker
 		// dispatch: idVertexCache::Free and R_RenderThread_SyncFrontEnd are main-thread only.
 		for (int i = 0; i < parallelDefs.Num(); ++i) {
@@ -495,22 +524,26 @@ void rvBSEManagerLocal::RenderEffectsBatch(class rvRenderEffectLocal* const* def
 
 		struct bseParallelEffectBatch_t {
 			rvRenderEffectLocal** defs;
+			const openq4::parallelBatch_t* batches;
 			const viewDef_s* view;
 		};
-		bseParallelEffectBatch_t batch = { parallelDefs.Ptr(), view };
+		bseParallelEffectBatch_t batch = { parallelDefs.Ptr(), batches, view };
 		auto jobFn = []( const idFrameJobContext& ctx ) {
 			const bseParallelEffectBatch_t* b = static_cast<const bseParallelEffectBatch_t*>( ctx.data );
 			bseInParallelEffectWave = true;
-			for (int i = ctx.rangeStart; i < ctx.rangeEnd; ++i) {
-				rvRenderEffectLocal* def = b->defs[i];
-				def->dynamicModel = def->effect->Render(def->dynamicModel, &def->parms, b->view);
-				if (!def->dynamicModel) {
-					def->dynamicModelFrameCount = 0;
+			for (int j = ctx.rangeStart; j < ctx.rangeEnd; ++j) {
+				const openq4::parallelBatch_t& range = b->batches[j];
+				for (int i = range.first; i < range.first + range.count; ++i) {
+					rvRenderEffectLocal* def = b->defs[i];
+					def->dynamicModel = def->effect->Render(def->dynamicModel, &def->parms, b->view);
+					if (!def->dynamicModel) {
+						def->dynamicModelFrameCount = 0;
+					}
 				}
 			}
 			bseInParallelEffectWave = false;
 		};
-		common->RunFrameParallelForNamed( parallelDefs.Num(), jobFn, &batch, 2, JOB_LANE_FOREGROUND, "BSERender", JOB_TRACE_CAT_BSE );
+		common->RunFrameParallelForNamed( numBatches, jobFn, &batch, 1, JOB_LANE_FOREGROUND, "BSERender", JOB_TRACE_CAT_BSE );
 	} else {
 		for (int i = 0; i < parallelDefs.Num(); ++i) {
 			parallelDefs[i]->dynamicModel = RenderEffect(parallelDefs[i], view);
@@ -666,12 +699,13 @@ void rvBSEManagerLocal::EndFrame(void) {
 		// drawn since. "particles" are the ones written into effect models, so
 		// one in two views counts twice.
 		const double usecPerTick = 1000000.0 / Sys_ClockTicksPerSecond();
-		common->Printf("bse_time: service %.0f usec in %i effects with %i spawned, draw %.0f usec in %i models with %i particles\n",
+		common->Printf("bse_time: service %.0f usec in %i effects with %i spawned, draw %.0f usec (estimated %.0f) in %i models with %i particles\n",
 			bse_speedsServiceTicks * usecPerTick, bse_speedsServiced, bse_speedsSpawned,
-			bse_speedsRenderTicks * usecPerTick, bse_speedsRenderedModels, bse_speedsRenderedParticles.load(std::memory_order_relaxed));
+			bse_speedsRenderTicks * usecPerTick, static_cast<double>(bse_speedsRenderEstimate) / 1000.0, bse_speedsRenderedModels, bse_speedsRenderedParticles.load(std::memory_order_relaxed));
 	}
 	bse_speedsServiceTicks = 0.0;
 	bse_speedsRenderTicks = 0.0;
+	bse_speedsRenderEstimate = 0;
 	bse_speedsServiced = 0;
 	bse_speedsSpawned = 0;
 	bse_speedsRenderedModels = 0;

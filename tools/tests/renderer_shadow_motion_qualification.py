@@ -23,6 +23,11 @@ and the frame with the static cache off so every shadow map renders fresh
 doubled caster from motion would change receivers between them. A fourth
 capture with shadows off is the sensitivity control: the tour must show
 visible shadows, so a missing caster could not hide.
+
+The `split` case is `receivers` with r_shadowMapPointSplit and
+r_shadowMapPointFaceCache on: the warm frame then reads two cubes, and faces
+drawn again singly, while the cold one draws every caster into one map. Its
+report line must show passes that split.
 """
 
 from __future__ import annotations
@@ -75,6 +80,7 @@ class Case:
     backends: tuple[str, ...] = ("gl", "vk")
     constrained: bool = False
     images: bool = False
+    split: bool = False
 
 
 CASES = [
@@ -85,6 +91,11 @@ CASES = [
          cvars={"r_shadowMapMaxUpdatesPerView": "1"}, constrained=True),
     Case("receivers", "receivers after motion match a fresh render at every tour pose",
          cvars={"g_showHud": "0", "ui_showGun": "0"}, images=True),
+    Case("split", "receivers with two-cube point shadows and per-face cube refreshes on",
+         cvars={"g_showHud": "0", "ui_showGun": "0", "r_shadowMapPointSplit": "1",
+                # Count every view. Whether a face refresh is among them is up to
+                # the map's own events; renderer_point_shadow_split.py makes them.
+                "r_shadowMapPointFaceCache": "1", "r_shadowMapReportInterval": "1"}, images=True, split=True),
 ]
 # Receiver images: bytes outside the noise mask that may differ between the
 # warm and fresh captures (a stale or doubled caster changes far more).
@@ -124,7 +135,7 @@ def values(body: str) -> dict:
 
 
 def parse(log_text: str) -> dict:
-    gl_plans, gl_caches, vk_caches, vk_timings = [], [], [], []
+    gl_plans, gl_caches, vk_caches, vk_timings, point_cubes = [], [], [], [], []
     for raw in log_text.splitlines():
         line = raw.strip()
         if line.startswith("modernShadowPlan status="):
@@ -142,7 +153,10 @@ def parse(log_text: str) -> dict:
             vk_caches.append(entry)
         elif line.startswith("Vulkan shadow timings:"):
             vk_timings.append(values(line))
-    return {"glPlans": gl_plans, "glCaches": gl_caches, "vkCaches": vk_caches, "vkTimings": vk_timings}
+        elif line.startswith(("SM point cubes:", "Vulkan shadow point cubes:")):
+            point_cubes.append(values(line))
+    return {"glPlans": gl_plans, "glCaches": gl_caches, "vkCaches": vk_caches, "vkTimings": vk_timings,
+            "pointCubes": point_cubes}
 
 
 def number(entry: dict, key: str) -> float:
@@ -154,6 +168,13 @@ def number(entry: dict, key: str) -> float:
 
 def evaluate(case: Case, backend: str, data: dict) -> list[str]:
     problems: list[str] = []
+    if case.split:
+        if not sum(number(row, "splitPasses") for row in data["pointCubes"]):
+            problems.append("no point light was split")
+        copied = sum(1 for row in data["pointCubes"]
+                     if number(row, "staticCopies") and row.get("declined") == "none")
+        if copied:
+            problems.append(f"{copied} views copied a static cube without giving a reason")
     if backend == "gl":
         if len(data["glPlans"]) < 10:
             return [f"only {len(data['glPlans'])} shadow-plan reports"]
@@ -235,7 +256,7 @@ def compare_receivers(shots: Path) -> tuple[list[dict], list[str]]:
     return rows, problems
 
 
-def run(runtime: Path, output: Path, backend: str, case: Case, timeout: int) -> dict:
+def run(runtime: Path, output: Path, backend: str, case: Case, timeout: int, extra: dict) -> dict:
     run_dir = output / f"{backend}-{case.name}"
     if run_dir.exists():
         shutil.rmtree(run_dir)
@@ -252,7 +273,7 @@ def run(runtime: Path, output: Path, backend: str, case: Case, timeout: int) -> 
                         ("r_fullscreen", 0), ("ui_retained", 1), ("ui_autoJoin", 0),
                         ("r_renderApi", "vulkan" if backend == "vk" else "gl"),
                         ("g_autoExecAfterMapLoad", "shadowmotion.cfg"),
-                        ("g_autoExecAfterMapLoadDelayMs", 500)):
+                        ("g_autoExecAfterMapLoadDelayMs", 500), *extra.items()):
         command += ["+set", name, str(value)]
     command += ["+devmap", MAP]
     started = time.time()
@@ -282,10 +303,12 @@ def main() -> int:
     parser.add_argument("--backends", default="gl,vk")
     parser.add_argument("--cases", default="")
     parser.add_argument("--timeout", type=int, default=300)
+    parser.add_argument("--hidden", action="store_true", help="Hidden, silent window for unattended runs")
     args = parser.parse_args()
     wanted = {name for name in args.cases.split(",") if name}
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
+    extra = {"r_hiddenWindow": 1, "com_hiddenWindowCap": 0, "s_noSound": 1, "in_mouse": 0} if args.hidden else {}
     results = []
     for case in CASES:
         if wanted and case.name not in wanted:
@@ -293,7 +316,7 @@ def main() -> int:
         for backend in [b for b in args.backends.split(",") if b]:
             if backend not in case.backends:
                 continue
-            result = run(args.runtime_dir.resolve(), output, backend, case, args.timeout)
+            result = run(args.runtime_dir.resolve(), output, backend, case, args.timeout, extra)
             results.append(result)
             print(f"{'PASS' if result['pass'] else 'FAIL'} {backend} {case.name:12} reports={result['reports']} "
                   + "; ".join(result["problems"]), flush=True)

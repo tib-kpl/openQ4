@@ -165,7 +165,7 @@ def validate_runtime_gate_helpers() -> None:
         mesh_gate,
         (
             "return R_MD5R_UsePackedRuntimeSurfaces()",
-            "&& ( mesh.material == NULL || !mesh.material->HasPBR() );",
+            "&& ( mesh.material == NULL || !mesh.material->HasAuthoredPBR() );",
         ),
         "MD5R per-mesh packed-runtime helper",
     )

@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include "FrontEndPrep.h"
 #include "Model_local.h"
 
 static idCVar r_decalFadeEarlyOut( "r_decalFadeEarlyOut", "1", CVAR_RENDERER | CVAR_BOOL,
@@ -707,39 +708,20 @@ static inline byte R_DecalColorByte( float value ) {
 
 /*
 =====================
-idRenderModelDecal::AddDecalDrawSurf
+idRenderModelDecal::BuildDrawPayload
+
+Writes this decal and the frame copy only.
 =====================
 */
-void idRenderModelDecal::AddDecalDrawSurf( viewEntity_t *space ) {
-	if ( r_skipDecals.GetBool() || space == NULL || material == NULL || tri.numIndexes == 0 || tri.numVerts == 0 ) {
-		return;
-	}
-
-	if ( !boundsValid ) {
-		R_BoundTriSurf( &tri );
-		boundsValid = true;
-	}
-	if ( r_decalFrustumCull.GetBool()
-			&& r_useEntityCulling.GetBool()
-			&& !space->weaponDepthHack
-			&& space->modelDepthHack == 0.0f
-			&& !R_ShouldDisableEntityCullingForLevelshot()
-			&& R_CullLocalBox( tri.bounds, space->modelMatrix, 5, tr.viewDef->frustum ) ) {
-		return;
-	}
-
+void idRenderModelDecal::BuildDrawPayload( decalDrawPayload_t &payload ) {
+	const int numStages = payload.numStages;
+	const int colorBytes = payload.colorStride * numStages;
+	idDrawVert *uploadedVerts = reinterpret_cast<idDrawVert *>( payload.data );
+	byte *stageColors = payload.data + payload.vertexBytes;
 	const decalInfo_t decalInfo = material->GetDecalInfo();
 	const int stayTime = ( decalInfo.stayTime > 0 ) ? decalInfo.stayTime : 1;
 	const float stayTimeFloat = (float)stayTime;
 	const float renderTime = (float)tr.viewDef->renderView.time;
-	const int numStages = material->GetNumStages();
-	const int vertexBytes = tri.numVerts * sizeof( idDrawVert );
-	const int decalColorStride = tri.numVerts * 4;
-	const int totalColorBytes = decalColorStride * numStages;
-	const int totalAmbientBytes = vertexBytes + totalColorBytes;
-	byte *vertexAndColorData = (byte *)R_FrameAlloc( totalAmbientBytes );
-	idDrawVert *uploadedVerts = reinterpret_cast<idDrawVert *>( vertexAndColorData );
-	byte *stageColors = vertexAndColorData + vertexBytes;
 
 	// Projected decals are built from clipped positions/UVs only. Rebuild the
 	// tangent basis from that projected mesh so direct-light and shadow-map
@@ -748,9 +730,7 @@ void idRenderModelDecal::AddDecalDrawSurf( viewEntity_t *space ) {
 		R_DeriveTangents( &tri, false );
 	}
 
-	memcpy( vertexAndColorData, tri.verts, vertexBytes );
-
-	tr.pc.c_numDecalIndexes += tri.numIndexes;
+	memcpy( payload.data, tri.verts, payload.vertexBytes );
 
 	if ( numStages > 0 && tri.numVerts > 0 ) {
 		const uint64_t revision = material->GetExpressionRevision();
@@ -761,7 +741,7 @@ void idRenderModelDecal::AddDecalDrawSurf( viewEntity_t *space ) {
 			&& cachedColorShaderTime == tr.frameShaderTime
 			&& cachedColorStages == numStages;
 		if ( cacheHit ) {
-			memcpy( stageColors, cachedStageColors, totalColorBytes );
+			memcpy( stageColors, cachedStageColors, colorBytes );
 		} else {
 			memset( vertLifeSpan, 0, tri.numVerts * sizeof( vertLifeSpan[0] ) );
 			for ( int indexBase = 0; indexBase < tri.numIndexes; indexBase += 3 ) {
@@ -783,12 +763,12 @@ void idRenderModelDecal::AddDecalDrawSurf( viewEntity_t *space ) {
 			float *regs = constants ? NULL : (float *)_alloca16( numRegisters * sizeof( float ) );
 			float shaderParms[MAX_ENTITY_SHADER_PARMS];
 
-			memset( stageColors, 0, totalColorBytes );
+			memset( stageColors, 0, colorBytes );
 			memset( shaderParms, 0, sizeof( shaderParms ) );
 
 			for ( int stage = 0; stage < numStages; stage++ ) {
 				const shaderStage_t *pStage = material->GetStage( stage );
-				byte *stageColor = stageColors + stage * decalColorStride;
+				byte *stageColor = stageColors + stage * payload.colorStride;
 
 				// A stage can animate with time and still have the same color
 				// at every impact. Bake each shared vertex just once in that case.
@@ -845,7 +825,7 @@ void idRenderModelDecal::AddDecalDrawSurf( viewEntity_t *space ) {
 
 			cachedColorsValid = cacheable;
 			if ( cacheable ) {
-				memcpy( cachedStageColors, stageColors, totalColorBytes );
+				memcpy( cachedStageColors, stageColors, colorBytes );
 				cachedColorTime = tr.viewDef->renderView.time;
 				cachedColorShaderTime = tr.frameShaderTime;
 				cachedColorStages = numStages;
@@ -860,25 +840,23 @@ void idRenderModelDecal::AddDecalDrawSurf( viewEntity_t *space ) {
 		}
 	}
 
-	// copy the tri and indexes to temp heap memory,
-	// because if we are running multi-threaded, we wouldn't
-	// be able to reorganize the index list
-	srfTriangles_t *newTri = (srfTriangles_t *)R_FrameAlloc( sizeof( *newTri ) );
-	*newTri = tri;
-	newTri->indexes = (glIndex_t *)R_FrameAlloc( tri.numIndexes * sizeof( newTri->indexes[0] ) );
-	SIMDProcessor->Memcpy( newTri->indexes, tri.indexes, tri.numIndexes * sizeof( newTri->indexes[0] ) );
-	newTri->gpuSkinningJointPaletteAlloc = NULL;
-	newTri->numGpuSkinningJointPaletteAllocJoints = 0;
-	newTri->previousPositions = NULL;
-	newTri->numPreviousPositions = 0;
-	newTri->previousPositionsFrame = -1;
-	R_ClearStaticGpuSkinningJointPalette( newTri );
+	payload.tri->tangentsCalculated = tri.tangentsCalculated;
+	SIMDProcessor->Memcpy( payload.tri->indexes, tri.indexes, tri.numIndexes * sizeof( payload.tri->indexes[0] ) );
+}
 
-	// Snapshot the vertices plus any per-stage color blocks into one transient
-	// upload so the draw surf matches Quake 4's frame-temp decal submission.
-	newTri->ambientCache = vertexCache.AllocFrameTemp( vertexAndColorData, totalAmbientBytes );
+/*
+=====================
+idRenderModelDecal::PublishDrawPayload
+
+Snapshot the vertices plus any per-stage color blocks into one transient
+upload so the draw surf matches Quake 4's frame-temp decal submission.
+=====================
+*/
+bool idRenderModelDecal::PublishDrawPayload( const decalDrawPayload_t &payload ) {
+	srfTriangles_t *newTri = payload.tri;
+	newTri->ambientCache = vertexCache.AllocFrameTemp( payload.data, payload.vertexBytes + payload.colorStride * payload.numStages );
 	if ( newTri->ambientCache == NULL ) {
-		return;
+		return false;
 	}
 #ifdef OPENQ4_RENDERER_VK_MODULE
 	// Vulkan uploads newTri->indexes directly into its per-frame index ring and
@@ -887,16 +865,104 @@ void idRenderModelDecal::AddDecalDrawSurf( viewEntity_t *space ) {
 #else
 	newTri->indexCache = vertexCache.AllocFrameTemp( newTri->indexes, newTri->numIndexes * sizeof( newTri->indexes[0] ), true );
 #endif
+	return true;
+}
+
+/*
+=====================
+idRenderModelDecal::SetDrawPayloadColors
+=====================
+*/
+void idRenderModelDecal::SetDrawPayloadColors( drawSurf_t *drawSurf, const decalDrawPayload_t &payload ) {
+	const bool hasColors = payload.colorStride * payload.numStages > 0;
+	drawSurf->decalColorCache = hasColors ? payload.tri->ambientCache : NULL;
+	drawSurf->decalColorOffset = hasColors ? payload.vertexBytes : 0;
+	drawSurf->decalColorStride = payload.colorStride;
+	drawSurf->decalColorStageCount = payload.numStages;
+}
+
+/*
+=====================
+R_DecalCanStayPending
+
+Whether a decal's draw surface can be added before its vertices are written:
+nothing may read them until the view's surfaces have all been added.
+=====================
+*/
+static bool R_DecalCanStayPending( const idMaterial *material ) {
+	if ( !R_PendingSurfaces_Active() || material->GetEntityGui() != 0 || material->GlobalGui() != NULL ) {
+		return false;
+	}
+	if ( material->Deform() != DFRM_NONE && !r_skipDeforms.GetBool() ) {
+		return false;
+	}
+	const texgen_t texgen = material->Texgen();
+	return texgen != TG_SKYBOX_CUBE && texgen != TG_WOBBLESKY_CUBE && texgen != TG_POT_CORRECTION;
+}
+
+/*
+=====================
+idRenderModelDecal::AddDecalDrawSurf
+=====================
+*/
+void idRenderModelDecal::AddDecalDrawSurf( viewEntity_t *space ) {
+	if ( r_skipDecals.GetBool() || space == NULL || material == NULL || tri.numIndexes == 0 || tri.numVerts == 0 ) {
+		return;
+	}
+
+	if ( !boundsValid ) {
+		R_BoundTriSurf( &tri );
+		boundsValid = true;
+	}
+	if ( r_decalFrustumCull.GetBool()
+			&& r_useEntityCulling.GetBool()
+			&& !space->weaponDepthHack
+			&& space->modelDepthHack == 0.0f
+			&& !R_ShouldDisableEntityCullingForLevelshot()
+			&& R_CullLocalBox( tri.bounds, space->modelMatrix, 5, tr.viewDef->frustum ) ) {
+		return;
+	}
+
+	tr.pc.c_numDecalIndexes += tri.numIndexes;
+
+	// copy the tri and indexes to temp heap memory,
+	// because if we are running multi-threaded, we wouldn't
+	// be able to reorganize the index list
+	decalDrawPayload_t *payload = (decalDrawPayload_t *)R_FrameAlloc( sizeof( *payload ) );
+	payload->vertexBytes = tri.numVerts * sizeof( idDrawVert );
+	payload->colorStride = tri.numVerts * 4;
+	payload->numStages = material->GetNumStages();
+	payload->data = (byte *)R_FrameAlloc( payload->vertexBytes + payload->colorStride * payload->numStages );
+
+	srfTriangles_t *newTri = (srfTriangles_t *)R_FrameAlloc( sizeof( *newTri ) );
+	*newTri = tri;
+	newTri->indexes = (glIndex_t *)R_FrameAlloc( tri.numIndexes * sizeof( newTri->indexes[0] ) );
+	newTri->gpuSkinningJointPaletteAlloc = NULL;
+	newTri->numGpuSkinningJointPaletteAllocJoints = 0;
+	newTri->previousPositions = NULL;
+	newTri->numPreviousPositions = 0;
+	newTri->previousPositionsFrame = -1;
+	R_ClearStaticGpuSkinningJointPalette( newTri );
+	payload->tri = newTri;
+
+	const bool pending = R_DecalCanStayPending( material );
+	if ( !pending ) {
+		BuildDrawPayload( *payload );
+		if ( !PublishDrawPayload( *payload ) ) {
+			return;
+		}
+	}
 
 	// create the drawsurf
 	const int surfIndex = tr.viewDef->numDrawSurfs;
 	R_AddDrawSurf( newTri, space, &space->entityDef->parms, material, space->scissorRect );
 	if ( surfIndex < tr.viewDef->numDrawSurfs && tr.viewDef->drawSurfs[surfIndex]->geo == newTri ) {
 		drawSurf_t *drawSurf = tr.viewDef->drawSurfs[surfIndex];
-		drawSurf->decalColorCache = ( totalColorBytes > 0 ) ? newTri->ambientCache : NULL;
-		drawSurf->decalColorOffset = ( totalColorBytes > 0 ) ? vertexBytes : 0;
-		drawSurf->decalColorStride = decalColorStride;
-		drawSurf->decalColorStageCount = numStages;
+		if ( pending ) {
+			R_PendingSurfaces_AddDecal( drawSurf, this, payload );
+		} else {
+			SetDrawPayloadColors( drawSurf, *payload );
+		}
 	}
 }
 

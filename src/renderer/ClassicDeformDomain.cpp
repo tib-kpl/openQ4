@@ -10,29 +10,29 @@
 namespace {
 
 const std::uint64_t HASH_OFFSET = 1469598103934665603ull;
-const std::uint64_t HASH_PRIME = 1099511628211ull;
-const std::uint32_t CONTRACT_HASH_VERSION = 1u;
+const std::uint64_t HASH_MULTIPLIER = 0x9E3779B97F4A7C15ull;
+const std::uint32_t CONTRACT_HASH_VERSION = 2u;
 static classicDeformDomainStats_t packetStatsFrames[2];
 static classicDeformDomainStats_t &FramePacketStats() {
 	const frameData_t *frame = R_BackEndFrameData();
 	return packetStatsFrames[frame != NULL ? frame->slot : 0];
 }
 
-static void HashByte( std::uint64_t &hash, unsigned int value ) {
-	hash ^= value & 0xffu;
-	hash *= HASH_PRIME;
+// Every packet, and every shared domain that consumes one, recomputes the
+// contract hash to prove the record it holds. Mix whole words: each step is
+// reversible, so records that differ in any single word never share a hash.
+static void HashU64( std::uint64_t &hash, std::uint64_t value ) {
+	hash = ( hash ^ value ) * HASH_MULTIPLIER;
+	hash ^= hash >> 32;
 }
 
 static void HashU32( std::uint64_t &hash, std::uint32_t value ) {
-	for ( int i = 0; i < 4; ++i ) {
-		HashByte( hash, value >> ( i * 8 ) );
-	}
+	HashU64( hash, value );
 }
 
-static void HashU64( std::uint64_t &hash, std::uint64_t value ) {
-	for ( int i = 0; i < 8; ++i ) {
-		HashByte( hash, static_cast<unsigned int>( value >> ( i * 8 ) ) );
-	}
+static void HashPair( std::uint64_t &hash, int low, int high ) {
+	HashU64( hash, static_cast<std::uint64_t>( static_cast<std::uint32_t>( low ) )
+		| ( static_cast<std::uint64_t>( static_cast<std::uint32_t>( high ) ) << 32 ) );
 }
 
 static void HashInt( std::uint64_t &hash, int value ) {
@@ -40,7 +40,7 @@ static void HashInt( std::uint64_t &hash, int value ) {
 }
 
 static void HashBool( std::uint64_t &hash, bool value ) {
-	HashByte( hash, value ? 1u : 0u );
+	HashU32( hash, value ? 1u : 0u );
 }
 
 static void HashFloat( std::uint64_t &hash, float value ) {
@@ -53,13 +53,18 @@ static void HashFloat( std::uint64_t &hash, float value ) {
 static std::uint64_t HashName( const char *name ) {
 	std::uint64_t hash = HASH_OFFSET;
 	if ( name == NULL ) {
-		HashByte( hash, 0u );
+		HashU32( hash, 0u );
 		return hash;
 	}
-	for ( const unsigned char *cursor =
-			reinterpret_cast<const unsigned char *>( name ); *cursor != 0;
-			++cursor ) {
-		HashByte( hash, *cursor );
+	std::size_t remaining = std::strlen( name );
+	HashU64( hash, static_cast<std::uint64_t>( remaining ) + 1ull );
+	while ( remaining > 0 ) {
+		std::uint64_t word = 0;
+		const std::size_t bytes = remaining < sizeof( word ) ? remaining : sizeof( word );
+		std::memcpy( &word, name, bytes );
+		HashU64( hash, word );
+		name += bytes;
+		remaining -= bytes;
 	}
 	return hash;
 }
@@ -218,22 +223,19 @@ static bool GeometryStateMatches( const classicDeformGeometryState_t &a,
 
 static void HashGeometryState( std::uint64_t &hash,
 		const classicDeformGeometryState_t &state ) {
-	HashInt( hash, state.vertexCount );
-	HashInt( hash, state.indexCount );
-	HashInt( hash, state.ambientBytes );
-	HashInt( hash, state.indexBytes );
-	HashInt( hash, state.ambientTag );
-	HashInt( hash, state.indexTag );
-	HashInt( hash, state.lifetime );
-	HashBool( hash, state.captured );
-	HashBool( hash, state.hasAmbientCache );
-	HashBool( hash, state.hasIndexCache );
-	HashBool( hash, state.ambientCacheHasBacking );
-	HashBool( hash, state.indexCacheHasBacking );
-	HashBool( hash, state.hasClientVertexData );
-	HashBool( hash, state.hasClientIndexData );
-	HashBool( hash, state.hasPrimBatchMesh );
-	HashBool( hash, state.cacheStateValid );
+	const int flags = ( state.captured ? 1 : 0 )
+		| ( state.hasAmbientCache ? 2 : 0 )
+		| ( state.hasIndexCache ? 4 : 0 )
+		| ( state.ambientCacheHasBacking ? 8 : 0 )
+		| ( state.indexCacheHasBacking ? 16 : 0 )
+		| ( state.hasClientVertexData ? 32 : 0 )
+		| ( state.hasClientIndexData ? 64 : 0 )
+		| ( state.hasPrimBatchMesh ? 128 : 0 )
+		| ( state.cacheStateValid ? 256 : 0 );
+	HashPair( hash, state.vertexCount, state.indexCount );
+	HashPair( hash, state.ambientBytes, state.indexBytes );
+	HashPair( hash, state.ambientTag, state.indexTag );
+	HashPair( hash, state.lifetime, flags );
 }
 
 static bool MaterialIdentityMatches( const classicDeformRecord_t &record ) {
@@ -294,7 +296,7 @@ static std::uint64_t CaptureInputSemanticHash( const drawSurf_t *drawSurf ) {
 			HashFloat( hash, drawSurf->space->modelMatrix[ i ] );
 		}
 	} else {
-		HashByte( hash, 0u );
+		HashU32( hash, 0u );
 	}
 	if ( view != NULL ) {
 		for ( int i = 0; i < 3; ++i ) {
@@ -308,7 +310,7 @@ static std::uint64_t CaptureInputSemanticHash( const drawSurf_t *drawSurf ) {
 		}
 		HashBool( hash, view->isMirror );
 	} else {
-		HashByte( hash, 0u );
+		HashU32( hash, 0u );
 	}
 	return hash;
 }
@@ -482,7 +484,8 @@ static bool ValidateRecordInternal( const classicDeformRecord_t &record,
 
 static void SealRecord( classicDeformRecord_t &record ) {
 	record.semanticHash = R_ClassicDeformDomain_ComputeSemanticHash( record );
-	record.valid = ValidateRecordInternal( record, true );
+	record.valid = record.semanticHash != 0
+		&& ValidateRecordInternal( record, false );
 }
 
 } // namespace
@@ -610,25 +613,22 @@ std::uint64_t R_ClassicDeformDomain_ComputeSemanticHash(
 		const classicDeformRecord_t &record ) {
 	std::uint64_t hash = HASH_OFFSET;
 	HashU32( hash, CONTRACT_HASH_VERSION );
-	HashInt( hash, record.role );
-	HashInt( hash, record.kind );
-	HashInt( hash, record.outcome );
-	HashInt( hash, record.sourceMaterialIndex );
-	HashInt( hash, record.resultMaterialIndex );
+	HashPair( hash, record.role, record.kind );
+	HashPair( hash, record.outcome, record.parameterCount );
+	HashPair( hash, record.sourceMaterialIndex, record.resultMaterialIndex );
 	HashU64( hash, record.sourceMaterialNameHash );
 	HashU64( hash, record.resultMaterialNameHash );
 	HashU64( hash, record.deformDeclNameHash );
 	HashU64( hash, record.inputSemanticHash );
 	HashGeometryState( hash, record.sourceGeometry );
 	HashGeometryState( hash, record.resultGeometry );
-	HashInt( hash, record.parameterCount );
 	for ( int i = 0; i < CLASSIC_DEFORM_MAX_PARAMETERS; ++i ) {
 		HashInt( hash, record.parameterRegisters[ i ] );
 		HashFloat( hash, record.parameterValues[ i ] );
 	}
 	HashFloat( hash, record.flareScale );
-	HashBool( hash, record.parametersValid );
-	HashBool( hash, record.cpuFinalized );
+	HashU32( hash, ( record.parametersValid ? 1u : 0u )
+		| ( record.cpuFinalized ? 2u : 0u ) );
 	return hash;
 }
 
@@ -663,8 +663,14 @@ bool R_ClassicDeformDomain_RecordMatchesDrawSurf(
 
 bool R_ClassicDeformDomain_SameProvenance(
 		const classicDeformRecord_t &a, const classicDeformRecord_t &b ) {
-	return R_ClassicDeformDomain_ValidateRecord( a )
-		&& R_ClassicDeformDomain_ValidateRecord( b )
+	return R_ClassicDeformDomain_SameSealedProvenance( a, b )
+		&& R_ClassicDeformDomain_ValidateRecord( a )
+		&& R_ClassicDeformDomain_ValidateRecord( b );
+}
+
+bool R_ClassicDeformDomain_SameSealedProvenance(
+		const classicDeformRecord_t &a, const classicDeformRecord_t &b ) {
+	return a.valid && b.valid
 		&& a.frameToken == b.frameToken && a.semanticHash == b.semanticHash
 		&& a.role == b.role && a.kind == b.kind && a.outcome == b.outcome
 		&& a.cpuFinalized == b.cpuFinalized

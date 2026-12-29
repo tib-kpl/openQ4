@@ -27,8 +27,8 @@ required pipeline variants are obtained before HDR composition starts. The
 classic baked walker is suppressed only while the complete prepared HDR view
 owns its receivers; a rejected view follows the existing rendering path.
 
-The additional descriptor set holds the three grid atlases, their seven-vector
-metadata block and optional authored-probe records. It stays within the existing
+The additional descriptor set holds the three grid atlases, their metadata block
+(seven vectors for the grid, three for a portal blend) and optional authored-probe records. It stays within the existing
 eight-set device contract. Per-frame descriptor pools and immutable cache entries
 are reused only after their slot's fence completes. Image generations participate
 in cache identity. Grid residency advances once per view even when modern
@@ -49,14 +49,22 @@ The whole-view preparation above belongs to the laboratory's linear HDR scene
 it, a native PBR receiver composes its grid in its own environment pass, like
 the OpenGL owner (stage E of the
 [production-readiness plan](archive/2026-10-18/plans/2026-10-04-pbr-production-readiness.md)): the
-same grid contract (`VK_LightGrid_PrepareModern`) and shader, decoding each
-atlas sample to linear light and encoding the draw once into the frame. The
-classic grid pass skips every native PBR receiver (`VK_PBR_GridOwned`), so a
-grid adds its light once and never lights a PBR surface through its legacy
-diffuse stage; a receiver the grid contract declines keeps its environment
-pass alone, as on OpenGL. Classic receivers keep the classic grid pass.
-`gfxInfo` counts these draws as `production` on its `Vulkan baked lighting:`
-line.
+same shader, decoding each atlas sample to linear light and encoding the draw
+into the frame. The classic grid pass skips every native PBR receiver
+(`VK_PBR_GridOwned`), so a grid adds its light once and never lights a PBR
+surface through its legacy diffuse stage. Classic receivers keep the classic
+grid pass. `gfxInfo` counts these receivers as `production` on its
+`Vulkan baked lighting:` line.
+
+The receiver takes wider input than the prepared linear view. As on OpenGL
+(`RB_PrepareEnvironmentLightGrid`), `VK_LightGrid_PrepareReceiver` gives the
+view weapon the grid of the view's area, and a surface whose bounds reach an
+open portal two draws: its own grid and the neighbour's, weighted to one across
+the portal (`ModernBakedPortalWeight`, the same curve as `lightgrid_indirect.fs`).
+A large merged wall touches a portal somewhere in almost every map, so without
+the pair it would lose its grid light altogether: the classic pass has already
+left it alone. Both draws are prepared before either is submitted, and a surface
+keeps its own grid at full weight while the neighbour's atlases are missing.
 
 Paired with the OpenGL owner in the laboratory (`--production`), every one of
 the 24 stations agrees within one display value, metals and zero-AO surfaces

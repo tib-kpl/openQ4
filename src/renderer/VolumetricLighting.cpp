@@ -211,10 +211,10 @@ bool R_Volumetric_BuildLightRecord( const viewLight_t *vLight, float lightScale,
 			continue;
 		}
 		volumetricLightStage_t &out = record.stages[record.stageCount++];
-		out.image = stage->texture.image;
-		out.hasMatrix = stage->texture.hasMatrix;
+		out.image = vLight->profileImage != NULL ? vLight->profileImage : stage->texture.image;
+		out.hasMatrix = stage->texture.hasMatrix && vLight->profileImage == NULL;
 		idPlane planes[3] = { vLight->lightProject[0], vLight->lightProject[1], vLight->lightProject[2] };
-		if ( stage->texture.hasMatrix ) {
+		if ( out.hasMatrix ) {
 			// The texture matrix multiplies the S, T and Q texgen exactly as the
 			// interactions bake it (RB_BakeTextureMatrixIntoTexgen).
 			float m[16];
@@ -236,7 +236,7 @@ bool R_Volumetric_BuildLightRecord( const viewLight_t *vLight, float lightScale,
 		out.color[0] = color[0];
 		out.color[1] = color[1];
 		out.color[2] = color[2];
-		out.color[3] = 1.0f;
+		out.color[3] = R_LightDrawsByDirection( vLight ) ? 1.0f : 0.0f;
 	}
 	if ( record.stageCount == 0 ) {
 		return false;

@@ -51,6 +51,9 @@ static_assert( MODERN_SPECULAR_PROBE_FACE_POSITIVE_X == 0
 static modernGLShaderLibraryStats_t rg_modernGLShaderLibraryStats;
 static modernGLShaderProgramInfo_t rg_modernGLShaderPrograms[MODERN_GL_SHADER_MAX_PROGRAMS];
 static int rg_modernGLShaderProgramCount = 0;
+static bool rg_modernGLLightProfilesTried = false;
+static bool rg_modernGLLightProfilesReady = false;
+static bool rg_modernGLLightProfilesSelected = false;
 static renderBackendCaps_t rg_modernGLShaderLibraryLastCaps;
 static renderFeatureSet_t rg_modernGLShaderLibraryLastFeatures;
 static bool rg_modernGLShaderLibraryHasInitContext = false;
@@ -700,7 +703,7 @@ static void R_ModernGLShaderLibrary_BuildVertexSource( int glslVersion, modernGL
 		hasDrawRecords );
 }
 
-static void R_ModernGLShaderLibrary_BuildFragmentBody( int glslVersion, modernGLShaderProgramKind_t kind, char *buffer, int bufferSize ) {
+static void R_ModernGLShaderLibrary_BuildFragmentBody( int glslVersion, modernGLShaderProgramKind_t kind, bool lightProfiles, char *buffer, int bufferSize ) {
 	const int hasShaderStorage = glslVersion >= 430 ? 1 : 0;
 	const int hasImageLoadStore = glslVersion >= 430 ? 1 : 0;
 	const int hasDrawRecords = glslVersion >= 430 && kind != MODERN_GL_SHADER_DEFERRED_LIGHT_RESOLVE ? 1 : 0;
@@ -891,7 +894,10 @@ static void R_ModernGLShaderLibrary_BuildFragmentBody( int glslVersion, modernGL
 		hasDrawRecords,
 		materialTextureHeader );
 
-	const char *clusterHeader =
+	// A frame with a point light that has a photometric profile is drawn by
+	// programs of its own. All others leave the branches below out, so lights
+	// without a profile neither pay for them nor compile from a different text.
+	idStr clusterHeader =
 		// Bound only at storage, not within the BRDF or individual light sums.
 		// RGBA16F cannot represent radiance above 65504; Inf poisons post effects.
 		"vec3 ModernSceneReferredColor(vec3 color) {\n"
@@ -1146,7 +1152,20 @@ static void R_ModernGLShaderLibrary_BuildFragmentBody( int glslVersion, modernGL
 		"    }\n"
 		"    vec2 atlasUV = clamp(rawAtlasUV, rect.xy + halfTexel, rect.xy + rect.zw - halfTexel);\n"
 		"    return texture(uModernLightImageAtlas, atlasUV).rgb;\n"
-		"}\n"
+		"}\n";
+	if ( lightProfiles ) {
+		clusterHeader +=
+		"#define MODERN_CLUSTER_LIGHT_FLAG_BY_DIRECTION 65536\n"
+		"// A point light's photometric profile is addressed by the direction from\n"
+		"// the middle of its unit box, and its falloff by the distance from it\n"
+		"// (SampleLightProfileByDirection in material_interaction.fs).\n"
+		"vec3 ModernClusterLightBox(int lIdx, vec3 viewPosition) {\n"
+		"    vec4 p = vec4(viewPosition, 1.0);\n"
+		"    vec2 uv = vec2(dot(MODERN_LIGHT(lIdx).projectS, p), dot(MODERN_LIGHT(lIdx).projectT, p)) / dot(MODERN_LIGHT(lIdx).projectQ, p);\n"
+		"    return 2.0 * vec3(uv, dot(MODERN_LIGHT(lIdx).falloff, p)) - 1.0;\n"
+		"}\n";
+	}
+	clusterHeader +=
 		"vec3 ModernClusterProjectionColor(int lIdx, vec3 viewPosition) {\n"
 		"    vec4 p = vec4(viewPosition, 1.0);\n"
 		"    float q = dot(MODERN_LIGHT(lIdx).projectQ, p);\n"
@@ -1156,14 +1175,34 @@ static void R_ModernGLShaderLibrary_BuildFragmentBody( int glslVersion, modernGL
 		"    float inFrustum = inside.x * inside.y;\n"
 		"    vec4 projRect = MODERN_LIGHT(lIdx).projectionRect;\n"
 		"    if (!ModernClusterAtlasRectValid(projRect)) { return vec3(inFrustum); }\n"
-		"    int lflags = int(floor(MODERN_LIGHT(lIdx).flags.x + 0.5));\n"
+		"    int lflags = int(floor(MODERN_LIGHT(lIdx).flags.x + 0.5));\n";
+	if ( lightProfiles ) {
+		clusterHeader +=
+		"    if ((lflags & MODERN_CLUSTER_LIGHT_FLAG_BY_DIRECTION) != 0) {\n"
+		"        vec3 box = ModernClusterLightBox(lIdx, viewPosition);\n"
+		"        float around = (box.x != 0.0 || box.y != 0.0) ? atan(box.y, box.x) : 0.0;\n"
+		"        float down = atan(length(box.xy), -box.z);\n"
+		"        vec2 angles = vec2(around * 0.15915494309 + 0.5, down * 0.31830988618);\n"
+		"        return ModernClusterSampleLightAtlas(projRect, angles * 0.99609375 + 0.001953125);\n"
+		"    }\n";
+	}
+	clusterHeader +=
 		"    return ModernClusterSampleLightAtlasMode(projRect, uv, lflags, MODERN_CLUSTER_LIGHT_FLAG_PROJ_CLAMP_TO_ZERO, MODERN_CLUSTER_LIGHT_FLAG_PROJ_REPEAT);\n"
 		"}\n"
 		"vec3 ModernClusterFalloffColor(int lIdx, vec3 viewPosition, float radialFallback) {\n"
 		"    vec4 fallRect = MODERN_LIGHT(lIdx).falloffRect;\n"
 		"    if (!ModernClusterAtlasRectValid(fallRect)) { return vec3(radialFallback); }\n"
 		"    float s = dot(MODERN_LIGHT(lIdx).falloff, vec4(viewPosition, 1.0));\n"
-		"    int lflags = int(floor(MODERN_LIGHT(lIdx).flags.x + 0.5));\n"
+		"    int lflags = int(floor(MODERN_LIGHT(lIdx).flags.x + 0.5));\n";
+	if ( lightProfiles ) {
+		clusterHeader +=
+		"    if ((lflags & MODERN_CLUSTER_LIGHT_FLAG_BY_DIRECTION) != 0) {\n"
+		"        float radius = length(ModernClusterLightBox(lIdx, viewPosition));\n"
+		"        if (radius >= 1.0) { return vec3(0.0); }\n"
+		"        s = 0.5 + 0.5 * radius;\n"
+		"    }\n";
+	}
+	clusterHeader +=
 		"    return ModernClusterSampleLightAtlasMode(fallRect, vec2(s, 0.5), lflags, MODERN_CLUSTER_LIGHT_FLAG_FALLOFF_CLAMP_TO_ZERO, MODERN_CLUSTER_LIGHT_FLAG_FALLOFF_REPEAT);\n"
 		"}\n"
 		"float ModernClusterFogDensity(int lIdx, vec3 viewPosition) {\n"
@@ -2302,7 +2341,7 @@ static void R_ModernGLShaderLibrary_BuildFragmentBody( int glslVersion, modernGL
 			"}\n",
 			glslVersion,
 			hasShaderStorage,
-			clusterHeader,
+			clusterHeader.c_str(),
 			shadowPolicyHeader );
 		return;
 	}
@@ -2421,7 +2460,7 @@ static void R_ModernGLShaderLibrary_BuildFragmentBody( int glslVersion, modernGL
 			hasShaderStorage,
 			earlyZDecl,
 			sharedHeader,
-			clusterHeader,
+			clusterHeader.c_str(),
 			shadowPolicyHeader,
 			modernLightGridGLSL,
 			isAlphaTest ? 1 : 0 );
@@ -2516,7 +2555,7 @@ static void R_ModernGLShaderLibrary_BuildFragmentBody( int glslVersion, modernGL
 			glslVersion,
 			hasShaderStorage,
 			sharedHeader,
-			clusterHeader,
+			clusterHeader.c_str(),
 			shadowPolicyHeader );
 		return;
 	}
@@ -2611,8 +2650,8 @@ static void R_ModernGLShaderLibrary_BuildFragmentBody( int glslVersion, modernGL
 		glslVersion );
 }
 
-static void R_ModernGLShaderLibrary_BuildFragmentSource( int glslVersion, modernGLShaderProgramKind_t kind, char *buffer, int bufferSize ) {
-	R_ModernGLShaderLibrary_BuildFragmentBody( glslVersion, kind, buffer, bufferSize );
+static void R_ModernGLShaderLibrary_BuildFragmentSource( int glslVersion, modernGLShaderProgramKind_t kind, bool lightProfiles, char *buffer, int bufferSize ) {
+	R_ModernGLShaderLibrary_BuildFragmentBody( glslVersion, kind, lightProfiles, buffer, bufferSize );
 	// Embed the exact numerically tested scalar kernel. It must follow #version
 	// and precede every material/deferred entry point, including GLSL 3.30.
 	const char *body = strchr( buffer, '\n' );
@@ -3678,7 +3717,7 @@ static void R_ModernGLShaderLibrary_MarkKindReady( modernGLShaderProgramKind_t k
 }
 
 
-static bool R_ModernGLShaderLibrary_CreateProgram( int glslVersion, modernGLShaderProgramKind_t kind ) {
+static bool R_ModernGLShaderLibrary_CreateProgram( int glslVersion, modernGLShaderProgramKind_t kind, bool lightProfiles = false ) {
 	if ( rg_modernGLShaderProgramCount >= MODERN_GL_SHADER_MAX_PROGRAMS ) {
 		rg_modernGLShaderLibraryStats.failedProgramCount++;
 		return false;
@@ -3705,6 +3744,7 @@ static bool R_ModernGLShaderLibrary_CreateProgram( int glslVersion, modernGLShad
 	info.permutation.debugMode = descriptor->debugMode;
 	info.permutation.tier = static_cast<unsigned int>( glslVersion );
 	info.glslVersion = glslVersion;
+	info.lightProfiles = lightProfiles;
 	info.frameBlockIndex = -1;
 	info.modelViewProjectionLocation = -1;
 	info.modelViewMatrixLocation = -1;
@@ -3731,9 +3771,10 @@ static bool R_ModernGLShaderLibrary_CreateProgram( int glslVersion, modernGLShad
 	idStr::snPrintf(
 		info.name,
 		sizeof( info.name ),
-		"modern_%s_%d",
+		"modern_%s_%d%s",
 		ModernGLShaderProgramKind_Name( kind ),
-		glslVersion );
+		glslVersion,
+		lightProfiles ? "_lightProfiles" : "" );
 
 	char programContext[256];
 	idStr::snPrintf(
@@ -3765,7 +3806,7 @@ static bool R_ModernGLShaderLibrary_CreateProgram( int glslVersion, modernGLShad
 	vertexSource[0] = '\0';
 	fragmentSource[0] = '\0';
 	R_ModernGLShaderLibrary_BuildVertexSource( glslVersion, kind, vertexSource, sizeof( vertexSource ) );
-	R_ModernGLShaderLibrary_BuildFragmentSource( glslVersion, kind, fragmentSource, fragmentSourceSize );
+	R_ModernGLShaderLibrary_BuildFragmentSource( glslVersion, kind, lightProfiles, fragmentSource, fragmentSourceSize );
 	if ( vertexSource[0] == '\0' || fragmentSource[0] == '\0' ) {
 		common->Warning( "Modern GL shader source generation failed for '%s'", programContext );
 		rg_modernGLShaderLibraryStats.failedProgramCount++;
@@ -4013,6 +4054,9 @@ void R_ModernGLShaderLibrary_Shutdown( void ) {
 	}
 	memset( rg_modernGLShaderPrograms, 0, sizeof( rg_modernGLShaderPrograms ) );
 	rg_modernGLShaderProgramCount = 0;
+	rg_modernGLLightProfilesTried = false;
+	rg_modernGLLightProfilesReady = false;
+	rg_modernGLLightProfilesSelected = false;
 	R_ModernGLShaderLibrary_ResetStats();
 }
 
@@ -4039,11 +4083,11 @@ const modernGLShaderLibraryStats_t &R_ModernGLShaderLibrary_Stats( void ) {
 	return rg_modernGLShaderLibraryStats;
 }
 
-const modernGLShaderProgramInfo_t *R_ModernGLShaderLibrary_FindProgram( modernGLShaderProgramKind_t kind, int preferredGLSLVersion ) {
+static const modernGLShaderProgramInfo_t *R_ModernGLShaderLibrary_FindVariant( modernGLShaderProgramKind_t kind, int preferredGLSLVersion, bool lightProfiles ) {
 	const modernGLShaderProgramInfo_t *best = NULL;
 	for ( int i = 0; i < rg_modernGLShaderProgramCount; ++i ) {
 		const modernGLShaderProgramInfo_t &info = rg_modernGLShaderPrograms[i];
-		if ( info.kind != kind || !info.linked ) {
+		if ( info.kind != kind || !info.linked || info.lightProfiles != lightProfiles ) {
 			continue;
 		}
 		if ( info.glslVersion == preferredGLSLVersion ) {
@@ -4058,6 +4102,65 @@ const modernGLShaderProgramInfo_t *R_ModernGLShaderLibrary_FindProgram( modernGL
 		}
 	}
 	return best;
+}
+
+const modernGLShaderProgramInfo_t *R_ModernGLShaderLibrary_FindProgram( modernGLShaderProgramKind_t kind, int preferredGLSLVersion ) {
+	// Only the kinds that evaluate lights have a program for light profiles.
+	const modernGLShaderProgramInfo_t *variant = rg_modernGLLightProfilesSelected
+		? R_ModernGLShaderLibrary_FindVariant( kind, preferredGLSLVersion, true ) : NULL;
+	return variant != NULL ? variant : R_ModernGLShaderLibrary_FindVariant( kind, preferredGLSLVersion, false );
+}
+
+/*
+==================
+R_ModernGLShaderLibrary_BuildLightProfiles
+
+The programs for light profiles, once per library.  While a level loads the
+loading screen is drawn in between, and asks for the ordinary programs.
+==================
+*/
+void R_ModernGLShaderLibrary_BuildLightProfiles( bool loading ) {
+	static const modernGLShaderProgramKind_t kinds[] = {
+		MODERN_GL_SHADER_FOG_BLEND, MODERN_GL_SHADER_DEFERRED_LIGHT_RESOLVE, MODERN_GL_SHADER_CLUSTERED_FORWARD_OPAQUE,
+		MODERN_GL_SHADER_CLUSTERED_FORWARD_ALPHA_TEST, MODERN_GL_SHADER_TRANSPARENT_FORWARD };
+	if ( rg_modernGLLightProfilesTried || !rg_modernGLShaderLibraryStats.available ) {
+		return;
+	}
+	rg_modernGLLightProfilesTried = true;
+	const int startMs = Sys_Milliseconds();
+	// The library is complete without these, so they do not count against it.
+	const int failedBefore = rg_modernGLShaderLibraryStats.failedProgramCount;
+	bool ready = true;
+	for ( const modernGLShaderProgramKind_t kind : kinds ) {
+		const modernGLShaderProgramInfo_t *ordinary = R_ModernGLShaderLibrary_FindVariant( kind, rg_modernGLShaderLibraryStats.highestGLSLVersion, false );
+		if ( ordinary == NULL || !R_ModernGLShaderLibrary_CreateProgram( ordinary->glslVersion, kind, true ) ) {
+			ready = false;
+			break;
+		}
+		if ( loading ) {
+			common->LoadingCheckpoint();
+		}
+	}
+	rg_modernGLShaderLibraryStats.failedProgramCount = failedBefore;
+	rg_modernGLLightProfilesReady = ready;
+	if ( ready ) {
+		common->Printf( "Modern GL shader library: built the light profile programs in %d ms\n", Sys_Milliseconds() - startMs );
+	} else {
+		common->Warning( "The modern GL path draws point lights without their photometric profiles: their programs did not build" );
+	}
+}
+
+/*
+==================
+R_ModernGLShaderLibrary_SelectLightProfiles
+
+Picks the programs FindProgram returns from here on.  False when this frame's
+lights have to do without a profile looked up by direction.
+==================
+*/
+bool R_ModernGLShaderLibrary_SelectLightProfiles( bool wanted ) {
+	rg_modernGLLightProfilesSelected = wanted && rg_modernGLLightProfilesReady;
+	return rg_modernGLLightProfilesSelected;
 }
 
 void R_ModernGLShaderLibrary_PrintGfxInfo( void ) {

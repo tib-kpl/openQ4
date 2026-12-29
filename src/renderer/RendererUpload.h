@@ -141,6 +141,8 @@ public:
 	void BeginFrame( int frameCount );
 	void EndFrame( void );
 	bool AllocFrameTemp( void *data, int bytes, int alignment, rendererUploadAllocation_t &allocation );
+	void *MapFrameTemp( int bytes, int alignment, rendererUploadAllocation_t &allocation );
+	bool UnmapFrameTemp( const rendererUploadAllocation_t &allocation );
 	bool AllocStaticBuffer( void *data, int bytes, bool indexBuffer, bool streamDraw, unsigned int &vbo );
 	void FreeStaticBuffer( unsigned int &vbo, int bytes, bool indexBuffer );
 	void RecordLegacyUpload( int bytes );
@@ -197,6 +199,12 @@ void R_RendererUpload_Shutdown( void );
 void R_RendererUpload_BeginFrame( int frameCount );
 void R_RendererUpload_EndFrame( void );
 bool R_RendererUpload_AllocFrameTemp( void *data, int bytes, int alignment, rendererUploadAllocation_t &allocation );
+// A range of the frame's stream for other threads to write. NULL when it does
+// not fit or the stream cannot be written directly; nothing is counted as
+// overflow then. The buffer must not be touched before Unmap, which returns
+// false when the driver has lost what was written.
+void *R_RendererUpload_MapFrameTemp( int bytes, int alignment, rendererUploadAllocation_t &allocation );
+bool R_RendererUpload_UnmapFrameTemp( const rendererUploadAllocation_t &allocation );
 bool R_RendererUpload_AllocStaticBuffer( void *data, int bytes, bool indexBuffer, bool streamDraw, unsigned int &vbo );
 void R_RendererUpload_FreeStaticBuffer( unsigned int &vbo, int bytes, bool indexBuffer );
 void R_RendererUpload_RecordLegacyUpload( int bytes );

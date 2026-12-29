@@ -127,6 +127,7 @@ RENDERER_VK_REQUIRED_SOURCES = (
     "renderer/Vulkan/vk_HDRScene.cpp",
     "renderer/Vulkan/vk_RayTracing.cpp",
     "renderer/Vulkan/vk_RayTracingPasses.cpp",
+    "renderer/Vulkan/vk_SurfaceBuffer.cpp",
 )
 
 RENDERER_VK_EXCLUDED_SOURCES = (
@@ -137,6 +138,7 @@ RENDERER_VK_EXCLUDED_SOURCES = (
     "src/renderer/draw_arb2.cpp",
     "src/renderer/draw_common.cpp",
     "src/renderer/draw_pbr.cpp",
+    "src/renderer/draw_surfacebuffer.cpp",
     "src/renderer/draw_volumetric.cpp",
     "src/renderer/tr_backend.cpp",
     "src/renderer/tr_render.cpp",
@@ -181,6 +183,7 @@ RENDERER_GLES_EXCLUDED_SOURCES = (
     "src/renderer/draw_arb2.cpp",
     "src/renderer/draw_common.cpp",
     "src/renderer/draw_pbr.cpp",
+    "src/renderer/draw_surfacebuffer.cpp",
     "src/renderer/draw_volumetric.cpp",
     "src/renderer/tr_render.cpp",
     "src/renderer/tr_rendertools.cpp",

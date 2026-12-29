@@ -12,7 +12,8 @@ The weapon wheel and map scripts use the same effect for players: while the
 wheel is open, your weapon stays raised, it and everything within about
 three metres stay sharp, the distance falls out of focus, and the crosshair
 hides; a screen you are using (a terminal, a door panel) stays sharp while
-the room behind it softens; cutscenes can pull focus between characters. That needs no cheats: the
+the room behind it softens; and the campaign's cutscenes keep whoever the shot
+is about in focus. That needs no cheats: the
 **Depth of Field** setting (Settings → Display → Effects, `r_depthOfField`, on
 from the Enhanced preset up) turns it on or off. With it off, the wheel blurs
 the whole scene as before.
@@ -73,7 +74,7 @@ One world unit counts as one inch.
 | `r_dofBladeRoundness` | 0.25 | Curves the blades, from straight (0) to round (1) |
 | `r_dofHighlights` | 1 | How strongly bright points bloom into bokeh discs |
 | `r_dofHighlightThreshold` | 0.7 | The brightness above which a point counts as a highlight |
-| `r_dofDebug` | 0 | Shows the blur instead of the picture: orange in front of the focus, blue behind, green in focus, and a white ring at the autofocus point |
+| `r_dofDebug` | 0 | Shows the blur instead of the picture: orange in front of the focus, blue behind, green in focus, and a white ring at the autofocus point. Works for the game's own focus too, without `r_dof 1` |
 
 Blur sizes follow the picture's height, so a shot looks the same at 1080p
 and 4K.
@@ -146,6 +147,18 @@ in any openQ4 script without a `scriptEvent` line and leave Quake 4's own
 scripts, and their saved games, unchanged. The state is kept in saved games.
 The player's Depth of Field setting decides whether it is drawn, and the
 console `r_dof` camera, when on, takes over from a script.
+
+Cutscenes need no script to have depth of field. While one of the map's
+cameras is showing, the game focuses on the character who is speaking, or
+else on the one the shot frames best, opens every new shot in focus, and
+follows a built-in list of directions for the campaign's own scenes. A
+script's `setDepthOfField` or `setDepthOfFieldFocus` takes over from it until
+`clearDepthOfField`. While testing a map:
+
+- `cinematicDofStatus` prints the camera, the subject in focus and the lens;
+  `g_cinematicDofDebug 2` marks the subjects it is choosing between.
+- `g_cinematicDof 0` turns the automatic focus off and leaves scripted focus
+  alone.
 
 ## Notes
 

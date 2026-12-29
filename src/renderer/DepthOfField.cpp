@@ -57,7 +57,7 @@ idCVar r_dofHighlights( "r_dofHighlights", "1", CVAR_RENDERER | CVAR_CHEAT | CVA
 idCVar r_dofHighlightThreshold( "r_dofHighlightThreshold", "0.7", CVAR_RENDERER | CVAR_CHEAT | CVAR_FLOAT,
 	"brightness above which a point counts as a highlight", 0.0f, 16.0f );
 idCVar r_dofDebug( "r_dofDebug", "0", CVAR_RENDERER | CVAR_CHEAT | CVAR_BOOL,
-	"show the circle of confusion instead of the image: orange in front of focus, blue behind, and a ring at the autofocus point" );
+	"show the circle of confusion of the r_dof camera or of the game's own depth of field instead of the image: orange in front of focus, blue behind, and a ring at the autofocus point" );
 idCVar r_dofFixedSamples( "r_dofFixedSamples", "0", CVAR_RENDERER | CVAR_CHEAT | CVAR_BOOL,
 	"1 = the game's depth of field (weapon wheel, focused screen, map scripts) takes its full sample count on every blurred pixel, as the r_dof camera does; the reference for comparing its spaced samples" );
 idCVar r_dofProfile( "r_dofProfile", "0", CVAR_RENDERER | CVAR_INTEGER,

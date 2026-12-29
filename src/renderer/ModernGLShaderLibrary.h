@@ -172,6 +172,7 @@ typedef struct modernGLShaderProgramInfo_s {
 	int							specularProbeAtlasLocation;
 	int							specularProbeBlockIndex;
 	bool						linked;
+	bool						lightProfiles;	// looks a point light's photometric profile up by direction
 	char						name[64];
 } modernGLShaderProgramInfo_t;
 
@@ -229,6 +230,8 @@ void R_ModernGLShaderLibrary_Shutdown( void );
 bool R_ModernGLShaderLibrary_Reload( void );
 const modernGLShaderLibraryStats_t &R_ModernGLShaderLibrary_Stats( void );
 const modernGLShaderProgramInfo_t *R_ModernGLShaderLibrary_FindProgram( modernGLShaderProgramKind_t kind, int preferredGLSLVersion );
+void R_ModernGLShaderLibrary_BuildLightProfiles( bool loading );
+bool R_ModernGLShaderLibrary_SelectLightProfiles( bool wanted );
 void R_ModernGLShaderLibrary_PrintGfxInfo( void );
 bool RendererModernGLShaderLibrary_RunSelfTest( void );
 

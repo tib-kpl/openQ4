@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include "FrontEndPrep.h"
 #include "../sound/sound.h"
 #include <vector>
 
@@ -830,6 +831,14 @@ bool R_EntityIndexInList( const idCVar &list, int index ) {
 	return false;
 }
 
+// What culling an entity or a light to the portals of an area takes on one
+// thread, and what the views so far have needed for all of theirs. Collecting
+// the pairs for a wave costs more than the culling of a small view.
+static const int PORTAL_ENTITY_CULL_NANOSECONDS = 36;
+static const int PORTAL_LIGHT_CULL_NANOSECONDS = 200;
+static int64 r_portalCullWork = 0;			// in this view
+static int64 r_portalCullExpected = 0;
+
 /*
 ===================
 AddAreaEntityRefs
@@ -899,6 +908,7 @@ void idRenderWorldLocal::AddAreaEntityRefs( int areaNum, const portalStack_t *ps
 		}
 
 		// cull reference bounds
+		r_portalCullWork += PORTAL_ENTITY_CULL_NANOSECONDS;
 		if ( CullEntityByPortals( entity, ps ) ) {
 			// we are culled out through this portal chain, but it might
 			// still be visible through others
@@ -1046,6 +1056,7 @@ void idRenderWorldLocal::AddAreaLightRefs( int areaNum, const portalStack_t *ps 
 		}
 
 		// cull frustum
+		r_portalCullWork += PORTAL_LIGHT_CULL_NANOSECONDS;
 		if ( !light->parms.globalLight && CullLightByPortals( light, ps ) ) {
 			// we are culled out through this portal chain, but it might
 			// still be visible through others
@@ -1316,7 +1327,8 @@ void idRenderWorldLocal::FindViewLightsAndEntities( void ) {
 		// note that the center of projection for flowing through portals may
 		// be a different point than initialViewAreaOrigin for subviews that
 		// may have the viewOrigin in a solid/invalid area
-		if ( R_ParallelFrontEndEnabled() ) {
+		r_portalCullWork = 0;
+		if ( R_FrontEndWave_WorthSharing( r_portalCullExpected ) ) {
 			static thread_local std::vector<portalAreaVisit_t> scratchVisits;
 			static thread_local std::vector<portalEntityCullItem_t> scratchEntityJobs;
 			static thread_local std::vector<portalLightCullItem_t> scratchLightJobs;
@@ -1426,9 +1438,10 @@ void idRenderWorldLocal::FindViewLightsAndEntities( void ) {
 				batch.items = entityJobs.data();
 				batch.cullMode = r_useCulling.GetInteger();
 				batch.disableCulling = R_ShouldDisableEntityCullingForLevelshot() || !r_useEntityCulling.GetBool();
-				if ( numEntityJobs >= 512 && !batch.disableCulling ) {
-					common->RunFrameParallelForNamed( numEntityJobs, R_ParallelCullEntitiesJob, &batch, 128, JOB_LANE_FOREGROUND, "PortalEntCull", JOB_TRACE_CAT_RENDER );
-				} else {
+				const int64 work = static_cast<int64>( numEntityJobs ) * PORTAL_ENTITY_CULL_NANOSECONDS;
+				r_portalCullWork += work;
+				if ( batch.disableCulling
+						|| !R_FrontEndWave_Run( "PortalEntCull", numEntityJobs, work, R_ParallelCullEntitiesJob, &batch ) ) {
 					idFrameJobContext inlineCtx = { &batch, 0, numEntityJobs, 0, 0 };
 					R_ParallelCullEntitiesJob( inlineCtx );
 				}
@@ -1441,9 +1454,10 @@ void idRenderWorldLocal::FindViewLightsAndEntities( void ) {
 				batch.items = lightJobs.data();
 				batch.viewOrigin = tr.viewDef->renderView.vieworg;
 				batch.lightCullMode = r_useLightCulling.GetInteger();
-				if ( numLightJobs >= 48 && batch.lightCullMode > 0 ) {
-					common->RunFrameParallelForNamed( numLightJobs, R_ParallelCullLightsJob, &batch, 16, JOB_LANE_FOREGROUND, "PortalLightCull", JOB_TRACE_CAT_RENDER );
-				} else {
+				const int64 work = static_cast<int64>( numLightJobs ) * PORTAL_LIGHT_CULL_NANOSECONDS;
+				r_portalCullWork += work;
+				if ( batch.lightCullMode <= 0
+						|| !R_FrontEndWave_Run( "PortalLightCull", numLightJobs, work, R_ParallelCullLightsJob, &batch ) ) {
 					idFrameJobContext inlineCtx = { &batch, 0, numLightJobs, 0, 0 };
 					R_ParallelCullLightsJob( inlineCtx );
 				}
@@ -1496,6 +1510,7 @@ void idRenderWorldLocal::FindViewLightsAndEntities( void ) {
 		} else {
 			FlowViewThroughPortals( tr.viewDef->renderView.vieworg, 5, tr.viewDef->frustum );
 		}
+		r_portalCullExpected = Max( r_portalCullWork, r_portalCullExpected / 2 );
 	}
 
 	if ( R_ShouldDisableEntityCullingForLevelshot() ) {

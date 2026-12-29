@@ -271,6 +271,15 @@ struct md5MeshSkinWork_t {
 	const idJointMat *			entJoints;
 	srfTriangles_t *			tri;
 	srfTriangles_t *			backTri;
+	const idMaterial *			shader;					// before any skin
+	bool						deriveFacePlanes;		// into planes tri already owns
+	bool						shadowOnly;				// positions for a model that is not drawn
+	// Streams the worker writes, in temporary memory of the vertex cache that
+	// the main thread reserved; NULL = left to the walk.
+	idDrawVert *				ambientStream;
+	shadowCache_t *				shadowStream;
+	int							ambientStreamOffset;
+	int							shadowStreamOffset;
 	bool						calculateTangents;
 	bool						gpuSkinningContractAttached;
 	bool						useNewSkinning;
@@ -380,8 +389,9 @@ public:
 	idRenderModel *				InstantiateShadowDynamicModel( const struct renderEntity_s *ent, const struct viewDef_s *view, idRenderModel *cachedModel );
 	void						AccumulateRefinementStats( int &refinedMeshes, int &patchMeshes, int &baseVerts, int &refinedVerts, int &baseTris, int &refinedTris, float &maxDisp ) const;
 	bool						IsPurgedModel( void ) const { return purged; }
+	int							NumMeshVerts( void ) const;
 	bool						HasSkinSpaceToLocalMats( void ) const { return skinSpaceToLocalMats.Num() == joints.Num() && joints.Num() > 0; }
-	bool						PrepareParallelSurfaces( const struct renderEntity_s *ent, const struct viewEntity_s *vEnt, const idJointMat *entJoints, bool gpuJointPaletteReady, idRenderModelStatic *staticModel, idList<md5MeshSkinWork_t> &outMeshWork );
+	bool						PrepareParallelSurfaces( const struct renderEntity_s *ent, const struct viewEntity_s *vEnt, const idJointMat *entJoints, bool gpuJointPaletteReady, bool shadowOnly, idRenderModelStatic *staticModel, idList<md5MeshSkinWork_t> &outMeshWork );
 	void						FinalizeParallelSurfaces( idRenderModelStatic *staticModel, const md5MeshSkinWork_t *meshWork, int numMeshWork ) const;
 
 private:

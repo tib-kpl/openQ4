@@ -53,6 +53,8 @@ struct rtSceneLight_t {
 	const idMaterial *			lightShader;
 	const float *				shaderRegisters;
 	idImage *					falloffImage;
+	idImage *					profileImage;			// as in viewLight_t
+	bool						profileByDirection;
 	bool						pointLight;
 	bool						parallel;
 	bool						noShadows;

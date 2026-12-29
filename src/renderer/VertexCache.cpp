@@ -677,37 +677,10 @@ vertCache_t *idVertexCache::AllocFrameTemp( void *data, int size, bool indexBuff
 	rendererUploadAllocation_t uploadAllocation;
 	const int alignment = indexBuffer ? 4 : 16;
 	if ( R_RendererUpload_AllocFrameTemp( data, size, alignment, uploadAllocation ) ) {
-		if ( freeDynamicHeaders.next == &freeDynamicHeaders ) {
-			for ( int i = 0; i < EXPAND_HEADERS; i++ ) {
-				block = headerAllocator.Alloc();
-				memset( block, 0, sizeof( *block ) );
-				block->next = freeDynamicHeaders.next;
-				block->prev = &freeDynamicHeaders;
-				block->next->prev = block;
-				block->prev->next = block;
-			}
-		}
-
-		block = freeDynamicHeaders.next;
-		block->next->prev = block->prev;
-		block->prev->next = block->next;
-		block->next = dynamicHeaders[listNum].next;
-		block->prev = &dynamicHeaders[listNum];
-		block->next->prev = block;
-		block->prev->next = block;
-
-		block->size = size;
-		block->tag = TAG_TEMP;
-		block->serial = 0;
-		block->snapshotSource = NULL;
-		block->indexBuffer = indexBuffer;
+		block = AllocDynamicHeader( size, indexBuffer );
 		block->offset = uploadAllocation.offset;
 		block->virtMem = NULL;
 		block->vbo = uploadAllocation.vbo;
-		dynamicAllocThisFrame += block->size;
-		dynamicCountThisFrame++;
-		block->user = NULL;
-		block->frameUsed = 0;
 		return block;
 	}
 
@@ -727,6 +700,41 @@ vertCache_t *idVertexCache::AllocFrameTemp( void *data, int size, bool indexBuff
 	}
 
 	// this data is just going on the shared dynamic list
+
+	block = AllocDynamicHeader( size, indexBuffer );
+	block->offset = legacyAllocThisFrame;
+	legacyAllocThisFrame += block->size;
+
+	// copy the data
+	block->virtMem = tempBuffers[listNum]->virtMem;
+	block->vbo = tempBuffers[listNum]->vbo;
+
+	if ( block->vbo ) {
+		const bool elementTarget = indexBuffer && glConfig.backendCaps.profile != RENDERER_CONTEXT_PROFILE_CORE;
+		const GLenum target = elementTarget ? GL_ELEMENT_ARRAY_BUFFER_ARB : GL_ARRAY_BUFFER_ARB;
+		if ( elementTarget ) {
+			BindIndexBuffer( block->vbo );
+		} else {
+			BindArrayBuffer( block->vbo );
+		}
+		glBufferSubDataARB( target, block->offset, (GLsizeiptrARB)size, data );
+	} else {
+		SIMDProcessor->Memcpy( (byte *)block->virtMem + block->offset, data, size );
+	}
+	R_RendererUpload_RecordLegacyUpload( size );
+
+	return block;
+}
+
+/*
+===========
+idVertexCache::AllocDynamicHeader
+
+A header for a part of this frame's temporary memory; the caller says where.
+===========
+*/
+vertCache_t *idVertexCache::AllocDynamicHeader( int size, bool indexBuffer ) {
+	vertCache_t	*block;
 
 	// if we don't have any remaining unused headers, allocate some more
 	if ( freeDynamicHeaders.next == &freeDynamicHeaders ) {
@@ -755,32 +763,85 @@ vertCache_t *idVertexCache::AllocFrameTemp( void *data, int size, bool indexBuff
 	block->serial = 0;
 	block->snapshotSource = NULL;
 	block->indexBuffer = indexBuffer;
-	block->offset = legacyAllocThisFrame;
-	legacyAllocThisFrame += block->size;
-	dynamicAllocThisFrame += block->size;
-	dynamicCountThisFrame++;
 	block->user = NULL;
 	block->frameUsed = 0;
-
-	// copy the data
-	block->virtMem = tempBuffers[listNum]->virtMem;
-	block->vbo = tempBuffers[listNum]->vbo;
-
-	if ( block->vbo ) {
-		const bool elementTarget = indexBuffer && glConfig.backendCaps.profile != RENDERER_CONTEXT_PROFILE_CORE;
-		const GLenum target = elementTarget ? GL_ELEMENT_ARRAY_BUFFER_ARB : GL_ARRAY_BUFFER_ARB;
-		if ( elementTarget ) {
-			BindIndexBuffer( block->vbo );
-		} else {
-			BindArrayBuffer( block->vbo );
-		}
-		glBufferSubDataARB( target, block->offset, (GLsizeiptrARB)size, data );
-	} else {
-		SIMDProcessor->Memcpy( (byte *)block->virtMem + block->offset, data, size );
-	}
-	R_RendererUpload_RecordLegacyUpload( size );
-
+	dynamicAllocThisFrame += size;
+	dynamicCountThisFrame++;
 	return block;
+}
+
+/*
+===========
+idVertexCache::OpenFrameTempBlock
+===========
+*/
+bool idVertexCache::OpenFrameTempBlock( int bytes, frameTempBlock_t &block ) {
+	memset( &block, 0, sizeof( block ) );
+	if ( bytes <= 0 || R_RenderThread_OnRenderThread() ) {
+		return false;
+	}
+	R_RenderThread_SyncFrontEnd( "vertex cache" );
+
+	rendererUploadAllocation_t allocation;
+	void *memory = R_RendererUpload_MapFrameTemp( bytes, 16, allocation );
+	if ( memory != NULL ) {
+		block.data = static_cast<byte *>( memory );
+		block.size = bytes;
+		block.vbo = allocation.vbo;
+		block.offset = allocation.offset;
+		block.mapped = allocation.mapRange;
+		return true;
+	}
+
+	// The legacy arena can be written directly where it is client memory.
+	const vertCache_t *arena = tempBuffers[listNum];
+	const int offset = ( legacyAllocThisFrame + 15 ) & ~15;
+	if ( R_RendererUpload_DynamicFrameBridgeAvailable() || arena->vbo != 0 || arena->virtMem == NULL
+			|| offset > frameBytes - bytes ) {
+		return false;
+	}
+	legacyAllocThisFrame = offset + bytes;
+	block.data = static_cast<byte *>( arena->virtMem ) + offset;
+	block.size = bytes;
+	block.virtMem = arena->virtMem;
+	block.offset = offset;
+	R_RendererUpload_RecordLegacyUpload( bytes );
+	return true;
+}
+
+/*
+===========
+idVertexCache::CloseFrameTempBlock
+===========
+*/
+bool idVertexCache::CloseFrameTempBlock( frameTempBlock_t &block ) {
+	bool kept = block.data != NULL;
+	if ( block.mapped ) {
+		rendererUploadAllocation_t allocation;
+		memset( &allocation, 0, sizeof( allocation ) );
+		allocation.vbo = block.vbo;
+		allocation.offset = block.offset;
+		allocation.size = block.size;
+		allocation.mapRange = true;
+		kept = R_RendererUpload_UnmapFrameTemp( allocation );
+		block.mapped = false;
+	}
+	block.data = NULL;
+	return kept;
+}
+
+/*
+===========
+idVertexCache::FrameTempInBlock
+===========
+*/
+vertCache_t *idVertexCache::FrameTempInBlock( const frameTempBlock_t &block, int offset, int bytes ) {
+	assert( block.data == NULL && !block.mapped && offset >= 0 && bytes > 0 && offset <= block.size - bytes );
+	vertCache_t *cache = AllocDynamicHeader( bytes, false );
+	cache->vbo = block.vbo;
+	cache->virtMem = block.virtMem;
+	cache->offset = block.offset + offset;
+	return cache;
 }
 
 /*

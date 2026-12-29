@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "tr_local.h"
 #include "EmissiveFillLights.h"
+#include "OcclusionCulling.h"
 #include "Model_local.h"
 
 #include <vector>
@@ -454,6 +455,7 @@ static void R_RenderWorld_FinalizeLoadedWorld( idRenderWorldLocal &world ) {
 	world.AddWorldModelEntities();
 	world.SetupLightGrid();
 	world.ClearPortalStates();
+	R_Occlusion_WorldLoaded( &world );
 }
 
 namespace {
@@ -1564,6 +1566,7 @@ void idRenderWorldLocal::FreeWorld() {
 	// during mass teardown)
 	R_ClearDrawSurfAreaMemo();
 	R_EmissiveFill_ClearCache();
+	R_Occlusion_WorldFreed( this );
 
 	// this will free all the lightDefs and entityDefs
 	FreeDefs();
@@ -2448,6 +2451,7 @@ bool idRenderWorldLocal::InitFromMap( const char *name ) {
 			AddWorldModelEntities();
 			SetupLightGrid();
 			ClearPortalStates();
+			R_Occlusion_WorldLoaded( this );
 			fileSystem->RecordLevelLoadResource(
 				LEVEL_LOAD_RESOURCE_WORLD,
 				hasMD5RProcCompanion

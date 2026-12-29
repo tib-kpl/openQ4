@@ -43,7 +43,10 @@ void main() {
 }
 )GLSL";
 
-static const char *modernClassicLightingFragment = R"GLSL(#version 330
+// A light is looked up by its planes, or by direction when its projection is a
+// point light's photometric profile. That is a second program, not a branch, so
+// the text that lights without a profile compile from does not depend on it.
+static const char *modernClassicLightingFragmentHead = R"GLSL(#version 330
 uniform vec4 uClassicParams[15];
 uniform sampler2D uBump;
 uniform sampler2D uFalloff;
@@ -67,8 +70,22 @@ void main() {
     float lambert = max(dot(texture(uNormalizationCube, vLight).rgb * 2.0 - 1.0, n), 0.0);
     float specular = clamp(dot(SafeNormalize(vHalf), n) * 4.0 - 3.0, 0.0, 1.0);
     specular = specular * specular * 2.0;
-    vec3 lighting = textureProj(uProjection, vProjection).rgb * texture(uFalloff, vec2(vFalloff, 0.5)).rgb * lambert;
-    vec3 diffuse = texture(uDiffuse, vDiffuseUV).rgb * uClassicParams[12].rgb;
+)GLSL";
+
+static const char *modernClassicLightingByPlane = R"GLSL(    vec3 lighting = textureProj(uProjection, vProjection).rgb * texture(uFalloff, vec2(vFalloff, 0.5)).rgb * lambert;
+)GLSL";
+
+// SampleLightProfileByDirection in material_interaction.fs
+static const char *modernClassicLightingByDirection = R"GLSL(    vec3 box = 2.0 * vec3(vProjection.xy / vProjection.w, vFalloff) - 1.0;
+    float radius = length(box);
+    float around = (box.x != 0.0 || box.y != 0.0) ? atan(box.y, box.x) : 0.0;
+    float down = atan(length(box.xy), -box.z);
+    vec2 angles = vec2(around * 0.15915494309 + 0.5, down * 0.31830988618);
+    vec3 lighting = radius >= 1.0 ? vec3(0.0) : textureLod(uProjection, angles * 0.99609375 + 0.001953125, 0.0).rgb
+        * textureLod(uFalloff, vec2(0.5 + 0.5 * radius, 0.5), 0.0).rgb * lambert;
+)GLSL";
+
+static const char *modernClassicLightingFragmentTail = R"GLSL(    vec3 diffuse = texture(uDiffuse, vDiffuseUV).rgb * uClassicParams[12].rgb;
     vec3 highlight = texture(uSpecular, vSpecularUV).rgb * uClassicParams[13].rgb * specular;
     out_Color = vec4((diffuse + highlight) * lighting * vColor, 0.0);
 }

@@ -54,6 +54,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "DepthOfFieldCore.h"
 #include "FilmicToneMapCore.h"
 #include "RasterSmoke.h"
+#include "SurfaceBuffer.h"
 #include "ARBHeatHazeDepthReject.h"
 
 #ifndef GL_FRAMEBUFFER_SRGB
@@ -1015,6 +1016,12 @@ static bool RB_LinkGLSLProgram( const char *name, const std::string &vertexBuffe
 	return true;
 }
 
+static std::string RB_PrependGLSLDefines( const std::string &source, const std::string &defines );
+
+// The light grid pass again, looking up along the occlusion field's bent
+// normals (RB_InitLightGridIndirectStage).
+static newShaderStage_t rbLightGridBentStage;
+
 bool R_ValidateGLSLProgram( newShaderStage_t *stage ) {
 	if ( !stage->glslProgram ) {
 		return false;
@@ -1044,6 +1051,9 @@ bool R_ValidateGLSLProgram( newShaderStage_t *stage ) {
 		stage->glslProgramValid = false;
 		common->Warning( "Couldn't find GLSL sources for program '%s'", stage->glslProgramName );
 		return false;
+	}
+	if ( stage == &rbLightGridBentStage ) {
+		fragmentBuffer = RB_PrependGLSLDefines( fragmentBuffer, "#define LIGHTGRID_BENT_NORMAL 1\n" );
 	}
 
 	bool linkedHere = false;
@@ -1987,8 +1997,27 @@ static int RB_HDRDebugViewValue( void ) {
 	return idMath::ClampInt( 0, 2, r_hdrDebugView.GetInteger() );
 }
 
+/*
+====================
+RB_ModernVisibleSceneTargetRequested
+
+A composed modern frame is display referred unless tone mapping or an HDR debug
+view keeps its linear range, and those ask for the scene target themselves. The
+frame then goes straight into the target ARB2 would use: no second full-screen
+target to fill and resolve, and every later blend clamps where ARB2's does.
+Composition can only address the window itself, so an eye texture, a platform
+framebuffer or a multisampled window still goes through the scene target.
+====================
+*/
 static bool RB_ModernVisibleSceneTargetRequested( void ) {
-	return R_ModernGLExecutor_ModernVisibleRequestedForPost() && r_hdrSceneTarget.GetBool();
+	if ( !R_ModernGLExecutor_ModernVisibleRequestedForPost() || !r_hdrSceneTarget.GetBool() ) {
+		return false;
+	}
+	return r_rendererModernSceneTarget.GetBool()
+		|| R_GetDefaultRenderTarget() != NULL
+		|| R_DefaultFramebufferHandle() != 0
+		|| R_DefaultFramebufferSamples() > 1
+		|| r_multiSamples.GetInteger() > 1;
 }
 
 static bool RB_HDRAutoExposureRequested( void ) {
@@ -2716,6 +2745,7 @@ enum rbLightGridUniformIndex_t {
 };
 
 static newShaderStage_t rbLightGridIndirectStage;
+static newShaderStage_t *rbLightGridStage = &rbLightGridIndirectStage;	// the one the pass draws with
 static bool rbLightGridIndirectStageInitialized = false;
 static bool rbLightGridDepthCompareAvailable = false;
 static int rbLightGridDepthCompareWidth = 0;
@@ -2794,6 +2824,7 @@ static void RB_InitLightGridIndirectStage( void ) {
 	idStr::Copynz( rbLightGridIndirectStage.shaderTextureNames[4], "uLightGridProbeAtlas", sizeof( rbLightGridIndirectStage.shaderTextureNames[4] ) );
 	idStr::Copynz( rbLightGridIndirectStage.shaderTextureNames[5], "uSceneDepth", sizeof( rbLightGridIndirectStage.shaderTextureNames[5] ) );
 
+	rbLightGridBentStage = rbLightGridIndirectStage;
 	rbLightGridIndirectStageInitialized = true;
 }
 
@@ -3064,6 +3095,8 @@ static const viewDef_t *rbSSAOFieldView = NULL;
 static int rbSSAOFieldFrame = -1;
 static int rbSSAOFieldWidth = 0;
 static int rbSSAOFieldHeight = 0;
+// The field came from the surface buffer and carries bent normals.
+static bool rbSSAOFieldBent = false;
 
 /*
 The occlusion target (RB_DrawSSAOOcclusion): the raw AO of every view pixel,
@@ -3112,6 +3145,12 @@ bool RB_SSAOIndirectField( idImage **image, float invSize[2] ) {
 	invSize[0] = 1.0f / static_cast<float>( rbSSAOFieldWidth );
 	invSize[1] = 1.0f / static_cast<float>( rbSSAOFieldHeight );
 	return true;
+}
+
+// The same field where its b and a hold a bent normal (surface_ao.fs FieldMain):
+// ambient lookups of the view may follow it.
+bool RB_SSAOBentNormalField( idImage **image, float invSize[2] ) {
+	return rbSSAOFieldBent && RB_SSAOIndirectField( image, invSize );
 }
 
 static bool RB_SSAORequestedForCurrentView( void ) {
@@ -3682,6 +3721,7 @@ fragment reads it at gl_FragCoord.
 static void RB_PrepareSSAOIndirectField( void ) {
 	rbSSAOFieldFrame = -1;
 	rbSSAOFieldView = NULL;
+	rbSSAOFieldBent = false;
 	if ( rbSSAOIndirectView != backEnd.viewDef || rbSSAOWorldDepthFrame != backEnd.frameCount
 			|| rbSSAOWorldDepthView != backEnd.viewDef
 			|| rbSSAOWorldDepthImage == NULL || rbSSAOClassicDepthImage == NULL || backEnd.renderTexture == NULL ) {
@@ -7927,7 +7967,9 @@ static bool RB_DrawTemporalResolvePass( const resolveTemporalPresentationCommand
 	glUniform4fvARB( rbTemporalResolveUniforms[RB_TEMPORAL_UNIFORM_REACTIVE_REGION0], 1, reactiveRegions[0] );
 	glUniform4fvARB( rbTemporalResolveUniforms[RB_TEMPORAL_UNIFORM_REACTIVE_REGION1], 1, reactiveRegions[1] );
 	GLfloat screenEffects[8];
-	AdvancedScreenSpaceCore_Pack( command.advancedScreenSpace, screenEffects );
+	AdvancedScreenSpaceCore_Pack( RB_SurfaceBuffer_DrewReflections( command.viewDef )
+		? AdvancedScreenSpaceCore_WithoutReflections( command.advancedScreenSpace )
+		: command.advancedScreenSpace, screenEffects );
 	glUniform4fvARB( rbTemporalResolveUniforms[RB_TEMPORAL_UNIFORM_SCREEN_EFFECTS0], 1,
 		screenEffects );
 	glUniform4fvARB( rbTemporalResolveUniforms[RB_TEMPORAL_UNIFORM_SCREEN_EFFECTS1], 1,
@@ -10520,7 +10562,7 @@ static void RB_DestroyPostProcessRenderTexture( idRenderTexture *&renderTexture 
 
 static void RB_FreeBuiltinMaterialGLSLPrograms() {
 	newShaderStage_t *stages[] = {
-		&rbLightGridIndirectStage, &rbPlayerRimlightStage, &rbPlayerOutlineStage,
+		&rbLightGridIndirectStage, &rbLightGridBentStage, &rbPlayerRimlightStage, &rbPlayerOutlineStage,
 		&rbCelOutlineStage, &rbSSAOStage, &rbMotionBlurStage, &rbMotionVectorStage,
 		&rbBloomExtractStage, &rbBloomDownsampleStage, &rbBloomBlurStage,
 		&rbHDRLuminanceStage, &rbBloomCompositeStage, &rbResolutionScaleStage,
@@ -10552,6 +10594,8 @@ void RB_ShutdownScenePostProcess( void ) {
 	// REN-26: release reactive decal surface mask FBO and builtin GLSL programs.
 	extern void RB_FreeDecalSurfaceResources( void );
 	RB_FreeDecalSurfaceResources();
+	extern void RB_SurfaceBuffer_Shutdown( void );
+	RB_SurfaceBuffer_Shutdown();
 	RB_ResetBackendTemporalHistory( true );
 	rbTemporalResolveHistoryWriteFrame = -1;
 	rbTemporalResolveHistoryWriteTarget = NULL;
@@ -11789,8 +11833,10 @@ static void RB_RestoreAfterSSAOWorldDepthCapture( void ) {
 	backEnd.glState.forceGlState = true;
 }
 
+// A surface shaded from an automatic material keeps the classic composite: it
+// stands in for a stock surface, and stock surfaces lose direct light too.
 static bool RB_SSAONativePBRSurface( const drawSurf_t *surf ) {
-	return surf->material->HasPBR() && RB_GLPBR_SurfaceOwned( surf );
+	return surf->material->HasAuthoredPBR() && RB_GLPBR_SurfaceOwned( surf );
 }
 
 static bool RB_SSAOClassicWorldDepthSurfFilter( const drawSurf_t *surf ) {
@@ -11951,6 +11997,128 @@ static void RB_RestoreViewStateWithoutClear( void ) {
 	}
 	backEnd.glState.faceCulling = -1;
 	GL_Cull( CT_FRONT_SIDED );
+}
+
+/*
+===============================================================================
+
+What the surface buffer's owner (draw_surfacebuffer.cpp) needs of this file.
+
+===============================================================================
+*/
+
+bool RB_SurfaceBufferHost_LinkProgram( const char *name, const char *defines,
+		GLhandleARB &program, GLhandleARB &vertexShader, GLhandleARB &fragmentShader ) {
+	idStr vertexPath, fragmentPath;
+	std::string vertexSource, fragmentSource;
+	if ( !R_FindGLSLSourcePair( name, vertexPath, fragmentPath, vertexSource, fragmentSource ) ) {
+		common->Warning( "Couldn't find GLSL sources for program '%s'", name );
+		return false;
+	}
+	return RB_LinkGLSLProgram( name, vertexSource,
+		RB_PrependGLSLDefines( fragmentSource, defines != NULL ? defines : "" ), program, vertexShader, fragmentShader );
+}
+
+bool RB_SurfaceBufferHost_DrawCaches( const drawSurf_t *surf ) {
+	return RB_EnsurePackedClassicDrawCaches( surf, true, true );
+}
+
+void RB_SurfaceBufferHost_BeginFullscreen( int width, int height ) {
+	RB_BeginFullscreenPostProcessPass( 0, 0, width, height );
+}
+
+void RB_SurfaceBufferHost_DrawFullscreen( void ) {
+	RB_DrawFullscreenPostProcessQuadUnitUV();
+}
+
+void RB_SurfaceBufferHost_EndFullscreen( void ) {
+	RB_EndFullscreenPostProcessPass();
+}
+
+// Back to the view, as its depth fill left it.
+void RB_SurfaceBufferHost_RestoreView( idRenderTexture *sceneTarget ) {
+	backEnd.renderTexture = sceneTarget;
+	if ( sceneTarget != NULL ) {
+		sceneTarget->MakeCurrent();
+	} else {
+		idRenderTexture::BindNull();
+		R_SetDefaultDrawAndReadBuffers();
+	}
+	GL_SelectTexture( 0 );
+	glEnableClientState( GL_VERTEX_ARRAY );
+	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
+	glEnable( GL_SCISSOR_TEST );
+	glColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	backEnd.glState.forceGlState = true;
+	RB_RestoreViewStateWithoutClear();
+	if ( backEnd.viewDef->viewEntitys ) {
+		glEnable( GL_STENCIL_TEST );
+	}
+	backEnd.glState.forceGlState = true;
+	backEnd.currentSpace = NULL;
+	RB_SetSurfaceWinding( NULL );
+}
+
+// The view's depths, viewport-sized: the world without the view weapon and
+// other models the snapshot leaves out, everything, and the classic surfaces
+// alone where native PBR split them (else NULL).
+bool RB_SurfaceBufferHost_Depths( int viewWidth, int viewHeight, idImage *&world, idImage *&finished, idImage *&classic ) {
+	finished = RB_EnsureSSAODepthScratchImage( rbSSAOFinalDepthImage, "_ssaoFinalDepth", viewWidth, viewHeight );
+	if ( finished == NULL ) {
+		return false;
+	}
+	finished->CopyDepthbuffer( backEnd.viewDef->viewport.x1, backEnd.viewDef->viewport.y1, viewWidth, viewHeight );
+	world = finished;
+	classic = NULL;
+	if ( rbSSAOWorldDepthFrame == backEnd.frameCount && rbSSAOWorldDepthView == backEnd.viewDef
+			&& rbSSAOWorldDepthWidth == viewWidth && rbSSAOWorldDepthHeight == viewHeight && rbSSAOWorldDepthImage != NULL ) {
+		RB_ResolveSSAOWorldDepth();
+		world = rbSSAOWorldDepthImage;
+		classic = rbSSAOIndirectView == backEnd.viewDef ? rbSSAOClassicDepthImage : NULL;
+	}
+	return true;
+}
+
+idRenderTexture *RB_SurfaceBufferHost_FieldTarget( int width, int height ) {
+	return RB_EnsureSSAOFieldTarget( width, height ) ? rbSSAOFieldRenderTexture : NULL;
+}
+
+void RB_SurfaceBufferHost_PublishField( int width, int height, bool bent ) {
+	rbSSAOFieldWidth = width;
+	rbSSAOFieldHeight = height;
+	rbSSAOFieldFrame = backEnd.frameCount;
+	rbSSAOFieldView = backEnd.viewDef;
+	rbSSAOFieldBent = bent;
+}
+
+idImage *RB_SurfaceBufferHost_FieldImage( void ) {
+	return RB_SSAOFieldValid() ? rbSSAOFieldImage : NULL;
+}
+
+// The view as it is lit so far; NULL where the scene is the copy's own image.
+idImage *RB_SurfaceBufferHost_CopyScene( int viewWidth, int viewHeight ) {
+	idImage *copy = globalImages->currentRenderImage;
+	if ( copy == NULL || ( backEnd.renderTexture != NULL && backEnd.renderTexture->GetNumColorImages() > 0
+			&& backEnd.renderTexture->GetColorImage( 0 ) == copy ) ) {
+		return NULL;
+	}
+	RB_CaptureCurrentRenderImage( viewWidth, viewHeight );
+	return copy;
+}
+
+// The buffer went off: the field target too, which RB_PrepareSSAOIndirectField
+// makes again for a view that needs one.
+void RB_SurfaceBufferHost_ReleaseField( void ) {
+	RB_DestroyPostProcessRenderTexture( rbSSAOFieldRenderTexture );
+	if ( rbSSAOFieldImage != NULL ) {
+		rbSSAOFieldImage->PurgeImage();
+		rbSSAOFieldImage = NULL;
+	}
+	rbSSAOFieldView = NULL;
+	rbSSAOFieldFrame = -1;
+	rbSSAOFieldWidth = 0;
+	rbSSAOFieldHeight = 0;
+	rbSSAOFieldBent = false;
 }
 
 /*
@@ -17507,13 +17675,13 @@ static bool RB_STD_DrawLightGridAlbedoStage( const drawSurf_t *surf, const shade
 	} else {
 		glTexCoordPointer( 2, GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, st ) ) );
 	}
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_BUMP_MATRIX_S], 1, bumpMatrix[0].ToFloatPtr() );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_BUMP_MATRIX_T], 1, bumpMatrix[1].ToFloatPtr() );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_DIFFUSE_MATRIX_S], 1, diffuseMatrix[0].ToFloatPtr() );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_DIFFUSE_MATRIX_T], 1, diffuseMatrix[1].ToFloatPtr() );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_DIFFUSE_COLOR], 1, diffuseColor );
-	glUniform2fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_VERTEX_COLOR_PARAMS], 1, vertexColorParams );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_FLAT_DIFFUSE_PARAMS], 1, flatDiffuseParams.ToFloatPtr() );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_BUMP_MATRIX_S], 1, bumpMatrix[0].ToFloatPtr() );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_BUMP_MATRIX_T], 1, bumpMatrix[1].ToFloatPtr() );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_DIFFUSE_MATRIX_S], 1, diffuseMatrix[0].ToFloatPtr() );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_DIFFUSE_MATRIX_T], 1, diffuseMatrix[1].ToFloatPtr() );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_DIFFUSE_COLOR], 1, diffuseColor );
+	glUniform2fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_VERTEX_COLOR_PARAMS], 1, vertexColorParams );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_FLAT_DIFFUSE_PARAMS], 1, flatDiffuseParams.ToFloatPtr() );
 
 	GL_SelectTextureNoClient( 0 );
 	bumpImage->Bind();
@@ -17703,11 +17871,16 @@ static bool RB_STD_DrawLightGridSurface( const drawSurf_t *surf, const LightGrid
 		idMath::ClampFloat( 0.0f, 0.1f, r_lightGridDepthTolerance.GetFloat() ),
 		useDepthTextureCompare ? 1.0f : 0.0f
 	};
+	idImage *bentField = NULL;
+	float bentInvSize[2] = { 0.0f, 0.0f };
+	if ( rbLightGridStage == &rbLightGridBentStage ) {
+		RB_SSAOBentNormalField( &bentField, bentInvSize );
+	}
 	const float depthViewport[4] = {
 		backEnd.viewDef != NULL ? static_cast<float>( RB_TileOffsetX() + backEnd.viewDef->viewport.x1 ) : 0.0f,
 		backEnd.viewDef != NULL ? static_cast<float>( RB_TileOffsetY() + backEnd.viewDef->viewport.y1 ) : 0.0f,
-		0.0f,
-		0.0f
+		bentInvSize[0],
+		bentInvSize[1]
 	};
 	const float colorInfo[4] = {
 		idMath::ClampFloat( 0.25f, 4.0f, r_lightGridIrradianceGamma.GetFloat() ),
@@ -17754,24 +17927,24 @@ static bool RB_STD_DrawLightGridSurface( const drawSurf_t *surf, const LightGrid
 	glTexCoordPointer( 3, GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, DRAWVERT_TANGENT1_OFFSET ) );
 	GL_SelectTexture( 0 );
 
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_MODEL_MATRIX_ROW0], 1, row0 );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_MODEL_MATRIX_ROW1], 1, row1 );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_MODEL_MATRIX_ROW2], 1, row2 );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_LIGHTGRID_ORIGIN], 1, lightGridOrigin );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_LIGHTGRID_SIZE], 1, lightGridSize );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_LIGHTGRID_BOUNDS], 1, lightGridBounds );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_ATLAS_INFO], 1, atlasInfo );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_VISIBILITY_INFO], 1, visibilityInfo );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_PROBE_INFO], 1, probeInfo );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_BLEND_INFO], 1, blendInfo );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_PORTAL_PLANE], 1, portalPlane );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_PORTAL_BOUNDS_MIN], 1, portalBoundsMin );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_PORTAL_BOUNDS_MAX], 1, portalBoundsMax );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_DEBUG_INFO], 1, debugInfo );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_DEPTH_INFO], 1, depthInfo );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_DEPTH_VIEWPORT], 1, depthViewport );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_COLOR_INFO], 1, colorInfo );
-	glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_FLAT_DIFFUSE_PARAMS], 1, flatDiffuseParams.ToFloatPtr() );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_MODEL_MATRIX_ROW0], 1, row0 );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_MODEL_MATRIX_ROW1], 1, row1 );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_MODEL_MATRIX_ROW2], 1, row2 );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_LIGHTGRID_ORIGIN], 1, lightGridOrigin );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_LIGHTGRID_SIZE], 1, lightGridSize );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_LIGHTGRID_BOUNDS], 1, lightGridBounds );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_ATLAS_INFO], 1, atlasInfo );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_VISIBILITY_INFO], 1, visibilityInfo );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_PROBE_INFO], 1, probeInfo );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_BLEND_INFO], 1, blendInfo );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_PORTAL_PLANE], 1, portalPlane );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_PORTAL_BOUNDS_MIN], 1, portalBoundsMin );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_PORTAL_BOUNDS_MAX], 1, portalBoundsMax );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_DEBUG_INFO], 1, debugInfo );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_DEPTH_INFO], 1, depthInfo );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_DEPTH_VIEWPORT], 1, depthViewport );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_COLOR_INFO], 1, colorInfo );
+	glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_FLAT_DIFFUSE_PARAMS], 1, flatDiffuseParams.ToFloatPtr() );
 
 	GL_SelectTextureNoClient( 2 );
 	irradianceImage->SetSamplerState( TF_LINEAR, TR_CLAMP );
@@ -17825,13 +17998,13 @@ static bool RB_STD_DrawLightGridSurface( const drawSurf_t *surf, const LightGrid
 			RB_GetFlatDiffuseParams( surf, representativeFlatDiffuseParams );
 		}
 
-		glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_BUMP_MATRIX_S], 1, identityMatrix[0].ToFloatPtr() );
-		glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_BUMP_MATRIX_T], 1, identityMatrix[1].ToFloatPtr() );
-		glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_DIFFUSE_MATRIX_S], 1, albedoBinding.matrix[0].ToFloatPtr() );
-		glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_DIFFUSE_MATRIX_T], 1, albedoBinding.matrix[1].ToFloatPtr() );
-		glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_DIFFUSE_COLOR], 1, albedoBinding.color );
-		glUniform2fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_VERTEX_COLOR_PARAMS], 1, albedoBinding.vertexColorParams );
-		glUniform4fvARB( rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_FLAT_DIFFUSE_PARAMS], 1, representativeFlatDiffuseParams.ToFloatPtr() );
+		glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_BUMP_MATRIX_S], 1, identityMatrix[0].ToFloatPtr() );
+		glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_BUMP_MATRIX_T], 1, identityMatrix[1].ToFloatPtr() );
+		glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_DIFFUSE_MATRIX_S], 1, albedoBinding.matrix[0].ToFloatPtr() );
+		glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_DIFFUSE_MATRIX_T], 1, albedoBinding.matrix[1].ToFloatPtr() );
+		glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_DIFFUSE_COLOR], 1, albedoBinding.color );
+		glUniform2fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_VERTEX_COLOR_PARAMS], 1, albedoBinding.vertexColorParams );
+		glUniform4fvARB( rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_FLAT_DIFFUSE_PARAMS], 1, representativeFlatDiffuseParams.ToFloatPtr() );
 
 		GL_SelectTexture( 0 );
 		if ( albedoBinding.stage != NULL && albedoBinding.stage->texture.texgen == TG_POT_CORRECTION && surf->dynamicTexCoords != NULL ) {
@@ -17849,7 +18022,7 @@ static bool RB_STD_DrawLightGridSurface( const drawSurf_t *surf, const LightGrid
 		}
 
 		GL_SelectTextureNoClient( 0 );
-		globalImages->flatNormalMap->Bind();
+		( bentField != NULL ? bentField : globalImages->flatNormalMap )->Bind();
 		GL_SelectTextureNoClient( 1 );
 		albedoBinding.image->Bind();
 
@@ -18103,10 +18276,17 @@ static void RB_PrepareLightGridDepthTexture( void ) {
 }
 
 static void RB_STD_BindLightGridProgram( void ) {
-	glUseProgramObjectARB( (GLhandleARB)rbLightGridIndirectStage.glslProgramObject );
-	for ( int i = 0; i < rbLightGridIndirectStage.numShaderTextures; i++ ) {
-		if ( rbLightGridIndirectStage.shaderTextureLocations[i] >= 0 ) {
-			glUniform1iARB( rbLightGridIndirectStage.shaderTextureLocations[i], i );
+	// Receiver-only submission lights every surface through a flat bump map,
+	// whose slot the occlusion field takes where it has bent normals.
+	idImage *field;
+	float invSize[2];
+	const bool bent = RB_LightGridUsesReceiverOnlySubmission( r_lightGridDebug.GetInteger() )
+		&& RB_SSAOBentNormalField( &field, invSize ) && R_ValidateGLSLProgram( &rbLightGridBentStage );
+	rbLightGridStage = bent ? &rbLightGridBentStage : &rbLightGridIndirectStage;
+	glUseProgramObjectARB( (GLhandleARB)rbLightGridStage->glslProgramObject );
+	for ( int i = 0; i < rbLightGridStage->numShaderTextures; i++ ) {
+		if ( rbLightGridStage->shaderTextureLocations[i] >= 0 ) {
+			glUniform1iARB( rbLightGridStage->shaderTextureLocations[i], i );
 		}
 	}
 }
@@ -18367,7 +18547,7 @@ static void RB_STD_LightGridIndirect( void ) {
 			"LightGrid receiver stats: frame %i debug=%i debugLoc=%i world considered=%i postSkip=%i noGrid=%i noAlbedo=%i grid=%i submitted=%i weaponGrid=%i weaponSubmitted=%i draw null=%i noAlb=%i cache=%i empty=%i noIrr=%i ensure=%i default=%i badAtlas=%i stageReject=%i stageSubmit=%i\n",
 			backEnd.frameCount,
 			r_lightGridDebug.GetInteger(),
-			rbLightGridIndirectStage.shaderParmLocations[RB_LIGHTGRID_UNIFORM_DEBUG_INFO],
+			rbLightGridStage->shaderParmLocations[RB_LIGHTGRID_UNIFORM_DEBUG_INFO],
 			worldConsidered,
 			worldPostSkipped,
 			worldNoGrid,
@@ -20786,8 +20966,14 @@ void	RB_STD_DrawView( void ) {
 	} else {
 		RB_STD_FillDepthBuffer( drawSurfs, numDrawSurfs );
 	}
+	// REN-23: with the surface buffer on, the occlusion field follows its
+	// normals; every view it declines keeps the field below.
+	extern bool RB_SurfaceBuffer_DrawView( drawSurf_t **drawSurfs, int numDrawSurfs, bool depthOwnedElsewhere );
+	const bool surfaceField = RB_SurfaceBuffer_DrawView( drawSurfs, numDrawSurfs, modernDepthSkipped );
 	if ( !modernDepthSkipped ) {
-		RB_PrepareSSAOIndirectField();
+		if ( !surfaceField ) {
+			RB_PrepareSSAOIndirectField();
+		}
 		RB_PrepareLightGridDepthTexture();
 	} else {
 		rbLightGridDepthCompareAvailable = false;
@@ -20965,6 +21151,10 @@ void	RB_STD_DrawView( void ) {
 
 	RB_RecordARB2InteractionBypassFramePhase( RENDERER_STARTUP_PHASE_ARB2_INTERACTION_BYPASS_FRAME_TAIL );
 
+	// The opaque scene's reflections from the surface buffer, under everything
+	// that hangs in the air before it.
+	(void)RB_SurfaceBuffer_DrawReflections();
+
 	// REN-09: the scattered light and the medium's attenuation over the
 	// opaque scene, before fog, blend lights and translucent surfaces.
 	RB_Volumetric_GL_Composite();
@@ -21019,6 +21209,8 @@ void	RB_STD_DrawView( void ) {
 
 	// Apply SSAO before bloom and tonemapping so indirect shadowing modulates the lit scene.
 	RB_STD_SSAO();
+	extern void RB_SurfaceBuffer_DrawDebug( void );
+	RB_SurfaceBuffer_DrawDebug();
 
 	// Depth of field before motion blur and bloom, as a camera would.
 	RB_STD_DepthOfField();

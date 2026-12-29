@@ -36,6 +36,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "RenderTexture.h"
 #include "GpuSkinning.h"
 #include "ClassicDeformDomain.h"
+#include "PointShadowSplitCore.h"
 #if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
 #include "../idlib/geometry/rvVertex.h"
 #endif
@@ -286,6 +287,12 @@ typedef struct viewLight_s {
 	int						shadowMapLODAlphaRejectedCount;
 	int						shadowMapLODTranslucentRejectedCount;
 	int						shadowMapCasterSignature;
+	// r_shadowMapPointFaceCache: the static casters that reach each cube face,
+	// [0] those of both ownerships (globalShadowMapCasters), [1] those of the
+	// GLOBAL map alone (localShadowMapCasters), and how many of
+	// shadowMapStaticCasterCount they hold. Zero while the cvar is off.
+	pointShadowFaceKeys_t	shadowMapFaceKeys[2];
+	int						shadowMapFaceKeyCasters;
 	int						shadowMapRejectedCasterReasons[SHADOWMAP_CASTER_REJECT_COUNT];
 	// A complete mapped receiver pass contains every parity-relevant stock
 	// stencil caster. A partial map remains usable only with the exact
@@ -334,7 +341,23 @@ typedef struct viewLight_s {
 	bool					noSpecular;
 	// True for transient front-end synthesized emissive fill lights (REN-25).
 	bool					isEmissiveFillLight;
+	// The image that stands in for the image and the texture matrix of every
+	// light stage while the material's light profile is drawn (LightProfiles.h),
+	// or NULL. With profileByDirection it is addressed by direction instead of
+	// by lightProject, which a caller has to support to use it.
+	idImage *				profileImage;
+	bool					profileByDirection;
 } viewLight_t;
+
+// The image one stage of a light is drawn with. A caller that knows only the
+// planar lookup passes false and gets the stage's own image for a light whose
+// profile is addressed by direction.
+ID_INLINE idImage *R_LightProfileImage( const viewLight_t *vLight, const bool canLookUpByDirection ) {
+	return vLight->profileImage != NULL && ( canLookUpByDirection || !vLight->profileByDirection ) ? vLight->profileImage : NULL;
+}
+ID_INLINE bool R_LightDrawsByDirection( const viewLight_t *vLight ) {
+	return vLight->profileImage != NULL && vLight->profileByDirection;
+}
 
 
 // a viewEntity is created whenever a idRenderEntityLocal is considered for inclusion
@@ -379,6 +402,10 @@ typedef struct viewEntity_s {
 	const idMaterial *	shaderRegisterMemoMaterials[16];
 	const float *		shaderRegisterMemoRegs[16];
 	int					numShaderRegisterMemos;
+
+	// the software occlusion stage found the entity hidden: it draws nothing
+	// itself, but what it casts is as it would be without that stage
+	bool				occluded;
 
 	// REN-16: per-view frame-allocated mask of software-occluded static world
 	// surfaces (1 = occluded from camera; shadow casting remains untouched).
@@ -537,6 +564,7 @@ typedef struct viewDef_s {
 	idFrustum			viewFrustum;
 
 	int					areaNum;				// -1 = not in a valid area
+	idImage *			roomCube;				// what the area looks like from its middle, NULL without a bake (SurfaceBuffer.h)
 
 	bool *				connectedAreas;
 	// An array in frame temporary memory that lists if an area can be reached without
@@ -1529,7 +1557,8 @@ bool R_PBRProbes_SettleRequested( void );
 void R_PBRProbes_SettleDone( void );
 extern idCVar r_pbrIBLIntensity;		// PBR analytic environment intensity
 extern idCVar r_pbrAnalyticEnvironment;	// laboratory: analytic studio environment under authored probes
-extern idCVar r_pbrInferFromLegacyMaterials;	// research-only classic-material inference
+extern idCVar r_pbrInferFromLegacyMaterials;	// automatic PBR for classic materials by rule (AutoPBR.h)
+extern idCVar r_pbrSidecarMaps;	// and by _orm/_rmao/_ao images beside the diffuse map
 extern idCVar r_bloom;					// enable bloom post-process
 extern idCVar r_bloomThreshold;			// bloom bright-pass threshold
 extern idCVar r_bloomSoftKnee;			// relative bloom soft threshold knee
@@ -1731,6 +1760,8 @@ const int SHARED_FAULT_INJECT_DETAIL = 9000;	// failure detail recorded for an i
 extern idCVar r_vkShadowFallbackTest;	// diagnostic-only forced Vulkan unshadowed receiver fallback
 extern idCVar r_rendererModernLightingParity;	// diagnostic override forcing lighting-ownership parity contracts proven
 extern idCVar r_rendererModernClassicShapes;	// REN-02 rollback mask for corridor-owned classic shapes
+extern idCVar r_rendererMaterialRecordReuse;	// keep compiled material records between modern frames
+extern idCVar r_rendererModernSceneTarget;	// always use the modern frame's intermediate light and scene targets
 const int MODERN_CLASSIC_SHAPE_STAGES = 1;	// stage transforms on cutouts and baked-light receivers
 const int MODERN_CLASSIC_SHAPE_STENCIL_SHADOWS = 2;	// stencil-shadowed lights
 const int MODERN_CLASSIC_SHAPE_OVERLAYS = 4;	// additive ambient overlay stages, drawn by ARB2 over the composed frame
@@ -1741,7 +1772,8 @@ const int MODERN_CLASSIC_SHAPE_SHADOW_MAPPED = 64;	// shadow-mapped lights drawn
 const int MODERN_CLASSIC_SHAPE_FOG_BLEND_OVERLAYS = 128;	// defer fog/blend lights after pre-fog overlays and unlit ambient surfaces
 const int MODERN_CLASSIC_SHAPE_BAKED_ORDER_DECALS = 256;	// defer baked light-grid pass after pre-fog modulating decals
 const int MODERN_CLASSIC_SHAPE_CLUSTERED_FORWARD = 512;	// evaluate eligible classic interactions in single-pass clustered forward+
-const int MODERN_CLASSIC_SHAPE_ALL = 1023;
+const int MODERN_CLASSIC_SHAPE_DEPTH_HACK = 1024;	// view weapons and entities that squash or offset their depth
+const int MODERN_CLASSIC_SHAPE_ALL = 2047;
 extern idCVar r_rendererOwnershipCompose;	// REN-02 step 5: compose the aggregate executor with the shared world domains
 extern idCVar r_rendererModernAutoPromote;	// allow gated default modern-visible promotion
 extern idCVar r_rendererPromotionEvidence;	// Phase 8 evidence token required before auto-promotion
@@ -1890,6 +1922,14 @@ void R_ShadowMapReceiverScanChanged( const idRenderLightLocal *lightDef, const c
 void R_ShadowMapReceiverScanPrintInfo( const bool reset );
 // sizes the projected atlas tiles of a finished view so its lights all fit (tr_light.cpp)
 void R_ShadowMapAssignAtlasTiles( viewDef_t *viewDef );
+// whether the view can lose lights and receivers without another light's shadow map changing
+bool R_ShadowMapViewHasRoom( const viewDef_t *viewDef );
+// whether this light is certain to draw its prelight volume if a surface in the view receives it
+bool R_LightDrawsPrelightVolume( viewLight_t *vLight );
+// the rectangle in which R_AddModelSurfaces is going to draw the entity
+idScreenRect R_EntityDrawnScissor( viewEntity_t *vEntity );
+// whether no light can be held to stencil shadows by this entity
+bool R_ShadowMapReceiverIsPlain( idRenderEntityLocal *def );
 // backend-published: shadow-map resources were successfully prepared this video generation (draw_arb2.cpp)
 bool RB_ShadowMapResourcesKnownGood( bool pointLight );
 // Whether every point pass of the next view is sure of a cube to render into.
@@ -1906,6 +1946,9 @@ extern idCVar r_shadowMapStencilFallbackViews;	// views without a failure before
 extern idCVar r_shadowMapPointCacheMegs;	// memory bound on those slots, MiB
 extern idCVar r_shadowMapPointCompose;	// 1 = compose live casters over a cached static cube
 extern idCVar r_shadowMapPointLayered;	// 1 = draw a point shadow cube as one layered target
+extern idCVar r_shadowMapPointSplit;	// 1 = sample the resident static cube in place beside a movers-only cube
+extern idCVar r_shadowMapPointSplitTier;	// power-of-two tiers the movers cube is smaller by (0..2)
+extern idCVar r_shadowMapPointFaceCache;	// 1 = a changed static caster re-renders only the cube faces it reaches
 extern idCVar r_shadowMapStaticCutouts;	// 1 = cutout casters with unchanging coverage are cached as static
 extern idCVar r_shadowMapCacheCSM;		// 1 = allow CSM/static cache reuse
 extern idCVar r_shadowMapAdaptiveResolution;	// 1 = adaptive per-light shadow resolution tiers (REN-18)
@@ -1939,6 +1982,7 @@ extern idCVar r_transparencyMaxLayers;		// per-tile ring buffer capacity (layers
 extern idCVar r_transparencyTileSize;		// screen-space tile size in pixels (16..256)
 extern idCVar r_transparencyMinTileCoverage;	// minimum tile coverage for ring-slot eviction (exempts tiny sparks/tracers)
 extern idCVar r_transparencyOpacityCutoff;	// conservative cumulative absorbing opacity threshold per tile (0.5..1.0)
+extern idCVar r_transparencyCapSkip;			// 0 = always cap, 1 = skip capping while its estimated saving does not repay its cost, 2 = never cap
 extern idCVar r_showTransparencyOverdraw;	// 0 = off, 1 = screen-tile heatmap overlay, 2 = periodic console telemetry
 extern idCVar r_enhancedMaterials;		// 1 = use enhanced GLSL interaction shading for stock materials when supported
 extern idCVar r_enhancedMaterialNormalScale;	// tangent-space normal XY scale when enhanced material shading is enabled
@@ -2023,6 +2067,7 @@ extern idCVar r_skipAmbient;			// bypasses all non-interaction drawing
 extern idCVar r_skipNewAmbient;			// bypasses all vertex/fragment program ambients
 extern idCVar r_forceAmbient;			// level of the ambient light added over the whole map
 const idMaterial *R_ForcedAmbientLightMaterial( void );	// that light's generated shader (RenderWorld.cpp)
+extern idCVar r_lightProfiles;
 // Opt-in auto-synthesized emissive-surface and in-world GUI fill lights (REN-25).
 extern idCVar r_emissiveFillLights;
 extern idCVar r_emissiveFillMaxLights;
@@ -2595,6 +2640,8 @@ bool R_CreateLightingCache( const idRenderEntityLocal *ent, const idRenderLightL
 void R_TouchVertexCache( struct vertCache_s *cache );
 void R_CreatePrivateShadowCache( srfTriangles_t *tri );
 void R_CreateVertexProgramShadowCache( srfTriangles_t *tri );
+// Forgets shadow vertices that were in the temporary memory of an earlier frame.
+void R_DropExpiredShadowCache( srfTriangles_t *tri );
 
 /*
 ============================================================
@@ -2679,8 +2726,11 @@ void RB_RenderDrawSurfChainWithFunction( const drawSurf_t *drawSurfs,
 void RB_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs );
 void RB_LoadShaderTextureMatrix( const float *shaderRegisters, const textureStage_t *texture );
 void RB_GetShaderTextureMatrix( const float *shaderRegisters, const textureStage_t *texture, float matrix[16] );
-void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void (*DrawInteraction)(const drawInteraction_t *) );
-void RB_CreateSingleDrawInteractionsFiltered( const drawSurf_t *surf, void (*DrawInteraction)(const drawInteraction_t *), drawInteractionStageFilter_t StageFilter );
+// profileByDirection: DrawInteraction looks a light's profile up by direction
+// where drawInteraction_t::localLightOrigin[3] is 1. A caller that does not gets
+// the authored images of such a light.
+void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void (*DrawInteraction)(const drawInteraction_t *), bool profileByDirection = false );
+void RB_CreateSingleDrawInteractionsFiltered( const drawSurf_t *surf, void (*DrawInteraction)(const drawInteraction_t *), drawInteractionStageFilter_t StageFilter, bool profileByDirection = false );
 void R_SetDrawInteraction( const shaderStage_t *surfaceStage, const float *surfaceRegs,
 						  idImage **image, idVec4 matrix[2], float color[4] );
 bool RB_FlatDiffuseSurfaceActive( const drawSurf_t *surf );

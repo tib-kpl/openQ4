@@ -27,7 +27,11 @@ typedef struct glPBRReceiverUniforms_s {
 	GLint	blendMaterial;	// x metallic2, y roughness2, z normalScale2, w ao2
 	GLint	blendParallax;	// x scale2, y bias2, z primaryParallax, w blendParallax
 	GLint	blendDataMap;
+	GLint	automatic;		// REN-28: x reflection value, y AO micro-shadow, z automatic material
 } glPBRReceiverUniforms_t;
+
+// The context can run the native PBR programs at all.
+bool		RB_GLPBR_Supported( void );
 
 // True when this surface's lighting is owned by the native PBR draws in the
 // current view: the shared material contract plus the OpenGL resources.
@@ -56,6 +60,9 @@ const char *RB_GLPBR_ReceiverDefines( bool unshadowed );
 // r_parallaxOcclusion is set and the context samples with explicit gradients.
 // Program caches key on it, so toggling the cvar rebuilds them.
 bool		RB_GLPBR_ParallaxCompiled( void );
+// True when they are built with the automatic PBR terms (REN-28), which only
+// happens while a setting may produce such a material. Also a cache key.
+bool		RB_GLPBR_AutomaticCompiled( void );
 const char *RB_GLPBR_VertexLibrary( void );
 const char *RB_GLPBR_FragmentLibrary( void );
 void		RB_GLPBR_LookupReceiverUniforms( GLhandleARB program, glPBRReceiverUniforms_t &uniforms );
@@ -77,6 +84,8 @@ idImage *	RB_GLPBR_DepthCoverageImage( const drawSurf_t *surf, const shaderStage
 // Once per frame while the modern executor is idle: begins the environment
 // atlas frame and prepares authored probes from the frame's packets.
 void		RB_GLPBR_PrepareFrame( const idScenePacketFrame &frame );
+// A frame that needs neither: forget the last frame's probe views.
+void		RB_GLPBR_SkipFrame( void );
 // When the modern executor runs as a sidecar instead: adopt its probe frame.
 void		RB_GLPBR_AdoptExecutorFrame( void );
 void		RB_GLPBR_BeginView( void );

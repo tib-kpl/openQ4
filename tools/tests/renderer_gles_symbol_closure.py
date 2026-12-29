@@ -3,11 +3,11 @@
 
 The renderer-gles module (Android, and desktop -Dbuild_renderer_gles=enabled)
 compiles the shared renderer minus RENDERER_GLES_EXCLUDED_SOURCES and links
-with -z defs, but no push or commit CI lane builds it. A translation unit the
-module compiles that calls a free function defined only in an excluded
-translation unit therefore breaks the Android build unseen (25 November 2026:
-R_SetDrawInteraction from the modern executor, RB_DesktopStereo_Composite from
-the VR presenter).
+with -z defs, but only one pull-request lane builds it and no default local
+build does. A translation unit the module compiles that calls a free function
+defined only in an excluded translation unit therefore breaks the Android build
+late (25 November 2026: R_SetDrawInteraction from the modern executor,
+RB_DesktopStereo_Composite from the VR presenter).
 
 This test approximates that link closure from source: every external free
 function defined in an excluded translation unit must, when a module

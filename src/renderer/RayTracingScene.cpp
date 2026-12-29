@@ -7,6 +7,7 @@
 #include "tr_local.h"
 #include "RenderWorld_local.h"
 #include "RayTracingScene.h"
+#include "LightProfiles.h"
 #include "../sound/sound.h"
 
 #include <algorithm>
@@ -208,6 +209,14 @@ static void R_RT_AppendEntitySurfaces( const viewDef_t *viewDef, rtSceneSet_t *s
 			continue;
 		}
 
+		// An entity the view does not draw keeps its last pose, whose vertex stream
+		// may have been temporary: that memory holds other vertices by now, and the
+		// block may be freed. The backend then reads the pose from tri->verts.
+		if ( tri->tempAmbientCache && tri->tempAmbientCacheFrame != tr.frameCount ) {
+			tri->ambientCache = NULL;
+			tri->tempAmbientCache = false;
+			tri->tempAmbientCacheFrame = 0;
+		}
 		if ( tri->ambientCache != NULL ) {
 			R_TouchVertexCache( tri->ambientCache );
 		}
@@ -565,6 +574,9 @@ void R_RayTracing_BuildSceneSet( viewDef_t *viewDef ) {
 				lrec.lightShader = lshader;
 				lrec.shaderRegisters = lregs;
 				lrec.falloffImage = ldef->falloffImage;
+				if ( lshader->HasLightProfile() ) {
+					R_LightProfiles_Resolve( ldef, lrec.profileImage, lrec.profileByDirection );
+				}
 				lrec.pointLight = ldef->parms.pointLight;
 				lrec.parallel = ldef->parms.parallel;
 				lrec.noShadows = ldef->parms.noShadows || !lshader->LightCastsShadows();

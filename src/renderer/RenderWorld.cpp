@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "tr_local.h"
 #include "ShadowMapClassification.h"
+#include "LightProfiles.h"
 
 /*
 ===================
@@ -997,6 +998,7 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 
 	if (!justUpdate) {
 		R_DeriveLightData( light );
+		R_LightProfiles_Precache( light );
 		R_CreateLightRefs( light );
 		R_CreateLightDefFogPortals( light );
 	}

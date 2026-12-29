@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "tr_local.h"
 #include "AssetResidency.h"
+#include "AutoPBR.h"
 #include "GLDebugScope.h"
 #include "Model_local.h"
 #include "ModernGLExecutor.h"
@@ -1766,6 +1767,8 @@ void idRenderSystemLocal::BeginFrame( int windowWidth, int windowHeight ) {
 	// a changed image_ignoreHighQuality re-parses the materials that read it,
 	// here, where no draw surface of this frame references a stage yet
 	R_CheckMaterialQualityInputs();
+	// changed automatic PBR settings, rules and sidecar maps do the same
+	R_CheckAutoPBR();
 
 	// Shape-preserving MD5 mesh refinement (REN-14): live-reload loaded MD5
 	// character models when the setting or its geometry parameters change so

@@ -830,7 +830,9 @@ int idScenePacketFrame::FindOrAddMaterialRecord( const drawSurf_t *drawSurf ) {
 	}
 	record.normalImage = R_ScenePackets_FirstStageImage( material, SL_BUMP );
 	record.specularImage = R_ScenePackets_FirstStageImage( material, SL_SPECULAR );
-	if ( material->HasPBR() ) {
+	// The native per-surface owners draw an automatic PBR block straight from
+	// the material. Every packet consumer keeps its classic description.
+	if ( material->HasAuthoredPBR() ) {
 		const pbrMaterialInfo_t &pbr = material->GetPBRInfo();
 		record.hasPBR = true;
 		record.pbrWorkflow = static_cast<int>( pbr.workflow );
@@ -895,7 +897,7 @@ int idScenePacketFrame::FindOrAddGeometryRecord( const drawSurf_t *drawSurf,
 		const idHashIndex &lookup = rg_scenePacketGeometryLookup[lookupSlot];
 		for ( int i = lookup.First( lookupKey ); i >= 0; i = lookup.Next( i ) ) {
 			if ( geometryRecords[i].legacyGeometry == geo
-					&& R_ClassicDeformDomain_SameProvenance(
+					&& R_ClassicDeformDomain_SameSealedProvenance(
 						geometryRecords[i].classicDeform, classicDeform ) ) {
 				return i;
 			}
@@ -903,7 +905,7 @@ int idScenePacketFrame::FindOrAddGeometryRecord( const drawSurf_t *drawSurf,
 	} else {
 		for ( int i = 0; i < stats.geometryRecords; ++i ) {
 			if ( geometryRecords[i].legacyGeometry == geo
-					&& R_ClassicDeformDomain_SameProvenance(
+					&& R_ClassicDeformDomain_SameSealedProvenance(
 						geometryRecords[i].classicDeform, classicDeform ) ) {
 				return i;
 			}
@@ -1277,9 +1279,9 @@ bool idScenePacketFrame::AddDrawPacket( const drawSurf_t *drawSurf,
 		? &packet.geometryRecord->classicDeform : NULL;
 	packet.hasClassicDeformRecord = packet.classicDeformRecord != NULL
 		&& packet.geometryRecord->hasClassicDeformRecord
-		&& R_ClassicDeformDomain_ValidateRecordForFrame(
+		&& R_ClassicDeformDomain_RecordFreshForFrame(
 			*packet.classicDeformRecord, deformFrameToken )
-		&& R_ClassicDeformDomain_SameProvenance(
+		&& R_ClassicDeformDomain_SameSealedProvenance(
 			*packet.classicDeformRecord, classicDeform );
 	R_ClassicDeformDomain_RecordPacket( classicDeform );
 	if ( drawSurf != NULL ) {
@@ -2044,7 +2046,7 @@ static bool R_ScenePackets_DrawSurfAmbientEligible( const viewDef_t *viewDef, co
 	// ambient packet to own the complete light list, even when the declaration
 	// contains no legacy ambient stage. The resource table and draw plan still
 	// validate the full contract; rejected views retain their native owner.
-	if ( ( !material->HasAmbient() && !material->HasPBR()
+	if ( ( !material->HasAmbient() && !material->HasAuthoredPBR()
 			&& !R_MaterialResourceTable_ClassicFixedMaterialEligible( material ) )
 			|| material->IsPortalSky() || material->SuppressInSubview() ) {
 		return false;
@@ -2654,9 +2656,23 @@ R_ScenePackets_CommandStreamHasPBR
 
 PBR materials default on, but stock content has none: the per-frame packet,
 material-table and probe preparation they need is skipped for every frame
-that draws no PBR-authored material.
+that draws no PBR-authored material. An automatic material (AutoPBR.h) has no
+resource-table record, so it asks for them only where an environment source
+could light it.
 ==================
 */
+static bool R_ScenePackets_ViewHasPBREnvironment( const viewDef_t &viewDef ) {
+	if ( r_pbrAnalyticEnvironment.GetBool() ) {
+		return true;
+	}
+	for ( const viewLight_t *light = viewDef.viewLights; light != NULL; light = light->next ) {
+		if ( light->lightShader != NULL && light->lightShader->HasSpecularProbe() ) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool R_ScenePackets_CommandStreamHasPBR( const emptyCommand_t *cmds ) {
 	for ( const emptyCommand_t *cmd = cmds; cmd != NULL; cmd = reinterpret_cast<const emptyCommand_t *>( cmd->next ) ) {
 		if ( cmd->commandId != RC_DRAW_VIEW ) {
@@ -2666,11 +2682,19 @@ bool R_ScenePackets_CommandStreamHasPBR( const emptyCommand_t *cmds ) {
 		if ( viewDef == NULL || viewDef->drawSurfs == NULL ) {
 			continue;
 		}
+		bool automatic = false;
 		for ( int i = 0; i < viewDef->numDrawSurfs; i++ ) {
 			const drawSurf_t *surf = viewDef->drawSurfs[i];
-			if ( surf != NULL && surf->material != NULL && surf->material->HasPBR() ) {
+			if ( surf == NULL || surf->material == NULL || !surf->material->HasPBR() ) {
+				continue;
+			}
+			if ( surf->material->HasAuthoredPBR() ) {
 				return true;
 			}
+			automatic = true;
+		}
+		if ( automatic && R_ScenePackets_ViewHasPBREnvironment( *viewDef ) ) {
+			return true;
 		}
 	}
 	return false;

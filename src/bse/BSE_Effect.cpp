@@ -418,6 +418,15 @@ bool rvBSE::CanParallelRender(const idRenderModel* model)
 	return true;
 }
 
+int rvBSE::EstimateRenderCost(void) const
+{
+	int cost = 250;
+	for (int i = 0; i < mSegments.Num(); ++i) {
+		cost += mSegments[i].EstimateRenderCost();
+	}
+	return cost;
+}
+
 idRenderModel* rvBSE::Render(idRenderModel* model, const struct renderEffect_s* owner, const struct viewDef_s* view)
 {
 	if (!bse_render.GetInteger() || !owner || !view) {

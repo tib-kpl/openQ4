@@ -89,16 +89,58 @@ inline const cinematicDofRule_t *CinematicDofTable_Entries( int &outCount ) {
 		// --- mcc_1 & mcc_2: USS Hannibal briefings ---
 		{ "mcc1_briefing", "mcc_1", "cin_camera_mcc1_briefing_1", -1, -1, -1,
 		  false, NULL, NULL, 0.0f, 0.0f, 2.0f, 0.0f, -1.0f, 15.0f, 5.5f },
+		// Voss's lines are played as plain sounds, which do not mark him as the speaker.
+		{ "mcc1_voss_wide", "mcc_1", "cin_camera_mcc1_briefing_1", 9, -1, -1,
+		  false, "cin_mcc1_voss", NULL, 0.0f, 0.0f, 2.0f, 0.0f, -1.0f, 15.0f, 5.5f },
+		{ "mcc1_voss_plan", "mcc_1", "cin_camera_mcc1_briefing_1", 17, -1, -1,
+		  false, "cin_mcc1_voss", NULL, 0.0f, 0.0f, 2.0f, 0.0f, -1.0f, 15.0f, 5.5f },
+		// Both briefings open on a closed door, whose collision hull does not stop the
+		// trace for the depth at the centre of the picture.
+		{ "mcc1_door", "mcc_1", "cin_camera_mcc1_briefing_1", 0, 0, 44,
+		  false, "func_door_240", NULL, 0.0f, 0.0f, 2.0f, 0.0f, 20.0f, 15.0f, 5.5f },
+		// The table's hologram and the tactical screen are translucent and take the
+		// blur of the wall behind them. The hologram's shots go without a lens; the
+		// screen's have a sharp band that reaches the wall.
+		{ "mcc1_hologram", "mcc_1", "cin_camera_mcc1_briefing_1", 6, -1, -1,
+		  true, NULL, NULL, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f },
+		{ "mcc1_hologram_close", "mcc_1", "cin_camera_mcc1_briefing_1", 7, -1, -1,
+		  true, NULL, NULL, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f },
+		{ "mcc1_screen_on", "mcc_1", "cin_camera_mcc1_briefing_1", 13, -1, -1,
+		  false, NULL, NULL, 0.0f, 0.0f, 4.0f, 0.0f, 200.0f, 10.0f, 5.5f },
+		// The mission map fills the picture.
+		{ "mcc1_screen_map", "mcc_1", "cin_camera_mcc1_briefing_1", 14, -1, -1,
+		  true, NULL, NULL, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f },
+		{ "mcc1_screen_off", "mcc_1", "cin_camera_mcc1_briefing_1", 15, -1, -1,
+		  false, NULL, NULL, 0.0f, 0.0f, 4.0f, 0.0f, 200.0f, 10.0f, 5.5f },
+		// Here the camera is on the floor, with the middle of the door above the picture.
+		{ "mcc2_door", "mcc_2", "cin_camera_mcc2_briefing", 0, 0, 13,
+		  false, NULL, NULL, 87.0f, 87.0f, 2.0f, 0.0f, 20.0f, 15.0f, 5.5f },
+		// The camera rises along Kane as he walks in, his head out of the picture.
+		{ "mcc2_kane_enters", "mcc_2", "cin_camera_mcc2_briefing", 0, 14, 319,
+		  false, "cin_mcc2_player_1", NULL, 0.0f, 0.0f, 2.0f, 0.0f, -1.0f, 15.0f, 5.5f },
+		// The tactical screen fills the picture twice.
+		{ "mcc2_screen", "mcc_2", "cin_camera_mcc2_briefing", 11, -1, -1,
+		  true, NULL, NULL, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f },
+		{ "mcc2_screen_orders", "mcc_2", "cin_camera_mcc2_briefing", 13, -1, -1,
+		  true, NULL, NULL, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f },
 		{ "mcc2_briefing", "mcc_2", "cin_camera_mcc2_briefing", -1, -1, -1,
 		  false, NULL, NULL, 0.0f, 0.0f, 2.0f, 0.0f, -1.0f, 15.0f, 5.5f },
 
 		// --- hangar1: Strogg Gunner reveal ---
+		// Follow Kane through the door, then rack past him to the Gunner down the tunnel.
+		{ "hangar1_gunner_kane", "hangar1", "cin_gunner_intro_cam", 0, 0, 17,
+		  false, "cinematicPlayerA", NULL, 0.0f, 0.0f, 1.8f, 48.0f, 16.0f, 14.0f, 10.0f },
+		{ "hangar1_gunner_rack", "hangar1", "cin_gunner_intro_cam", 0, 18, 54,
+		  false, "cinematicPlayerA", "first_gunner", 0.0f, 0.0f, 1.8f, 48.0f, 16.0f, 16.0f, 14.0f },
 		{ "hangar1_gunner_intro", "hangar1", "cin_gunner_intro_cam", -1, -1, -1,
 		  false, "first_gunner", NULL, 0.0f, 0.0f, 1.8f, 48.0f, 16.0f, 18.0f, 10.0f },
 
 		// --- convoy2b: Harvester reveal ---
+		// The tanks cross the desert until the Harvester climbs out behind them.
+		{ "convoy2b_tanks", "convoy2b", "cin_cam", 0, -1, -1,
+		  false, "cin_gev1", NULL, 0.0f, 0.0f, 2.0f, 0.0f, 48.0f, 12.0f, 8.0f },
 		{ "convoy2b_harvester", "convoy2b", "cin_cam", -1, -1, -1,
-		  false, NULL, NULL, 0.0f, 0.0f, 2.6f, 0.0f, 32.0f, 12.0f, 8.0f },
+		  false, "cin_harvester", NULL, 0.0f, 0.0f, 2.6f, 0.0f, 32.0f, 12.0f, 8.0f },
 
 		// --- hub2: Makron capture & ambush ---
 		{ "hub2_makron_capture", "hub2", "cin_hub2cam_1", -1, -1, -1,
@@ -111,6 +153,12 @@ inline const cinematicDofRule_t *CinematicDofTable_Entries( int &outCount ) {
 		  false, NULL, NULL, 0.0f, 0.0f, 1.8f, 0.0f, -1.0f, 17.0f, 6.0f },
 		{ "medlabs_anderson", "medlabs", "cin_med_anderson", -1, -1, -1,
 		  false, "adeath_anderson_1", NULL, 0.0f, 0.0f, 1.8f, 42.0f, 12.0f, 16.0f, 7.0f },
+		// The pan past the pillars finds the scientist lying in wait before it finds Anderson.
+		{ "medlabs_anderson_lurker", "medlabs", "cin_med_anderson", 1, 205, 252,
+		  false, "adeath_sci", NULL, 0.0f, 0.0f, 1.8f, 42.0f, 12.0f, 14.0f, 7.0f },
+		// The map swaps in a second Anderson for the table, the glass and the end.
+		{ "medlabs_anderson_death", "medlabs", "cin_med_anderson", -1, 394, 1114,
+		  false, "adeath_anderson_2", NULL, 0.0f, 0.0f, 1.8f, 42.0f, 14.0f, 14.0f, 7.0f },
 
 		// --- dispersal: Tactical Strogg intro (rack from Kane to Tactical Transfer) ---
 		{ "dispersal_tactical_rack", "dispersal", "cin_camera_tactical_intro_1", 0, 120, 260,
@@ -119,6 +167,11 @@ inline const cinematicDofRule_t *CinematicDofTable_Entries( int &outCount ) {
 		  false, NULL, NULL, 0.0f, 0.0f, 2.0f, 0.0f, -1.0f, 16.0f, 6.0f },
 
 		// --- recomp: Light Tank cinematic ---
+		// Follow Kane through the door, then rack to the Light Tank up the stairs.
+		{ "recomp_kane", "recomp", "cin_recomp_cam_1", 0, 0, 34,
+		  false, "recomp_character_kane_1", NULL, 0.0f, 0.0f, 2.2f, 0.0f, 20.0f, 12.0f, 9.0f },
+		{ "recomp_lighttank_rack", "recomp", "cin_recomp_cam_1", 0, 35, 56,
+		  false, "recomp_character_kane_1", "lighttank_cin", 0.0f, 0.0f, 2.2f, 0.0f, 26.0f, 14.0f, 14.0f },
 		{ "recomp_lighttank", "recomp", "cin_recomp_cam_1", -1, -1, -1,
 		  false, "lighttank_cin", NULL, 0.0f, 0.0f, 2.2f, 0.0f, 26.0f, 14.0f, 9.0f },
 
@@ -126,22 +179,37 @@ inline const cinematicDofRule_t *CinematicDofTable_Entries( int &outCount ) {
 		{ "putra_doorsmash", "putra", "cin_putra_doorsmash_cam_1", -1, -1, -1,
 		  false, NULL, NULL, 0.0f, 0.0f, 2.2f, 0.0f, -1.0f, 14.0f, 8.0f },
 		{ "putra_explode", "putra", "cin_putra_explode_cam_1", -1, -1, -1,
-		  false, NULL, NULL, 0.0f, 0.0f, 2.8f, 0.0f, 28.0f, 11.0f, 8.0f },
+		  false, "monster_fatty", NULL, 0.0f, 0.0f, 2.8f, 0.0f, 28.0f, 11.0f, 8.0f },
 
 		// --- waste: Stroggified Voss (Boss Buddy) reveal ---
+		// He stands behind a closed door: keep that sharp until it opens, then find him.
+		{ "waste_bossbuddy_door", "waste", "cin_waste_bb_cam_1", 0, 0, 24,
+		  false, NULL, NULL, 0.0f, 0.0f, 1.8f, 0.0f, 22.0f, 12.0f, 0.0f },
+		{ "waste_bossbuddy_entry", "waste", "cin_waste_bb_cam_1", 0, 25, 84,
+		  false, "monster_bossbuddy_1", NULL, 0.0f, 0.0f, 1.8f, 0.0f, 22.0f, 12.0f, 3.5f },
 		{ "waste_bossbuddy", "waste", "cin_waste_bb_cam_1", -1, -1, -1,
 		  false, "monster_bossbuddy_1", NULL, 0.0f, 0.0f, 1.8f, 46.0f, 22.0f, 18.0f, 10.0f },
 
 		// --- storage2: Iron Maiden casket reveal ---
+		// Hold Kane as he walks in, and rack to the casket when he turns to it.
+		{ "storage2_kane", "storage2", "cin_camera_iron_maiden_1", 0, 0, 89,
+		  false, "storage_stroggified_kane_1", NULL, 0.0f, 0.0f, 1.8f, 46.0f, 16.0f, 14.0f, 9.0f },
+		{ "storage2_casket_rack", "storage2", "cin_camera_iron_maiden_1", 0, 90, 120,
+		  false, "storage_stroggified_kane_1", "tsd_maiden", 0.0f, 0.0f, 1.8f, 46.0f, 16.0f, 14.0f, 14.0f },
 		{ "storage2_iron_maiden", "storage2", "cin_camera_iron_maiden_1", -1, -1, -1,
 		  false, "tsd_maiden", NULL, 0.0f, 0.0f, 1.8f, 46.0f, 16.0f, 18.0f, 9.0f },
 
 		// --- core2: Campaign outro ---
 		{ "core2_outro_1", "core2", "cam_gameEnd_1", -1, -1, -1,
 		  false, NULL, NULL, 0.0f, 0.0f, 2.2f, 0.0f, -1.0f, 14.0f, 0.0f },
+		{ "core2_outro_landing", "core2", "cam_gameEnd_2", 1, 190, 455,
+		  false, "outro_dropship", NULL, 0.0f, 0.0f, 2.8f, 0.0f, 96.0f, 10.0f, 6.0f },
+		// Harper turns his back on the camera to look at Kane: go with his eyes.
+		{ "core2_outro_harper_rack", "core2", "cam_gameEnd_2", 4, 1446, 1486,
+		  false, "npc_harper", "npc_kane", 0.0f, 0.0f, 2.4f, 0.0f, 12.0f, 12.0f, 14.0f },
+		{ "core2_outro_orders", "core2", "cam_gameEnd_2", 4, 1487, 1531,
+		  false, "npc_kane", NULL, 0.0f, 0.0f, 2.4f, 0.0f, 14.0f, 12.0f, 9.0f },
 		{ "core2_outro_2", "core2", "cam_gameEnd_2", -1, -1, -1,
-		  false, NULL, NULL, 0.0f, 0.0f, 2.4f, 0.0f, -1.0f, 12.0f, 0.0f },
-		{ "core2_outro_alt", "core2", "cin_camera2_outro_cin_1", -1, -1, -1,
 		  false, NULL, NULL, 0.0f, 0.0f, 2.4f, 0.0f, -1.0f, 12.0f, 0.0f },
 
 		// --- Awakening M01: Dropship cabin sequence ---

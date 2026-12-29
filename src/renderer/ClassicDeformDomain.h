@@ -165,6 +165,11 @@ bool R_ClassicDeformDomain_RecordMatchesDrawSurf(
 	const classicDeformRecord_t &record, const drawSurf_s *drawSurf, std::uint64_t frameToken );
 bool R_ClassicDeformDomain_SameProvenance(
 	const classicDeformRecord_t &a, const classicDeformRecord_t &b );
+// The same comparison without recomputing either contract hash, for the packet
+// builder comparing records it sealed itself. Anything that receives a record
+// through a packet uses SameProvenance.
+bool R_ClassicDeformDomain_SameSealedProvenance(
+	const classicDeformRecord_t &a, const classicDeformRecord_t &b );
 bool R_ClassicDeformDomain_HasCompletedOutput(
 	const classicDeformRecord_t &record );
 bool R_ClassicDeformDomain_HasEmptyOutput(

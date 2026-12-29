@@ -1,6 +1,5 @@
 /*
-===========================================================================
-
+====================================================================
 Doom 3 GPL Source Code
 Copyright (C) 1999-2011 id Software LLC, a ZeniMax Media company.
 
@@ -23,20 +22,17 @@ In addition, the Doom 3 Source Code is also subject to certain additional terms.
 
 If you have questions concerning this license or the applicable additional terms, you may contact in writing id Software LLC, c/o ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 
-===========================================================================
-*/
+====================================================================*/
 
 #ifndef __MATERIAL_H__
 #define __MATERIAL_H__
 #include "RendererConsumedPolicy.h"
 
 /*
-===============================================================================
-
+========================================================================
 	Material
 
-===============================================================================
-*/
+========================================================================*/
 
 class idImage;
 class idCinematic;
@@ -134,6 +130,15 @@ typedef struct {
 	// surface's vertex color (matching Quake 4's vertexColor / inverseVertexColor
 	// two-layer terrain materials in a single linear PBR pass).
 	pbrBlendLayerInfo_t	blendLayer;
+	// Automatic PBR (REN-28, AutoPBR.h): this block was not authored but filled
+	// in for a plain classic material by a rule or a sidecar map. `albedo` is
+	// then the classic diffuse image itself, whose colour is still encoded, and
+	// `orm` a sidecar map if there is one. `autoReflection` is how much of its
+	// own light a surface sees in its surroundings (0 to 1); `autoMicroShadow`
+	// lets the packed AO shade direct light in crevices.
+	bool				autoClassified;
+	bool				autoMicroShadow;
+	float				autoReflection;
 } pbrMaterialInfo_t;
 
 // An authored specular probe is renderer metadata carried by a light material.
@@ -159,6 +164,18 @@ typedef struct {
 	// at its faces, so its light_radius may differ per axis.
 	bool					boxParallax;
 } specularProbeMaterialInfo_t;
+
+// A photometric light profile named by a light material (LightProfiles.h). It
+// replaces the image of the material's light stages for as long as it can be
+// drawn; the stages keep their own image for everything else. Only the request
+// is parsed: the file is read when a light first needs it.
+typedef struct {
+	bool					enabled;
+	idStr					file;				// an LM-63 file, *.ies
+	float					intensity;			// the light image value of the reference
+	float					referenceCandela;	// 0 = the brightest direction
+	float					rotate;				// degrees about the profile's vertical axis
+} lightProfileMaterialInfo_t;
 
 // moved from image.h for default parm
 typedef enum {
@@ -658,12 +675,29 @@ public:
 	// PBR metadata is consumed only by explicitly enabled modern renderer paths.
 	// Classic callers continue to use the unchanged stage list.
 	bool				HasPBR(void) const { return pbrInfo.enabled; }
+	// Whether any translucent material with PBR metadata has been parsed.
+	static bool			AnyTranslucentPBR(void) { return translucentPBRParsed; }
+	// The largest polygon offset, up or down, of any material and stage parsed.
+	static float		LargestPolygonOffset(void) { return largestPolygonOffset; }
 	const pbrMaterialInfo_t& GetPBRInfo(void) const { return pbrInfo; }
+	// Declared in the material's text. An automatic block (REN-28) is drawn only
+	// by the native per-surface owners (PBRNativeContract.h); every other
+	// consumer asks this and keeps the material's classic description.
+	bool				HasAuthoredPBR(void) const { return pbrInfo.enabled && !pbrInfo.autoClassified; }
+
+	// Automatic PBR (REN-28): what the last parse found and decided, so a
+	// changed rule or sidecar map is noticed without parsing again.
+	int					AutoPBRDecline(void) const { return autoPBRDecline; }			// openq4::autopbr::Decline of the material's shape
+	unsigned int		AutoPBRStageProperties(void) const { return autoPBRStageProperties; }
+	unsigned long long	AutoPBRSignature(void) const { return autoPBRSignature; }		// 0 while the material is classic
+	const char*			AutoPBRDiffuseName(void) const;									// of the one diffuse map, "" without one
 
 	// openQ4-authored light-material metadata. Classic material stages and
 	// every public render-light/game ABI remain unchanged.
 	bool				HasSpecularProbe(void) const { return specularProbeInfo.enabled && !TestMaterialFlag( MF_DEFAULTED ); }
 	const specularProbeMaterialInfo_t& GetSpecularProbeInfo(void) const { return specularProbeInfo; }
+	bool				HasLightProfile(void) const { return lightProfileInfo.enabled; }
+	const lightProfileMaterialInfo_t& GetLightProfileInfo(void) const { return lightProfileInfo; }
 
 	// Retarget a parsed stage without rewriting authored declaration text.
 	// Runtime-generated images (for example the scalable console font atlas)
@@ -676,7 +710,10 @@ public:
 		if (stage.newStage != NULL || stage.texture.cinematic != NULL || stage.texture.dynamic != DI_STATIC) {
 			return false;
 		}
-		stage.texture.image = image;
+		if (stage.texture.image != image) {
+			stage.texture.image = image;
+			runtimeRevision++;
+		}
 		return true;
 	}
 
@@ -843,10 +880,10 @@ public:
 	const char* GetRenderBump() const { return renderBump; };
 
 	// set specific material flag(s)
-	void				SetMaterialFlag(const int flag) const { materialFlags |= flag; }
+	void				SetMaterialFlag(const int flag) const { if ((materialFlags & flag) != flag) { materialFlags |= flag; runtimeRevision++; } }
 
 	// clear specific material flag(s)
-	void				ClearMaterialFlag(const int flag) const { materialFlags &= ~flag; }
+	void				ClearMaterialFlag(const int flag) const { if ((materialFlags & flag) != 0) { materialFlags &= ~flag; runtimeRevision++; } }
 
 	// test for existance of specific material flag(s)
 	bool				TestMaterialFlag(const int flag) const { return (materialFlags & flag) != 0; }
@@ -868,7 +905,11 @@ public:
 	// this is only used by the gui system to force sorting order
 	// on images referenced from tga's instead of materials. 
 	// this is done this way as there are 2000 tgas the guis use
-	void				SetSort(float s) const { sort = s; };
+	void				SetSort(float s) const { if (sort != s) { sort = s; runtimeRevision++; } }
+
+	// Moves when anything above is changed after the parse. Together with
+	// R_MaterialDeclGeneration() it tells a cached copy that it is out of date.
+	uint32_t			GetRuntimeRevision(void) const { return runtimeRevision; }
 
 	// DFRM_NONE, DFRM_SPRITE, etc
 	deform_t			Deform(void) const { return deform; }
@@ -968,6 +1009,9 @@ public:
 	virtual void		ResolveUse();
 
 private:
+	static bool			translucentPBRParsed;
+	static float		largestPolygonOffset;
+
 	materialConsumedPolicy_t consumedPolicy{};
 	uint64_t consumedParseRevision = 0;
 	uint32_t consumedParseDepth = 0;
@@ -975,6 +1019,7 @@ private:
 	// parse the entire material
 	void				CommonInit();
 	void				ParseMaterial(idLexer& src);
+	void				ResolveAutoPBR(void);
 	bool				MatchToken(idLexer& src, const char* match);
 	void				ParseSort(idLexer& src);
 	void				ParseBlend(idLexer& src, shaderStage_t* stage);
@@ -988,6 +1033,7 @@ private:
 	bool				ParsePBRBlendLayerBlock(idLexer& src, const textureRepeat_t trpDefault);
 	bool				ParsePBRImage(idLexer& src, pbrMaterialTexture_t& target, const int usage, const textureRepeat_t trpDefault);
 	bool				ParseSpecularProbeBlock(idLexer& src);
+	void				ParseLightProfileBlock(idLexer& src);
 	void				AddPBRLegacyFallbackStages(const textureRepeat_t trpDefault);
 	void				ParseDeform(idLexer& src);
 	void				ParseDecalInfo(idLexer& src);
@@ -1101,6 +1147,7 @@ private:
 	bool				portalSky;
 	pbrMaterialInfo_t	pbrInfo;
 	specularProbeMaterialInfo_t specularProbeInfo;
+	lightProfileMaterialInfo_t lightProfileInfo;
 	// parse-time structural fact: some stage carries an active-able customLighting
 	// GLSL program (newStage with customLighting + glslProgram). Lets the hot
 	// per-surface interaction and shadow-receiver chain scans early-out without
@@ -1109,6 +1156,11 @@ private:
 	int					refCount;
 	bool				readsHighQualityHint;		// the parse resolved a non-forced quality hint
 	bool				parsedIgnoringHighQuality;	// image_ignoreHighQuality as that parse read it
+	unsigned char		autoPBRDecline;
+	unsigned char		autoPBRStageProperties;
+	unsigned long long	autoPBRSignature;
+	bool				parsedOwnText = false;		// the last parse read the declaration, not the default a purge leaves; survives CommonInit
+	mutable uint32_t	runtimeRevision = 0;		// sort, flags, gui or stage image changed outside the parse
 };
 
 // Parser-free regression hook for custom GLSL receiver compatibility helpers.
@@ -1116,7 +1168,12 @@ bool R_MaterialCustomGLSLReceiverHelperSelfTest( void );
 bool R_PBRMaterialParserSelfTest( void );
 // Start of a frame: apply a changed image_ignoreHighQuality to parsed materials.
 void R_CheckMaterialQualityInputs( void );
+// Parse again, in place, every parsed material `stale` accepts. For the start
+// of a frame, outside a level load. Returns how many were parsed again.
+int R_ReparseMaterialsWhere( bool ( *stale )( const idMaterial &material ), const char *reason );
+void R_ForEachParsedMaterial( void ( *visit )( const idMaterial &material, void *context ), void *context );
 bool R_SpecularProbeMaterialParserSelfTest( void );
+bool R_LightProfileMaterialParserSelfTest( void );
 
 typedef idList<const idMaterial*> idMatList;
 

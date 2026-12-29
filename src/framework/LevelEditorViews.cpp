@@ -3,6 +3,7 @@
 #include "LevelEditorViews.h"
 #include "LevelEditorPreview.h"
 #include "../ui/DeviceContext.h"
+#include "../renderer/LightProfileCore.h"
 
 #include <cmath>
 #include <vector>
@@ -153,6 +154,66 @@ public:
 
 }
 
+namespace {
+
+// The profiles of the lights selected now. They are read again when the
+// selection or the document changes, so an edited file shows up as well.
+struct ProfileFile {
+	std::string name;
+	bool usable = false;
+	openq4::lightProfile_t profile;
+};
+std::vector<ProfileFile> profileFiles;
+std::uint64_t profileFilesKey = 0;
+
+const openq4::lightProfile_t *SelectedProfile( const char *name ) {
+	for ( const auto &file : profileFiles ) {
+		if ( file.name == name ) { return file.usable ? &file.profile : nullptr; }
+	}
+	ProfileFile file;
+	file.name = name;
+	void *data = nullptr;
+	const int length = fileSystem->ReadFile( name, &data );
+	if ( data != nullptr ) {
+		if ( length > 0 ) {
+			file.usable = openq4::LightProfile_Parse( static_cast<const char *>( data ), static_cast<std::size_t>( length ), file.profile ) == openq4::LIGHT_PROFILE_OK;
+		}
+		fileSystem->FreeFile( data );
+	}
+	profileFiles.push_back( std::move( file ) );
+	return profileFiles.back().usable ? &profileFiles.back().profile : nullptr;
+}
+
+// The light distribution of a light whose material names a photometric profile,
+// as large as half the light. Emits world-space segments.
+template<typename Emit>
+void LightDistribution( const Entity &entity, Emit emit ) {
+	idDict args;
+	const idDeclEntityDef *def = static_cast<const idDeclEntityDef *>( declManager->FindType( DECL_ENTITYDEF, entity.Value( "classname" ).c_str(), false ) );
+	if ( def == nullptr || gameEdit == nullptr ) { return; }
+	args = def->dict;
+	for ( const auto &property : entity.properties ) { args.Set( property.key.c_str(), property.value.c_str() ); }
+	if ( idStr::Icmp( args.GetString( "spawnclass" ), "idLight" ) != 0 ) { return; }
+	renderLight_t light = {};
+	if ( !gameEdit->ParseSpawnArgsToRenderLight( &args, &light ) || light.shader == nullptr || !light.shader->HasLightProfile() ) { return; }
+	const lightProfileMaterialInfo_t &info = light.shader->GetLightProfileInfo();
+	const openq4::lightProfile_t *profile = SelectedProfile( info.file.c_str() );
+	if ( profile == nullptr ) { return; }
+
+	const idVec3 down = light.pointLight ? idVec3( 0, 0, -1 ) : light.target;
+	const idVec3 across = light.pointLight ? idVec3( 1, 0, 0 ) : light.right;
+	const double nadir[3] = { down.x, down.y, down.z }, c0[3] = { across.x, across.y, across.z };
+	openq4::lightProfileFrame_t frame;
+	if ( !openq4::LightProfile_FrameFromAxes( nadir, c0, frame ) ) { return; }
+	const float size = 0.5f * ( light.pointLight ? Max( light.lightRadius.x, Max( light.lightRadius.y, light.lightRadius.z ) ) : light.target.Length() );
+	const auto world = [&]( const double point[3] ) {
+		return light.origin + idVec3( static_cast<float>( point[0] ), static_cast<float>( point[1] ), static_cast<float>( point[2] ) ) * size * light.axis;
+	};
+	openq4::LightProfile_PolarWire( *profile, frame, info.rotate, 24, 48, [&]( const double from[3], const double to[3] ) { emit( world( from ), world( to ) ); } );
+}
+
+}
+
 void DrawLabel( idDeviceContext *dc, const idRectangle &rect, const char *text ) {
 	dc->SetFont( dc->FindFont( "fonts/lowpixel" ) );
 	idRectangle label( rect.x + 4, rect.y + 2, rect.w - 8, 14 );
@@ -300,24 +361,37 @@ int DrawSelection3D( idDeviceContext *dc, const idRectangle &rect, const idLevel
 		y = rect.y + ( 0.5f - 0.5f * up / ( forward * projection.tanY ) ) * rect.h;
 	};
 	const float nearPlane = 4.0f;
+	const auto segment = [&]( idVec3 a, idVec3 b ) {
+		// Clip against the near plane before the perspective divide.
+		const float fa = ( a - projection.origin ) * projection.axis[0], fb = ( b - projection.origin ) * projection.axis[0];
+		if ( fa < nearPlane && fb < nearPlane ) { return; }
+		if ( fa < nearPlane ) { a += ( b - a ) * ( ( nearPlane - fa ) / ( fb - fa ) ); }
+		else if ( fb < nearPlane ) { b += ( a - b ) * ( ( nearPlane - fb ) / ( fa - fb ) ); }
+		float x0, y0, x1, y1;
+		project( a, x0, y0 ); project( b, x1, y1 );
+		batch.Line( x0, y0, x1, y1 );
+	};
+	KeyHash key;
+	key.Add( session.Document().Revision() );
+	for ( const auto &item : session.selection ) { key.Add( item.entity ); }
+	if ( key.hash != profileFilesKey ) { profileFiles.clear(); profileFilesKey = key.hash; }
+	int distributions = 0;
 	for ( const auto &item : session.selection ) {
 		const auto *cached = geometry.Find( item.entity );
-		if ( !cached || cached->point ) { continue; }
+		if ( !cached ) { continue; }
+		if ( cached->point ) {
+			const Entity *entity = session.Document().Find( item.entity );
+			if ( entity != nullptr && ++distributions <= 16 ) { LightDistribution( *entity, segment ); }
+			continue;
+		}
 		for ( std::size_t i = 0; i < cached->primitives.size(); ++i ) {
 			if ( item.primitive != WholeEntity && item.primitive != i ) { continue; }
 			for ( const auto &polygon : cached->primitives[i].polygons ) {
 				for ( std::size_t k = 0; k < polygon.size(); ++k ) {
-					idVec3 a( static_cast<float>( polygon[k].x ), static_cast<float>( polygon[k].y ), static_cast<float>( polygon[k].z ) );
+					const idVec3 a( static_cast<float>( polygon[k].x ), static_cast<float>( polygon[k].y ), static_cast<float>( polygon[k].z ) );
 					const auto &nb = polygon[( k + 1 ) % polygon.size()];
-					idVec3 b( static_cast<float>( nb.x ), static_cast<float>( nb.y ), static_cast<float>( nb.z ) );
-					// Clip against the near plane before the perspective divide.
-					float fa = ( a - projection.origin ) * projection.axis[0], fb = ( b - projection.origin ) * projection.axis[0];
-					if ( fa < nearPlane && fb < nearPlane ) { continue; }
-					if ( fa < nearPlane ) { a += ( b - a ) * ( ( nearPlane - fa ) / ( fb - fa ) ); }
-					else if ( fb < nearPlane ) { b += ( a - b ) * ( ( nearPlane - fb ) / ( fa - fb ) ); }
-					float x0, y0, x1, y1;
-					project( a, x0, y0 ); project( b, x1, y1 );
-					batch.Line( x0, y0, x1, y1 );
+					const idVec3 b( static_cast<float>( nb.x ), static_cast<float>( nb.y ), static_cast<float>( nb.z ) );
+					segment( a, b );
 				}
 			}
 		}

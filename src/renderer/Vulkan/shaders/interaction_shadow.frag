@@ -1119,8 +1119,7 @@ void main() {
         // where they are black the result is black whatever the shadow says:
         // outside the projected image and past the falloff the filter, most
         // of this shader's cost, has nothing to resolve.
-        vec3 reach = textureProj(lightFalloffMap, vLightFalloffTexCoord).rgb
-            * textureProj(lightProjectionMap, vLightProjectionTexCoord).rgb;
+        vec3 reach = InteractionLightAttenuation();
         bool lit = max(reach.r, max(reach.g, reach.b)) > 0.0 || ShadowVisualDebugMode();
         float shadowFactor = 1.0;
         if (lit) {
@@ -1165,8 +1164,7 @@ void main() {
     bool sssOn = (pc.a.z <= 0.5) && SkinSubsurfaceActive();
     vec3 diffuseNdotL = sssOn ? EvaluateSkinSubsurfaceDiffuse(rawNdotL) : vec3(ndotl);
 
-    vec3 falloffProj = textureProj(lightFalloffMap, vLightFalloffTexCoord).rgb
-        * textureProj(lightProjectionMap, vLightProjectionTexCoord).rgb;
+    vec3 falloffProj = InteractionLightAttenuation();
     vec3 light = diffuseNdotL * falloffProj;
     // A fragment the light does not reach (outside the projected image, past
     // the falloff, turned away) has no shadow to resolve, and the filter is

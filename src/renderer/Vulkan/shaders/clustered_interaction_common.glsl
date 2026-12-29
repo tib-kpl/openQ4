@@ -2,6 +2,7 @@
 // Included by clustered_interaction_classic.frag and clustered_interaction_pbr.frag.
 
 #include "framebuffer_coords.glsl"
+#include "light_profile.glsl"
 #include "point_shadow_math.glsl"
 #include "shadow_moment_resolve.glsl"
 
@@ -195,6 +196,7 @@ const uint kLightFlagContactShadow    = 1u << 4;
 const uint kLightFlagBacksides        = 1u << 5;
 const uint kLightFlagFalloffClampZero = 1u << 6;
 const uint kLightFlagProjClampZero    = 1u << 7;
+const uint kLightFlagByDirection      = 1u << 8;
 
 // Draw flags
 const uint kDrawFlagPBR            = 1u << 0;
@@ -294,6 +296,20 @@ bool ClusteredSampleFalloffProj(uint lightIdx, uint lightFlags, vec4 worldPos4, 
     uint texPacked = lightBuf.lights[lightIdx].meta.x;
     uint falloffIdx = texPacked & 0xFFFFu;
     uint projIdx = texPacked >> 16u;
+
+    if ((lightFlags & kLightFlagByDirection) != 0u) {
+        vec3 box = 2.0 * vec3(pUv, fUv.x) - 1.0;
+        float radius = length(box);
+        if (radius >= 1.0) {
+            outFalloffProj = vec3(0.0);
+            return false;
+        }
+        vec3 outward = box / max(radius, 1.0e-6);
+        outFalloffProj = textureGrad(uLightCookies[nonuniformEXT(falloffIdx)], vec2(0.5 + 0.5 * radius, 0.5),
+                vec2(dot(outward, vec3(pDx, fDx.x)), 0.0), vec2(dot(outward, vec3(pDy, fDy.x)), 0.0)).rgb
+            * textureLod(uLightCookies[nonuniformEXT(projIdx)], LightProfileImageUV(box), 0.0).rgb;
+        return max(outFalloffProj.r, max(outFalloffProj.g, outFalloffProj.b)) > 0.0;
+    }
 
     vec3 falloffVal = textureGrad(uLightCookies[nonuniformEXT(falloffIdx)], fUv, fDx, fDy).rgb;
     if (max(falloffVal.r, max(falloffVal.g, falloffVal.b)) <= 0.0) {

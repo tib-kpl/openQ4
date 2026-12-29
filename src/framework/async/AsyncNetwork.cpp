@@ -280,7 +280,8 @@ messages still come from slot 0 alone.
 ==================
 */
 bool idAsyncNetwork::IsServerListMaster( const netadr_t from ) {
-	if ( Sys_CompareNetAdrBase( from, GetMasterAddress() ) ) {
+	const netadr_t primary = GetMasterAddress();
+	if ( Sys_CompareNetAdrBase( from, GetMasterAddress() ) && ( primary.port == 0 || from.port == primary.port ) ) {
 		return true;
 	}
 	for ( int index = 1; index < MAX_MASTER_SERVERS; index++ ) {
@@ -289,7 +290,7 @@ bool idAsyncNetwork::IsServerListMaster( const netadr_t from ) {
 				|| master.var->IsModified() || master.address.type == NA_BAD ) {
 			continue;
 		}
-		if ( Sys_CompareNetAdrBase( from, master.address ) ) {
+		if ( Sys_CompareNetAdrBase( from, master.address ) && ( master.address.port == 0 || from.port == master.address.port ) ) {
 			return true;
 		}
 	}
@@ -581,7 +582,7 @@ static void Net_CaptureServerReloadCVars( bool preservePure ) {
 	static const char *const extraHostCVars[] = {
 		"si_map", "si_gameType", "si_hordeWaves", "si_hordeStartWave",
 		"si_hordeDifficulty", "si_hordeLives", "si_hordeAwakening",
-		"bot_minPlayers", "bot_skill", "g_matchProfile", "g_mapRotation",
+		"bot_minPlayers", "bot_withHumans", "bot_skill", "g_matchProfile", "g_mapRotation",
 		"g_mapQueue", "g_mapPick", "g_mapCycleFile", "g_mapCycle", "si_mapCycle",
 		"g_allowVoting", "g_votePercent",
 		"g_voteLimit", "g_spectatorChat", "g_casterAccess", "g_hitFeedback",

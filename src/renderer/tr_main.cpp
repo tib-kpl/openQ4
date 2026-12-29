@@ -31,8 +31,10 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "tr_local.h"
 #include "FrameMemoryArena.h"
+#include "FrontEndPrep.h"
 #include "EmissiveFillLights.h"
 #include "OcclusionCulling.h"
+#include "SurfaceBuffer.h"
 #include "TransparencyBatch.h"
 #include <atomic>
 #include "RayTracingScene.h"
@@ -317,6 +319,12 @@ void R_FreeDeferredFrameSurfaces( void ) {
 
 void R_ToggleSmpFrame( void ) {
 	R_RenderThread_Sync( "frame reset" );
+	// The frame of a capture that ran inline (a baked cube or light grid) never
+	// reaches EndFrame: its snapshots retire here, before their memory is used
+	// again.
+	if ( frameData != NULL && frameData->lightReceipts != NULL ) {
+		R_RetireRenderSnapshots( frameData );
+	}
 	R_AdvanceFrameData();
 }
 
@@ -353,6 +361,7 @@ void R_ShutdownFrameData( void ) {
 	R_RenderThread_Sync( "frame shutdown" );
 	R_ClearRetainedSnapshotStreams();
 	R_FreeDeferredFrameSurfaces();
+	R_FrontEndPrep_Shutdown();
 	frameData = NULL;
 	R_SetBackEndFrameData( NULL );
 	for ( int i = 0; i < 2; ++i ) {
@@ -510,8 +519,8 @@ void R_FlushParallelTangentIndexCount( void ) {
 }
 
 static void R_GeoCountTangentIndexes( int amount ) {
-	if ( R_RenderThread_OnRenderThread() ) { R_BackEndFrameData()->backendTangentIndexes += amount; return; }
 	if ( r_frameAllocWorkerSlot >= 0 ) { r_parallelTangentIndexes.fetch_add( amount, std::memory_order_relaxed ); return; }
+	if ( R_RenderThread_OnRenderThread() ) { R_BackEndFrameData()->backendTangentIndexes += amount; return; }
 	tr.pc.c_tangentIndexes += amount;
 }
 
@@ -547,6 +556,11 @@ static void R_GeoFreeVertexCaches( srfTriangles_t *tri ) {
 		R_GeoFreeTriSurfVertCache( tri->lightingCache );
 	}
 	R_GeoFreeTriSurfVertCache( tri->indexCache );
+	if ( tri->tempShadowCacheFrame != 0 ) {
+		// retires with its frame, like the ambient one above
+		tri->shadowCache = NULL;
+		tri->tempShadowCacheFrame = 0;
+	}
 	if ( tri->shadowCache && ( tri->shadowVertexes != NULL || tri->verts != NULL ) ) {
 		// if we don't have tri->shadowVertexes, these are a reference to a
 		// shadowCache on the original surface, which a vertex program
@@ -640,8 +654,11 @@ void *R_FrameAlloc( int bytes ) {
 	// Parallel front-end worker waves (REN-31): the caller synced the front-end
 	// once before launching the wave, and each active worker allocates lock-free
 	// from its own cache-line-isolated arena attached to the current frameData.
+	// The render thread is such a worker too: while it waits for jobs of its own
+	// it takes some of a wave, whose results belong to the frame being built and
+	// not to the one it is drawing.
 	const int workerSlot = r_frameAllocWorkerSlot;
-	if ( workerSlot >= 0 && !R_RenderThread_OnRenderThread() ) {
+	if ( workerSlot >= 0 ) {
 		frame = frameData;
 		if ( frame != NULL && frame->workerArenas != NULL ) {
 			return frame->workerArenas->Alloc( workerSlot, bytes );
@@ -1685,6 +1702,7 @@ void R_RenderView( viewDef_t *parms ) {
 	// lightDefs that are in them and pass culling.
 	const int visibilityStart = Sys_Milliseconds();
 	static_cast<idRenderWorldLocal *>(parms->renderWorld)->FindViewLightsAndEntities();
+	R_SurfaceBuffer_SelectRoomCube( parms );
 	viewBuildVisibilityMsec = Sys_Milliseconds() - visibilityStart;
 	R_RendererMetrics_AddVisibilityMsec( viewBuildVisibilityMsec );
 	if ( reportViewBuildTimes ) {
@@ -1760,6 +1778,7 @@ void R_RenderView( viewDef_t *parms ) {
 
 	// sort all the ambient surfaces for translucency ordering
 	R_SortDrawSurfs();
+	R_FrontEndPrep_PrintViewDigest( tr.viewDef );
 	if ( R_TransparencyBatch_Active( tr.viewDef ) ) {
 		R_TransparencyBatch_ProcessView( tr.viewDef );
 	}

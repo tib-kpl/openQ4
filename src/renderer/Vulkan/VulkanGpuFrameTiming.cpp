@@ -22,7 +22,9 @@ static const char *vkGpuPhaseNames[] = { "ssaoDepth", "ssaoColor", "ssaoDraw", "
 	"ssaoSnapshot", "feedbackDepthResolve", "feedbackDepthCopy", "feedbackColor", "dof",
 	"rtPrepare", "rtGBuffer", "rtReSTIR0", "rtReSTIR1", "rtPathTrace", "rtAOGI", "rtRefl",
 	"rtIrradResolve", "rtSVGFTemporal", "rtSVGFAtrous", "rtCompositeUpscale",
-	"hdrOutputRef", "hdrOutput" };
+	"hdrOutputRef", "hdrOutput",
+	"occlusionDepth", "occlusionPyramid", "occlusionCull", "occlusionRescue",
+	"surfaceFill", "surfaceDepth", "surfaceOcclusion", "surfaceReflection" };
 static_assert( sizeof( vkGpuPhaseNames ) / sizeof( vkGpuPhaseNames[0] ) == VK_GPU_PHASE_COUNT, "GPU phase names must match query pairs" );
 static_assert( VK_GPU_PHASE_COUNT <= 64, "GPU phase masks must contain every query pair" );
 // Result order follows increasing VkQueryPipelineStatisticFlagBits values.
@@ -342,6 +344,10 @@ bool VK_GpuPhaseLabel_Begin( VkCommandBuffer commandBuffer, vkGpuPhase_t phase )
 		case VK_GPU_PHASE_SSAO_DEPTH:
 		case VK_GPU_PHASE_SSAO_COLOR:
 		case VK_GPU_PHASE_SSAO_DRAW:
+		case VK_GPU_PHASE_SURFACE_FILL:
+		case VK_GPU_PHASE_SURFACE_DEPTH:
+		case VK_GPU_PHASE_SURFACE_OCCLUSION:
+		case VK_GPU_PHASE_SURFACE_REFLECTION:
 		case VK_GPU_PHASE_MOTION:
 		case VK_GPU_PHASE_DOF:
 		case VK_GPU_PHASE_BLOOM:

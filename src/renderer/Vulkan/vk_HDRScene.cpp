@@ -99,7 +99,7 @@ bool VK_HDRScene_PreviewRequested( const viewDef_t *view ) {
 	// still has to pass complete-view admission before any framebuffer write.
 	for ( int i = 0; i < view->numDrawSurfs; ++i ) {
 		const drawSurf_t *surf = view->drawSurfs[i];
-		if ( surf != NULL && surf->material != NULL && surf->material->HasPBR() ) { return true; }
+		if ( surf != NULL && surf->material != NULL && surf->material->HasAuthoredPBR() ) { return true; }
 	}
 	return false;
 }

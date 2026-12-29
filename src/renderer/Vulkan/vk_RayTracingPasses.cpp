@@ -2194,7 +2194,7 @@ static void VK_RT_ExtractGBufMaterial( const drawSurf_t *ds, const idMaterial *m
 	bool gotBlendDiff = false, gotBlendBump = false;
 	int layer0VertexColor = SVC_IGNORE;
 
-	const bool isPBR = VK_RT_FrameSnapshot().pbrMaterials && mat->HasPBR()
+	const bool isPBR = VK_RT_FrameSnapshot().pbrMaterials && mat->HasAuthoredPBR()
 		&& mat->GetPBRInfo().workflow == PBR_WORKFLOW_METALLIC_ROUGHNESS;
 	if ( isPBR ) {
 		const pbrMaterialInfo_t &pbr = mat->GetPBRInfo();

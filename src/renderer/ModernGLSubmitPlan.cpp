@@ -635,7 +635,8 @@ static void R_ModernGLSubmitPlan_SetTextureCacheSlot(
 	if ( slot < 0 || slot >= MODERN_GL_SUBMIT_MATERIAL_TEXTURE_COUNT ) {
 		return;
 	}
-	if ( binding != NULL && binding->textureHandle != 0 ) {
+	if ( binding != NULL && binding->textureHandle != 0
+			&& R_MaterialResourceTable_ImageIsSampler2D( binding->image ) ) {
 		command.materialTextureHandles[slot] = binding->textureHandle;
 		command.materialTextureTableIndices[slot] = R_ModernGLSubmitPlan_TextureTableIndexForBinding( binding );
 		return;

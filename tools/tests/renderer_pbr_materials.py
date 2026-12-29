@@ -311,7 +311,7 @@ def test_scene_packet_and_resource_table_drive_the_guarded_visible_path() -> Non
     )
     require(
         ambient_filter,
-        "!material->HasAmbient() && !material->HasPBR()",
+        "!material->HasAmbient() && !material->HasAuthoredPBR()",
         "PBR ambient-packet surface owner admission",
     )
 
@@ -1339,7 +1339,7 @@ def test_gl_classic_loop_native_pbr_contract() -> None:
         "PBRUniformEnvironmentLight( radiance, albedo, metallic, roughness, PBRScreenAO( data.z ),",
         "PBRSpecularOcclusion( NoV, ao, roughness )",
         "PBRHorizonOcclusion( dot( reflection, PBREnvironmentWorld( vPBRNormal ) ) )",
-        "PBRProbeBlend( vWorldPosition, reflection, n, roughness, prefiltered, irradiance );",
+        "PBRProbeBlend( vWorldPosition, reflection, ambientNormal, roughness, prefiltered, irradiance );",
         "R_ModernClusteredLighting_PrepareProbes( frame, R_ModernSpecularProbeAtlas_Acquire,",
         "din->surf->pbrLightGeo != NULL && !din->ambientLight ? din->surf->pbrLightGeo : din->surf->geo",
         "R_PBRNative_IsReplacedEmissionStage( surf, stageIndex )",
@@ -1375,7 +1375,7 @@ def test_gl_classic_loop_native_pbr_contract() -> None:
     require(common, "RB_GLPBR_DepthCoverageImage( surf, pStage );", "perforated coverage uses the PBR albedo")
     require(common, "RB_SHARED_WORLD_AMBIENT_GL_REJECT_NATIVE_PBR", "the shared ambient phase yields")
     interaction = read(ROOT / "src/renderer/Interaction.cpp")
-    require(interaction, "#if !defined( OPENQ4_RENDERER_GLES_MODULE )\n\tneedsPBR = sint->shader->HasPBR()",
+    require(interaction, "#if !defined( OPENQ4_RENDERER_GLES_MODULE )\n\treturn shader->HasPBR()",
             "OpenGL builds the PBR light triangles too")
     backend = read(ROOT / "src/renderer/tr_backend.cpp")
     for token in ("R_MaterialResourceTable_PrepareFrame( *scenePackets );\n\t\t\tRB_GLPBR_PrepareFrame( *scenePackets );",):
@@ -1466,7 +1466,7 @@ def test_pbr_production_environment_contract() -> None:
            "the linear-scene gate double-encoded production baked diffuse")
     owner = read(ROOT / "src/renderer/draw_pbr.cpp")
     for token in ("glPBREnvironmentFragment += modernLightGridGLSL;",
-                  "vec4 baked = ModernBakedIrradiance( vWorldPosition, n, true );",
+                  "vec4 baked = ModernBakedIrradiance( vWorldPosition, ambientNormal, true );",
                   "RB_LightGridBakedParams( *grid, worldOrigin, bakedGrid );"):
         require(owner, token, "OpenGL owner baked light-grid composition")
     passes = function_body(read(ROOT / "src/renderer/draw_common.cpp"), "static bool RB_STD_DrawLightGridSurface(")
@@ -1486,17 +1486,64 @@ def test_vulkan_production_baked_contract() -> None:
     require(interactions,
             "&& !( VK_HDRScene_Accumulating() && VK_LightGrid_SurfaceRequestsBakedDiffuse( viewDef, surf ) )",
             "only the linear laboratory scene withholds a grid receiver's plain environment draw")
-    effects = function_body(read(ROOT / "src/renderer/Vulkan/vk_SceneEffects.cpp"), "static bool VK_LightGrid_DrawSurface(")
+    require(interactions, "const int grids = VK_LightGrid_PrepareReceiver( viewDef, surf, images, params );",
+            "the production receiver takes the view weapon and both sides of a portal")
+    scene_effects = read(ROOT / "src/renderer/Vulkan/vk_SceneEffects.cpp")
+    receiver = function_body(scene_effects, "int VK_LightGrid_PrepareReceiver(")
+    for token in ("!VK_LightGrid_SurfaceHasViewWeaponGrid( view, surf, grid )",
+                  "blend.neighborLightGrid == grid",
+                  "params[i][8][3] = i == 1 ? blend.blendDistance : -blend.blendDistance;"):
+        require(receiver, token, "a declined receiver would lose its grid light: the classic pass skips it")
+    require(read(ROOT / "src/renderer/Vulkan/shaders/pbr_environment.glsl"),
+            "return PBRDisplayOutput(diffuse + mirrored * vertexTint)\n        * ModernBakedPortalWeight(vLightProjectionTexCoord.xyw);",
+            "the portal weight splits the whole baked contribution")
+    effects = function_body(scene_effects, "static bool VK_LightGrid_DrawSurface(")
     require(effects, "if ( VK_PBR_GridOwned( pass.viewDef, surf ) ) {",
             "the classic grid pass leaves native PBR receivers to their environment pass")
     environment = read(ROOT / "src/renderer/Vulkan/shaders/pbr_environment.glsl")
-    require(environment, "vec4 baked = ModernBakedIrradiance(vLightProjectionTexCoord.xyw, n, true);",
+    require(environment, "vec4 baked = ModernBakedIrradiance(vLightProjectionTexCoord.xyw, ambientNormal, true);",
             "PBR always decodes the display-encoded atlas")
     executor = read(ROOT / "src/renderer/Vulkan/vk_GuiExecutor.cpp")
     require(executor, ": ( probes ? vkExec.bakedProbeEnvironmentFragModule : vkExec.bakedEnvironmentFragModule );",
             "display-referred targets use the single-attachment baked shaders")
     require(executor, "&& VK_PBR_EnvironmentVisit( viewDef, drawSurf ) ) ) || shader->IsPortalSky() ) {",
             "the ambient walk visits a grid receiver without environment light")
+
+
+def locked_scopes(source: str) -> list[str]:
+    """The rest of the enclosing block after every std::lock_guard."""
+    scopes = []
+    start = source.find("std::lock_guard")
+    while start >= 0:
+        depth = 0
+        end = start
+        while end < len(source) and depth >= 0:
+            depth += (source[end] == "{") - (source[end] == "}")
+            end += 1
+        scopes.append(source[start:end])
+        start = source.find("std::lock_guard", start + 1)
+    return scopes
+
+
+def test_automatic_pbr_runtime_contract() -> None:
+    auto = read(ROOT / "src/renderer/AutoPBR.cpp")
+    require(function_body(auto, "static bool R_AutoPBR_FilesLocked("),
+            "fileSystem->GetPureServerChecksums( checksums, -1, NULL );",
+            "sidecars found outside a pure session must be forgotten inside one")
+    # A read or a print can redraw the loading screen. That frame runs
+    # R_CheckAutoPBR and parses materials, which take the same mutex.
+    scopes = locked_scopes(auto)
+    if len(scopes) < 6:
+        raise AssertionError("the automatic PBR mutex is no longer taken where this test looks")
+    for scope in scopes:
+        for call in ("common->", "fileSystem->", "session->", "R_LoadImageProgram(", "R_ReparseMaterialsWhere(", "R_AutoPBR_LoadRulesFile("):
+            if call in scope:
+                raise AssertionError(f"{call} runs under the automatic PBR mutex and can come back to it:\n{scope[:400]}")
+    require(auto, "static_assert( autopbr::MAX_IMAGE_PROGRAM_LENGTH == MAX_IMAGE_NAME - 1,",
+            "a sidecar program longer than an image name ends the game")
+    resolve = function_body(read(ROOT / "src/renderer/Material.cpp"), "void idMaterial::ResolveAutoPBR( void ) {")
+    require(resolve, "parsedOwnText && GetState() == DS_PARSED",
+            "the first use of a purged material is no reload and must not drop the world's interactions")
 
 
 def test_gl_ssao_depth_copies_contract() -> None:
@@ -1552,7 +1599,7 @@ def test_pbr_ssao_indirect_contract() -> None:
     for token in ("static void RB_PrepareSSAOIndirectField( void ) {",
                   "bool RB_SSAOIndirectField( idImage **image, float invSize[2] ) {",
                   "rendered = RB_STD_FillDepthBufferFiltered( drawSurfs, numDrawSurfs, RB_SSAOClassicWorldDepthSurfFilter );",
-                  "RB_PrepareSSAOIndirectField();\n\t\tRB_PrepareLightGridDepthTexture();",
+                  "if ( !surfaceField ) {\n\t\t\tRB_PrepareSSAOIndirectField();\n\t\t}\n\t\tRB_PrepareLightGridDepthTexture();",
                   "RB_DrawSSAOPass( 2.0f, sceneImage, depthImage, finalDepthImage, NULL,\n\t\t\trbSSAOFieldImage,"):
         require(common, token, "OpenGL SSAO field")
     owner = read(ROOT / "src/renderer/draw_pbr.cpp")
@@ -1575,10 +1622,11 @@ def test_pbr_ssao_indirect_contract() -> None:
         require(post, token, "Vulkan SSAO field")
     interactions = read(ROOT / "src/renderer/Vulkan/vk_Interactions.cpp")
     for token in ("if ( nativePBR && din->ambientLight && pbr.metallicImage == NULL",
-                  "const bool screenAOUsed = !transparent && !diagnostic && material.metallicImage == NULL"):
+                  "const bool screenAOField = !transparent && !diagnostic && material.metallicImage == NULL",
+                  "const bool screenAOUsed = screenAOField && ( material.dataFlags & 8192 ) == 0;"):
         require(interactions, token, "Vulkan binds the field for indirect light only")
     executor = read(ROOT / "src/renderer/Vulkan/vk_GuiExecutor.cpp")
-    require(executor, "if ( worldDepthCaptures != 0 && VK_PostProcess_PrepareSSAOField( viewDef ) ) {",
+    require(executor, "if ( !ssaoFieldPrepared && worldDepthCaptures != 0 && VK_PostProcess_PrepareSSAOField( viewDef ) ) {",
             "the field is drawn after the prepass, before the lights")
     # The modern visible GL path cannot read the field, so it leaves a frame
     # with SSAO and a PBR material to the classic light loop's native owner.

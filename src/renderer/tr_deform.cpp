@@ -30,17 +30,54 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include "FrontEndPrep.h"
 
+// A deform is built and then published. The build half may run on a front-end
+// worker: it reads the draw surface and writes nothing but frame memory. The
+// publish half is the main thread's.
+
+/*
+=================
+R_DeformVerts
+=================
+*/
+static idDrawVert *R_DeformVerts( int numVerts ) {
+	return (idDrawVert *)R_FrameAlloc( numVerts * static_cast<int>( sizeof( idDrawVert ) ) );
+}
+
+/*
+=================
+R_DeformNeedsMainThread
+
+Asked where a deform is about to print. On a worker the surface is left for the
+main thread, which builds it again and prints there.
+=================
+*/
+static bool R_DeformNeedsMainThread( deformGeo_t &geo ) {
+	if ( !R_FrameAlloc_OnWorkerThread() ) {
+		return false;
+	}
+	geo.result = DEFORM_SERIAL;
+	return true;
+}
+
+/*
+=================
+R_EmptyDeform
+=================
+*/
+static void R_EmptyDeform( deformGeo_t &geo, srfTriangles_t *newTri ) {
+	newTri->numIndexes = 0;
+	geo.newTri = newTri;
+	geo.result = DEFORM_EMPTY;
+}
 
 /*
 =================
 R_FinishDeform
-
-The ambientCache is on the stack, so we don't want to leave a reference
-to it that would try to be freed later.  Create the ambientCache immediately.
 =================
 */
-static void R_FinishDeform( drawSurf_t *drawSurf, srfTriangles_t *newTri, idDrawVert *ac ) {
+static void R_FinishDeform( const drawSurf_t *drawSurf, deformGeo_t &geo, srfTriangles_t *newTri, idDrawVert *ac ) {
 	if ( !newTri || !ac || newTri->numVerts <= 0 ) {
 		return;
 	}
@@ -61,7 +98,27 @@ static void R_FinishDeform( drawSurf_t *drawSurf, srfTriangles_t *newTri, idDraw
 		newTri->verts = NULL;
 	}
 
-	newTri->ambientCache = vertexCache.AllocFrameTemp( ac, newTri->numVerts * sizeof( idDrawVert ) );
+	geo.newTri = newTri;
+	geo.verts = ac;
+	geo.result = DEFORM_BUILT;
+}
+
+/*
+=================
+R_PublishDeformGeo
+=================
+*/
+void R_PublishDeformGeo( drawSurf_t *drawSurf, const deformGeo_t &geo ) {
+	srfTriangles_t *newTri = geo.newTri;
+	if ( geo.result == DEFORM_EMPTY ) {
+		drawSurf->geo = newTri;
+		return;
+	}
+	if ( geo.result != DEFORM_BUILT ) {
+		return;
+	}
+
+	newTri->ambientCache = vertexCache.AllocFrameTemp( geo.verts, newTri->numVerts * sizeof( idDrawVert ) );
 	if ( r_useIndexBuffers.GetBool() && newTri->numIndexes > 0 && newTri->indexes != NULL ) {
 		// Topology-preserving deforms (expand, move, turbulent, tube) alias the
 		// source index array; reuse its static indexCache instead of streaming a
@@ -189,7 +246,7 @@ the resulting sprite is square; otherwise it preserves the authored
 rectangular aspect used by Quake 4's rectsprite materials.
 =====================
 */
-static void R_SpriteDeform( drawSurf_t *surf, bool radiusDimension ) {
+static void R_SpriteDeform( const drawSurf_t *surf, deformGeo_t &geo, bool radiusDimension ) {
 	int		i;
 	idVec3	mid, delta;
 	float	halfWidth, halfHeight;
@@ -216,11 +273,15 @@ static void R_SpriteDeform( drawSurf_t *surf, bool radiusDimension ) {
 		return;
 	}
 	if ( tri->numVerts & 3 ) {
-		common->Warning( "R_AutospriteDeform: shader had odd vertex count" );
+		if ( !R_DeformNeedsMainThread( geo ) ) {
+			common->Warning( "R_AutospriteDeform: shader had odd vertex count" );
+		}
 		return;
 	}
 	if ( tri->numIndexes != ( tri->numVerts >> 2 ) * 6 ) {
-		common->Warning( "R_AutospriteDeform: autosprite had odd index count" );
+		if ( !R_DeformNeedsMainThread( geo ) ) {
+			common->Warning( "R_AutospriteDeform: autosprite had odd index count" );
+		}
 		return;
 	}
 
@@ -238,7 +299,7 @@ static void R_SpriteDeform( drawSurf_t *surf, bool radiusDimension ) {
 	newTri->numIndexes = tri->numIndexes;
 	newTri->indexes = (glIndex_t *)R_FrameAlloc( newTri->numIndexes * sizeof( newTri->indexes[0] ) );
 
-	OPENQ4_ALLOC16_SCRATCH( idDrawVert, ac, newTri->numVerts );
+	idDrawVert *ac = R_DeformVerts( newTri->numVerts );
 
 	for ( i = 0 ; i < tri->numVerts ; i+=4 ) {
 		idVec3 positions[4];
@@ -291,7 +352,7 @@ static void R_SpriteDeform( drawSurf_t *surf, bool radiusDimension ) {
 		newTri->indexes[6*(i>>2)+5] = i+3;
 	}
 
-	R_FinishDeform( surf, newTri, ac );
+	R_FinishDeform( surf, geo, newTri, ac );
 }
 
 /*
@@ -301,8 +362,8 @@ R_AutospriteDeform
 Square autosprite helper retained for the legacy DFRM_SPRITE path.
 =====================
 */
-static void R_AutospriteDeform( drawSurf_t *surf ) {
-	R_SpriteDeform( surf, true );
+static void R_AutospriteDeform( const drawSurf_t *surf, deformGeo_t &geo ) {
+	R_SpriteDeform( surf, geo, true );
 }
 
 /*
@@ -317,11 +378,11 @@ Make sure this is used with twosided translucent shaders, because the exact side
 order may not be correct.
 =====================
 */
-static void R_TubeDeform( drawSurf_t *surf ) {
+static void R_TubeDeform( const drawSurf_t *surf, deformGeo_t &geo ) {
 	int		i, j;
 	int		indexes;
 	const srfTriangles_t *tri;
-static int edgeVerts[6][2] = {
+static const int edgeVerts[6][2] = {
 	{ 0, 1 },
 	{ 1, 2 },
 	{ 2, 0 },
@@ -352,11 +413,15 @@ static int edgeVerts[6][2] = {
 		return;
 	}
 	if ( tri->numVerts & 3 ) {
-		R_DeformWarningOnce( surf->material, "R_TubeDeform: shader had odd vertex count" );
+		if ( !R_DeformNeedsMainThread( geo ) ) {
+			R_DeformWarningOnce( surf->material, "R_TubeDeform: shader had odd vertex count" );
+		}
 		return;
 	}
 	if ( tri->numIndexes != ( tri->numVerts >> 2 ) * 6 ) {
-		R_DeformWarningOnce( surf->material, "R_TubeDeform: tube had odd index count" );
+		if ( !R_DeformNeedsMainThread( geo ) ) {
+			R_DeformWarningOnce( surf->material, "R_TubeDeform: tube had odd index count" );
+		}
 		return;
 	}
 
@@ -377,7 +442,7 @@ static int edgeVerts[6][2] = {
 		newTri->indexes = tri->indexes;
 	}
 
-	OPENQ4_ALLOC16_SCRATCH( idDrawVert, ac, newTri->numVerts );
+	idDrawVert *ac = R_DeformVerts( newTri->numVerts );
 	memset( ac, 0, sizeof( idDrawVert ) * newTri->numVerts );
 
 	// this is a lot of work for two triangles...
@@ -463,7 +528,7 @@ static int edgeVerts[6][2] = {
 		}
 	}
 
-	R_FinishDeform( surf, newTri, ac );
+	R_FinishDeform( surf, geo, newTri, ac );
 }
 
 /*
@@ -708,11 +773,11 @@ static void R_FlareDeform( drawSurf_t *surf ) {
 
 	memcpy( newTri->indexes, triIndexes, sizeof( triIndexes ) );
 
-	R_FinishDeform( surf, newTri, ac );
+	R_FinishDeform( surf, geo, newTri, ac );
 }
 */
 
-static void R_FlareDeform( drawSurf_t *surf ) {
+static void R_FlareDeform( const drawSurf_t *surf, deformGeo_t &geo ) {
 	const srfTriangles_t *tri;
 	srfTriangles_t		*newTri;
 	idPlane	plane;
@@ -746,6 +811,9 @@ static void R_FlareDeform( drawSurf_t *surf ) {
 		// teardown never invokes Mem_Free after Mem_Shutdown. A material that
 		// is not in the table has not warned, so once the table is full one
 		// last line stands for the rest instead of a warning every frame.
+		if ( R_DeformNeedsMainThread( geo ) ) {
+			return;
+		}
 		static const idMaterial *warnedMaterials[64];
 		static int numWarnedMaterials = 0;
 		static bool warnedTableFull = false;
@@ -775,13 +843,12 @@ static void R_FlareDeform( drawSurf_t *surf ) {
 	newTri->numIndexes = 18*3;
 	newTri->indexes = (glIndex_t *)R_FrameAlloc( newTri->numIndexes * sizeof( newTri->indexes[0] ) );
 	
-	OPENQ4_ALLOC16_SCRATCH( idDrawVert, ac, newTri->numVerts );
+	idDrawVert *ac = R_DeformVerts( newTri->numVerts );
 	memset( ac, 0, sizeof( idDrawVert ) * newTri->numVerts );
 
 	// find the plane
 	if ( !plane.FromPoints( tri->verts[tri->indexes[0]].xyz, tri->verts[tri->indexes[1]].xyz, tri->verts[tri->indexes[2]].xyz ) ) {
-		newTri->numIndexes = 0;
-		surf->geo = newTri;
+		R_EmptyDeform( geo, newTri );
 		return;
 	}
 
@@ -789,8 +856,7 @@ static void R_FlareDeform( drawSurf_t *surf ) {
 	R_GlobalPointToLocal( surf->space->modelMatrix, tr.viewDef->renderView.vieworg, localViewer );
 	float distFromPlane = localViewer * plane.Normal() + plane[3];
 	if ( distFromPlane <= 0 ) {
-		newTri->numIndexes = 0;
-		surf->geo = newTri;
+		R_EmptyDeform( geo, newTri );
 		return;
 	}
 
@@ -824,8 +890,7 @@ static void R_FlareDeform( drawSurf_t *surf ) {
 	// only deal with quads
 	if ( numIndexes != 4 ) {
 		newTri->numVerts = 0;
-		newTri->numIndexes = 0;
-		surf->geo = newTri;
+		R_EmptyDeform( geo, newTri );
 		return;
 	}
 	int i;
@@ -925,7 +990,7 @@ static void R_FlareDeform( drawSurf_t *surf ) {
 	}
 
 #if 1
-	static glIndex_t	triIndexes[18*3] = {
+	static const glIndex_t	triIndexes[18*3] = {
 		0,4,5,  0,5,6, 0,6,7, 0,7,1, 1,7,8, 1,8,9, 
 		15,4,0, 15,0,3, 3,0,1, 3,1,2, 2,1,9, 2,9,10,
 		14,15,3, 14,3,13, 13,3,2, 13,2,12, 12,2,11, 11,2,10
@@ -939,7 +1004,7 @@ static void R_FlareDeform( drawSurf_t *surf ) {
 
 	memcpy( newTri->indexes, triIndexes, sizeof( triIndexes ) );
 
-	R_FinishDeform( surf, newTri, ac );
+	R_FinishDeform( surf, geo, newTri, ac );
 }
 
 
@@ -951,7 +1016,7 @@ R_ExpandDeform
 Expands the surface along it's normals by a shader amount
 =====================
 */
-static void R_ExpandDeform( drawSurf_t *surf ) {
+static void R_ExpandDeform( const drawSurf_t *surf, deformGeo_t &geo ) {
 	int		i;
 	const srfTriangles_t	*tri;
 	srfTriangles_t	*newTri;
@@ -971,8 +1036,7 @@ static void R_ExpandDeform( drawSurf_t *surf ) {
 	// this srfTriangles_t and all its indexes and caches are in frame
 	// memory, and will be automatically disposed of
 	newTri = (srfTriangles_t *)R_ClearedFrameAlloc( sizeof( *newTri ) );
-	OPENQ4_ALLOC16_SCRATCH( idDrawVert, acScratch, tri->numVerts );
-	ac = acScratch;
+	ac = R_DeformVerts( tri->numVerts );
 #if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
 	R_CopyDeformSourceTriangles( tri, newTri, ac );
 	if ( tri->primBatchMesh != NULL ) {
@@ -1004,7 +1068,7 @@ static void R_ExpandDeform( drawSurf_t *surf ) {
 		ac[i].xyz += ac[i].normal * dist;
 	}
 
-	R_FinishDeform( surf, newTri, ac );
+	R_FinishDeform( surf, geo, newTri, ac );
 }
 
 /*
@@ -1014,7 +1078,7 @@ R_MoveDeform
 Moves the surface along the X axis, mostly just for demoing the deforms
 =====================
 */
-static void  R_MoveDeform( drawSurf_t *surf ) {
+static void  R_MoveDeform( const drawSurf_t *surf, deformGeo_t &geo ) {
 	int		i;
 	const srfTriangles_t	*tri;
 	srfTriangles_t	*newTri;
@@ -1034,13 +1098,13 @@ static void  R_MoveDeform( drawSurf_t *surf ) {
 	// memory, and will be automatically disposed of
 	newTri = (srfTriangles_t *)R_ClearedFrameAlloc( sizeof( *newTri ) );
 #if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
-	OPENQ4_ALLOC16_SCRATCH( idDrawVert, ac, tri->numVerts );
+	idDrawVert *ac = R_DeformVerts( tri->numVerts );
 	R_CopyDeformSourceTriangles( tri, newTri, ac );
 #else
 	newTri->numVerts = tri->numVerts;
 	newTri->numIndexes = tri->numIndexes;
 	newTri->indexes = tri->indexes;
-	OPENQ4_ALLOC16_SCRATCH( idDrawVert, ac, newTri->numVerts );
+	idDrawVert *ac = R_DeformVerts( newTri->numVerts );
 #endif
 
 	float dist = surf->shaderRegisters[ surf->material->GetDeformRegister(0) ];
@@ -1051,7 +1115,7 @@ static void  R_MoveDeform( drawSurf_t *surf ) {
 		ac[i].xyz[0] += dist;
 	}
 
-	R_FinishDeform( surf, newTri, ac );
+	R_FinishDeform( surf, geo, newTri, ac );
 }
 
 //=====================================================================================
@@ -1063,7 +1127,7 @@ R_TurbulentDeform
 Turbulently deforms the XYZ, S, and T values
 =====================
 */
-static void  R_TurbulentDeform( drawSurf_t *surf ) {
+static void  R_TurbulentDeform( const drawSurf_t *surf, deformGeo_t &geo ) {
 	int		i;
 	const srfTriangles_t	*tri;
 	srfTriangles_t	*newTri;
@@ -1083,18 +1147,18 @@ static void  R_TurbulentDeform( drawSurf_t *surf ) {
 	// memory, and will be automatically disposed of
 	newTri = (srfTriangles_t *)R_ClearedFrameAlloc( sizeof( *newTri ) );
 #if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
-	OPENQ4_ALLOC16_SCRATCH( idDrawVert, ac, tri->numVerts );
+	idDrawVert *ac = R_DeformVerts( tri->numVerts );
 	R_CopyDeformSourceTriangles( tri, newTri, ac );
 #else
 	newTri->numVerts = tri->numVerts;
 	newTri->numIndexes = tri->numIndexes;
 	newTri->indexes = tri->indexes;
-	OPENQ4_ALLOC16_SCRATCH( idDrawVert, ac, newTri->numVerts );
+	idDrawVert *ac = R_DeformVerts( newTri->numVerts );
 #endif
 
 	idDeclTable	*table = (idDeclTable *)surf->material->GetDeformDecl();
 	if ( table == NULL ) {
-		R_FinishDeform( surf, newTri, ac );
+		R_FinishDeform( surf, geo, newTri, ac );
 		return;
 	}
 	float range = surf->shaderRegisters[ surf->material->GetDeformRegister(0) ];
@@ -1112,7 +1176,7 @@ static void  R_TurbulentDeform( drawSurf_t *surf ) {
 		ac[i].st[1] += range * table->TableLookup( f + tOfs );
 	}
 
-	R_FinishDeform( surf, newTri, ac );
+	R_FinishDeform( surf, geo, newTri, ac );
 }
 
 //=====================================================================================
@@ -1187,7 +1251,7 @@ Each eyeball surface should have an separate upright triangle behind it, long en
 pointing out the eye, and another single triangle in front of the eye for the focus point.
 =====================
 */
-static void R_EyeballDeform( drawSurf_t *surf ) {
+static void R_EyeballDeform( const drawSurf_t *surf, deformGeo_t &geo ) {
 	int		i, j, k;
 	const srfTriangles_t	*tri;
 	srfTriangles_t	*newTri;
@@ -1252,7 +1316,7 @@ static void R_EyeballDeform( drawSurf_t *surf ) {
 	newTri->numVerts = tri->numVerts;
 	newTri->numIndexes = tri->numIndexes;
 	newTri->indexes = (glIndex_t *)R_FrameAlloc( tri->numIndexes * sizeof( newTri->indexes[0] ) );
-	OPENQ4_ALLOC16_SCRATCH( idDrawVert, ac, tri->numVerts );
+	idDrawVert *ac = R_DeformVerts( tri->numVerts );
 	SIMDProcessor->Memcpy( ac, tri->verts, tri->numVerts * sizeof( idDrawVert ) );
 
 	newTri->numIndexes = 0;
@@ -1343,7 +1407,7 @@ static void R_EyeballDeform( drawSurf_t *surf ) {
 		}
 	}
 
-	R_FinishDeform( surf, newTri, ac );
+	R_FinishDeform( surf, geo, newTri, ac );
 }
 
 //==========================================================================================
@@ -1356,11 +1420,102 @@ R_ParticleDeform
 Emit particles from the surface instead of drawing it
 =====================
 */
-static void R_ParticleDeform( drawSurf_t *surf, bool useArea ) {
+static void R_ParticleDeform( const drawSurf_t *surf, bool useArea ) {
 	
 }
 
 //========================================================================================
+
+/*
+=================
+R_BuildDeformGeo
+=================
+*/
+void R_BuildDeformGeo( const drawSurf_t *drawSurf, deformGeo_t &geo ) {
+	geo.result = DEFORM_UNCHANGED;
+	geo.newTri = NULL;
+	geo.verts = NULL;
+
+	switch ( drawSurf->material->Deform() ) {
+	case DFRM_NONE:
+		return;
+	case DFRM_SPRITE:
+		R_AutospriteDeform( drawSurf, geo );
+		break;
+	case DFRM_RECTSPRITE:
+		R_SpriteDeform( drawSurf, geo, false );
+		break;
+	case DFRM_TUBE:
+		R_TubeDeform( drawSurf, geo );
+		break;
+	case DFRM_FLARE:
+		R_FlareDeform( drawSurf, geo );
+		break;
+	case DFRM_EXPAND:
+		R_ExpandDeform( drawSurf, geo );
+		break;
+	case DFRM_MOVE:
+		R_MoveDeform( drawSurf, geo );
+		break;
+	case DFRM_TURB:
+		R_TurbulentDeform( drawSurf, geo );
+		break;
+	case DFRM_EYEBALL:
+		R_EyeballDeform( drawSurf, geo );
+		break;
+	case DFRM_PARTICLE:
+		R_ParticleDeform( drawSurf, true );
+		break;
+	case DFRM_PARTICLE2:
+		R_ParticleDeform( drawSurf, false );
+		break;
+	}
+}
+
+/*
+=================
+R_DeformCanBuildParallel
+
+Whether the deform can be left pending while the view's surfaces are added.
+Surfaces whose geometry is read as soon as they are added (guis, generated
+texture coordinates) cannot, and neither can those a worker could not build.
+=================
+*/
+bool R_DeformCanBuildParallel( const drawSurf_t *drawSurf ) {
+	const idMaterial *material = drawSurf->material;
+	if ( material == NULL || drawSurf->geo == NULL || r_skipDeforms.GetBool() ) {
+		return false;
+	}
+	switch ( material->Deform() ) {
+	case DFRM_SPRITE:
+	case DFRM_RECTSPRITE:
+	case DFRM_TUBE:
+	case DFRM_FLARE:
+	case DFRM_EXPAND:
+	case DFRM_MOVE:
+	case DFRM_TURB:
+		break;
+	default:
+		return false;
+	}
+#if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
+	if ( drawSurf->geo->primBatchMesh != NULL ) {
+		return false;
+	}
+#endif
+	switch ( material->Texgen() ) {
+	case TG_SKYBOX_CUBE:
+	case TG_WOBBLESKY_CUBE:
+	case TG_POT_CORRECTION:
+		return false;
+	default:
+		break;
+	}
+	// larger surfaces would put the tangent scratch on the heap
+	return drawSurf->geo->numVerts * static_cast<int>( sizeof( idDrawVert ) ) < OPENQ4_STACK_SCRATCH_LIMIT
+		&& drawSurf->geo->numIndexes * static_cast<int>( sizeof( idPlane ) ) / 3 < OPENQ4_STACK_SCRATCH_LIMIT
+		&& material->GetEntityGui() == 0 && material->GlobalGui() == NULL;
+}
 
 /*
 =================
@@ -1375,38 +1530,10 @@ void R_DeformDrawSurf( drawSurf_t *drawSurf ) {
 	if ( r_skipDeforms.GetBool() ) {
 		return;
 	}
-	switch ( drawSurf->material->Deform() ) {
-	case DFRM_NONE:
+	if ( drawSurf->material->Deform() == DFRM_NONE ) {
 		return;
-	case DFRM_SPRITE:
-		R_AutospriteDeform( drawSurf );
-		break;
-	case DFRM_RECTSPRITE:
-		R_SpriteDeform( drawSurf, false );
-		break;
-	case DFRM_TUBE:
-		R_TubeDeform( drawSurf );
-		break;
-	case DFRM_FLARE:
-		R_FlareDeform( drawSurf );
-		break;
-	case DFRM_EXPAND:
-		R_ExpandDeform( drawSurf );
-		break;
-	case DFRM_MOVE:
-		R_MoveDeform( drawSurf );
-		break;
-	case DFRM_TURB:
-		R_TurbulentDeform( drawSurf );
-		break;
-	case DFRM_EYEBALL:
-		R_EyeballDeform( drawSurf );
-		break;
-	case DFRM_PARTICLE:
-		R_ParticleDeform( drawSurf, true );
-		break;
-	case DFRM_PARTICLE2:
-		R_ParticleDeform( drawSurf, false );
-		break;
 	}
+	deformGeo_t geo;
+	R_BuildDeformGeo( drawSurf, geo );
+	R_PublishDeformGeo( drawSurf, geo );
 }

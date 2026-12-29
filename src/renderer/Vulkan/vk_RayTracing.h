@@ -151,7 +151,7 @@ struct vkRTLight_t {
 	float lightProj1[ 4 ];
 	float lightProj2[ 4 ];
 	float lightProj3[ 4 ];
-	float projUvS[ 4 ]; // xy, z=offset, w=hasStageMatrix (>0.5)
+	float projUvS[ 4 ]; // xy, z=offset, w=1 with a stage matrix, 2 for a profile looked up by direction
 	float projUvT[ 4 ]; // xy, z=offset, w=reserved
 };
 

@@ -4,825 +4,1104 @@
 #include "tr_local.h"
 #include "OcclusionCulling.h"
 #include "OcclusionCullingCore.h"
-#include "Vulkan/VulkanGpuDrivenMath.h"
+#include "CelShading.h"
+#include "RendererBootstrap.h"
+#include "VolumetricLighting.h"
 
-#include <algorithm>
+#include <atomic>
 #include <chrono>
-#include <cstring>
+#include <memory>
 #include <mutex>
 #include <vector>
 
+/*
+===============================================================================
+
+	Software occlusion culling
+
+	Runs between the portal flood and the light and model passes of a view. It
+	takes entities, lights and static world surfaces out of the view when the
+	world's own walls hide them, so that nothing is built for them. What decides
+	is in OcclusionCullingCore.h; this file gathers the world's occluders once per
+	map, asks about the objects of each view and applies the answers.
+
+===============================================================================
+*/
+
+using namespace openq4::occlusion;
+
+#ifdef OPENQ4_RENDERER_VK_MODULE
+extern idCVar r_vkClusteredForwardPlus;
+#endif
+
 namespace {
 
-static constexpr int OCC_MAX_OCCLUDER_SURFACES = 96;
-static constexpr int OCC_MAX_RAW_TRIS_SCANNED = 4096;
-static constexpr int OCC_MAX_PREPARED_TRIS = 1536;
-static constexpr float OCC_MIN_OCCLUDER_TRI_AREA_PX = 24.0f;
-static constexpr float OCC_MIN_OCCLUDER_SURF_EXTENT = 48.0f;
+static constexpr int OCC_VIEW_SLOTS = 4;			// views of one frame that remember their own objects
+static constexpr int OCC_LANES = 8;					// jobs that share the questions of a view
+static constexpr int OCC_LANE_BATCH = 16;			// questions that a job takes at a time
+static constexpr int OCC_INLINE_ASKS = 64;			// fewer than these are not worth waking a worker
+static constexpr int OCC_AUTO_SEARCHES = 32;		// searches for a new occluder in one view in auto mode
+static constexpr int OCC_FORCE_SEARCHES = 256;
+static constexpr uint64_t OCC_RECT_UNKNOWN = ~0ull;
 
-struct occWorldSurfCandidate_t {
-	viewEntity_t *			vEntity;
-	int						surfIndex;
-	const srfTriangles_t *	tri;
-	int						cullMode;
-	float					score;		// projected solid-angle heuristic (larger = better occluder)
-	bool					isOccluder;
+// What an unseen object costs the frame, in microseconds. The governor weighs
+// it against the stage's own measured time. Fitted to frame times of stock maps
+// at 1280x720; a driver call of OpenGL costs several times one of Vulkan.
+static constexpr float OCC_SAVED_STATIC_ENTITY_US = 1.5f;
+static constexpr float OCC_SAVED_DYNAMIC_ENTITY_US = 10.0f;
+#ifdef OPENQ4_RENDERER_VK_MODULE
+static constexpr float OCC_SAVED_LIGHT_US = 10.0f;
+static constexpr float OCC_SAVED_SHADOWED_LIGHT_US = 40.0f;
+static constexpr float OCC_SAVED_SURFACE_US = 1.0f;
+#else
+static constexpr float OCC_SAVED_LIGHT_US = 20.0f;
+static constexpr float OCC_SAVED_SHADOWED_LIGHT_US = 55.0f;
+static constexpr float OCC_SAVED_SURFACE_US = 3.8f;
+#endif
+
+enum occluderSide_t {
+	OCCLUDER_NONE,
+	OCCLUDER_FRONT,
+	OCCLUDER_BACK
 };
 
-struct occInputPrim_t {
-	const idDrawVert *	verts;
-	int					i0;
-	int					i1;
-	int					i2;
-	int					i3;		// >= 0 => coplanar quad (i0,i1,i2,i3); < 0 => triangle
-	int					cullMode;
-	int					candIndex;
+// One surface of an area model.
+struct occSurface_t {
+	const idMaterial *	shader;
+	int					area;			// index into occWorld_t::areas
+	int					surfIndex;
+	int					numTris;
+	bool				cullable;
+	occluderSide_t		side;
+	float				offset;			// see occMaterials_t
+	float				center[ 3 ];
+	float				extents[ 3 ];
 };
 
-struct occPrepBatch_t {
-	const float *									worldVP;
-	const occInputPrim_t *							prims;
-	openq4::occlusion::PreparedOccluderTri_t *		outSlots;	// 2 slots per prim
-	uint8_t *										outCounts;	// 0, 1, or 2
+struct occArea_t {
+	const idRenderEntityLocal *	def;
+	const idRenderModel *		model;
+	int							defIndex;
+	int							firstSurface;
+	int							numSurfaces;
 };
 
-struct occEntityQueryItem_t {
-	viewEntity_t *	vEntity;
-	byte			occluded;
+// What the materials of an object mean for the question whether it is hidden.
+struct occMaterials_t {
+	bool	cullable = true;		// drawn inside the bounds, and without a trace when out of sight
+	float	offset = 0.0f;			// largest polygon offset, which can draw it nearer than it is
+
+	void	Add( const idMaterial *shader );
 };
 
-struct occLightQueryItem_t {
-	viewLight_t *	vLight;
-	byte			occluded;
+// The materials of an entity, and what they depend on.
+struct occEntityInfo_t {
+	const idRenderModel *	model = NULL;
+	const idDeclSkin *		skin = NULL;
+	const idMaterial *		shader = NULL;
+	const idMaterial *		overlay = NULL;
+	occMaterials_t			materials;
 };
 
-struct occWorldSurfQueryItem_t {
-	viewEntity_t *	vEntity;
-	int				surfIndex;
-	int				numTris;
-	float			bMin[ 3 ];
-	float			bMax[ 3 ];
-	byte			occluded;
+struct occViewSlot_t {
+	std::vector<OcclusionItem_t>	entities;
+	std::vector<OcclusionItem_t>	lights;
+	std::vector<OcclusionItem_t>	surfaces;
 };
 
-struct occRasterBatch_t {
-	openq4::occlusion::MaskedOcclusionBuffer_t *		buffer;
-	const openq4::occlusion::PreparedOccluderTri_t *	tris;
-	int													numTris;
+// One question of a view, and its answer.
+struct occAsk_t {
+	OcclusionBox_t		box;
+	idScreenRect		rect;			// where the object may be drawn
+	OcclusionItem_t *	item;
+	viewLight_t *		vLight;			// the light, or
+	viewEntity_t *		vEnt;			// the entity, or
+	int					surface;		// the world surface of the entity, else -1
+	int					salt;
+	bool				search;			// may look for a new occluder
+	bool				settled;		// asked in full, or no cone could be made
+	bool				hidden;
 };
 
-struct occEntityQueryBatch_t {
-	const openq4::occlusion::MaskedOcclusionBuffer_t *	buffer;
-	const float *										projMatrix;
-	occEntityQueryItem_t *								items;
-	float												depthBias;
+struct occWorld_t {
+	const idRenderWorldLocal *	world = NULL;
+	OccluderMesh_t				mesh;
+	std::vector<occArea_t>		areas;
+	std::vector<occSurface_t>	surfaces;
+	std::vector<occEntityInfo_t> entities;
+	occViewSlot_t				slots[ OCC_VIEW_SLOTS ];
+	std::vector<idBounds>		hazeLights;		// see occHaze_t
+	std::vector<idBounds>		depthHacked;	// models of the view that walls do not hide
+	std::vector<occAsk_t>		asks;
+	std::vector<int>			unsettled;		// indexes into asks
+	OcclusionScratch_t			scratch[ OCC_LANES ];
+	// Twice the stamp of the view in which the material of a surface was last
+	// looked at, plus one if it occludes there.
+	std::unique_ptr<std::atomic<uint32_t>[]> occludes;
+	// The rectangle in which each area is drawn in this view, OCC_RECT_UNKNOWN
+	// until a question comes to it.
+	std::unique_ptr<std::atomic<uint64_t>[]> areaRects;
+	OcclusionGovernor_t			governor;
+	uint32_t					viewStamp = 0;
+	int							slotFrame = -1;
+	int							nextSlot = 0;
+	float						buildMsec = 0.0f;
 };
 
-struct occLightQueryBatch_t {
-	const openq4::occlusion::MaskedOcclusionBuffer_t *	buffer;
-	const float *										worldVP;
-	occLightQueryItem_t *								items;
-	float												depthBias;
-};
-
-struct occWorldSurfQueryBatch_t {
-	const openq4::occlusion::MaskedOcclusionBuffer_t *	buffer;
-	const float *										worldVP;
-	occWorldSurfQueryItem_t *							items;
-	float												depthBias;
-};
-
+static occWorld_t g_occWorld;
 static std::mutex g_occStatsMutex;
 static occlusionStats_t g_occStats = {};
 
-static void R_Occ_PrepPrimsJob( const idFrameJobContext &ctx ) {
-	occPrepBatch_t *batch = static_cast<occPrepBatch_t *>( ctx.data );
-	const float *vp = batch->worldVP;
-	for ( int i = ctx.rangeStart; i < ctx.rangeEnd; ++i ) {
-		const occInputPrim_t &p = batch->prims[ i ];
-		openq4::occlusion::PreparedOccluderTri_t *dst = &batch->outSlots[ i * 2 ];
-		int emitted = 0;
-		if ( p.i3 >= 0 ) {
-			emitted = openq4::occlusion::PrepareOccluderQuad(
-					vp,
-					p.verts[ p.i0 ].xyz.ToFloatPtr(),
-					p.verts[ p.i1 ].xyz.ToFloatPtr(),
-					p.verts[ p.i2 ].xyz.ToFloatPtr(),
-					p.verts[ p.i3 ].xyz.ToFloatPtr(),
-					p.cullMode,
-					OCC_MIN_OCCLUDER_TRI_AREA_PX,
-					dst );
-		} else {
-			emitted = openq4::occlusion::PrepareOccluderTriangle(
-					vp,
-					p.verts[ p.i0 ].xyz.ToFloatPtr(),
-					p.verts[ p.i1 ].xyz.ToFloatPtr(),
-					p.verts[ p.i2 ].xyz.ToFloatPtr(),
-					p.cullMode,
-					OCC_MIN_OCCLUDER_TRI_AREA_PX,
-					dst );
-		}
-		batch->outCounts[ i ] = static_cast<uint8_t>( emitted );
-	}
+static float R_Occ_MicrosSince( const std::chrono::steady_clock::time_point &start ) {
+	return std::chrono::duration<float, std::micro>( std::chrono::steady_clock::now() - start ).count();
 }
 
-// Attempt to merge consecutive coplanar convex triangles (a0,a1,a2) and (b0,b1,b2)
-// sharing a directed opposite edge into one 4-vertex quad (q0,q1,q2,q3) preserving
-// exact winding. Eliminates diagonal cracks and halves rasterizer primitive count.
-static inline bool R_Occ_TryMergeCoplanarQuad(
-		const idDrawVert *verts, int numVerts,
-		int a0, int a1, int a2,
-		int b0, int b1, int b2,
-		int &q0, int &q1, int &q2, int &q3 ) {
-	if ( b0 < 0 || b0 >= numVerts || b1 < 0 || b1 >= numVerts || b2 < 0 || b2 >= numVerts ) {
-		return false;
-	}
-	const int ta[ 3 ] = { a0, a1, a2 };
-	const int tb[ 3 ] = { b0, b1, b2 };
-	int matchA = -1, matchB = -1;
-	for ( int ea = 0; ea < 3; ++ea ) {
-		const int au = ta[ ea ];
-		const int av = ta[ ( ea + 1 ) % 3 ];
-		for ( int eb = 0; eb < 3; ++eb ) {
-			if ( tb[ eb ] == av && tb[ ( eb + 1 ) % 3 ] == au ) {
-				matchA = ea;
-				matchB = eb;
-				break;
-			}
-		}
-		if ( matchA >= 0 ) {
-			break;
-		}
-	}
-	if ( matchA < 0 ) {
-		return false;
-	}
-	// Resulting 4-gon in original winding order:
-	// ta[matchA] -> oppB -> ta[(matchA+1)%3] -> oppA
-	const int v0 = ta[ matchA ];
-	const int v1 = tb[ ( matchB + 2 ) % 3 ];
-	const int v2 = ta[ ( matchA + 1 ) % 3 ];
-	const int v3 = ta[ ( matchA + 2 ) % 3 ];
-	if ( v0 == v1 || v1 == v2 || v2 == v3 || v3 == v0 || v0 == v2 || v1 == v3 ) {
-		return false;
-	}
-	const idVec3 &p0 = verts[ v0 ].xyz;
-	const idVec3 &p1 = verts[ v1 ].xyz;
-	const idVec3 &p2 = verts[ v2 ].xyz;
-	const idVec3 &p3 = verts[ v3 ].xyz;
-	const idVec3 nA = ( p2 - p0 ).Cross( p3 - p0 );
-	const idVec3 nB = ( p1 - p0 ).Cross( p2 - p0 );
-	const float lenSqA = nA.LengthSqr();
-	const float lenSqB = nB.LengthSqr();
-	if ( lenSqA < 1.0e-4f || lenSqB < 1.0e-4f ) {
-		return false;
-	}
-	const float dotN = nA * nB;
-	if ( dotN <= 0.0f || ( dotN * dotN ) < 0.998f * lenSqA * lenSqB ) {
-		return false;
-	}
-	// Verify all 4 corners lie on the same plane within 0.05 world units and are strictly convex.
-	const idVec3 c0 = ( p1 - p0 ).Cross( p2 - p1 );
-	const idVec3 c1 = ( p2 - p1 ).Cross( p3 - p2 );
-	const idVec3 c2 = ( p3 - p2 ).Cross( p0 - p3 );
-	const idVec3 c3 = ( p0 - p3 ).Cross( p1 - p0 );
-	if ( ( c0 * nB ) <= 0.0f || ( c1 * nB ) <= 0.0f || ( c2 * nB ) <= 0.0f || ( c3 * nB ) <= 0.0f ) {
-		return false;
-	}
-	q0 = v0;
-	q1 = v1;
-	q2 = v2;
-	q3 = v3;
-	return true;
-}
+/*
+====================
+R_Occ_OccluderSide
 
-static void R_Occ_RasterTileRowsJob( const idFrameJobContext &ctx ) {
-	occRasterBatch_t *batch = static_cast<occRasterBatch_t *>( ctx.data );
-	batch->buffer->RasterizeTileBand( batch->tris, batch->numTris, ctx.rangeStart, ctx.rangeEnd );
-}
-
-static void R_Occ_QueryEntitiesJob( const idFrameJobContext &ctx ) {
-	occEntityQueryBatch_t *batch = static_cast<occEntityQueryBatch_t *>( ctx.data );
-	const openq4::occlusion::MaskedOcclusionBuffer_t *buf = batch->buffer;
-	const float *proj = batch->projMatrix;
-	const float depthBias = batch->depthBias;
-
-	for ( int i = ctx.rangeStart; i < ctx.rangeEnd; ++i ) {
-		occEntityQueryItem_t &item = batch->items[ i ];
-		viewEntity_t *vEnt = item.vEntity;
-		const idRenderEntityLocal *def = vEnt->entityDef;
-		float mvp[ 16 ];
-		openq4::occlusion::MultiplyMatrix4x4( proj, vEnt->modelViewMatrix, mvp );
-
-		// Pad dynamic / animated models conservatively to cover minor pose slack.
-		const bool isDynamic = ( def->parms.hModel != NULL && def->parms.hModel->IsDynamicModel() != DM_STATIC )
-				|| def->parms.callback != NULL;
-		const float pad = isDynamic ? 4.0f : 1.0f;
-		const idBounds &rb = def->referenceBounds;
-		const float bMin[ 3 ] = { rb[ 0 ].x - pad, rb[ 0 ].y - pad, rb[ 0 ].z - pad };
-		const float bMax[ 3 ] = { rb[ 1 ].x + pad, rb[ 1 ].y + pad, rb[ 1 ].z + pad };
-		item.occluded = buf->IsBoxOccluded( mvp, bMin, bMax, depthBias ) ? 1 : 0;
+The side from which a world surface with this material is certain to be drawn
+opaque and to write depth where its triangles are, whatever the material's
+registers do.
+====================
+*/
+static occluderSide_t R_Occ_OccluderSide( const idMaterial *shader ) {
+	if ( shader == NULL || !shader->IsDrawn() || shader->Coverage() != MC_OPAQUE || shader->GetSort() != SS_OPAQUE ) {
+		return OCCLUDER_NONE;
 	}
-}
-
-static void R_Occ_QueryLightsJob( const idFrameJobContext &ctx ) {
-	occLightQueryBatch_t *batch = static_cast<occLightQueryBatch_t *>( ctx.data );
-	const openq4::occlusion::MaskedOcclusionBuffer_t *buf = batch->buffer;
-	const float *vp = batch->worldVP;
-	const float depthBias = batch->depthBias;
-
-	for ( int i = ctx.rangeStart; i < ctx.rangeEnd; ++i ) {
-		occLightQueryItem_t &item = batch->items[ i ];
-		const idBounds &lb = item.vLight->lightDef->frustumTris->bounds;
-		const float pad = 4.0f;
-		const float bMin[ 3 ] = { lb[ 0 ].x - pad, lb[ 0 ].y - pad, lb[ 0 ].z - pad };
-		const float bMax[ 3 ] = { lb[ 1 ].x + pad, lb[ 1 ].y + pad, lb[ 1 ].z + pad };
-		item.occluded = buf->IsBoxOccluded( vp, bMin, bMax, depthBias ) ? 1 : 0;
+	if ( shader->HasGui() || shader->Deform() != DFRM_NONE || shader->SuppressInSubview()
+			|| shader->TestMaterialFlag( MF_POLYGONOFFSET ) ) {
+		return OCCLUDER_NONE;
 	}
-}
-
-static void R_Occ_QueryWorldSurfsJob( const idFrameJobContext &ctx ) {
-	occWorldSurfQueryBatch_t *batch = static_cast<occWorldSurfQueryBatch_t *>( ctx.data );
-	const openq4::occlusion::MaskedOcclusionBuffer_t *buf = batch->buffer;
-	const float *vp = batch->worldVP;
-	const float depthBias = batch->depthBias;
-
-	for ( int i = ctx.rangeStart; i < ctx.rangeEnd; ++i ) {
-		occWorldSurfQueryItem_t &item = batch->items[ i ];
-		item.occluded = buf->IsBoxOccluded( vp, item.bMin, item.bMax, depthBias ) ? 1 : 0;
+	const texgen_t texgen = shader->Texgen();
+	if ( texgen == TG_SKYBOX_CUBE || texgen == TG_WOBBLESKY_CUBE || texgen == TG_GLASSWARP
+			|| texgen == TG_SCREEN || texgen == TG_SCREEN2 ) {
+		return OCCLUDER_NONE;
 	}
-}
-
-// Strict static-world solid opaque occluder admissibility:
-// ONLY immovable static .proc world geometry with opaque non-deformed non-alpha-tested
-// materials may ever write into the software occlusion buffer.
-static bool R_Occ_SurfaceEligibleAsOccluder( const idMaterial *shader, const srfTriangles_t *tri,
-		bool isMirror, int &outCullMode ) {
-	if ( shader == NULL || tri == NULL ) {
-		return false;
-	}
-	if ( tri->verts == NULL || tri->indexes == NULL || tri->numVerts < 3 || tri->numIndexes < 3 ) {
-		return false;
-	}
-	if ( !shader->IsDrawn() || shader->Coverage() != MC_OPAQUE ) {
-		return false;
-	}
-	if ( shader->GetSort() != SS_OPAQUE ) {
-		return false;
-	}
-	if ( shader->HasGui() || shader->Deform() != DFRM_NONE || shader->SuppressInSubview() ) {
-		return false;
-	}
-	if ( shader->TestMaterialFlag( MF_POLYGONOFFSET ) ) {
-		return false;
-	}
-	const texgen_t tg = shader->Texgen();
-	if ( tg == TG_SKYBOX_CUBE || tg == TG_WOBBLESKY_CUBE || tg == TG_GLASSWARP || tg == TG_SCREEN || tg == TG_SCREEN2 ) {
-		return false;
-	}
-	// Require zero alpha-tested stages and at least one stage whose conditionRegister
-	// is a compile-time non-zero constant (allows materials whose other stages animate
-	// while rejecting toggled/conditioned walls and never assuming EXP_REG_NUM_PREDEFINED == 1).
-	const int stageCount = shader->GetNumStages();
-	if ( stageCount <= 0 ) {
-		return false;
-	}
-	bool hasActiveStage = false;
-	for ( int s = 0; s < stageCount; ++s ) {
-		const shaderStage_t *st = shader->GetStage( s );
-		if ( st == NULL ) {
+	// The depth pass leaves a surface out when no stage is on, so one has to be
+	// on by a constant.
+	bool alwaysOn = false;
+	for ( int i = 0; i < shader->GetNumStages(); i++ ) {
+		const shaderStage_t *stage = shader->GetStage( i );
+		if ( stage == NULL ) {
 			continue;
 		}
-		if ( st->hasAlphaTest ) {
+		if ( stage->hasAlphaTest ) {
+			return OCCLUDER_NONE;
+		}
+		float condition = 0.0f;
+		if ( shader->GetConstantRegisterValue( stage->conditionRegister, condition ) && condition != 0.0f ) {
+			alwaysOn = true;
+		}
+	}
+	if ( !alwaysOn ) {
+		return OCCLUDER_NONE;
+	}
+	return shader->GetCullType() == CT_BACK_SIDED ? OCCLUDER_BACK : OCCLUDER_FRONT;
+}
+
+/*
+====================
+occMaterials_t::Add
+
+A GUI and a film run only while they are drawn, so either would show another
+moment after it had been left out. Surfaces that show the scene behind them
+share one copy of it, made when the first of them is drawn. Subviews share
+images too.
+====================
+*/
+void occMaterials_t::Add( const idMaterial *shader ) {
+	if ( shader == NULL ) {
+		return;
+	}
+	const texgen_t texgen = shader->Texgen();
+	if ( shader->Deform() != DFRM_NONE || shader->HasGui() || shader->HasSubview()
+			|| shader->TestMaterialFlag( MF_NEED_CURRENT_RENDER ) || shader->GetSort() == SS_SUBVIEW || shader->GetSort() >= SS_POST_PROCESS
+			|| texgen == TG_SKYBOX_CUBE || texgen == TG_WOBBLESKY_CUBE ) {
+		cullable = false;
+	}
+	if ( shader->TestMaterialFlag( MF_POLYGONOFFSET ) ) {
+		offset = Max( offset, idMath::Fabs( shader->GetPolygonOffset() ) );
+	}
+	for ( int i = 0; i < shader->GetNumStages(); i++ ) {
+		const shaderStage_t *stage = shader->GetStage( i );
+		if ( stage != NULL ) {
+			cullable = cullable && stage->texture.cinematic == NULL;
+			offset = Max( offset, idMath::Fabs( stage->privatePolygonOffset ) );
+		}
+	}
+}
+
+/*
+====================
+R_Occ_EntityCullable
+
+A dynamic model shows its materials only once it has been built, and it is
+thrown away whenever the entity moves, so the answer is kept with what it
+depends on. Marks and overlays come and go on the same model.
+====================
+*/
+static bool R_Occ_EntityCullable( const idRenderEntityLocal *def, float &offset ) {
+	const renderEntity_t &parms = def->parms;
+	for ( int i = 0; i < MAX_RENDERENTITY_GUI; i++ ) {
+		if ( parms.gui[ i ] != NULL ) {
 			return false;
 		}
-		float condVal = 0.0f;
-		if ( shader->GetConstantRegisterValue( st->conditionRegister, condVal ) && condVal != 0.0f ) {
-			hasActiveStage = true;
+	}
+	occEntityInfo_t &info = g_occWorld.entities[ def->index ];
+	if ( info.model != parms.hModel || info.skin != parms.customSkin || info.shader != parms.customShader
+			|| info.overlay != parms.overlayShader ) {
+		const idRenderModel *model = def->dynamicModel;
+		if ( model == NULL ) {
+			if ( parms.hModel->IsDynamicModel() != DM_STATIC || parms.callback != NULL ) {
+				return false;
+			}
+			model = parms.hModel;
+		}
+		info.model = parms.hModel;
+		info.skin = parms.customSkin;
+		info.shader = parms.customShader;
+		info.overlay = parms.overlayShader;
+		info.materials = occMaterials_t();
+		info.materials.Add( parms.overlayShader );
+		for ( int i = 0; i < model->NumSurfaces(); i++ ) {
+			const modelSurface_t *surf = model->Surface( i );
+			if ( surf != NULL ) {
+				info.materials.Add( R_RemapShaderBySkin( surf->shader, parms.customSkin, parms.customShader ) );
+			}
 		}
 	}
-	if ( !hasActiveStage ) {
+	offset = def->decals != NULL || def->overlay != NULL ? idMaterial::LargestPolygonOffset() : info.materials.offset;
+	return info.materials.cullable;
+}
+
+static bool R_Occ_EntityIsDynamic( const idRenderEntityLocal *def ) {
+	return def->parms.hModel->IsDynamicModel() != DM_STATIC || def->parms.callback != NULL;
+}
+
+static void R_Occ_BuildWorld( const idRenderWorldLocal *world ) {
+	const auto start = std::chrono::steady_clock::now();
+	occWorld_t &w = g_occWorld;
+	w = occWorld_t();
+	w.world = world;
+	for ( int i = 0; i < world->entityDefs.Num(); i++ ) {
+		const idRenderEntityLocal *def = world->entityDefs[ i ];
+		if ( def == NULL || def->parms.hModel == NULL || !def->parms.hModel->IsStaticWorldModel() ) {
+			continue;
+		}
+		const idRenderModel *model = def->parms.hModel;
+		occArea_t area;
+		area.def = def;
+		area.model = model;
+		area.defIndex = i;
+		area.firstSurface = static_cast<int>( w.surfaces.size() );
+		area.numSurfaces = model->NumSurfaces();
+		const int areaIndex = static_cast<int>( w.areas.size() );
+		w.areas.push_back( area );
+
+		for ( int s = 0; s < area.numSurfaces; s++ ) {
+			const modelSurface_t *surf = model->Surface( s );
+			const srfTriangles_t *tri = surf != NULL ? surf->geometry : NULL;
+			occSurface_t info = {};
+			info.shader = surf != NULL ? surf->shader : NULL;
+			info.area = areaIndex;
+			info.surfIndex = s;
+			occMaterials_t materials;
+			materials.Add( info.shader );
+			info.cullable = materials.cullable && info.shader != NULL && info.shader->IsDrawn()
+				&& tri != NULL && tri->numIndexes > 0 && !tri->bounds.IsCleared();
+			info.offset = materials.offset;
+			const bool hasGeometry = tri != NULL && tri->verts != NULL && tri->indexes != NULL && tri->numIndexes >= 3;
+			info.side = hasGeometry ? R_Occ_OccluderSide( info.shader ) : OCCLUDER_NONE;
+			if ( info.cullable ) {
+				const idVec3 center = tri->bounds.GetCenter();
+				const idVec3 extents = tri->bounds[ 1 ] - center;
+				for ( int k = 0; k < 3; k++ ) {
+					info.center[ k ] = center[ k ];
+					info.extents[ k ] = extents[ k ];
+				}
+				info.numTris = tri->numIndexes / 3;
+			}
+			const int surface = static_cast<int>( w.surfaces.size() );
+			w.surfaces.push_back( info );
+			if ( info.side == OCCLUDER_NONE ) {
+				continue;
+			}
+			// Triangles are wound clockwise seen from their front.
+			const int second = info.side == OCCLUDER_FRONT ? 2 : 1;
+			const int third = 3 - second;
+			for ( int k = 0; k + 2 < tri->numIndexes; k += 3 ) {
+				w.mesh.AddTriangle( tri->verts[ tri->indexes[ k ] ].xyz.ToFloatPtr(),
+					tri->verts[ tri->indexes[ k + second ] ].xyz.ToFloatPtr(),
+					tri->verts[ tri->indexes[ k + third ] ].xyz.ToFloatPtr(), surface );
+			}
+		}
+	}
+	w.mesh.Finish();
+	w.occludes = std::make_unique<std::atomic<uint32_t>[]>( w.surfaces.size() );
+	w.areaRects = std::make_unique<std::atomic<uint64_t>[]>( w.areas.size() );
+	w.buildMsec = R_Occ_MicrosSince( start ) * 0.001f;
+	common->DPrintf( "occlusion: %d occluder triangles, %d areas, %.1f KB, %.1f ms\n", w.mesh.NumTris(),
+		static_cast<int>( w.areas.size() ), w.mesh.MemoryUsed() / 1024.0f, w.buildMsec );
+}
+
+// Whether the areas are still the entities and models the mesh was made from.
+static bool R_Occ_WorldIsCurrent( const idRenderWorldLocal *world ) {
+	if ( g_occWorld.world != world ) {
 		return false;
 	}
-
-	const idVec3 size = tri->bounds[ 1 ] - tri->bounds[ 0 ];
-	if ( Max( size.x, Max( size.y, size.z ) ) < OCC_MIN_OCCLUDER_SURF_EXTENT ) {
-		return false;
-	}
-
-	const cullType_t ct = shader->GetCullType();
-	if ( ct == CT_TWO_SIDED ) {
-		outCullMode = openq4::occlusion::OCC_CULL_TWO_SIDED;
-	} else if ( ct == CT_BACK_SIDED ) {
-		outCullMode = isMirror ? openq4::occlusion::OCC_CULL_FRONT_CW : openq4::occlusion::OCC_CULL_BACK_CCW;
-	} else {
-		outCullMode = isMirror ? openq4::occlusion::OCC_CULL_BACK_CCW : openq4::occlusion::OCC_CULL_FRONT_CW;
+	for ( const occArea_t &area : g_occWorld.areas ) {
+		if ( area.defIndex >= world->entityDefs.Num() || world->entityDefs[ area.defIndex ] != area.def
+				|| area.def->parms.hModel != area.model ) {
+			return false;
+		}
 	}
 	return true;
 }
 
-static bool R_Occ_WorldSurfaceEligibleForCull( const idMaterial *shader, const srfTriangles_t *tri ) {
-	if ( shader == NULL || tri == NULL || tri->numIndexes <= 0 || tri->bounds.IsCleared() ) {
-		return false;
+/*
+====================
+occQuery_t
+
+The view, and the object being asked about.
+====================
+*/
+struct occQuery_t {
+	OcclusionView_t		view;
+	float				offsetShift;		// for a polygon offset of one, or negative when there is no telling
+	float				rows[ 3 ][ 3 ];		// x, y and w of the view projection, for directions
+	float				width;
+	float				height;
+
+	idScreenRect		rect;				// where the object may be drawn
+	idScreenRect		covered;			// pixels of rect that the cone reaches
+	const OcclusionCone_t *cone;
+	mutable int			surfaceChecked;
+	mutable bool		surfaceDrawn;
+	mutable int			areaChecked;
+	mutable bool		areaDrawn;			// at least in part
+	mutable bool		areaCovers;			// all of covered
+	mutable OcclusionPixels_t areaPixels;
+
+	void	Begin( const viewDef_t *viewDef ) {
+		float vp[ 16 ];
+		myGlMultMatrix( viewDef->worldSpace.modelViewMatrix, viewDef->projectionMatrix, vp );
+		for ( int i = 0; i < 3; i++ ) {
+			rows[ 0 ][ i ] = vp[ i * 4 + 0 ];
+			rows[ 1 ][ i ] = vp[ i * 4 + 1 ];
+			rows[ 2 ][ i ] = vp[ i * 4 + 3 ];
+			view.eye[ i ] = viewDef->renderView.vieworg[ i ];
+			view.forward[ i ] = viewDef->renderView.viewaxis[ 0 ][ i ];
+		}
+		// A crammed near plane is closer than this, which only errs towards seen.
+		view.nearDepth = r_znear.GetFloat() + 0.5f;
+		const float nearPlane = -0.5f * viewDef->projectionMatrix[ 14 ];
+		offsetShift = r_offsetFactor.GetFloat() == 0.0f && nearPlane > 0.01f
+			? OffsetShift( idMath::Fabs( r_offsetUnits.GetFloat() ), nearPlane ) : -1.0f;
+		width = static_cast<float>( viewDef->viewport.x2 - viewDef->viewport.x1 + 1 );
+		height = static_cast<float>( viewDef->viewport.y2 - viewDef->viewport.y1 + 1 );
 	}
-	if ( !shader->IsDrawn() ) {
-		return false;
+
+	// Four planes through the eye around a pixel rectangle and two more pixels.
+	void	WindowPlanes( float planes[ 4 ][ 3 ] ) const {
+		const float x0 = 2.0f * ( rect.x1 - 2 ) / width - 1.0f;
+		const float x1 = 2.0f * ( rect.x2 + 3 ) / width - 1.0f;
+		const float y0 = 2.0f * ( rect.y1 - 2 ) / height - 1.0f;
+		const float y1 = 2.0f * ( rect.y2 + 3 ) / height - 1.0f;
+		for ( int i = 0; i < 3; i++ ) {
+			planes[ 0 ][ i ] = rows[ 0 ][ i ] - x0 * rows[ 2 ][ i ];
+			planes[ 1 ][ i ] = x1 * rows[ 2 ][ i ] - rows[ 0 ][ i ];
+			planes[ 2 ][ i ] = rows[ 1 ][ i ] - y0 * rows[ 2 ][ i ];
+			planes[ 3 ][ i ] = y1 * rows[ 2 ][ i ] - rows[ 1 ][ i ];
+		}
 	}
-	if ( shader->GetSort() == SS_SUBVIEW || shader->GetSort() >= SS_POST_PROCESS ) {
-		return false;
+
+	void	SetCone( const OcclusionCone_t &c ) {
+		cone = &c;
+		surfaceChecked = -1;
+		surfaceDrawn = false;
+		areaChecked = -1;
+		areaDrawn = false;
+		areaCovers = false;
+		covered = rect;
+		float mins[ 2 ] = { 1.0e30f, 1.0e30f };
+		float maxs[ 2 ] = { -1.0e30f, -1.0e30f };
+		for ( int i = 0; i < c.numCorners; i++ ) {
+			const float w = Dot3( rows[ 2 ], c.corner[ i ] );
+			if ( w <= 1.0e-6f ) {
+				return;
+			}
+			for ( int k = 0; k < 2; k++ ) {
+				const float ndc = Dot3( rows[ k ], c.corner[ i ] ) / w;
+				mins[ k ] = Min( mins[ k ], ndc );
+				maxs[ k ] = Max( maxs[ k ], ndc );
+			}
+		}
+		covered.x1 = Max( rect.x1, static_cast<short>( idMath::ClampFloat( -32000.0f, 32000.0f, ( mins[ 0 ] + 1.0f ) * 0.5f * width - 1.0f ) ) );
+		covered.x2 = Min( rect.x2, static_cast<short>( idMath::ClampFloat( -32000.0f, 32000.0f, ( maxs[ 0 ] + 1.0f ) * 0.5f * width + 1.0f ) ) );
+		covered.y1 = Max( rect.y1, static_cast<short>( idMath::ClampFloat( -32000.0f, 32000.0f, ( mins[ 1 ] + 1.0f ) * 0.5f * height - 1.0f ) ) );
+		covered.y2 = Min( rect.y2, static_cast<short>( idMath::ClampFloat( -32000.0f, 32000.0f, ( maxs[ 1 ] + 1.0f ) * 0.5f * height + 1.0f ) ) );
 	}
-	const texgen_t tg = shader->Texgen();
-	if ( tg == TG_SKYBOX_CUBE || tg == TG_WOBBLESKY_CUBE ) {
-		return false;
+
+	// An area is drawn inside the portals it was seen through, cut down to the
+	// outline of its bounds. That outline is rounded, and may leave out the last
+	// row or column of the area's own pixels.
+	idScreenRect	AreaRect( int area ) const {
+		const occWorld_t &w = g_occWorld;
+		idScreenRect rect;
+		uint64_t bits = w.areaRects[ area ].load( std::memory_order_relaxed );
+		if ( bits == OCC_RECT_UNKNOWN ) {
+			const idRenderEntityLocal *def = w.areas[ area ].def;
+			rect.Clear();
+			if ( def->viewCount == tr.viewCount && def->viewEntity != NULL
+					&& def->parms.customShader == NULL && def->parms.customSkin == NULL
+					&& def->parms.suppressSurfaceMask == 0 ) {
+				rect = R_EntityDrawnScissor( def->viewEntity );
+			}
+			const short corners[ 4 ] = { rect.x1, rect.y1, rect.x2, rect.y2 };
+			memcpy( &bits, corners, sizeof( bits ) );
+			w.areaRects[ area ].store( bits, std::memory_order_relaxed );
+			return rect;
+		}
+		short corners[ 4 ];
+		memcpy( corners, &bits, sizeof( bits ) );
+		rect.x1 = corners[ 0 ];
+		rect.y1 = corners[ 1 ];
+		rect.x2 = corners[ 2 ];
+		rect.y2 = corners[ 3 ];
+		return rect;
 	}
-	if ( shader->Deform() != DFRM_NONE ) {
-		return false;
+
+	bool	operator()( int surface, const float rel[ 3 ][ 3 ] ) const {
+		if ( surface != surfaceChecked ) {
+			surfaceChecked = surface;
+			surfaceDrawn = SurfaceDrawn( surface );
+		}
+		if ( !surfaceDrawn || areaCovers ) {
+			return surfaceDrawn;
+		}
+		const OcclusionPixels_t wanted = { covered.x1, covered.y1, covered.x2, covered.y2 };
+		return TriangleDrawnWithin( rows, width, height, rel, wanted, areaPixels );
 	}
-	return true;
+
+	// Whether the surface occludes and its area is drawn at all.
+	bool	SurfaceDrawn( int surface ) const {
+		const occWorld_t &w = g_occWorld;
+		const occSurface_t &s = w.surfaces[ surface ];
+		uint32_t occludes = w.occludes[ surface ].load( std::memory_order_relaxed );
+		if ( ( occludes >> 1 ) != w.viewStamp ) {
+			occludes = w.viewStamp * 2u + ( R_Occ_OccluderSide( s.shader ) == s.side ? 1u : 0u );
+			w.occludes[ surface ].store( occludes, std::memory_order_relaxed );
+		}
+		if ( ( occludes & 1u ) == 0u ) {
+			return false;
+		}
+		if ( s.area != areaChecked ) {
+			areaChecked = s.area;
+			const idScreenRect r = AreaRect( s.area );
+			areaDrawn = !r.IsEmpty();
+			areaCovers = areaDrawn && r.x1 <= covered.x1 && r.x2 >= covered.x2 && r.y1 <= covered.y1 && r.y2 >= covered.y2;
+			areaPixels = { r.x1, r.y1, r.x2, r.y2 };
+		}
+		return areaDrawn;
+	}
+};
+
+/*
+====================
+R_Occ_Answer
+====================
+*/
+static void R_Occ_Answer( occQuery_t &query, occAsk_t &ask, OcclusionScratch_t &scratch ) {
+	query.rect = ask.rect;
+	float planes[ 4 ][ 3 ];
+	query.WindowPlanes( planes );
+	OcclusionCone_t cone;
+	if ( BuildCone( query.view, ask.box, planes, cone ) != OCC_CONE_OK ) {
+		ask.settled = true;
+		return;
+	}
+	query.SetCone( cone );
+	bool searched;
+	ask.hidden = BoxHidden( g_occWorld.mesh, query.view, ask.box, cone, ask.item->seed, ask.search, query, scratch, searched );
+	ask.settled = ask.hidden || ask.search;
+}
+
+struct occBatch_t {
+	const occQuery_t *	query;
+	const int *			order;			// indexes into occWorld_t::asks, or NULL for all of them
+	int					count;
+	std::atomic<int>	next;
+};
+
+static void R_Occ_LaneJob( const idFrameJobContext &ctx ) {
+	idScopedFrameAllocWorker workerAlloc( ctx.workerIndex );
+	occWorld_t &w = g_occWorld;
+	occBatch_t &batch = *static_cast<occBatch_t *>( ctx.data );
+	for ( int lane = ctx.rangeStart; lane < ctx.rangeEnd; lane++ ) {
+		occQuery_t query = *batch.query;
+		for ( ;; ) {
+			const int first = batch.next.fetch_add( OCC_LANE_BATCH, std::memory_order_relaxed );
+			if ( first >= batch.count ) {
+				break;
+			}
+			for ( int i = first; i < Min( first + OCC_LANE_BATCH, batch.count ); i++ ) {
+				R_Occ_Answer( query, w.asks[ batch.order != NULL ? batch.order[ i ] : i ], w.scratch[ lane ] );
+			}
+		}
+	}
+}
+
+/*
+====================
+R_Occ_AnswerAll
+
+Answers every question in occWorld_t::asks. An answer does not depend on the
+lane that gives it, and the searches go to the first objects in the list, so the
+result is the same with any number of workers.
+====================
+*/
+static void R_Occ_AnswerAll( const occQuery_t &query, int frame, int &searchesLeft ) {
+	occWorld_t &w = g_occWorld;
+	const auto run = [ &query ]( const int *order, int count ) {
+		occBatch_t batch;
+		batch.query = &query;
+		batch.order = order;
+		batch.count = count;
+		batch.next.store( 0, std::memory_order_relaxed );
+		if ( count < OCC_INLINE_ASKS ) {
+			const idFrameJobContext here = { &batch, 0, 1, 0, 0 };
+			R_Occ_LaneJob( here );
+		} else {
+			common->RunFrameParallelForNamed( OCC_LANES, R_Occ_LaneJob, &batch, 1, JOB_LANE_FOREGROUND, "Occlusion", JOB_TRACE_CAT_RENDER );
+		}
+	};
+
+	// What was hidden before mostly still is, behind the same triangle.
+	for ( occAsk_t &ask : w.asks ) {
+		ask.search = !ask.item->hidden && searchesLeft > 0;
+		searchesLeft -= ask.search ? 1 : 0;
+	}
+	run( NULL, static_cast<int>( w.asks.size() ) );
+
+	w.unsettled.clear();
+	for ( size_t i = 0; i < w.asks.size() && searchesLeft > 0; i++ ) {
+		if ( !w.asks[ i ].settled ) {
+			w.asks[ i ].search = true;
+			w.unsettled.push_back( static_cast<int>( i ) );
+			searchesLeft--;
+		}
+	}
+	run( w.unsettled.data(), static_cast<int>( w.unsettled.size() ) );
+
+	for ( occAsk_t &ask : w.asks ) {
+		// an object left over for lack of searches stays due
+		if ( ask.settled ) {
+			ItemTested( *ask.item, frame, ask.salt, ask.hidden );
+		}
+	}
+}
+
+static void R_Occ_Ask( const occQuery_t &query, OcclusionItem_t &item, int salt, OcclusionBox_t &box, float offset,
+		const idScreenRect &rect, viewLight_t *vLight, viewEntity_t *vEnt, int surface ) {
+	occAsk_t ask;
+	if ( offset > 0.0f ) {
+		if ( query.offsetShift < 0.0f ) {
+			return;
+		}
+		PullBox( query.view.eye, query.offsetShift * offset, box );
+	}
+	PadBox( query.view.eye, box );
+	ask.box = box;
+	ask.rect = rect;
+	ask.item = &item;
+	ask.vLight = vLight;
+	ask.vEnt = vEnt;
+	ask.surface = surface;
+	ask.salt = salt;
+	ask.search = false;
+	ask.settled = false;
+	ask.hidden = false;
+	g_occWorld.asks.push_back( ask );
 }
 
 } // namespace
 
+/*
+====================
+R_Occlusion_WorldLoaded
+
+Gathers the occluders while the level loads, so that the first view does not
+have to.
+====================
+*/
+void R_Occlusion_WorldLoaded( const idRenderWorldLocal *world ) {
+	if ( world != NULL && world->numPortalAreas > 0 && r_occlusionCulling.GetInteger() > 0 && r_occlusionSoftware.GetBool() ) {
+		R_Occ_BuildWorld( world );
+	}
+}
+
+void R_Occlusion_WorldFreed( const idRenderWorldLocal *world ) {
+	if ( g_occWorld.world == world ) {
+		g_occWorld = occWorld_t();
+	}
+}
+
+/*
+====================
+R_Occ_FeaturesShareTheView
+
+Some features choose among all the lights or surfaces of a view: the nearest
+few, as many as a buffer holds, or none if one of them does not qualify. What
+is out of sight takes part in the choice, so none of it may be missing.
+====================
+*/
+static bool R_Occ_FeaturesShareTheView( void ) {
+#ifdef OPENQ4_RENDERER_VK_MODULE
+	if ( r_vkClusteredForwardPlus.GetBool() ) {
+		return true;
+	}
+#else
+	if ( r_rendererModernExecutor.GetBool() || r_rendererModernVisible.GetBool() || r_rendererModernVisibleDepth.GetBool()
+			|| RendererBootstrap_ShouldAutoPromoteModernVisible() ) {
+		return true;
+	}
+#endif
+	return r_smokeLighting.GetBool() || r_decalSurfaceResponse.GetBool() || r_transparencyOverdrawCap.GetBool()
+		|| r_rendererClusteredDecals.GetBool() || r_pbrLinearScene.GetBool()
+		|| ( r_pbrMaterials.GetBool() && idMaterial::AnyTranslucentPBR() );
+}
+
+/*
+====================
+R_Occ_ViewIsPlain
+
+The stage leaves alone the views whose picture is not that of the opaque world
+from the eye, and the frames in which something else reads the objects a view
+does not show.
+====================
+*/
+static bool R_Occ_ViewIsPlain( const viewDef_t *viewDef ) {
+	if ( R_Occ_FeaturesShareTheView() ) {
+		return false;
+	}
+	if ( viewDef->isXraySubview || viewDef->isEditor || viewDef->isMirror || viewDef->obliqueNearPlane
+			|| ( viewDef->renderFlags & ( RF_PORTAL_SKY | RF_INDEPENDENT_VIEW ) ) != 0 ) {
+		return false;
+	}
+	if ( r_showOverDraw.GetBool() || r_singleEntity.GetInteger() >= 0 || r_singleSurface.GetInteger() >= 0
+			|| r_singleArea.GetBool() || r_skipEntities.GetBool() || !r_usePortals.GetBool()
+			|| r_skipEntity.GetString()[ 0 ] != '\0' || r_onlyEntities.GetString()[ 0 ] != '\0'
+			|| R_ShouldDisableEntityCullingForLevelshot() ) {
+		return false;
+	}
+	if ( tr.primaryRenderView.globalMaterial != NULL || r_materialOverride.GetString()[ 0 ] != '\0' ) {
+		return false;
+	}
+	// Traced light and fill lights come from surfaces and lights out of sight.
+	return !r_emissiveFillLights.GetBool() && !R_RayTracing_IsActiveInFrontEnd();
+}
+
+static void R_Occ_SetBox( const idVec3 &center, const idVec3 &extents, OcclusionBox_t &box ) {
+	memset( &box, 0, sizeof( box ) );
+	for ( int k = 0; k < 3; k++ ) {
+		box.center[ k ] = center[ k ];
+		box.extents[ k ] = extents[ k ];
+		box.axis[ k ][ k ] = 1.0f;
+	}
+}
+
+// A box in model space, seen in the world. The columns of the matrix may scale.
+static bool R_Occ_SetModelBox( const float *modelMatrix, const idBounds &bounds, float pad, OcclusionBox_t &box ) {
+	const idVec3 center = bounds.GetCenter();
+	for ( int k = 0; k < 3; k++ ) {
+		const float *column = modelMatrix + k * 4;
+		const float scale = Length3( column );
+		if ( scale < 1.0e-4f ) {
+			return false;
+		}
+		box.extents[ k ] = ( bounds[ 1 ][ k ] - center[ k ] ) * scale + pad;
+		for ( int i = 0; i < 3; i++ ) {
+			box.axis[ k ][ i ] = column[ i ] / scale;
+		}
+		box.center[ k ] = modelMatrix[ 0 + k ] * center.x + modelMatrix[ 4 + k ] * center.y
+			+ modelMatrix[ 8 + k ] * center.z + modelMatrix[ 12 + k ];
+	}
+	return fabsf( Dot3( box.axis[ 0 ], box.axis[ 1 ] ) ) < 1.0e-3f && fabsf( Dot3( box.axis[ 1 ], box.axis[ 2 ] ) ) < 1.0e-3f
+		&& fabsf( Dot3( box.axis[ 2 ], box.axis[ 0 ] ) ) < 1.0e-3f;
+}
+
+/*
+====================
+R_Occ_SetLightBox
+
+Everything a light does to the picture lies inside its volume. Lights that are
+not bounded by one, or that the picture shows by themselves, are left alone. So
+are those that reach a model with a depth hack: a weapon held through a wall is
+drawn before the wall, with the light it has behind it.
+====================
+*/
+static bool R_Occ_SetLightBox( const idRenderLightLocal *light, const idVec3 &eye, OcclusionBox_t &box ) {
+	const idMaterial *shader = light->lightShader;
+	if ( shader == NULL || light->frustumTris == NULL || light->frustumTris->bounds.IsCleared()
+			|| light->parms.globalLight || light->parms.parallel
+			|| light->parms.allowLightInViewID != 0 || light->parms.suppressLightInViewID != 0
+			|| shader->IsAmbientLight() || shader->IsFogLight() || shader->IsBlendLight() || shader->HasSpecularProbe() ) {
+		return false;
+	}
+	occMaterials_t film;
+	film.Add( shader );
+	if ( !film.cullable ) {
+		return false;
+	}
+	const idBounds &bounds = light->frustumTris->bounds;
+	if ( bounds.Expand( 16.0f ).ContainsPoint( eye ) ) {
+		return false;
+	}
+	for ( const idBounds &model : g_occWorld.depthHacked ) {
+		if ( bounds.IntersectsBounds( model ) ) {
+			return false;
+		}
+	}
+	const idVec3 center = bounds.GetCenter();
+	R_Occ_SetBox( center, bounds[ 1 ] - center, box );
+	return true;
+}
+
+/*
+====================
+occHaze_t
+
+Volumetric haze shows a light in the air of the view while the surfaces that it
+lights are out of sight, but only a light that lights something. A light that
+may scatter therefore keeps every object it reaches. The lights also share a
+budget, so with more of them than it holds none can go.
+====================
+*/
+struct occHaze_t {
+	volumetricViewSettings_t	settings;
+
+	void	Begin( const viewDef_t *viewDef ) {
+		std::vector<idBounds> &lights = g_occWorld.hazeLights;
+		lights.clear();
+		R_Volumetric_BuildViewSettings( viewDef, NULL, settings );
+		if ( !settings.active ) {
+			return;
+		}
+		for ( viewLight_t *vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next ) {
+			if ( !Scatters( vLight ) ) {
+				continue;
+			}
+			const srfTriangles_t *frustum = vLight->lightDef != NULL ? vLight->lightDef->frustumTris : NULL;
+			const bool bounded = frustum != NULL && !frustum->bounds.IsCleared();
+			lights.push_back( bounded ? frustum->bounds.Expand( 16.0f ) : idBounds( vec3_origin ).Expand( 1.0e6f ) );
+		}
+	}
+
+	// A light with a stencil shadow volume scatters only by a setting.
+	bool	Scatters( viewLight_t *vLight ) const {
+		const idMaterial *shader = vLight->lightDef != NULL ? vLight->lightDef->lightShader : NULL;
+		if ( shader != NULL && ( shader->IsAmbientLight() || shader->IsFogLight() || shader->IsBlendLight() ) ) {
+			return false;
+		}
+		return settings.stencilPolicy != 0 || !R_LightDrawsPrelightVolume( vLight );
+	}
+
+	bool	Holds( const OcclusionBox_t &box ) const {
+		const std::vector<idBounds> &lights = g_occWorld.hazeLights;
+		if ( lights.empty() ) {
+			return false;
+		}
+		idVec3 center, extents;
+		for ( int i = 0; i < 3; i++ ) {
+			center[ i ] = box.center[ i ];
+			extents[ i ] = 0.0f;
+			for ( int k = 0; k < 3; k++ ) {
+				extents[ i ] += fabsf( box.axis[ k ][ i ] ) * box.extents[ k ];
+			}
+		}
+		const idBounds bounds( center - extents, center + extents );
+		for ( const idBounds &light : lights ) {
+			if ( light.IntersectsBounds( bounds ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool	Holds( viewLight_t *vLight ) const {
+		return settings.active && settings.maxLights > 0
+			&& static_cast<int>( g_occWorld.hazeLights.size() ) > settings.maxLights && Scatters( vLight );
+	}
+};
+
+/*
+====================
+R_Occ_ViewIsSmall
+
+A view that the portals already hold to a room or two.
+====================
+*/
+static bool R_Occ_ViewIsSmall( const viewDef_t *viewDef ) {
+	const int minEntities = r_occlusionMinEntities.GetInteger();
+	const int minSurfaces = r_occlusionMinSurfaces.GetInteger();
+	int entities = 0, surfaces = 0, lights = 0;
+	for ( const viewEntity_t *vEnt = viewDef->viewEntitys; vEnt != NULL; vEnt = vEnt->next ) {
+		if ( vEnt->entityDef == NULL || vEnt->entityDef->parms.hModel == NULL || vEnt->scissorRect.IsEmpty() ) {
+			continue;
+		}
+		if ( vEnt->entityDef->parms.hModel->IsStaticWorldModel() ) {
+			surfaces += vEnt->entityDef->parms.hModel->NumSurfaces();
+		} else {
+			entities++;
+		}
+		if ( entities >= minEntities || surfaces >= minSurfaces ) {
+			return false;
+		}
+	}
+	for ( const viewLight_t *vLight = viewDef->viewLights; vLight != NULL && lights < 8; vLight = vLight->next ) {
+		lights++;
+	}
+	return lights < 8;
+}
+
+/*
+====================
+R_Occlusion_CullViewFrontEnd
+====================
+*/
 void R_Occlusion_CullViewFrontEnd( viewDef_t *viewDef ) {
 	const int mode = r_occlusionCulling.GetInteger();
 	if ( mode <= 0 || !r_occlusionSoftware.GetBool() || viewDef == NULL ) {
 		return;
 	}
-
-	// Skip special / diagnostic / oblique views where conservative software culling
-	// does not apply cleanly (mirrors use oblique near plane; subviews/xray/levelshots
-	// need unmodified visibility). VR stereo & asymmetricFov ARE supported!
-	if ( viewDef->isXraySubview
-			|| viewDef->isEditor
-			|| viewDef->isMirror
-			|| viewDef->obliqueNearPlane
-			|| ( viewDef->renderFlags & ( RF_PORTAL_SKY | RF_INDEPENDENT_VIEW ) ) != 0
-			|| r_showOverDraw.GetBool()
-			|| r_singleEntity.GetInteger() >= 0
-			|| r_singleSurface.GetInteger() >= 0
-			|| r_singleArea.GetBool()
-			|| r_skipEntities.GetBool()
-			|| R_ShouldDisableEntityCullingForLevelshot() ) {
+	const idRenderWorldLocal *world = static_cast<const idRenderWorldLocal *>( viewDef->renderWorld );
+	if ( world == NULL || world != tr.primaryWorld || world->numPortalAreas <= 0 || !R_Occ_ViewIsPlain( viewDef ) ) {
 		std::lock_guard<std::mutex> lock( g_occStatsMutex );
 		g_occStats.viewsSkippedSpecial++;
 		return;
 	}
 
-	const auto tStart = std::chrono::steady_clock::now();
-
-	// Reusable per-thread scratch (re-entrancy guarded for nested views).
-	static thread_local openq4::occlusion::MaskedOcclusionBuffer_t scratchBuffer;
-	static thread_local std::vector<occWorldSurfCandidate_t> scratchWorldSurfs;
-	static thread_local std::vector<occInputPrim_t> scratchInputPrims;
-	static thread_local std::vector<openq4::occlusion::PreparedOccluderTri_t> scratchPrepSlots;
-	static thread_local std::vector<uint8_t> scratchPrepCounts;
-	static thread_local std::vector<openq4::occlusion::PreparedOccluderTri_t> scratchPreparedTris;
-	static thread_local std::vector<occEntityQueryItem_t> scratchEntities;
-	static thread_local std::vector<occLightQueryItem_t> scratchLights;
-	static thread_local std::vector<occWorldSurfQueryItem_t> scratchWorldQueries;
-	static thread_local std::vector<byte> scratchOccluderSurfMark;
-	static thread_local bool scratchInUse = false;
-
-	if ( scratchInUse ) {
+	occWorld_t &w = g_occWorld;
+	const bool mainView = !viewDef->isSubview;
+	if ( mode == 1 && w.world == world && !w.governor.ShouldRun() ) {
+		if ( mainView ) {
+			w.governor.Frame( 0.0f, 0.0f );
+		}
+		std::lock_guard<std::mutex> lock( g_occStatsMutex );
+		g_occStats.viewsResting++;
 		return;
 	}
-	struct ScratchRelease {
-		bool *flag;
-		~ScratchRelease() { *flag = false; }
-	} scratchGuard = { &scratchInUse };
-	scratchInUse = true;
-
-	scratchWorldSurfs.clear();
-	scratchInputPrims.clear();
-	scratchPreparedTris.clear();
-	scratchEntities.clear();
-	scratchLights.clear();
-	scratchWorldQueries.clear();
-
-	float worldVP[ 16 ];
-	openq4::occlusion::MultiplyMatrix4x4( viewDef->projectionMatrix, viewDef->worldSpace.modelViewMatrix, worldVP );
-	float frustumPlanes[ 6 ][ 4 ];
-	VK_GpuDriven_ExtractFrustumPlanes( worldVP, false, frustumPlanes );
-
-	const idVec3 viewOrg = viewDef->renderView.vieworg;
-	const int viewID = viewDef->renderView.viewID;
-	const bool writingDemo = ( session != NULL && session->writeDemo != NULL );
-	const idMaterial *globalOverride = tr.primaryRenderView.globalMaterial;
-	if ( globalOverride == NULL && r_materialOverride.GetString()[ 0 ] != '\0' ) {
-		globalOverride = declManager->FindMaterial( r_materialOverride.GetString() );
+	if ( mode == 1 && R_Occ_ViewIsSmall( viewDef ) ) {
+		std::lock_guard<std::mutex> lock( g_occStatsMutex );
+		g_occStats.viewsSkippedIndoor++;
+		return;
+	}
+	if ( !R_Occ_WorldIsCurrent( world ) ) {
+		R_Occ_BuildWorld( world );
+	}
+	if ( w.mesh.NumTris() == 0 ) {
+		return;
+	}
+	if ( !R_ShadowMapViewHasRoom( viewDef ) ) {
+		std::lock_guard<std::mutex> lock( g_occStatsMutex );
+		g_occStats.viewsSkippedSpecial++;
+		return;
 	}
 
-	// 1. Inventory candidate entities, static world surfaces, and non-global lights.
-	int totalWorldSurfaces = 0;
-	for ( viewEntity_t *vEnt = viewDef->viewEntitys; vEnt != NULL; vEnt = vEnt->next ) {
+	const auto start = std::chrono::steady_clock::now();
+	const int slotFrame = tr.frameCount;
+	if ( w.slotFrame != slotFrame ) {
+		w.slotFrame = slotFrame;
+		w.nextSlot = 0;
+	}
+	occViewSlot_t &slot = w.slots[ Min( w.nextSlot++, OCC_VIEW_SLOTS - 1 ) ];
+	slot.entities.resize( world->entityDefs.Num() );
+	w.entities.resize( world->entityDefs.Num() );
+	slot.lights.resize( world->lightDefs.Num() );
+	slot.surfaces.resize( w.surfaces.size() );
+	if ( ++w.viewStamp > 0x7FFFFFFFu ) {
+		for ( size_t i = 0; i < w.surfaces.size(); i++ ) {
+			w.occludes[ i ].store( 0u, std::memory_order_relaxed );
+		}
+		w.viewStamp = 1;
+	}
+	for ( OcclusionScratch_t &scratch : w.scratch ) {
+		scratch.trisVisited = 0;
+	}
+	for ( size_t i = 0; i < w.areas.size(); i++ ) {
+		w.areaRects[ i ].store( OCC_RECT_UNKNOWN, std::memory_order_relaxed );
+	}
+
+	occQuery_t query;
+	query.Begin( viewDef );
+	int searchesLeft = mode == 1 ? OCC_AUTO_SEARCHES : OCC_FORCE_SEARCHES;
+	occHaze_t haze;
+	haze.Begin( viewDef );
+
+	uint32_t entitiesTested = 0, entitiesCulled = 0;
+	uint32_t lightsTested = 0, lightsCulled = 0;
+	uint32_t surfacesTested = 0, surfacesCulled = 0;
+	uint64_t trisCulled = 0;
+	float saving = 0.0f;
+	const idVec3 &eye = viewDef->renderView.vieworg;
+
+	w.depthHacked.clear();
+	for ( const viewEntity_t *vEnt = viewDef->viewEntitys; vEnt != NULL; vEnt = vEnt->next ) {
+		if ( vEnt->entityDef != NULL && ( vEnt->weaponDepthHack || vEnt->modelDepthHack != 0.0f ) ) {
+			const renderEntity_t &parms = vEnt->entityDef->parms;
+			idBounds bounds( parms.origin );
+			if ( !vEnt->entityDef->referenceBounds.IsCleared() ) {
+				bounds.FromTransformedBounds( vEnt->entityDef->referenceBounds, parms.origin, parms.axis );
+			}
+			w.depthHacked.push_back( bounds.Expand( 16.0f ) );
+		}
+	}
+
+	// Lights. A render demo records the lights of the view, so none is dropped
+	// from one. A mark drawn in front of the wall that hides it is lit there.
+	w.asks.clear();
+	const float anyOffset = idMaterial::LargestPolygonOffset();
+	if ( session == NULL || session->writeDemo == NULL ) {
+		for ( viewLight_t *vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next ) {
+			const idRenderLightLocal *light = vLight->lightDef;
+			OcclusionBox_t box;
+			if ( light != NULL && light->index >= 0 && light->index < static_cast<int>( slot.lights.size() ) && !vLight->scissorRect.IsEmpty()
+					&& ItemIsDue( slot.lights[ light->index ], slotFrame ) && R_Occ_SetLightBox( light, eye, box )
+					&& !haze.Holds( vLight ) ) {
+				R_Occ_Ask( query, slot.lights[ light->index ], light->index, box, anyOffset, vLight->scissorRect, vLight, NULL, -1 );
+			}
+		}
+		R_Occ_AnswerAll( query, slotFrame, searchesLeft );
+		lightsTested = static_cast<uint32_t>( w.asks.size() );
+		size_t answer = 0;
+		for ( viewLight_t **link = &viewDef->viewLights; *link != NULL; ) {
+			viewLight_t *vLight = *link;
+			// the questions are in the order of the list
+			const bool asked = answer < w.asks.size() && w.asks[ answer ].vLight == vLight;
+			if ( !asked || !w.asks[ answer++ ].hidden ) {
+				link = &vLight->next;
+				continue;
+			}
+			idRenderLightLocal *light = vLight->lightDef;
+			// as R_AddLightSurfaces drops a light that is switched off
+			*link = vLight->next;
+			light->viewCount = -1;
+			lightsCulled++;
+			saving += light->lightShader->LightCastsShadows() && !light->parms.noShadows
+				? OCC_SAVED_SHADOWED_LIGHT_US : OCC_SAVED_LIGHT_US;
+		}
+	}
+	if ( lightsCulled > 0 ) {
+		haze.Begin( viewDef );
+	}
+
+	// Entities. One that is hidden can still cast shadows into the view. Where
+	// the motion of each entity counts, the frame before the one that shows it
+	// has to have drawn it. An outline is drawn around the entity, and may show
+	// through walls.
+	w.asks.clear();
+	const bool allStay = viewDef->temporalJitterEnabled || r_motionBlur.GetBool() || R_CelOutlineEnabled();
+	for ( viewEntity_t *vEnt = allStay ? NULL : viewDef->viewEntitys; vEnt != NULL; vEnt = vEnt->next ) {
+		const idRenderEntityLocal *def = vEnt->entityDef;
+		if ( def == NULL || vEnt->scissorRect.IsEmpty() || def->index < 0 || def->index >= static_cast<int>( slot.entities.size() )
+				|| !ItemIsDue( slot.entities[ def->index ], slotFrame ) ) {
+			continue;
+		}
+		const renderEntity_t &parms = def->parms;
+		if ( parms.hModel == NULL || parms.hModel->IsStaticWorldModel() || def->referenceBounds.IsCleared()
+				|| vEnt->weaponDepthHack || vEnt->modelDepthHack != 0.0f || parms.weaponDepthHackInViewID != 0
+				|| parms.allowSurfaceInViewID != 0 || parms.remoteRenderView != NULL
+				|| ( parms.outlineColor[ 3 ] > 0.0f && parms.outlineWidth > 0.0f ) ) {
+			continue;
+		}
+		float offset;
+		if ( !R_Occ_EntityCullable( def, offset ) ) {
+			continue;
+		}
+		// An animated pose may leave its bounds a little.
+		OcclusionBox_t box;
+		if ( R_Occ_SetModelBox( vEnt->modelMatrix, def->referenceBounds, R_Occ_EntityIsDynamic( def ) ? 4.0f : 0.0f, box ) && !haze.Holds( box ) ) {
+			R_Occ_Ask( query, slot.entities[ def->index ], def->index, box, offset, vEnt->scissorRect, NULL, vEnt, -1 );
+		}
+	}
+	entitiesTested = static_cast<uint32_t>( w.asks.size() );
+
+	// Surfaces of the world itself, which an area otherwise draws as a whole.
+	for ( const occArea_t &area : w.areas ) {
+		viewEntity_t *vEnt = area.def->viewCount == tr.viewCount ? area.def->viewEntity : NULL;
+		if ( vEnt == NULL || vEnt->scissorRect.IsEmpty() ) {
+			continue;
+		}
 		vEnt->occludedSurfaceMask = NULL;
 		vEnt->occludedSurfaceCount = 0;
+		for ( int s = area.firstSurface; s < area.firstSurface + area.numSurfaces; s++ ) {
+			const occSurface_t &surface = w.surfaces[ s ];
+			if ( !surface.cullable || !ItemIsDue( slot.surfaces[ s ], slotFrame ) ) {
+				continue;
+			}
+			OcclusionBox_t box;
+			R_Occ_SetBox( idVec3( surface.center[ 0 ], surface.center[ 1 ], surface.center[ 2 ] ),
+				idVec3( surface.extents[ 0 ], surface.extents[ 1 ], surface.extents[ 2 ] ), box );
+			if ( !haze.Holds( box ) ) {
+				R_Occ_Ask( query, slot.surfaces[ s ], s, box, surface.offset, vEnt->scissorRect, NULL, vEnt, s );
+			}
+		}
+	}
+	surfacesTested = static_cast<uint32_t>( w.asks.size() ) - entitiesTested;
 
-		if ( vEnt->scissorRect.IsEmpty() ) {
+	R_Occ_AnswerAll( query, slotFrame, searchesLeft );
+	for ( const occAsk_t &ask : w.asks ) {
+		if ( !ask.hidden ) {
 			continue;
 		}
-		idRenderEntityLocal *def = vEnt->entityDef;
-		if ( def == NULL || def->parms.hModel == NULL ) {
-			continue;
-		}
-
-		if ( def->parms.hModel->IsStaticWorldModel() ) {
-			idRenderModel *model = def->parms.hModel;
-			const int numSurfs = model->NumSurfaces();
-			totalWorldSurfaces += numSurfs;
-			for ( int si = 0; si < numSurfs; ++si ) {
-				const modelSurface_t *ms = model->Surface( si );
-				if ( ms == NULL || ms->geometry == NULL || ms->geometry->numIndexes <= 0 ) {
-					continue;
-				}
-				const idMaterial *shader = R_RemapShaderBySkin( ms->shader, def->parms.customSkin, def->parms.customShader );
-				if ( globalOverride != NULL ) {
-					shader = globalOverride;
-				}
-				int cullMode = openq4::occlusion::OCC_CULL_FRONT_CW;
-				if ( R_Occ_SurfaceEligibleAsOccluder( shader, ms->geometry, viewDef->isMirror, cullMode ) ) {
-					const idBounds &sb = ms->geometry->bounds;
-					if ( !VK_GpuDriven_FrustumIntersectsAABB( frustumPlanes, sb[ 0 ].ToFloatPtr(), sb[ 1 ].ToFloatPtr() ) ) {
-						continue;
-					}
-					const idVec3 diag = sb[ 1 ] - sb[ 0 ];
-					const float distSq = ( sb.GetCenter() - viewOrg ).LengthSqr();
-					occWorldSurfCandidate_t cand;
-					cand.vEntity = vEnt;
-					cand.surfIndex = si;
-					cand.tri = ms->geometry;
-					cand.cullMode = cullMode;
-					cand.score = diag.LengthSqr() / Max( distSq, 64.0f );
-					cand.isOccluder = false;
-					scratchWorldSurfs.push_back( cand );
-				}
+		viewEntity_t *vEnt = ask.vEnt;
+		if ( ask.surface < 0 ) {
+			if ( R_ShadowMapReceiverIsPlain( vEnt->entityDef ) ) {
+				vEnt->occluded = true;
+				entitiesCulled++;
+				saving += R_Occ_EntityIsDynamic( vEnt->entityDef ) ? OCC_SAVED_DYNAMIC_ENTITY_US : OCC_SAVED_STATIC_ENTITY_US;
 			}
 			continue;
 		}
-
-		// Never occlusion-cull view weapons, depth-hacked models, remote cameras,
-		// suppressed/allow-in-view specials, or entities with invalid/enclosing bounds.
-		if ( vEnt->weaponDepthHack || vEnt->modelDepthHack != 0.0f ) {
-			continue;
+		const occSurface_t &surface = w.surfaces[ ask.surface ];
+		if ( vEnt->occludedSurfaceMask == NULL ) {
+			vEnt->occludedSurfaceCount = w.areas[ surface.area ].numSurfaces;
+			vEnt->occludedSurfaceMask = static_cast<byte *>( R_ClearedFrameAlloc( vEnt->occludedSurfaceCount ) );
 		}
-		if ( def->parms.remoteRenderView != NULL
-				|| def->parms.allowSurfaceInViewID != 0
-				|| def->parms.weaponDepthHackInViewID != 0 ) {
-			continue;
-		}
-		if ( def->referenceBounds.IsCleared() ) {
-			continue;
-		}
-		// Never cull an entity if the camera lies inside its conservative world AABB.
-		idBounds worldBounds;
-		worldBounds.FromTransformedBounds( def->referenceBounds, def->parms.origin, def->parms.axis );
-		if ( worldBounds.Expand( 12.0f ).ContainsPoint( viewOrg ) ) {
-			continue;
-		}
-
-		occEntityQueryItem_t eq;
-		eq.vEntity = vEnt;
-		eq.occluded = 0;
-		scratchEntities.push_back( eq );
+		vEnt->occludedSurfaceMask[ surface.surfIndex ] = 1;
+		surfacesCulled++;
+		trisCulled += surface.numTris;
+		saving += OCC_SAVED_SURFACE_US;
 	}
 
-	if ( !writingDemo ) {
-		for ( viewLight_t *vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next ) {
-			idRenderLightLocal *light = vLight->lightDef;
-			if ( light == NULL || light->lightShader == NULL || light->frustumTris == NULL ) {
-				continue;
-			}
-			if ( light->parms.globalLight || light->parms.parallel ) {
-				continue;
-			}
-			const idMaterial *ls = light->lightShader;
-			if ( ls->IsAmbientLight() || ls->IsFogLight() || ls->IsBlendLight() || ls->HasSpecularProbe() ) {
-				continue;
-			}
-			if ( light->parms.allowLightInViewID != 0 || light->parms.suppressLightInViewID != 0 ) {
-				continue;
-			}
-			if ( light->frustumTris->bounds.IsCleared()
-					|| light->frustumTris->bounds.Expand( 16.0f ).ContainsPoint( viewOrg ) ) {
-				continue;
-			}
-			occLightQueryItem_t lq;
-			lq.vLight = vLight;
-			lq.occluded = 0;
-			scratchLights.push_back( lq );
-		}
+	const float micros = R_Occ_MicrosSince( start );
+	if ( mainView ) {
+		w.governor.Frame( micros, saving );
 	}
 
-	// Preserve tight indoor portal-culled rooms by skipping software rasterization
-	// when portal visibility already tightly bounds the view (mode 1). Mode 2 forces
-	// evaluation for diagnostics and verification on small maps.
-	const int minEnts = Max( 0, r_occlusionMinEntities.GetInteger() );
-	const int minSurfs = Max( 0, r_occlusionMinSurfaces.GetInteger() );
-	const bool skipIndoor = ( mode == 1 )
-			&& static_cast<int>( scratchEntities.size() ) < minEnts
-			&& totalWorldSurfaces < minSurfs
-			&& static_cast<int>( scratchLights.size() ) < 8;
-	if ( skipIndoor || scratchWorldSurfs.empty() ) {
-		std::lock_guard<std::mutex> lock( g_occStatsMutex );
-		g_occStats.viewsSkippedIndoor++;
-		return;
+	std::lock_guard<std::mutex> lock( g_occStatsMutex );
+	g_occStats.viewsEvaluated++;
+	for ( const OcclusionScratch_t &scratch : w.scratch ) {
+		g_occStats.trisVisited += static_cast<uint64_t>( scratch.trisVisited );
 	}
-
-	// 2. Sort frustum-visible occluder surfaces by projected solid-angle score
-	//    descending so the largest nearby walls/hills fill the masked depth buffer
-	//    first, merge consecutive coplanar triangles into crack-free quads, and
-	//    prepare occluder primitives in parallel on CORE-18 workers.
-	if ( scratchWorldSurfs.size() > 1 ) {
-		std::sort( scratchWorldSurfs.begin(), scratchWorldSurfs.end(),
-				[]( const occWorldSurfCandidate_t &a, const occWorldSurfCandidate_t &b ) {
-					return a.score > b.score;
-				} );
-	}
-
-	const int maxOccluders = Min( static_cast<int>( scratchWorldSurfs.size() ), OCC_MAX_OCCLUDER_SURFACES );
-	int rawTrisScanned = 0;
-	for ( int oi = 0; oi < maxOccluders && rawTrisScanned < OCC_MAX_RAW_TRIS_SCANNED; ++oi ) {
-		const occWorldSurfCandidate_t &cand = scratchWorldSurfs[ oi ];
-		const srfTriangles_t *tri = cand.tri;
-		const idDrawVert *verts = tri->verts;
-		const glIndex_t *indexes = tri->indexes;
-		const int numIndexes = tri->numIndexes;
-		const int numVerts = tri->numVerts;
-
-		for ( int k = 0; k + 2 < numIndexes && rawTrisScanned < OCC_MAX_RAW_TRIS_SCANNED; ) {
-			const int i0 = indexes[ k + 0 ];
-			const int i1 = indexes[ k + 1 ];
-			const int i2 = indexes[ k + 2 ];
-			if ( i0 < 0 || i0 >= numVerts || i1 < 0 || i1 >= numVerts || i2 < 0 || i2 >= numVerts ) {
-				k += 3;
-				++rawTrisScanned;
-				continue;
-			}
-			occInputPrim_t prim;
-			prim.verts = verts;
-			prim.cullMode = cand.cullMode;
-			prim.candIndex = oi;
-			int q0 = 0, q1 = 0, q2 = 0, q3 = 0;
-			if ( k + 5 < numIndexes
-					&& R_Occ_TryMergeCoplanarQuad( verts, numVerts,
-						i0, i1, i2, indexes[ k + 3 ], indexes[ k + 4 ], indexes[ k + 5 ],
-						q0, q1, q2, q3 ) ) {
-				prim.i0 = q0;
-				prim.i1 = q1;
-				prim.i2 = q2;
-				prim.i3 = q3;
-				k += 6;
-				rawTrisScanned += 2;
-			} else {
-				prim.i0 = i0;
-				prim.i1 = i1;
-				prim.i2 = i2;
-				prim.i3 = -1;
-				k += 3;
-				++rawTrisScanned;
-			}
-			scratchInputPrims.push_back( prim );
-		}
-	}
-
-	const int numInputPrims = static_cast<int>( scratchInputPrims.size() );
-	if ( numInputPrims > 0 ) {
-		scratchPrepSlots.resize( static_cast<size_t>( numInputPrims ) * 2u );
-		scratchPrepCounts.resize( static_cast<size_t>( numInputPrims ) );
-		occPrepBatch_t prepBatch;
-		prepBatch.worldVP = worldVP;
-		prepBatch.prims = scratchInputPrims.data();
-		prepBatch.outSlots = scratchPrepSlots.data();
-		prepBatch.outCounts = scratchPrepCounts.data();
-		if ( R_ParallelFrontEndEnabled() && numInputPrims >= 256 ) {
-			common->RunFrameParallelForNamed( numInputPrims, R_Occ_PrepPrimsJob, &prepBatch, 64,
-					JOB_LANE_FOREGROUND, "OccPrep", JOB_TRACE_CAT_RENDER );
-		} else {
-			idFrameJobContext ctx = { &prepBatch, 0, numInputPrims, 0, 0 };
-			R_Occ_PrepPrimsJob( ctx );
-		}
-		for ( int i = 0; i < numInputPrims && static_cast<int>( scratchPreparedTris.size() ) < OCC_MAX_PREPARED_TRIS; ++i ) {
-			const uint8_t cnt = scratchPrepCounts[ i ];
-			if ( cnt == 0u ) {
-				continue;
-			}
-			scratchWorldSurfs[ scratchInputPrims[ i ].candIndex ].isOccluder = true;
-			for ( uint8_t e = 0u; e < cnt && static_cast<int>( scratchPreparedTris.size() ) < OCC_MAX_PREPARED_TRIS; ++e ) {
-				scratchPreparedTris.push_back( scratchPrepSlots[ i * 2 + e ] );
-			}
-		}
-	}
-
-	const int numPreparedTris = static_cast<int>( scratchPreparedTris.size() );
-	if ( numPreparedTris <= 0 ) {
-		std::lock_guard<std::mutex> lock( g_occStatsMutex );
-		g_occStats.viewsSkippedIndoor++;
-		return;
-	}
-
-	// 3. Rasterize prepared occluders into the L1-resident 512x288 guard-banded
-	//    masked depth buffer across disjoint horizontal tile rows on CORE-18 workers.
-	scratchBuffer.Clear();
-	occRasterBatch_t rasterBatch;
-	rasterBatch.buffer = &scratchBuffer;
-	rasterBatch.tris = scratchPreparedTris.data();
-	rasterBatch.numTris = numPreparedTris;
-	if ( R_ParallelFrontEndEnabled() && numPreparedTris >= 128 ) {
-		common->RunFrameParallelForNamed( openq4::occlusion::OCC_TILES_Y,
-				R_Occ_RasterTileRowsJob, &rasterBatch, 6,
-				JOB_LANE_FOREGROUND, "OccRaster", JOB_TRACE_CAT_RENDER );
-	} else {
-		scratchBuffer.RasterizeTileBand( scratchPreparedTris.data(), numPreparedTris, 0, openq4::occlusion::OCC_TILES_Y );
-	}
-	scratchBuffer.BuildCoarseHierarchy();
-
-	const float depthBias = idMath::ClampFloat( 0.0f, 0.02f, r_occlusionDepthBias.GetFloat() );
-
-	// 4. Query candidate entities in parallel.
-	uint32_t entitiesCulled = 0u;
-	if ( !scratchEntities.empty() ) {
-		occEntityQueryBatch_t eb;
-		eb.buffer = &scratchBuffer;
-		eb.projMatrix = viewDef->projectionMatrix;
-		eb.items = scratchEntities.data();
-		eb.depthBias = depthBias;
-		const int n = static_cast<int>( scratchEntities.size() );
-		if ( R_ParallelFrontEndEnabled() && n >= 64 ) {
-			common->RunFrameParallelForNamed( n, R_Occ_QueryEntitiesJob, &eb, 32,
-					JOB_LANE_FOREGROUND, "OccEntQuery", JOB_TRACE_CAT_RENDER );
-		} else {
-			idFrameJobContext ctx = { &eb, 0, n, 0, 0 };
-			R_Occ_QueryEntitiesJob( ctx );
-		}
-
-		// Commit on main thread: clearing scissorRect suppresses ambient/depth/receiver
-		// work and non-shadow MD5 skinning while preserving shadow casting on visible lights!
-		for ( int i = 0; i < n; ++i ) {
-			if ( scratchEntities[ i ].occluded ) {
-				scratchEntities[ i ].vEntity->scissorRect.Clear();
-				++entitiesCulled;
-			}
-		}
-	}
-
-	// 5. Query candidate non-global lights in parallel.
-	uint32_t lightsCulled = 0u;
-	if ( !scratchLights.empty() ) {
-		occLightQueryBatch_t lb;
-		lb.buffer = &scratchBuffer;
-		lb.worldVP = worldVP;
-		lb.items = scratchLights.data();
-		lb.depthBias = depthBias;
-		const int n = static_cast<int>( scratchLights.size() );
-		if ( R_ParallelFrontEndEnabled() && n >= 32 ) {
-			common->RunFrameParallelForNamed( n, R_Occ_QueryLightsJob, &lb, 16,
-					JOB_LANE_FOREGROUND, "OccLightQuery", JOB_TRACE_CAT_RENDER );
-		} else {
-			idFrameJobContext ctx = { &lb, 0, n, 0, 0 };
-			R_Occ_QueryLightsJob( ctx );
-		}
-
-		// Unlink proven-occluded lights from viewDef->viewLights so neither interactions
-		// nor shadow maps nor volumetrics are generated for them.
-		for ( int i = 0; i < n; ++i ) {
-			if ( scratchLights[ i ].occluded ) {
-				scratchLights[ i ].vLight->lightDef->viewCount = -1;
-				++lightsCulled;
-			}
-		}
-		if ( lightsCulled > 0u ) {
-			viewLight_t **ptr = &viewDef->viewLights;
-			while ( *ptr != NULL ) {
-				viewLight_t *vl = *ptr;
-				if ( vl->lightDef != NULL && vl->lightDef->viewCount != tr.viewCount ) {
-					*ptr = vl->next;
-					continue;
-				}
-				ptr = &vl->next;
-			}
-		}
-	}
-
-	// 6. Query non-occluder static world sub-surfaces (for large open outdoor _area0 models).
-	uint32_t worldSurfsCulled = 0u;
-	uint64_t worldTrisCulled = 0u;
-	for ( viewEntity_t *vEnt = viewDef->viewEntitys; vEnt != NULL; vEnt = vEnt->next ) {
-		if ( vEnt->scissorRect.IsEmpty() || vEnt->entityDef == NULL || vEnt->entityDef->parms.hModel == NULL ) {
-			continue;
-		}
-		if ( !vEnt->entityDef->parms.hModel->IsStaticWorldModel() ) {
-			continue;
-		}
-		idRenderModel *model = vEnt->entityDef->parms.hModel;
-		const int numSurfs = model->NumSurfaces();
-		if ( numSurfs < 16 ) {
-			continue;
-		}
-		// Build fast skip table for surfaces that were rasterized as occluders (never self-cull).
-		scratchOccluderSurfMark.assign( static_cast<size_t>( numSurfs ), 0 );
-		for ( size_t oi = 0; oi < scratchWorldSurfs.size(); ++oi ) {
-			if ( scratchWorldSurfs[ oi ].isOccluder
-					&& scratchWorldSurfs[ oi ].vEntity == vEnt
-					&& scratchWorldSurfs[ oi ].surfIndex >= 0
-					&& scratchWorldSurfs[ oi ].surfIndex < numSurfs ) {
-				scratchOccluderSurfMark[ scratchWorldSurfs[ oi ].surfIndex ] = 1;
-			}
-		}
-
-		const idRenderEntityLocal *def = vEnt->entityDef;
-		for ( int si = 0; si < numSurfs; ++si ) {
-			if ( scratchOccluderSurfMark[ si ] != 0 ) {
-				continue;
-			}
-			const modelSurface_t *ms = model->Surface( si );
-			if ( ms == NULL || ms->geometry == NULL ) {
-				continue;
-			}
-			const idMaterial *shader = R_RemapShaderBySkin( ms->shader, def->parms.customSkin, def->parms.customShader );
-			if ( globalOverride != NULL ) {
-				shader = globalOverride;
-			}
-			if ( !R_Occ_WorldSurfaceEligibleForCull( shader, ms->geometry ) ) {
-				continue;
-			}
-			if ( ms->geometry->bounds.Expand( 8.0f ).ContainsPoint( viewOrg ) ) {
-				continue;
-			}
-			occWorldSurfQueryItem_t wq;
-			wq.vEntity = vEnt;
-			wq.surfIndex = si;
-			wq.numTris = ms->geometry->numIndexes / 3;
-			const float pad = 1.0f;
-			wq.bMin[ 0 ] = ms->geometry->bounds[ 0 ].x - pad;
-			wq.bMin[ 1 ] = ms->geometry->bounds[ 0 ].y - pad;
-			wq.bMin[ 2 ] = ms->geometry->bounds[ 0 ].z - pad;
-			wq.bMax[ 0 ] = ms->geometry->bounds[ 1 ].x + pad;
-			wq.bMax[ 1 ] = ms->geometry->bounds[ 1 ].y + pad;
-			wq.bMax[ 2 ] = ms->geometry->bounds[ 1 ].z + pad;
-			wq.occluded = 0;
-			scratchWorldQueries.push_back( wq );
-		}
-	}
-
-	if ( !scratchWorldQueries.empty() ) {
-		occWorldSurfQueryBatch_t wb;
-		wb.buffer = &scratchBuffer;
-		wb.worldVP = worldVP;
-		wb.items = scratchWorldQueries.data();
-		wb.depthBias = depthBias;
-		const int n = static_cast<int>( scratchWorldQueries.size() );
-		if ( R_ParallelFrontEndEnabled() && n >= 64 ) {
-			common->RunFrameParallelForNamed( n, R_Occ_QueryWorldSurfsJob, &wb, 32,
-					JOB_LANE_FOREGROUND, "OccSurfQuery", JOB_TRACE_CAT_RENDER );
-		} else {
-			idFrameJobContext ctx = { &wb, 0, n, 0, 0 };
-			R_Occ_QueryWorldSurfsJob( ctx );
-		}
-
-		for ( int i = 0; i < n; ++i ) {
-			if ( !scratchWorldQueries[ i ].occluded ) {
-				continue;
-			}
-			viewEntity_t *vEnt = scratchWorldQueries[ i ].vEntity;
-			const int numSurfs = vEnt->entityDef->parms.hModel->NumSurfaces();
-			if ( vEnt->occludedSurfaceMask == NULL ) {
-				vEnt->occludedSurfaceMask = static_cast<byte *>( R_ClearedFrameAlloc( numSurfs ) );
-				vEnt->occludedSurfaceCount = numSurfs;
-			}
-			vEnt->occludedSurfaceMask[ scratchWorldQueries[ i ].surfIndex ] = 1;
-			++worldSurfsCulled;
-			worldTrisCulled += static_cast<uint64_t>( Max( 0, scratchWorldQueries[ i ].numTris ) );
-		}
-	}
-
-	const auto tEnd = std::chrono::steady_clock::now();
-	const uint64_t elapsedUs = static_cast<uint64_t>(
-			std::chrono::duration_cast<std::chrono::microseconds>( tEnd - tStart ).count() );
-
-	{
-		std::lock_guard<std::mutex> lock( g_occStatsMutex );
-		g_occStats.viewsEvaluated++;
-		g_occStats.occluderTrisPrepared += static_cast<uint64_t>( numPreparedTris );
-		g_occStats.occluderTrisRasterized += static_cast<uint64_t>( numPreparedTris );
-		g_occStats.entitiesTested += static_cast<uint64_t>( scratchEntities.size() );
-		g_occStats.entitiesCulled += entitiesCulled;
-		g_occStats.lightsTested += static_cast<uint64_t>( scratchLights.size() );
-		g_occStats.lightsCulled += lightsCulled;
-		g_occStats.worldSurfsTested += static_cast<uint64_t>( scratchWorldQueries.size() );
-		g_occStats.worldSurfsCulled += worldSurfsCulled;
-		g_occStats.worldTrisCulled += worldTrisCulled;
-		g_occStats.totalCpuUs += elapsedUs;
-		g_occStats.lastEntitiesCulled = entitiesCulled;
-		g_occStats.lastLightsCulled = lightsCulled;
-		g_occStats.lastWorldSurfsCulled = worldSurfsCulled;
-		g_occStats.lastCpuUs = static_cast<uint32_t>( elapsedUs );
-	}
-	(void)viewID;
+	g_occStats.entitiesTested += entitiesTested;
+	g_occStats.entitiesCulled += entitiesCulled;
+	g_occStats.lightsTested += lightsTested;
+	g_occStats.lightsCulled += lightsCulled;
+	g_occStats.worldSurfsTested += surfacesTested;
+	g_occStats.worldSurfsCulled += surfacesCulled;
+	g_occStats.worldTrisCulled += trisCulled;
+	g_occStats.totalCpuUs += micros;
+	g_occStats.maxCpuUs = Max( g_occStats.maxCpuUs, micros );
+	g_occStats.lastEntitiesCulled = entitiesCulled;
+	g_occStats.lastLightsCulled = lightsCulled;
+	g_occStats.lastWorldSurfsCulled = surfacesCulled;
+	g_occStats.lastCpuUs = micros;
 }
 
 void R_Occlusion_ResetStats( void ) {
 	std::lock_guard<std::mutex> lock( g_occStatsMutex );
-	const char savedBackend[ 32 ] = { 0 };
 	char backendCopy[ 32 ];
 	idStr::Copynz( backendCopy, g_occStats.gpuBackendName, sizeof( backendCopy ) );
 	const bool indirectCount = g_occStats.gpuIndirectCountUsed;
@@ -831,7 +1110,6 @@ void R_Occlusion_ResetStats( void ) {
 	idStr::Copynz( g_occStats.gpuBackendName, backendCopy, sizeof( g_occStats.gpuBackendName ) );
 	g_occStats.gpuIndirectCountUsed = indirectCount;
 	g_occStats.gpuTwoPhaseActive = twoPhase;
-	(void)savedBackend;
 }
 
 void R_Occlusion_GetStats( occlusionStats_t &outStats ) {
@@ -889,10 +1167,10 @@ void R_Occlusion_ReportGpuReadbackDeltas(
 void R_Occlusion_PrintStatus( bool reset ) {
 	occlusionStats_t st;
 	R_Occlusion_GetStats( st );
-	const double avgCpuUs = st.viewsEvaluated > 0
-			? static_cast<double>( st.totalCpuUs ) / static_cast<double>( st.viewsEvaluated ) : 0.0;
+	const double avgCpuUs = st.viewsEvaluated > 0 ? st.totalCpuUs / static_cast<double>( st.viewsEvaluated ) : 0.0;
+	static const char *governorNames[] = { "trying", "running", "resting" };
 	common->Printf(
-			"Occlusion culling (REN-16): mode=%d sw=%d gpu=%d twoPhase=%d minEnt=%d minSurf=%d bias=%.5f\n",
+			"Occlusion culling: mode=%d sw=%d gpu=%d twoPhase=%d minEnt=%d minSurf=%d bias=%.5f\n",
 			r_occlusionCulling.GetInteger(),
 			r_occlusionSoftware.GetBool() ? 1 : 0,
 			r_occlusionGpuDriven.GetBool() ? 1 : 0,
@@ -901,13 +1179,17 @@ void R_Occlusion_PrintStatus( bool reset ) {
 			r_occlusionMinSurfaces.GetInteger(),
 			r_occlusionDepthBias.GetFloat() );
 	common->Printf(
-			"  SW Masked Hi-Z: views=%llu skipIndoor=%llu skipSpecial=%llu occTris=%llu avgCpu=%.1f us\n"
+			"  Software: %d occluder tris (%d open edges, %.1f KB, built in %.1f ms), governor %s (cost %.1f us, saving %.1f us)\n"
+			"    views=%llu small=%llu resting=%llu special=%llu avgCpu=%.1f us maxCpu=%.1f us trisVisited=%llu\n"
 			"    entities=%llu/%llu culled, lights=%llu/%llu culled, worldSurfs=%llu/%llu culled (worldTrisCulled=%llu)\n",
+			g_occWorld.mesh.NumTris(), g_occWorld.mesh.NumOpenEdges(), g_occWorld.mesh.MemoryUsed() / 1024.0f, g_occWorld.buildMsec,
+			governorNames[ g_occWorld.governor.State() ], g_occWorld.governor.LastCost(), g_occWorld.governor.LastSaving(),
 			(unsigned long long)st.viewsEvaluated,
 			(unsigned long long)st.viewsSkippedIndoor,
+			(unsigned long long)st.viewsResting,
 			(unsigned long long)st.viewsSkippedSpecial,
-			(unsigned long long)st.occluderTrisRasterized,
-			avgCpuUs,
+			avgCpuUs, st.maxCpuUs,
+			(unsigned long long)st.trisVisited,
 			(unsigned long long)st.entitiesCulled,
 			(unsigned long long)st.entitiesTested,
 			(unsigned long long)st.lightsCulled,
@@ -961,7 +1243,7 @@ void R_Occlusion_MaybePrintPeriodicStats( int frameCount ) {
 	occlusionStats_t st;
 	R_Occlusion_GetStats( st );
 	common->Printf(
-			"occlusionStats frame=%d sw(ent=%u/%llu light=%u/%llu wsurf=%u/%llu cpu=%u us) gpu(hiz=%llu depthCmd=%llu/%llu clusCmd=%llu/%llu shdCmd=%llu/%llu occ=%llu resc=%llu trisCulled=%llu)\n",
+			"occlusionStats frame=%d sw(ent=%u/%llu light=%u/%llu wsurf=%u/%llu cpu=%.1f us) gpu(hiz=%llu depthCmd=%llu/%llu clusCmd=%llu/%llu shdCmd=%llu/%llu occ=%llu resc=%llu trisCulled=%llu)\n",
 			frameCount,
 			st.lastEntitiesCulled, (unsigned long long)st.entitiesCulled,
 			st.lastLightsCulled, (unsigned long long)st.lightsCulled,
@@ -986,7 +1268,7 @@ bool R_Occlusion_FormatOverlayLine( char *buf, int bufSize ) {
 	occlusionStats_t st;
 	R_Occlusion_GetStats( st );
 	idStr::snPrintf( buf, bufSize,
-			"REN-16 Occ(%s): sw ent-%u lgt-%u wsf-%u (%uus) | gpu MDI d:%llu/%llu c:%llu/%llu s:%llu/%llu hiz-%llu",
+			"Occlusion(%s): sw ent-%u lgt-%u wsf-%u (%.1fus) | gpu MDI d:%llu/%llu c:%llu/%llu s:%llu/%llu hiz-%llu",
 			st.gpuBackendName[ 0 ] != '\0' ? st.gpuBackendName : "SW",
 			st.lastEntitiesCulled,
 			st.lastLightsCulled,

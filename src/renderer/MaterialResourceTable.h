@@ -403,7 +403,9 @@ typedef struct materialResourceTableStats_s {
 
 void R_MaterialResourceTable_Init( const renderBackendCaps_t &caps, const renderFeatureSet_t &features );
 void R_MaterialResourceTable_Shutdown( void );
-void R_MaterialResourceTable_PrepareFrame( const idScenePacketFrame &packetFrame );
+// reuseRecords lets r_rendererMaterialRecordReuse copy the records of materials
+// that have not changed since an earlier frame.
+void R_MaterialResourceTable_PrepareFrame( const idScenePacketFrame &packetFrame, bool reuseRecords = false );
 const materialResourceTableStats_t &R_MaterialResourceTable_Stats( void );
 const materialResourceTableRecord_t *R_MaterialResourceTable_RecordForIndex( int tableIndex );
 const materialResourceTableRecord_t *R_MaterialResourceTable_FindRecordForMaterial( const idMaterial *material );
@@ -454,6 +456,8 @@ bool R_MaterialResourceTable_PBRTransparentPathEligible( const materialResourceT
 bool R_MaterialResourceTable_PBREmissivePathEligible( const materialResourceTableRecord_t &record );
 const unsigned int *R_MaterialResourceTable_TextureArrayTable( int &count );
 int R_MaterialResourceTable_TextureArrayTableIndexForHandle( unsigned int textureHandle );
+// True for an image a sampler2D can read: a plain, single-sampled 2D texture.
+bool R_MaterialResourceTable_ImageIsSampler2D( const idImage *image );
 const char *MaterialResourceBlendMode_Name( materialResourceBlendMode_t blendMode );
 const char *MaterialResourceTextureSemantic_Name( materialResourceTextureSemantic_t semantic );
 unsigned int MaterialResourceTextureSemantic_Bit( materialResourceTextureSemantic_t semantic );

@@ -379,6 +379,14 @@ typedef struct rendererGpuTimerLatest_s {
 	int		droppedQueries;
 } rendererGpuTimerLatest_t;
 
+// Whole milliseconds hide a pass that costs a few hundred microseconds, so the
+// same queries are also summed exactly until gfxInfo reports them.
+typedef struct rendererGpuPassTotals_s {
+	unsigned long long	nsec[RENDERER_GPU_TIMER_COUNT];
+	int					frames;
+	int					droppedFrames;
+} rendererGpuPassTotals_t;
+
 typedef struct rendererScenePacketLatest_s {
 	int		scenePackets;
 	int		passPackets;
@@ -698,6 +706,7 @@ static rendererMetricsFrame_t &R_RendererMetrics_CurrentFrame() {
 static int rg_rendererMetricsLastSummaryFrame = -1;
 static rendererGpuTimerFrame_t rg_gpuTimerFrames[4];
 static rendererGpuTimerLatest_t rg_gpuTimerLatest;
+static rendererGpuPassTotals_t rg_gpuPassTotals;
 static rendererScenePacketLatest_t rg_scenePacketLatest;
 static rendererRenderGraphLatest_t rg_renderGraphLatest;
 static renderGraphResourceManagerStats_t rg_renderGraphResourceLatest;
@@ -842,13 +851,18 @@ void R_RendererMetrics_GetGpuFrameTiming( renderGpuFrameTiming_t &timing ) {
 }
 
 void R_RendererMetrics_ResetGpuFrameTiming( const char *reason ) {
-	std::lock_guard<std::recursive_mutex> metricsLock( rendererMetricsMutex );
-	R_RendererMetrics_EnsureGpuFrameTimingInitialized();
-	GpuFrameTimingCore_Reset( rg_gpuFrameTiming );
-	RendererBenchmarks_ResetHistory();
+	unsigned int generation;
+	{
+		std::lock_guard<std::recursive_mutex> metricsLock( rendererMetricsMutex );
+		R_RendererMetrics_EnsureGpuFrameTimingInitialized();
+		GpuFrameTimingCore_Reset( rg_gpuFrameTiming );
+		RendererBenchmarks_ResetHistory();
+		generation = rg_gpuFrameTiming.generation;
+	}
+	// Outside the lock: during a map change a print can redraw the loading screen
+	// and wait for the render thread, which takes the same lock.
 	if ( reason != NULL && reason[ 0 ] != '\0' ) {
-		common->DPrintf( "GPU frame timing reset: generation=%u reason=%s\n",
-			rg_gpuFrameTiming.generation, reason );
+		common->DPrintf( "GPU frame timing reset: generation=%u reason=%s\n", generation, reason );
 	}
 }
 
@@ -1006,6 +1020,7 @@ static void R_RendererMetrics_PollGpuTimerFrame( rendererGpuTimerFrame_t &frame 
 			latest.valid = false;
 			latest.droppedQueries = frame.numQueries;
 			rg_gpuTimerLatest = latest;
+			rg_gpuPassTotals.droppedFrames++;
 			frame.numQueries = 0;
 			return;
 		}
@@ -1031,7 +1046,9 @@ static void R_RendererMetrics_PollGpuTimerFrame( rendererGpuTimerFrame_t &frame 
 		const int elapsedMsec = static_cast<int>( ( elapsedNsec + 500000ULL ) / 1000000ULL );
 		latest.msec[query.slot] += elapsedMsec;
 		latest.samples[query.slot]++;
+		rg_gpuPassTotals.nsec[query.slot] += elapsedNsec;
 	}
+	rg_gpuPassTotals.frames++;
 
 	rg_gpuTimerLatest = latest;
 	frame.numQueries = 0;
@@ -2891,6 +2908,23 @@ void R_RendererMetrics_EndGpuTimer( void ) {
 	rg_gpuTimerQueryActive = false;
 }
 
+void R_RendererMetrics_PrintGpuPassTotals( void ) {
+	std::lock_guard<std::recursive_mutex> metricsLock( rendererMetricsMutex );
+	static const char * const slotNames[] = {
+		"setBuffer", "draw3D", "draw2D", "special", "target", "copyRender", "swap",
+		"modernDeferred", "modernForward", "modernComposite", "modernDiagnostic", "modernDepth", "modernClassic"
+	};
+	static_assert( sizeof( slotNames ) / sizeof( slotNames[0] ) == RENDERER_GPU_TIMER_COUNT, "name every GPU timer slot" );
+	idStr line;
+	for ( int i = 0; i < RENDERER_GPU_TIMER_COUNT; ++i ) {
+		const int meanUsec = rg_gpuPassTotals.frames > 0
+			? static_cast<int>( rg_gpuPassTotals.nsec[i] / static_cast<unsigned long long>( rg_gpuPassTotals.frames ) / 1000ULL ) : 0;
+		line += va( " %s=%d", slotNames[i], meanUsec );
+	}
+	common->Printf( "GL GPU pass timing(us): frames=%d dropped=%d%s\n", rg_gpuPassTotals.frames, rg_gpuPassTotals.droppedFrames, line.c_str() );
+	memset( &rg_gpuPassTotals, 0, sizeof( rg_gpuPassTotals ) );
+}
+
 bool R_RendererMetrics_PauseGpuTimer( rendererGpuTimerSlot_t slot ) {
 	std::lock_guard<std::recursive_mutex> metricsLock( rendererMetricsMutex );
 	if ( !rg_gpuTimerQueryActive || rg_gpuTimerActiveQuery == NULL ) {
@@ -2943,6 +2977,7 @@ void R_RendererMetrics_ShutdownGpuTimers( void ) {
 	}
 
 	memset( &rg_gpuTimerLatest, 0, sizeof( rg_gpuTimerLatest ) );
+	memset( &rg_gpuPassTotals, 0, sizeof( rg_gpuPassTotals ) );
 	rg_gpuTimerFrameCursor = 0;
 	rg_gpuTimerBackendFrameCount = 0;
 	rg_gpuFullFrameEnabledLastFrame = false;

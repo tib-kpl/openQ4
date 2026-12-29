@@ -62,5 +62,9 @@ void main() {
 
 	vVertexColor = gl_Color.rgb * uVertexColorParams.x + vec3( uVertexColorParams.y );
 
+#ifdef OPENQ4_MODERN_DEPTH
+	gl_Position = gl_ProjectionMatrix * ( gl_ModelViewMatrix * position );
+#else
 	gl_Position = ftransform();
+#endif
 }

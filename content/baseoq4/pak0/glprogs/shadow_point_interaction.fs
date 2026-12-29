@@ -27,6 +27,7 @@ uniform sampler2D uDecalSurfaceMap;
 uniform vec4 uDecalSurfaceViewport;
 uniform vec4 uDecalSurfaceParams;
 
+uniform vec4 uLocalLightOrigin;
 uniform vec4 uDiffuseColor;
 uniform vec4 uSpecularColor;
 uniform float uMaterialEnhanced;
@@ -54,6 +55,41 @@ uniform float uTranslucentShadowFilterRadius;
 uniform float uTranslucentShadowMinVariance;
 uniform float uTranslucentShadowBleedReduction;
 
+#ifndef OPENQ4_POINT_SHADOW_KERNEL
+// every kernel; the uniforms choose
+#define OPENQ4_POINT_SHADOW_KERNEL 0
+#endif
+
+#ifdef OPENQ4_POINT_SHADOW_SPLIT
+// r_shadowMapPointSplit: uPointShadowMap is the light's resident static cube
+// and this one holds its live casters alone. The filter below runs unchanged;
+// every lookup goes through PointShadowCompareDepth, which reads the cube or
+// cubes named by gPointShadowSource. The texel scale and texel bias it works
+// with are globals, so the same filter can run on a smaller movers cube.
+//
+// The filter is written out for each cube and for the two together. With every
+// kernel in each copy a driver may leave its functions as calls, at twice the
+// cost of the receiver, so the program holds only the kernel in use: 1 a single
+// comparison, 2 the default grid, 5, 9 or 13 that many taps, 100 the Vogel disk.
+uniform samplerCubeShadow uPointShadowMoversMap;
+uniform vec4 uPointShadowMoversCones[4];	// directions the live casters cover, a component a cone: axis x, y, z, cosine
+uniform vec4 uPointShadowMoversParams;	// x: texel scale, y: texel depth bias, z: 1 = filtered on its own
+const int kPointShadowStatic = 0;
+const int kPointShadowMovers = 1;
+const int kPointShadowBoth = 2;
+int gPointShadowSource = kPointShadowStatic;
+float gPointShadowTexelScale = 0.0;
+float gPointShadowTexelDepthBias = 0.0;
+
+void SelectPointShadowSource( int source ) {
+	gPointShadowSource = source;
+	gPointShadowTexelScale = source == kPointShadowMovers ? uPointShadowMoversParams.x : uPointShadowTexelScale;
+	gPointShadowTexelDepthBias = source == kPointShadowMovers ? uPointShadowMoversParams.y : uPointShadowTexelDepthBias;
+}
+#define uPointShadowTexelScale gPointShadowTexelScale
+#define uPointShadowTexelDepthBias gPointShadowTexelDepthBias
+#endif
+
 const float kShadowDebugBiasOff = 8.0;
 const float kShadowDebugPCFOff = 9.0;
 const float kShadowDebugReceiverPlaneBiasOff = 11.0;
@@ -74,6 +110,30 @@ varying vec3 vViewVector;
 varying vec3 vPointShadowVector;
 varying vec3 vVertexColor;
 varying float vShadowLightCos;
+
+// A point light with a photometric profile (uLocalLightOrigin.w = 1) finds the
+// profile's value by the direction from the middle of its volume, not by the
+// planes, and the falloff by the distance from it. Both are taken in the
+// light's unit box, as LightProfile_PointImageUV has it, and nothing outside
+// the box's inscribed ellipsoid is lit.
+vec3 SampleLightProfileByDirection() {
+	vec3 box = 2.0 * vec3( vLightProjectionTexCoord.xy / vLightProjectionTexCoord.w, vLightFalloffTexCoord.x ) - 1.0;
+	float radius = length( box );
+	float around = ( box.x != 0.0 || box.y != 0.0 ) ? atan( box.y, box.x ) : 0.0;
+	float down = atan( length( box.xy ), -box.z );
+	vec2 angles = vec2( around * 0.15915494309 + 0.5, down * 0.31830988618 );
+	return texture2D( uLightFalloffMap, vec2( 0.5 + 0.5 * radius, 0.5 ) ).rgb
+		* texture2D( uLightProjectionMap, angles * 0.99609375 + 0.001953125 ).rgb
+		* ( radius < 1.0 ? 1.0 : 0.0 );
+}
+
+vec3 SampleLightAttenuation() {
+	if ( uLocalLightOrigin.w > 0.5 ) {
+		return SampleLightProfileByDirection();
+	}
+	return texture2DProj( uLightFalloffMap, vLightFalloffTexCoord ).rgb
+		* texture2DProj( uLightProjectionMap, vLightProjectionTexCoord ).rgb;
+}
 
 vec3 SafeNormalize( vec3 value ) {
 	return value * inversesqrt( max( dot( value, value ), 1.0e-8 ) );
@@ -150,9 +210,14 @@ float CelSpecularTerm( float term ) {
 	return CelLadder( clamp( term, 0.0, 1.0 ) );
 }
 
+#ifdef OPENQ4_POINT_SHADOW_SPLIT
+// a debug mode takes the light back to one cube
+#define ShadowDebugModeIs( mode ) false
+#else
 bool ShadowDebugModeIs( float mode ) {
 	return abs( uShadowDebugMode - mode ) < 0.5;
 }
+#endif
 
 bool ShadowReceiverDebugMode() {
 	return ShadowDebugModeIs( kShadowDebugReceiverEligibility ) ||
@@ -333,8 +398,55 @@ float ApplyPointShadowFade(float shadowFactor) {
     return shadowFactor;
 }
 
+#ifdef OPENQ4_POINT_SHADOW_SPLIT
+void PointShadowCubeAxes(vec3 direction, out vec3 face, out vec3 axisS, out vec3 axisT);
+
+// One bilinear comparison against the nearer of the two cubes. The product of
+// the two filtered answers is not that: where a door closes on its frame each
+// cube lights the half the other shadows. Only a lookup partly lit in both
+// needs its four texels compared one by one.
+float PointShadowCompareBoth(vec3 direction, float compareDepth) {
+    float still = texture(uPointShadowMap, vec4(direction, compareDepth));
+    if (still <= 0.0) {
+        return 0.0;
+    }
+    float moving = texture(uPointShadowMoversMap, vec4(direction, compareDepth));
+    if (moving <= 0.0 || still >= 1.0) {
+        return moving;
+    }
+    if (moving >= 1.0 || gPointShadowTexelScale <= 0.0) {
+        return min(still, moving);
+    }
+    vec3 face, axisS, axisT;
+    PointShadowCubeAxes(direction, face, axisS, axisT);
+    vec2 st = vec2(dot(direction, axisS), dot(direction, axisT)) / dot(direction, face);
+    vec2 grid = (st + 1.0) / gPointShadowTexelScale - 0.5;
+    vec2 weight = fract(grid);
+    vec2 lower = (floor(grid) + 0.5) * gPointShadowTexelScale - 1.0;
+    vec4 a = vec4(face + axisS * lower.x + axisT * lower.y, compareDepth);
+    vec4 b = a + vec4(axisS * gPointShadowTexelScale, 0.0);
+    vec4 c = a + vec4(axisT * gPointShadowTexelScale, 0.0);
+    vec4 d = b + vec4(axisT * gPointShadowTexelScale, 0.0);
+    vec4 lit = min(
+        vec4(texture(uPointShadowMap, a), texture(uPointShadowMap, b),
+            texture(uPointShadowMap, c), texture(uPointShadowMap, d)),
+        vec4(texture(uPointShadowMoversMap, a), texture(uPointShadowMoversMap, b),
+            texture(uPointShadowMoversMap, c), texture(uPointShadowMoversMap, d)));
+    return mix(mix(lit.x, lit.y, weight.x), mix(lit.z, lit.w, weight.x), weight.y);
+}
+#endif
+
 float PointShadowCompareDepth(vec3 direction, float compareDepth) {
     float lit;
+#ifdef OPENQ4_POINT_SHADOW_SPLIT
+    // SamplePointShadow fades the combined result once
+    if (gPointShadowSource == kPointShadowBoth) {
+        return PointShadowCompareBoth(direction, compareDepth);
+    }
+    return gPointShadowSource == kPointShadowMovers
+        ? texture(uPointShadowMoversMap, vec4(direction, compareDepth))
+        : texture(uPointShadowMap, vec4(direction, compareDepth));
+#endif
 #ifdef OPENQ4_POINT_SHADOW_COMPARE
     lit = texture(uPointShadowMap, vec4(direction, compareDepth));
 #else
@@ -521,6 +633,22 @@ float SamplePointShadowGrid( vec3 direction, float depth ) {
 }
 #endif
 
+#ifdef OPENQ4_POINT_SHADOW_SPLIT
+#define SamplePointShadow SamplePointShadowSource
+#if OPENQ4_POINT_SHADOW_KERNEL == 5
+const vec2 kPointShadowTaps[4] = vec2[4](
+	vec2( 0.670820, 0.223607 ), vec2( -0.223607, 0.670820 ),
+	vec2( -0.670820, -0.223607 ), vec2( 0.223607, -0.670820 ) );
+#elif OPENQ4_POINT_SHADOW_KERNEL == 9 || OPENQ4_POINT_SHADOW_KERNEL == 13
+const vec2 kPointShadowTaps[12] = vec2[12](
+	vec2( -0.326212, -0.405805 ), vec2( -0.840144, -0.073580 ),
+	vec2( -0.695914, 0.457137 ), vec2( -0.203345, 0.620716 ),
+	vec2( 0.962340, -0.194983 ), vec2( 0.473434, -0.480026 ),
+	vec2( 0.519456, 0.767022 ), vec2( 0.185461, -0.893124 ),
+	vec2( 0.507431, 0.064425 ), vec2( 0.896420, 0.412458 ),
+	vec2( -0.321940, -0.932615 ), vec2( -0.791559, -0.597705 ) );
+#endif
+#endif
 float SamplePointShadow() {
 	if ( uPointShadowFar <= 0.0 ) {
 		return 1.0;
@@ -533,6 +661,12 @@ float SamplePointShadow() {
 
 	vec3 direction = SafeNormalize( vPointShadowVector );
 	float filterRadius = EffectiveShadowFilterRadius();
+#if OPENQ4_POINT_SHADOW_KERNEL == 1
+	return SamplePointShadowCompare( direction, depth );
+#elif OPENQ4_POINT_SHADOW_KERNEL == 2
+	return SamplePointShadowGrid( direction, depth );
+#else
+#if OPENQ4_POINT_SHADOW_KERNEL == 0
 	if ( filterRadius <= 0.0 || uPointShadowTexelScale <= 0.0 ) {
 		return SamplePointShadowCompare( direction, depth );
 	}
@@ -542,6 +676,7 @@ float SamplePointShadow() {
 			&& abs( filterRadius - 1.0 ) < 0.01 ) {
 		return SamplePointShadowGrid( direction, depth );
 	}
+#endif
 #endif
 
 	vec3 up = ( abs( direction.z ) < 0.99 ) ? vec3( 0.0, 0.0, 1.0 ) : vec3( 0.0, 1.0, 0.0 );
@@ -557,6 +692,7 @@ float SamplePointShadow() {
 	bool hardwareCompare = false;
 #endif
 
+#if OPENQ4_POINT_SHADOW_KERNEL == 0 || OPENQ4_POINT_SHADOW_KERNEL == 100
 	if ( uShadowFilterMode > 1.5 ) {
 		if ( uShadowFilterTaps <= 1.0 ) {
 			return PointShadowFilteredCompare( direction, depth, bias, uPointShadowTexelScale, hardwareCompare );
@@ -580,12 +716,24 @@ float SamplePointShadow() {
 		}
 		return vogelShadow * invCount;
 	}
+#endif
 
+#if OPENQ4_POINT_SHADOW_KERNEL == 100
+	return 1.0;
+#else
 	float shadow = PointShadowFilteredCompare( direction, depth, bias, uPointShadowTexelScale, hardwareCompare );
 	if ( uShadowFilterTaps <= 1.0 ) {
 		return shadow;
 	}
 	mat2 rotation = ShadowOffsetRotation( direction );
+#if OPENQ4_POINT_SHADOW_KERNEL != 0
+	// the kernels below, tap for tap
+	for ( int i = 0; i < OPENQ4_POINT_SHADOW_KERNEL - 1; i++ ) {
+		vec2 offset = rotation * kPointShadowTaps[i];
+		shadow += PointShadowFilteredCompare( SafeNormalize( direction + tapTangent * offset.x + tapBitangent * offset.y ), depth, bias, uPointShadowTexelScale, hardwareCompare );
+	}
+	return shadow * ( 1.0 / float( OPENQ4_POINT_SHADOW_KERNEL ) );
+#else
 	// The first four taps of the nine- and thirteen-tap sets all lie to one
 	// side of the centre. Alone they pull the shadow 0.4 radius sideways and
 	// soften one side of its edge only, so the five-tap kernel uses a ring.
@@ -626,7 +774,37 @@ float SamplePointShadow() {
 	shadow += PointShadowFilteredCompare( SafeNormalize( direction + tapTangent * o11.x + tapBitangent * o11.y ), depth, bias, uPointShadowTexelScale, hardwareCompare );
 	shadow += PointShadowFilteredCompare( SafeNormalize( direction + tapTangent * o12.x + tapBitangent * o12.y ), depth, bias, uPointShadowTexelScale, hardwareCompare );
 	return shadow * ( 1.0 / 13.0 );
+#endif
+#endif
+#endif
 }
+
+#ifdef OPENQ4_POINT_SHADOW_SPLIT
+#undef SamplePointShadow
+float SamplePointShadow() {
+	vec4 along = vPointShadowVector.x * uPointShadowMoversCones[0]
+		+ vPointShadowVector.y * uPointShadowMoversCones[1] + vPointShadowVector.z * uPointShadowMoversCones[2];
+	bool reached = any( greaterThanEqual( along, length( vPointShadowVector ) * uPointShadowMoversCones[3] ) );
+	bool ownKernel = uPointShadowMoversParams.z > 0.5;
+	float lit;
+	// Cubes of one size are combined texel by texel inside one filter. A
+	// smaller movers cube has texels of its own to filter, so the filter runs
+	// again on it, and the two answers multiply. Each branch names its source
+	// outright: a filter compiled for one cube costs what the ordinary one does.
+	if ( reached && !ownKernel ) {
+		SelectPointShadowSource( kPointShadowBoth );
+		lit = SamplePointShadowSource();
+	} else {
+		SelectPointShadowSource( kPointShadowStatic );
+		lit = SamplePointShadowSource();
+		if ( reached && lit > 0.0 ) {
+			SelectPointShadowSource( kPointShadowMovers );
+			lit *= SamplePointShadowSource();
+		}
+	}
+	return ApplyPointShadowFade( lit );
+}
+#endif
 
 vec4 PointReceiverDebugOutput() {
 	float reason = floor( uShadowReceiverDebugReason + 0.5 );
@@ -690,6 +868,12 @@ vec4 PointShadowDebugOutput() {
 	return vec4( direction * 0.5 + 0.5, clamp( storedDepth, 0.0, 1.0 ) );
 }
 
+#ifdef OPENQ4_POINT_SHADOW_SPLIT
+// A light with translucent casters is never cached, so it is never split.
+vec3 SamplePointTranslucentShadow() {
+	return vec3( 1.0 );
+}
+#else
 vec3 SamplePointTranslucentShadow() {
 	if ( uTranslucentShadowEnabled < 0.5 || uPointShadowFar <= 0.0 ) {
 		return vec3( 1.0 );
@@ -710,6 +894,7 @@ vec3 SamplePointTranslucentShadow() {
 	}
 	return translucentShadow;
 }
+#endif
 
 float ContactShadowViewZ( float depth01 ) {
 	float ndcZ = depth01 * 2.0 - 1.0;
@@ -886,8 +1071,7 @@ void main() {
 	// they are black the result is black whatever the shadow says: outside
 	// the projected image and past the falloff the filter, most of this
 	// shader's cost, has nothing to resolve.
-	vec3 pbrReach = texture2DProj( uLightFalloffMap, vLightFalloffTexCoord ).rgb
-		* texture2DProj( uLightProjectionMap, vLightProjectionTexCoord ).rgb;
+	vec3 pbrReach = SampleLightAttenuation();
 	bool pbrLit = max( pbrReach.r, max( pbrReach.g, pbrReach.b ) ) > 0.0 || ShadowVisualDebugMode();
 	vec3 pbrShadow = vec3( 1.0 );
 	if ( pbrLit ) {
@@ -903,8 +1087,7 @@ void main() {
 	bool debugView = ShadowVisualDebugMode();
 	float contactShadow = ( uContactShadowParams0.x > 0.001 && !debugView )
 		? EvaluateContactShadow() : 1.0;
-	vec3 lightAtten = texture2DProj( uLightFalloffMap, vLightFalloffTexCoord ).rgb
-		* texture2DProj( uLightProjectionMap, vLightProjectionTexCoord ).rgb;
+	vec3 lightAtten = SampleLightAttenuation();
 	if ( !debugView && max( lightAtten.r, max( lightAtten.g, lightAtten.b ) ) <= 0.0 ) {
 		discard;
 	}

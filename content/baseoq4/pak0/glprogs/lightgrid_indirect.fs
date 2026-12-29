@@ -88,6 +88,23 @@ vec2 OctEncode( vec3 normal ) {
 	return oct;
 }
 
+#ifdef LIGHTGRID_BENT_NORMAL
+// uBumpMap holds the view's occlusion field, whose b and a carry the least
+// occluded direction of the visible surface (surface_ao.glsl, FieldMain).
+vec3 BentNormal( vec3 normal ) {
+	vec4 field = texture2D( uBumpMap, gl_FragCoord.xy * uDepthViewport.zw );
+	if ( field.b < 0.5 || field.a > 1.5 ) {
+		return normal;
+	}
+	vec2 oct = vec2( field.b - 1.0, field.a ) * 2.0 - 1.0;
+	vec3 bent = vec3( oct, 1.0 - abs( oct.x ) - abs( oct.y ) );
+	if ( bent.z < 0.0 ) {
+		bent.xy = ( vec2( 1.0 ) - abs( oct.yx ) ) * SignNotZero( oct );
+	}
+	return SafeNormalize( bent );
+}
+#endif
+
 void ComputeGridAxis( float lightOrigin, float cellSize, float bound, out float gridCoord, out float fracCoord ) {
 	if ( bound <= 1.0 || cellSize <= 0.0 ) {
 		gridCoord = 0.0;
@@ -242,12 +259,16 @@ void main() {
 		discard;
 	}
 
+#ifdef LIGHTGRID_BENT_NORMAL
+	vec3 worldNormal = BentNormal( SafeNormalize( vWorldNormal ) );
+#else
 	vec4 bumpSample = texture2D( uBumpMap, vBumpTexCoord );
 	vec3 localNormal = DecodeLocalNormal( bumpSample );
 	vec3 worldNormal = SafeNormalize(
 		vWorldTangent * localNormal.x +
 		vWorldBitangent * localNormal.y +
 		vWorldNormal * localNormal.z );
+#endif
 
 	vec2 octCoord = ( OctEncode( worldNormal ) + vec2( 1.0 ) ) * 0.5;
 

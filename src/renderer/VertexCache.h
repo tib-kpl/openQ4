@@ -71,6 +71,18 @@ ID_INLINE void *RB_DrawVertAttributePointer( const void *base, const size_t byte
 }
 
 
+// A block of this frame's temporary memory that holds the streams of several
+// surfaces. The main thread reserves it, other threads may write it until it is
+// closed, and the main thread then takes a handle for each stream, in its own order.
+typedef struct frameTempBlock_s {
+	byte *			data;				// NULL = nothing reserved
+	int				size;
+	unsigned int	vbo;
+	void			*virtMem;
+	int				offset;				// of the block, in vbo or virtMem
+	bool			mapped;				// unmapped again when it is closed
+} frameTempBlock_t;
+
 class idVertexCache {
 public:
 	void			Init();
@@ -116,6 +128,14 @@ public:
 	// As with Position(), this may not actually be a pointer you can access.
 	vertCache_t	*	AllocFrameTemp( void *data, int bytes, bool indexBuffer = false );
 
+	// The block's memory, or false when the frame has no room for it or no memory
+	// that can be written directly; the streams then go through AllocFrameTemp.
+	// The front end must not allocate frame temporary memory while it is open.
+	bool			OpenFrameTempBlock( int bytes, frameTempBlock_t &block );
+	// false: the driver has lost the contents, and no handle may be taken
+	bool			CloseFrameTempBlock( frameTempBlock_t &block );
+	vertCache_t *	FrameTempInBlock( const frameTempBlock_t &block, int offset, int bytes );
+
 	// notes that a buffer is used this frame, so it can't be purged
 	// out from under the GPU
 	void			Touch( vertCache_t *buffer );
@@ -139,6 +159,7 @@ private:
 	void			ReclaimHeaderList( vertCache_t *list );
 	void			ReclaimAllHeaders();
 	void			RetireFrame( int slot );
+	vertCache_t *	AllocDynamicHeader( int size, bool indexBuffer );
 
 	static idCVar	r_showVertexCache;
 	static idCVar	r_vertexBufferMegs;

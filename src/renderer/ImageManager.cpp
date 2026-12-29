@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "tr_local.h"
 #include "AssetResidency.h"
+#include "AutoPBR.h"
 #include "GLStateCache.h"
 #include "RendererResourceSettings.h"
 #include "DisplayPresentation.h"
@@ -52,6 +53,12 @@ If you have questions concerning this license or the applicable additional terms
 
 bool R_IsMutableRenderImageName( const char *name ) {
 	if ( name == NULL || name[0] == '\0' ) {
+		return false;
+	}
+	// Material classification asks this of every stage image. Every name below
+	// starts with one of these letters, and few texture paths do.
+	const char first = idStr::ToLower( name[0] );
+	if ( first != '_' && first != 'b' && first != 'd' ) {
 		return false;
 	}
 	static const char *prefixes[] = {
@@ -641,6 +648,8 @@ void R_ReloadImages_f( const idCmdArgs &args ) {
 	// Only reload file-backed images: scratch pages and RmlUi retained atlases have
 	// no file on disk and reallocating them empty leaves VkImages in UNDEFINED layout.
 	globalImages->ReloadImages( all, true );
+	// a sidecar map may have been added or removed as well
+	R_AutoPBR_ForgetSidecars( NULL );
 }
 
 static void R_ImageDDSSelfTest_f( const idCmdArgs &args ) {

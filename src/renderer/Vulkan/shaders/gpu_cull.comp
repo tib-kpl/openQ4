@@ -1,22 +1,17 @@
 #version 450
 
-// openQ4 REN-16: GPU-Driven Frustum + Conservative Hi-Z Occlusion Culling
-// & Multi-Draw Indirect Compaction Compute Shader.
+// Frustum and depth-pyramid culling of draw candidates into indirect commands.
 //
 // Modes (view.hizParams.z):
-//   0 = Phase 1 Depth Prepass:
-//       - Frustum cull against current view frustum planes.
-//       - If prevHiZ is valid, reproject AABB via prevVP and test prevHiZ:
-//           * Visible (or near-plane / off-screen in prevVP) -> emit into outCmds.
-//           * Occluded -> enqueue candidate index into phase2Queue (if two-phase).
-//   1 = Phase 2 Disocclusion Rescue:
-//       - Reads phase2Queue[0..phase2Count-1], projects AABB via currVP against currHiZ.
-//       - Any disoccluded candidate is emitted into Phase 2 outCmds (zero popping!).
-//   2 = Single-Phase Frustum + Optional Current-Frame Hi-Z:
-//       - Used by Clustered Forward+ (currHiZ) and Shadow Map Casters (frustum-only).
+//   0 = first phase of the depth prepass: a candidate that the previous view's
+//       pyramid hides waits in phase2Indices, everything else is drawn.
+//   1 = second phase: the waiting candidates against the pyramid of the depth
+//       drawn so far. What it does not hide, or all of them without a pyramid,
+//       is drawn.
+//   2 = one phase against the current pyramid, for passes after the prepass.
 //
-// Supports BOTH vkCmdDrawIndexedIndirectCount (atomic compaction into per-batch
-// ranges) and vkCmdDrawIndexedIndirect fallback (in-place instanceCount = 0/1).
+// Commands are compacted with a count per batch, or, without indirect counts,
+// keep their place with an instance count of zero.
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -32,8 +27,8 @@ layout(set = 0, binding = 0, std140) uniform CullViewUniforms {
     mat4  currVP;
     mat4  prevVP;
     vec4  frustumPlanes[6];
-    vec4  viewportDims;   // x=vpW, y=vpH, z=hizW0, w=hizH0
-    vec4  hizParams;      // x=mipCount, y=hasHiZ, z=mode (0/1/2), w=depthBias
+    vec4  viewportDims;   // x=vpW, y=vpH
+    vec4  hizParams;      // y=hasHiZ, z=mode (0/1/2), w=depthBias
     uvec4 cullCounts;     // x=candidateCount, y=batchCount, z=viewFlags, w=reserved
 } view;
 
@@ -102,16 +97,12 @@ bool FrustumIntersectsAABB(vec3 bMin, vec3 bMax) {
     return true;
 }
 
-// Conservative Hi-Z occlusion test matching VulkanGpuDrivenMath.h bit-for-bit.
-// Returns true ONLY when the box is proven strictly behind uHiZ across its entire
-// 1-px-padded screen-space bounding rectangle.
+// True only if the box lies behind the pyramid in every texel that its rectangle,
+// grown by a pixel, touches. Mirrors VulkanGpuDrivenMath.h.
 bool HiZOccludesAABB(mat4 vp, vec3 bMin, vec3 bMax, bool clipZeroToOne) {
     int vpW = int(view.viewportDims.x);
     int vpH = int(view.viewportDims.y);
-    int hizW0 = int(view.viewportDims.z);
-    int hizH0 = int(view.viewportDims.w);
-    int mipCount = int(view.hizParams.x);
-    if (vpW <= 0 || vpH <= 0 || hizW0 <= 0 || hizH0 <= 0 || mipCount <= 0) {
+    if (vpW <= 0 || vpH <= 0) {
         return false;
     }
 
@@ -144,7 +135,7 @@ bool HiZOccludesAABB(mat4 vp, vec3 bMin, vec3 bMax, bool clipZeroToOne) {
         minZ = min(minZ, sz);
     }
 
-    // Off-screen in reference matrix => never cull (handles rapid turns into frustum).
+    // The pyramid knows nothing about a box that was off the screen.
     if (maxX < 0.0 || minX >= float(vpW) || maxY < 0.0 || minY >= float(vpH)) {
         return false;
     }
@@ -157,35 +148,29 @@ bool HiZOccludesAABB(mat4 vp, vec3 bMin, vec3 bMax, bool clipZeroToOne) {
         return false;
     }
 
-    // Exact integer mip selection: guarantees <= 2x2 texels cover [px0..px1] x [py0..py1].
-    int mip = 0;
-    int tx0 = px0 >> 1;
-    int ty0 = py0 >> 1;
-    int tx1 = px1 >> 1;
-    int ty1 = py1 >> 1;
-    while (mip + 1 < mipCount && ((tx1 - tx0) > 1 || (ty1 - ty0) > 1)) {
-        tx0 >>= 1;
-        ty0 >>= 1;
-        tx1 >>= 1;
-        ty1 >>= 1;
-        ++mip;
+    const int lastLevel = 4;
+    const int queryTexels = 4;
+    const int queryLimit = 8;
+    ivec2 t0 = ivec2(px0, py0) >> 3;
+    ivec2 t1 = ivec2(px1, py1) >> 3;
+    int level = 0;
+    while (level < lastLevel && (t1.x - t0.x >= queryTexels || t1.y - t0.y >= queryTexels)) {
+        t0 >>= 1;
+        t1 >>= 1;
+        ++level;
     }
-
-    int mipW = max(hizW0 >> mip, 1);
-    int mipH = max(hizH0 >> mip, 1);
-    tx0 = clamp(tx0, 0, mipW - 1);
-    ty0 = clamp(ty0, 0, mipH - 1);
-    tx1 = clamp(tx1, tx0, mipW - 1);
-    ty1 = clamp(ty1, ty0, mipH - 1);
-
-    float d00 = texelFetch(uHiZ, ivec2(tx0, ty0), mip).r;
-    float d10 = texelFetch(uHiZ, ivec2(tx1, ty0), mip).r;
-    float d01 = texelFetch(uHiZ, ivec2(tx0, ty1), mip).r;
-    float d11 = texelFetch(uHiZ, ivec2(tx1, ty1), mip).r;
-    float maxHiZ = max(max(d00, d10), max(d01, d11));
-
+    if (t1.x - t0.x >= queryLimit || t1.y - t0.y >= queryLimit) {
+        return false;
+    }
     float testZ = clamp(minZ - view.hizParams.w, 0.0, 1.0);
-    return testZ > maxHiZ;
+    for (int y = t0.y; y <= t1.y; ++y) {
+        for (int x = t0.x; x <= t1.x; ++x) {
+            if (testZ <= texelFetch(uHiZ, ivec2(x, y), level).r) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 void EmitDraw(uint candIndex, Candidate cand, bool visible, bool compactCount) {
@@ -233,7 +218,6 @@ void main() {
     bool statsClustered = (view.cullCounts.z & kViewFlagStatsClustered) != 0u;
 
     if (mode == 1u) {
-        // Phase 2: Disocclusion Rescue against current-frame Hi-Z.
         uint p2Total = min(phase2Count, view.cullCounts.x);
         if (gid >= p2Total) {
             return;
@@ -267,7 +251,6 @@ void main() {
     uint tris = cand.indexCount / 3u;
     atomicAdd(stats[5], tris); // trisSubmitted
 
-    // 1. Current-frame frustum cull.
     if ((cand.flags & kCandAllowFrustum) != 0u) {
         if (!FrustumIntersectsAABB(cand.boundsMin.xyz, cand.boundsMax.xyz)) {
             atomicAdd(stats[0], 1u); // frustumCulled
@@ -280,7 +263,6 @@ void main() {
     }
 
     if (mode == 0u) {
-        // Phase 1 Depth Prepass: reproject against prevHiZ using prevVP.
         bool occludedPrev = hasHiZ
             && ((cand.flags & kCandAllowHiZ) != 0u)
             && HiZOccludesAABB(view.prevVP, cand.boundsMin.xyz, cand.boundsMax.xyz, clipZeroToOne);
@@ -304,7 +286,6 @@ void main() {
         return;
     }
 
-    // Mode 2: Single-phase frustum + optional current-frame Hi-Z (Clustered / Shadows).
     bool occludedCurr = hasHiZ
         && ((cand.flags & kCandAllowHiZ) != 0u)
         && HiZOccludesAABB(view.currVP, cand.boundsMin.xyz, cand.boundsMax.xyz, clipZeroToOne);

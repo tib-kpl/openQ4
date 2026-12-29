@@ -352,6 +352,9 @@ typedef struct rendererClusteredLightingStats_s {
 void R_ModernClusteredLighting_Init( const renderBackendCaps_t &caps, const renderFeatureSet_t &features );
 void R_ModernClusteredLighting_Shutdown( void );
 void R_ModernClusteredLighting_SetCorridorOwnedLightFilter( bool ( *filter )( const struct viewLight_s * ) );
+// Whether this frame's programs look a point light's photometric profile up by
+// direction. Where they do not, the light keeps the images of its own stages.
+void R_ModernClusteredLighting_SetLightProfileLookup( bool ready );
 void R_ModernClusteredLighting_PrepareFrame( const idScenePacketFrame &packetFrame, bool requested );
 // CPU-only export. The acquire callback must publish complete, resident tiles.
 // Failure clears every view; partial probe sets are never consumed. No GL call

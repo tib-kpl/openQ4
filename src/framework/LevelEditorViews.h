@@ -32,7 +32,8 @@ struct Overlay {
 struct DrawStats { int primitives = 0, outlines = 0, boxes = 0, points = 0, lines = 0; };
 
 DrawStats DrawOrtho( idDeviceContext *dc, const idRectangle &rect, int mode, idLevelEditorSession &session, const Overlay &overlay );
-// Wireframes of selected primitives on top of the rendered 3D view.
+// Wireframes of selected primitives on top of the rendered 3D view, and the
+// light distribution of selected lights with a photometric profile.
 int DrawSelection3D( idDeviceContext *dc, const idRectangle &rect, const idLevelEditorPreview &preview, idLevelEditorSession &session );
 void DrawLabel( idDeviceContext *dc, const idRectangle &rect, const char *text );
 

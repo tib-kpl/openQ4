@@ -63,8 +63,11 @@ struct cinematicDofConfig_t {
 	float	minFocusRange = 10.0f;		// world units each side
 	float	maxFocusRange = 36.0f;		// world units each side
 	float	establishFocusRange = 28.0f;
-	float	cutPullRate = 12.0f;		// fast log-space settle on camera cuts (/s)
+	float	cutPullRate = 12.0f;		// fast log-space settle just after a camera cut (/s)
+	int		cutPullMsec = 350;			// how long that lasts
 	float	subjectPullRate = 4.5f;		// smooth rack focus between actors (/s)
+	int		subjectPullMsec = 900;		// how long that lasts
+	int		subjectDwellMsec = 300;		// how long a new subject has to stay the best one
 	float	trackPullRate = 14.0f;		// tight tracking of same moving actor (/s)
 	float	fadeInSeconds = 0.0f;		// 0 = immediate full lens on cinematic cut start
 	float	fadeOutSeconds = 0.35f;
@@ -113,7 +116,11 @@ struct cinematicDofState_t {
 	int					trackedEntityId = CIN_DOF_NO_ENTITY;
 	int					lastSpeakerEntityId = CIN_DOF_NO_ENTITY;
 	int					speakerHoldUntilMsec = 0;
+	int					cutPullUntilMsec = 0;
+	int					subjectPullUntilMsec = 0;
+	int					contestedSinceMsec = -1;	// when the tracked subject stopped being the best one
 	bool				wasCut = false;
+	bool				subjectSeen = false;		// an entity has been in focus since the last cut
 	cinematicDofMode_t	lastMode = CIN_DOF_MODE_OFF;
 };
 
@@ -189,6 +196,20 @@ inline const char *CinematicDofCore_ModeName( cinematicDofMode_t mode ) {
 	}
 }
 
+// Whether the view moved, turned or zoomed further than one frame can take it.
+inline bool CinematicDofCore_ViewJumped( const cinematicDofState_t &state, const cinematicDofCamera_t &cam,
+		const cinematicDofConfig_t &cfg ) {
+	const float originDelta = CinematicDofCore_Length( CinematicDofCore_Sub( cam.origin, state.lastOrigin ) );
+	if ( originDelta > cfg.cutOriginThreshold ) {
+		return true;
+	}
+	const float cosLimit = std::cos( CinematicDofCore_Clamp( cfg.cutAngleDegrees, 1.0f, 179.0f ) * 3.14159265358979f / 180.0f );
+	if ( CinematicDofCore_Dot( cam.forward, state.lastForward ) < cosLimit ) {
+		return true;
+	}
+	return std::fabs( cam.fovX - state.lastFovX ) > cfg.cutFovDegrees;
+}
+
 inline bool CinematicDofCore_DetectCut( const cinematicDofState_t &state, const cinematicDofCamera_t &cam,
 		const cinematicDofConfig_t &cfg ) {
 	if ( !state.initialized ) {
@@ -206,22 +227,69 @@ inline bool CinematicDofCore_DetectCut( const cinematicDofState_t &state, const 
 	if ( state.lastTimeMsec >= 0 && ( cam.timeMsec < state.lastTimeMsec || cam.timeMsec - state.lastTimeMsec > 500 ) ) {
 		return true;
 	}
-	const float originDelta = CinematicDofCore_Length( CinematicDofCore_Sub( cam.origin, state.lastOrigin ) );
-	if ( originDelta > cfg.cutOriginThreshold ) {
-		return true;
-	}
-	const float cosLimit = std::cos( CinematicDofCore_Clamp( cfg.cutAngleDegrees, 1.0f, 179.0f ) * 3.14159265358979f / 180.0f );
-	if ( CinematicDofCore_Dot( cam.forward, state.lastForward ) < cosLimit ) {
-		return true;
-	}
-	if ( std::fabs( cam.fovX - state.lastFovX ) > cfg.cutFovDegrees ) {
-		return true;
-	}
-	return false;
+	return CinematicDofCore_ViewJumped( state, cam, cfg );
 }
 
-// Projects a candidate into camera view space and scores it as a cinematic
-// focus subject. Returns 0 if outside the view or occluded.
+// Projects a world point into the view: ndcX and ndcY run from -1 to 1 across
+// the picture, right and up. False when the point is behind the camera.
+inline bool CinematicDofCore_Project( const cinematicDofCamera_t &cam, const cinematicDofVec3_t &point,
+		float &outNdcX, float &outNdcY, float &outDepth ) {
+	const cinematicDofVec3_t delta = CinematicDofCore_Sub( point, cam.origin );
+	outNdcX = 0.0f;
+	outNdcY = 0.0f;
+	outDepth = CinematicDofCore_Dot( delta, cam.forward );
+	if ( outDepth <= 0.0f ) {
+		return false;
+	}
+	const float tanHalfX = std::tan( CinematicDofCore_Clamp( cam.fovX, 5.0f, 165.0f ) * 0.5f * 3.14159265358979f / 180.0f );
+	const float tanHalfY = std::tan( CinematicDofCore_Clamp( cam.fovY, 5.0f, 165.0f ) * 0.5f * 3.14159265358979f / 180.0f );
+	outNdcX = -CinematicDofCore_Dot( delta, cam.left ) / ( outDepth * tanHalfX );
+	outNdcY = CinematicDofCore_Dot( delta, cam.up ) / ( outDepth * tanHalfY );
+	return true;
+}
+
+// Whether a point is in the picture, or within a small margin of its edge. A
+// directed subject holds the focus only while it is: the same camera also cuts
+// to shots of other people.
+inline bool CinematicDofCore_IsFramed( const cinematicDofCamera_t &cam, const cinematicDofVec3_t &point ) {
+	const float margin = 1.12f;
+	float ndcX, ndcY, depth;
+	return CinematicDofCore_Project( cam, point, ndcX, ndcY, depth )
+		&& std::fabs( ndcX ) <= margin && std::fabs( ndcY ) <= margin;
+}
+
+// The best-scoring points offered, best first.
+struct cinematicDofShortlist_t {
+	static const int	MAX_POINTS = 24;
+
+	int					count = 0;
+	float				scores[ MAX_POINTS ];
+	cinematicDofVec3_t	points[ MAX_POINTS ];
+};
+
+inline void CinematicDofCore_Shortlist( cinematicDofShortlist_t &list, const cinematicDofVec3_t &point, float score ) {
+	if ( score <= 0.0f ) {
+		return;
+	}
+	int slot = list.count;
+	if ( slot == cinematicDofShortlist_t::MAX_POINTS ) {
+		if ( score <= list.scores[ slot - 1 ] ) {
+			return;
+		}
+		slot--;
+	} else {
+		list.count++;
+	}
+	for ( ; slot > 0 && list.scores[ slot - 1 ] < score; slot-- ) {
+		list.scores[ slot ] = list.scores[ slot - 1 ];
+		list.points[ slot ] = list.points[ slot - 1 ];
+	}
+	list.scores[ slot ] = score;
+	list.points[ slot ] = point;
+}
+
+// Scores a candidate as a cinematic focus subject. Returns 0 if outside the
+// view or occluded.
 inline float CinematicDofCore_ScoreCandidate( const cinematicDofCamera_t &cam,
 		const cinematicDofCandidate_t &cand, int trackedEntityId, int lastSpeakerEntityId,
 		bool speakerHoldActive, bool isCut, float &outDepth ) {
@@ -229,17 +297,11 @@ inline float CinematicDofCore_ScoreCandidate( const cinematicDofCamera_t &cam,
 	if ( !cand.visible || cand.entityId == CIN_DOF_NO_ENTITY ) {
 		return 0.0f;
 	}
-	const cinematicDofVec3_t delta = CinematicDofCore_Sub( cand.focusPoint, cam.origin );
-	const float depth = CinematicDofCore_Dot( delta, cam.forward );
-	if ( depth < 8.0f || depth > 2800.0f ) {
+	float ndcX, ndcY, depth;
+	if ( !CinematicDofCore_Project( cam, cand.focusPoint, ndcX, ndcY, depth ) || depth < 8.0f || depth > 2800.0f ) {
 		return 0.0f;
 	}
-	const float tanHalfX = std::tan( CinematicDofCore_Clamp( cam.fovX, 5.0f, 165.0f ) * 0.5f * 3.14159265358979f / 180.0f );
 	const float tanHalfY = std::tan( CinematicDofCore_Clamp( cam.fovY, 5.0f, 165.0f ) * 0.5f * 3.14159265358979f / 180.0f );
-	const float leftCoord = CinematicDofCore_Dot( delta, cam.left );
-	const float upCoord = CinematicDofCore_Dot( delta, cam.up );
-	const float ndcX = -leftCoord / ( depth * tanHalfX );
-	const float ndcY = upCoord / ( depth * tanHalfY );
 
 	if ( std::fabs( ndcX ) > 1.05f || std::fabs( ndcY ) > 1.05f ) {
 		return 0.0f;
@@ -312,6 +374,12 @@ inline cinematicDofResult_t CinematicDofCore_Step( cinematicDofState_t &state, b
 		: CinematicDofCore_Clamp( static_cast<float>( cam.timeMsec - state.lastTimeMsec ) * 0.001f, 0.0f, 0.25f );
 
 	if ( !cameraActive ) {
+		// Cutting back to the player's own view is a cut like any other; only a
+		// camera that ends at the player's eyes eases the lens out.
+		if ( state.active && CinematicDofCore_ViewJumped( state, cam, cfg ) ) {
+			CinematicDofCore_Reset( state );
+			return out;
+		}
 		if ( state.currentBlend > 0.001f && cfg.fadeOutSeconds > 0.0f && dt > 0.0f ) {
 			state.currentBlend = CinematicDofCore_Clamp( state.currentBlend - dt / cfg.fadeOutSeconds, 0.0f, 1.0f );
 		} else if ( !state.active || dt == 0.0f ) {
@@ -378,17 +446,44 @@ inline cinematicDofResult_t CinematicDofCore_Step( cinematicDofState_t &state, b
 	int bestIdx = -1;
 	float bestScore = 0.0f;
 	float bestDepth = 0.0f;
+	int trackedIdx = -1;
+	float trackedScore = 0.0f;
+	float trackedDepth = 0.0f;
 	if ( candidates != NULL && numCandidates > 0 ) {
 		for ( int i = 0; i < numCandidates; ++i ) {
 			float candDepth = 0.0f;
 			const float score = CinematicDofCore_ScoreCandidate(
 				cam, candidates[ i ], state.trackedEntityId, state.lastSpeakerEntityId,
 				speakerHoldActive, isCut, candDepth );
+			if ( score > 0.0f && candidates[ i ].entityId == state.trackedEntityId ) {
+				trackedIdx = i;
+				trackedScore = score;
+				trackedDepth = candDepth;
+			}
 			if ( score > bestScore ) {
 				bestScore = score;
 				bestIdx = i;
 				bestDepth = candDepth;
 			}
+		}
+	}
+
+	// Within a shot the focus waits to see that a new subject stays: it does not
+	// follow someone who only crosses the picture, or leave a subject that is
+	// hidden for a moment. The first frames of a shot settle at once.
+	const bool settling = firstFrame || isCut || cam.timeMsec < state.cutPullUntilMsec;
+	bool holdFocus = false;
+	if ( settling || ( bestIdx >= 0 ? candidates[ bestIdx ].entityId : CIN_DOF_NO_ENTITY ) == state.trackedEntityId ) {
+		state.contestedSinceMsec = -1;
+	} else {
+		if ( state.contestedSinceMsec < 0 ) {
+			state.contestedSinceMsec = cam.timeMsec;
+		}
+		if ( cam.timeMsec - state.contestedSinceMsec < cfg.subjectDwellMsec ) {
+			holdFocus = trackedIdx < 0;
+			bestIdx = trackedIdx;
+			bestScore = trackedScore;
+			bestDepth = trackedDepth;
 		}
 	}
 
@@ -399,6 +494,14 @@ inline cinematicDofResult_t CinematicDofCore_Step( cinematicDofState_t &state, b
 	cinematicDofMode_t mode = hasSubject
 		? ( targetSpeaking ? CIN_DOF_MODE_SPEAKER : CIN_DOF_MODE_ACTOR )
 		: CIN_DOF_MODE_ESTABLISHING;
+	if ( holdFocus ) {
+		targetEntity = state.trackedEntityId;
+		targetDepth = state.currentFocusDistance;
+		if ( targetEntity != CIN_DOF_NO_ENTITY ) {
+			hasSubject = true;
+			mode = CIN_DOF_MODE_ACTOR;
+		}
+	}
 
 	float targetFStop = cfg.fStop;
 	float targetFocusRange = cfg.minFocusRange;
@@ -458,7 +561,15 @@ inline cinematicDofResult_t CinematicDofCore_Step( cinematicDofState_t &state, b
 		state.speakerHoldUntilMsec = 0;
 	}
 
-	const bool subjectChanged = targetEntity != state.trackedEntityId;
+	// A new shot opens in focus. Its subjects can take a frame or two to
+	// reach their marks, so for a moment the focus follows them at the cut's
+	// pace; after that the rule's own rate moves it within the shot.
+	if ( firstFrame || isCut ) {
+		state.cutPullUntilMsec = cam.timeMsec + cfg.cutPullMsec;
+		state.subjectPullUntilMsec = 0;
+	} else if ( targetEntity != state.trackedEntityId ) {
+		state.subjectPullUntilMsec = cam.timeMsec + cfg.subjectPullMsec;
+	}
 
 	if ( firstFrame ) {
 		state.currentFocusDistance = targetDepth;
@@ -470,19 +581,20 @@ inline cinematicDofResult_t CinematicDofCore_Step( cinematicDofState_t &state, b
 			? CinematicDofCore_Clamp( dt > 0.0f ? dt / cfg.fadeInSeconds : 0.25f, 0.25f, 1.0f )
 			: 1.0f;
 	} else {
+		const bool cutPull = cam.timeMsec < state.cutPullUntilMsec;
 		float pullRate = cfg.trackPullRate;
-		if ( overridePullRate > 0.0f ) {
+		if ( cutPull ) {
+			pullRate = overridePullRate > cfg.cutPullRate ? overridePullRate : cfg.cutPullRate;
+		} else if ( overridePullRate > 0.0f ) {
 			pullRate = overridePullRate;
-		} else if ( isCut ) {
-			pullRate = cfg.cutPullRate;
-		} else if ( subjectChanged ) {
+		} else if ( cam.timeMsec < state.subjectPullUntilMsec ) {
 			pullRate = cfg.subjectPullRate;
 		}
 		const float alpha = dt > 0.0f ? ( 1.0f - std::exp( -pullRate * dt ) ) : 0.0f;
 		const float lensAlpha = dt > 0.0f ? ( 1.0f - std::exp( -( isCut ? cfg.cutPullRate : 6.0f ) * dt ) ) : 0.0f;
 
 		if ( targetDepth > 0.0f ) {
-			if ( state.currentFocusDistance <= 0.0f ) {
+			if ( isCut || state.currentFocusDistance <= 0.0f ) {
 				state.currentFocusDistance = targetDepth;
 			} else if ( alpha > 0.0f ) {
 				state.currentFocusDistance = CinematicDofCore_LogLerp( state.currentFocusDistance, targetDepth, alpha );
@@ -491,8 +603,7 @@ inline cinematicDofResult_t CinematicDofCore_Step( cinematicDofState_t &state, b
 			state.currentFocusDistance = 0.0f;
 		}
 		if ( isCut ) {
-			// A hard camera cut switches lenses immediately while the focus
-			// distance pulls briskly to the newly framed subject.
+			// a hard camera cut switches lenses immediately
 			state.currentFStop = targetFStop;
 			state.currentFocusRange = targetFocusRange;
 			state.currentMaxBlur = targetMaxBlur;
@@ -522,6 +633,7 @@ inline cinematicDofResult_t CinematicDofCore_Step( cinematicDofState_t &state, b
 	state.lastFovX = cam.fovX;
 	state.trackedEntityId = targetEntity;
 	state.wasCut = isCut;
+	state.subjectSeen = targetEntity != CIN_DOF_NO_ENTITY || ( state.subjectSeen && !isCut );
 	state.lastMode = mode;
 
 	out.amount = CinematicDofCore_Ease( state.currentBlend );

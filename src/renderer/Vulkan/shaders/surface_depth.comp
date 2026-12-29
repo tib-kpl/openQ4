@@ -1,0 +1,104 @@
+#version 450
+
+// The view-depth pyramid GTAO marches (REN-23): the world depth of the view,
+// linear and with rows bottom to top, and four coarser levels, in one
+// dispatch. Each 8x8 group owns a 16x16 block of view pixels and reduces it to
+// one texel of the coarsest level. The OpenGL passes SURFACE_AO_LINEAR and
+// SURFACE_AO_MIP (surface_ao.glsl) build the same levels.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D WorldDepth;
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D Level0;
+layout(set = 0, binding = 2, r32f) uniform writeonly image2D Level1;
+layout(set = 0, binding = 3, r32f) uniform writeonly image2D Level2;
+layout(set = 0, binding = 4, r32f) uniform writeonly image2D Level3;
+layout(set = 0, binding = 5, r32f) uniform writeonly image2D Level4;
+
+layout(push_constant) uniform SurfaceDepthPush {
+	ivec4 view;		// view size, depth copy height when its rows run down, levels above 0
+	vec4 depthInfo;	// as OcclusionBlock.depthInfo; z: occlusion radius
+} pc;
+
+const float kMaxDepth = 60000.0;
+
+shared float groupDepth[64];
+
+float LinearizeDepth( float depth ) {
+	if ( depth >= 0.99999 ) {
+		return -1.0;
+	}
+	float denom = depth + pc.depthInfo.x;
+	if ( abs( denom ) < 0.000005 ) {
+		denom = denom < 0.0 ? -0.000005 : 0.000005;
+	}
+	float viewDepth = -pc.depthInfo.y / denom;
+	return viewDepth > 0.0 ? min( viewDepth, kMaxDepth ) : -1.0;
+}
+
+float FilterDepthBlock( vec4 depths, float radius ) {
+	bvec4 drawn = greaterThanEqual( depths, vec4( 0.0 ) );
+	vec4 present = vec4( drawn );
+	// Selected, not computed: arithmetic beside 1.0e30, which a compiler may
+	// reorder, loses the depth.
+	vec4 candidates = mix( vec4( 1.0e30 ), depths, drawn );
+	float nearest = min( min( candidates.x, candidates.y ), min( candidates.z, candidates.w ) );
+	if ( nearest > 1.0e29 ) {
+		return -1.0;
+	}
+	vec4 weights = present * clamp( vec4( 1.0 ) - ( depths - nearest ) / max( radius, 1.0e-3 ), 0.0, 1.0 );
+	return dot( weights, vec4( 1.0 ) ) / dot( weights, vec4( 1.0 ) / max( depths, vec4( 1.0e-6 ) ) );
+}
+
+float ViewDepth( ivec2 pixel ) {
+	ivec2 source = min( pixel, pc.view.xy - 1 );
+	if ( pc.view.z > 0 ) {
+		source.y = pc.view.z - 1 - source.y;
+	}
+	return LinearizeDepth( texelFetch( WorldDepth, source, 0 ).x );
+}
+
+// The 2x2 block of the finer level that starts at this thread, `stride`
+// threads apart.
+float Reduce( uint index, uint stride ) {
+	return FilterDepthBlock( vec4( groupDepth[index], groupDepth[index + stride],
+		groupDepth[index + 8u * stride], groupDepth[index + 9u * stride] ), pc.depthInfo.z );
+}
+
+void main() {
+	ivec2 cell = ivec2( gl_GlobalInvocationID.xy );
+	ivec2 base = cell * 2;
+	vec4 depths = vec4( ViewDepth( base ), ViewDepth( base + ivec2( 1, 0 ) ),
+		ViewDepth( base + ivec2( 0, 1 ) ), ViewDepth( base + ivec2( 1, 1 ) ) );
+	imageStore( Level0, base, vec4( depths.x ) );
+	imageStore( Level0, base + ivec2( 1, 0 ), vec4( depths.y ) );
+	imageStore( Level0, base + ivec2( 0, 1 ), vec4( depths.z ) );
+	imageStore( Level0, base + ivec2( 1, 1 ), vec4( depths.w ) );
+	if ( pc.view.w == 0 ) {
+		return;
+	}
+	uvec2 local = gl_LocalInvocationID.xy;
+	uint index = gl_LocalInvocationIndex;
+	float reduced = FilterDepthBlock( depths, pc.depthInfo.z );
+	imageStore( Level1, cell, vec4( reduced ) );
+	groupDepth[index] = reduced;
+	memoryBarrierShared();
+	barrier();
+	if ( ( ( local.x | local.y ) & 1u ) == 0u ) {
+		reduced = Reduce( index, 1u );
+		imageStore( Level2, cell >> 1, vec4( reduced ) );
+		groupDepth[index] = reduced;
+	}
+	memoryBarrierShared();
+	barrier();
+	if ( ( ( local.x | local.y ) & 3u ) == 0u ) {
+		reduced = Reduce( index, 2u );
+		imageStore( Level3, cell >> 2, vec4( reduced ) );
+		groupDepth[index] = reduced;
+	}
+	memoryBarrierShared();
+	barrier();
+	if ( index == 0u ) {
+		imageStore( Level4, cell >> 3, vec4( Reduce( 0u, 4u ) ) );
+	}
+}

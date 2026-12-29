@@ -1025,11 +1025,14 @@ bool R_ShadowMapLightOriginInsideCasterBounds( const viewLight_t *vLight,
 	return true;
 }
 
-bool R_ShadowMapCasterOutsidePointFace( const viewLight_t *vLight,
+// A caster's bounds as a world-axis box: its centre relative to the light and
+// its half extents. The box encloses scale, shear, rotation and reflections.
+// False for a transform or bounds nothing can be concluded from.
+static bool R_ShadowMapCasterWorldBox( const viewLight_t *vLight,
 		const float modelMatrix[ 16 ], const float boundsMin[ 3 ],
-		const float boundsMax[ 3 ], int cubeFace ) {
+		const float boundsMax[ 3 ], double delta[ 3 ], double worldExtent[ 3 ] ) {
 	if ( vLight == NULL || modelMatrix == NULL || boundsMin == NULL ||
-			boundsMax == NULL || cubeFace < 0 || cubeFace >= 6 ) {
+			boundsMax == NULL ) {
 		return false;
 	}
 	for ( int index = 0; index < 16; ++index ) {
@@ -1050,7 +1053,6 @@ bool R_ShadowMapCasterOutsidePointFace( const viewLight_t *vLight,
 		center[axis] = ( static_cast<double>( boundsMin[axis] ) + boundsMax[axis] ) * 0.5;
 		extent[axis] = ( static_cast<double>( boundsMax[axis] ) - boundsMin[axis] ) * 0.5;
 	}
-	double delta[3], worldExtent[3];
 	for ( int row = 0; row < 3; ++row ) {
 		delta[row] = static_cast<double>( modelMatrix[12 + row] ) - vLight->globalLightOrigin[row];
 		worldExtent[row] = 0.0;
@@ -1063,9 +1065,20 @@ bool R_ShadowMapCasterOutsidePointFace( const viewLight_t *vLight,
 			return false;
 		}
 	}
-	// The world AABB encloses scale, shear, rotation, and reflections. Its
-	// support radius for each 45-degree plane is the sum of the two relevant
-	// extents: tighter and cheaper than an enclosing sphere (no square root).
+	return true;
+}
+
+bool R_ShadowMapCasterOutsidePointFace( const viewLight_t *vLight,
+		const float modelMatrix[ 16 ], const float boundsMin[ 3 ],
+		const float boundsMax[ 3 ], int cubeFace ) {
+	double delta[3], worldExtent[3];
+	if ( cubeFace < 0 || cubeFace >= 6 || !R_ShadowMapCasterWorldBox( vLight,
+			modelMatrix, boundsMin, boundsMax, delta, worldExtent ) ) {
+		return false;
+	}
+	// The box's support radius for each 45-degree plane is the sum of the two
+	// relevant extents: tighter and cheaper than an enclosing sphere (no
+	// square root).
 	const int axis = cubeFace >> 1;
 	const double forward = ( cubeFace & 1 ) ? -delta[axis] : delta[axis];
 	for ( int side = 1; side <= 2; ++side ) {
@@ -1075,6 +1088,28 @@ bool R_ShadowMapCasterOutsidePointFace( const viewLight_t *vLight,
 		}
 	}
 	return false;
+}
+
+void R_ShadowMapAddCastersToCones( const viewLight_t *vLight,
+		const drawSurf_t *surf, pointShadowCones_t &cones ) {
+	for ( ; surf != NULL; surf = surf->nextOnLight ) {
+		const srfTriangles_t *tri = surf->geo;
+		if ( tri != NULL && tri->ambientSurface != NULL ) {
+			tri = tri->ambientSurface;
+		}
+		double delta[3], worldExtent[3];
+		if ( tri == NULL || surf->space == NULL || tri->bounds.IsCleared()
+				|| !R_ShadowMapCasterWorldBox( vLight, surf->space->modelMatrix,
+					tri->bounds[0].ToFloatPtr(), tri->bounds[1].ToFloatPtr(), delta, worldExtent ) ) {
+			PointShadowCones_SetFull( cones );
+			return;
+		}
+		// a unit of slack, as the face test gives
+		for ( int axis = 0; axis < 3; ++axis ) {
+			worldExtent[axis] += 1.0;
+		}
+		PointShadowCones_Add( cones, PointShadowCone_FromBox( delta, worldExtent ) );
+	}
 }
 
 // The registers a cutout stage's coverage is read from: whether the stage is

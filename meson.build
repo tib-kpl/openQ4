@@ -1254,6 +1254,22 @@ if get_option('build_native_tests')
     timeout: 30,
   )
 
+  openq4_front_end_prep_test = executable(
+    'openq4-front-end-prep-test',
+    files(
+      'tools/tests/native/FrontEndPrepTest.cpp',
+      'src/framework/ParallelJobSystem.cpp',
+    ),
+    include_directories: root_include_dir,
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-front-end-prep',
+    openq4_front_end_prep_test,
+    timeout: 30,
+  )
+
   openq4_bse_parallel_emit_test = executable(
     'openq4-bse-parallel-emit-test',
     files('tools/tests/native/BSEParallelEmitTest.cpp'),
@@ -1354,6 +1370,19 @@ if get_option('build_native_tests')
     'openq4-gpu-driven-visibility',
     gpu_driven_visibility_test,
     timeout: 30,
+  )
+
+  occlusion_culling_core_test = executable(
+    'openq4-occlusion-culling-core-test',
+    files('tools/tests/native/OcclusionCullingCoreTest.cpp'),
+    include_directories: [root_include_dir],
+    dependencies: dependency('threads', required: true),
+    install: false,
+  )
+  test(
+    'openq4-occlusion-culling-core',
+    occlusion_culling_core_test,
+    timeout: 60,
   )
 
   openq4_gpu_frame_timing_test = executable(
@@ -1521,6 +1550,19 @@ if get_option('build_native_tests')
     timeout: 30,
   )
 
+  openq4_light_profile_core_test = executable(
+    'openq4-light-profile-core-test',
+    files('tools/tests/native/LightProfileCoreTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test(
+    'openq4-light-profile-core',
+    openq4_light_profile_core_test,
+    args: [meson.current_source_dir() / 'tools' / 'tests' / 'data' / 'light_profiles'],
+    timeout: 60,
+  )
+
   openq4_raster_smoke_core_test = executable(
     'openq4-raster-smoke-core-test',
     files('tools/tests/native/RasterSmokeCoreTest.cpp'),
@@ -1530,6 +1572,30 @@ if get_option('build_native_tests')
   test(
     'openq4-raster-smoke-core',
     openq4_raster_smoke_core_test,
+    timeout: 30,
+  )
+
+  openq4_auto_pbr_core_test = executable(
+    'openq4-auto-pbr-core-test',
+    files('tools/tests/native/AutoPBRCoreTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test(
+    'openq4-auto-pbr-core',
+    openq4_auto_pbr_core_test,
+    timeout: 60,
+  )
+
+  openq4_surface_buffer_core_test = executable(
+    'openq4-surface-buffer-core-test',
+    files('tools/tests/native/SurfaceBufferCoreTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test(
+    'openq4-surface-buffer-core',
+    openq4_surface_buffer_core_test,
     timeout: 30,
   )
 
@@ -1543,7 +1609,14 @@ if get_option('build_native_tests')
   test(
     'openq4-transparency-batch',
     openq4_transparency_batch_test,
-    timeout: 30,
+    timeout: 120,
+  )
+  executable(
+    'openq4-transparency-batch-benchmark',
+    files('tools/tests/native/TransparencyBatchBenchmark.cpp'),
+    include_directories: root_include_dir,
+    build_by_default: false,
+    install: false,
   )
 
   openq4_shadow_map_adaptive_core_test = executable(
@@ -1555,6 +1628,18 @@ if get_option('build_native_tests')
   test(
     'openq4-shadow-map-adaptive-core',
     openq4_shadow_map_adaptive_core_test,
+    timeout: 30,
+  )
+
+  openq4_point_shadow_split_core_test = executable(
+    'openq4-point-shadow-split-core-test',
+    files('tools/tests/native/PointShadowSplitCoreTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test(
+    'openq4-point-shadow-split-core',
+    openq4_point_shadow_split_core_test,
     timeout: 30,
   )
 

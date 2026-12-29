@@ -160,10 +160,10 @@ def validate_images() -> None:
     # A failed inner image program leaves *pic NULL with a size still set.
     program = read("src/imagetools/Image_program.cpp")
     body = program[program.index('if (!token.Icmp("scale")) {') : program.index("// if we are just parsing instead of loading or checking,")]
-    # The five single-source operations that write through *pic also keep the
+    # The six single-source operations that write through *pic also keep the
     # inner program's result; every operation that keeps it passes a failure on
     # instead of reporting success.
-    assert body.count("if (loaded && pic && *pic) {") == 5 and "if (pic) {" not in body \
+    assert body.count("if (loaded && pic && *pic) {") == 6 and "if (pic) {" not in body \
         and "if (pic && *pic) {" not in body, "image operations skip a failed inner program"
     kept = body.count("const bool loaded = R_ParseImageProgram_r(src, pic, width, height, timestamps, usage);")
     assert kept >= 5 and body.count("return loaded;") == kept, "image operations pass a failed inner program on"

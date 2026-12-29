@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include "AutoPBR.h"
 #include "MaterialLightingHelpers.h"
 #include "RasterSmokeCore.h"
 #include "RendererResourceSettings.h"
@@ -85,6 +86,14 @@ static void R_ResetSpecularProbeMaterialInfo( specularProbeMaterialInfo_t &info 
 	info.tint[2] = 1.0f;
 	info.intensity = 1.0f;
 	info.blendFraction = 0.25f;
+}
+
+static void R_ResetLightProfileMaterialInfo( lightProfileMaterialInfo_t &info ) {
+	info.enabled = false;
+	info.file.Clear();
+	info.intensity = 1.0f;
+	info.referenceCandela = 0.0f;
+	info.rotate = 0.0f;
 }
 
 // `glslPrograms` is an authored material-capability condition, while
@@ -307,6 +316,9 @@ void idMaterial::CommonInit() {
 	hasCustomGLSLLightingStage = false;
 	readsHighQualityHint = false;
 	parsedIgnoringHighQuality = false;
+	autoPBRDecline = static_cast<unsigned char>( openq4::autopbr::DECLINE_UNLIT );
+	autoPBRStageProperties = 0;
+	autoPBRSignature = 0;
 	stages = NULL;
 	editorImage = NULL;
 	lightFalloffImage = NULL;
@@ -361,6 +373,7 @@ void idMaterial::CommonInit() {
 	pbrInfo.blendLayer.heightReferenceRegister = -1;
 	pbrInfo.blendLayer.heightBlendRegister = -1;
 	R_ResetSpecularProbeMaterialInfo( specularProbeInfo );
+	R_ResetLightProfileMaterialInfo( lightProfileInfo );
 
 	decalInfo.stayTime = 10000;
 	decalInfo.maxAngle = 0.1f;
@@ -391,6 +404,18 @@ static void R_ForgetParsedMaterial( idMaterial *material ) {
 	const std::lock_guard<std::mutex> lock( registry.mutex );
 	registry.materials.erase( material );
 }
+
+// R_ReparseMaterials is parsing materials again itself. An image it loads can
+// end the pass with an error, so the scope clears the flag.
+static bool materialsReparsing = false;
+
+struct materialsReparsingScope_t {
+	materialsReparsingScope_t() { materialsReparsing = true; }
+	~materialsReparsingScope_t() { materialsReparsing = false; }
+};
+
+bool idMaterial::translucentPBRParsed = false;
+float idMaterial::largestPolygonOffset = 0.0f;
 
 /*
 =============
@@ -540,6 +565,7 @@ void idMaterial::FreeData() {
 	pbrInfo.blendLayer.heightReferenceRegister = -1;
 	pbrInfo.blendLayer.heightBlendRegister = -1;
 	R_ResetSpecularProbeMaterialInfo( specularProbeInfo );
+	R_ResetLightProfileMaterialInfo( lightProfileInfo );
 }
 
 /*
@@ -3760,6 +3786,135 @@ bool idMaterial::ParseSpecularProbeBlock( idLexer &src ) {
 
 /*
 ================
+R_ReadLightProfileNumber
+
+One finite number of an openQ4LightProfile block. A brace is left for the
+caller, which still has to find the end of the block.
+================
+*/
+static bool R_ReadLightProfileNumber( idLexer &src, const float minimum, const float maximum, float &value ) {
+	idToken token;
+	bool negative = false;
+	if ( !src.ReadToken( &token ) ) {
+		return false;
+	}
+	if ( token == "-" ) {
+		negative = true;
+		if ( !src.ReadToken( &token ) ) {
+			return false;
+		}
+	}
+	if ( token.type != TT_NUMBER ) {
+		src.UnreadToken( &token );
+		return false;
+	}
+	value = negative ? -token.GetFloatValue() : token.GetFloatValue();
+	return std::isfinite( value ) && value >= minimum && value <= maximum;
+}
+
+/*
+================
+idMaterial::ParseLightProfileBlock
+
+	openQ4LightProfile {
+		ies			"lights/ies/downlight.ies"
+		intensity	1		// light image value of the brightest direction
+		candela		1200	// or of this many candela
+		rotate		90		// degrees about the profile's vertical axis
+	}
+
+A block with anything wrong in it is dropped with a warning and the light keeps
+the image its stages name, so a mistake in a profile never costs a light.
+================
+*/
+void idMaterial::ParseLightProfileBlock( idLexer &src ) {
+	if ( !src.ExpectTokenString( "{" ) ) {
+		SetMaterialFlag( MF_DEFAULTED );
+		return;
+	}
+
+	enum {
+		SEEN_IES		= BIT( 0 ),
+		SEEN_INTENSITY	= BIT( 1 ),
+		SEEN_CANDELA	= BIT( 2 ),
+		SEEN_ROTATE		= BIT( 3 )
+	};
+	int seen = 0;
+	const char *problem = lightProfileInfo.enabled ? "a second block" : NULL;
+	lightProfileMaterialInfo_t parsed;
+	R_ResetLightProfileMaterialInfo( parsed );
+
+	idToken token;
+	while ( problem == NULL ) {
+		if ( !src.ReadToken( &token ) ) {
+			src.Warning( "unterminated openQ4LightProfile block in material '%s'", GetName() );
+			SetMaterialFlag( MF_DEFAULTED );
+			return;
+		}
+		if ( token == "}" ) {
+			if ( ( seen & SEEN_IES ) == 0 ) {
+				src.Warning( "openQ4LightProfile names no ies file in material '%s'; the light keeps its own image", GetName() );
+				return;
+			}
+			parsed.enabled = true;
+			lightProfileInfo = parsed;
+			return;
+		}
+
+		int field = 0;
+		if ( !token.Icmp( "ies" ) ) {
+			field = SEEN_IES;
+			idToken file;
+			if ( !src.ReadToken( &file ) || file == "}" || file == "{" || file.type == TT_NUMBER ) {
+				src.UnreadToken( &file );
+				problem = "ies expects a file name";
+				break;
+			}
+			parsed.file = file;
+			parsed.file.BackSlashesToSlashes();
+			// A path of the game's own search paths, where the pure server rules apply.
+			if ( parsed.file.Length() < 5 || parsed.file.Length() >= MAX_IMAGE_NAME
+					|| idStr::Icmp( parsed.file.c_str() + parsed.file.Length() - 4, ".ies" ) != 0
+					|| parsed.file[0] == '/' || parsed.file.Find( ':' ) >= 0 || parsed.file.Find( ".." ) >= 0 ) {
+				problem = "ies expects the relative path of an .ies file";
+			}
+		} else if ( !token.Icmp( "intensity" ) ) {
+			field = SEEN_INTENSITY;
+			if ( !R_ReadLightProfileNumber( src, 1e-4f, 64.0f, parsed.intensity ) ) {
+				problem = "intensity must be in (0,64]";
+			}
+		} else if ( !token.Icmp( "candela" ) ) {
+			field = SEEN_CANDELA;
+			if ( !R_ReadLightProfileNumber( src, 1e-3f, 1e9f, parsed.referenceCandela ) ) {
+				problem = "candela must be in (0,1000000000]";
+			}
+		} else if ( !token.Icmp( "rotate" ) ) {
+			field = SEEN_ROTATE;
+			if ( !R_ReadLightProfileNumber( src, -360.0f, 360.0f, parsed.rotate ) ) {
+				problem = "rotate must be in [-360,360]";
+			}
+		} else {
+			problem = "an unknown parameter";
+			break;
+		}
+		if ( problem == NULL && ( seen & field ) != 0 ) {
+			problem = "a parameter is given twice";
+		}
+		seen |= field;
+	}
+
+	src.Warning( "openQ4LightProfile in material '%s': %s; the light keeps its own image", GetName(), problem );
+	R_ResetLightProfileMaterialInfo( lightProfileInfo );
+	if ( token == "{" ) {
+		src.UnreadToken( &token );
+	}
+	if ( !src.SkipBracedSection( false ) ) {
+		SetMaterialFlag( MF_DEFAULTED );
+	}
+}
+
+/*
+================
 idMaterial::AddPBRLegacyFallbackStages
 ================
 */
@@ -4415,6 +4570,13 @@ void idMaterial::ParseMaterial( idLexer &src ) {
 			}
 			continue;
 		}
+		else if ( !token.Icmp( "openQ4LightProfile" ) ) {
+			ParseLightProfileBlock( src );
+			if ( TestMaterialFlag( MF_DEFAULTED ) ) {
+				return;
+			}
+			continue;
+		}
 		// diffusemap for stage shortcut
 		else if ( !token.Icmp( "diffusemap" ) ) {
 			str = R_ParsePastImageProgram( src );
@@ -4564,6 +4726,167 @@ idMaterial::SetGui
 */
 void idMaterial::SetGui( const char *_gui ) const {
 	gui = uiManager->FindGui( _gui, true, false, true );
+	runtimeRevision++;
+}
+
+/*
+=========================
+idMaterial::ResolveAutoPBR
+
+Fills in the PBR block of a plain lit material that has none of its own, when
+a rule or a sidecar map says so (AutoPBR.h). The classic stages stay as they
+are and remain the fallback; what the shape of the material rules out is
+recorded either way, so turning the feature on finds its materials without
+parsing every declaration again.
+=========================
+*/
+void idMaterial::ResolveAutoPBR( void ) {
+	namespace autopbr = openq4::autopbr;
+	const auto constantTrue = [this]( int reg ) {
+		return reg >= 0 && reg < numRegisters && !pd->registerIsTemporary[reg] && pd->shaderRegisters[reg] != 0.0f;
+	};
+
+	autopbr::Traits traits;
+	const shaderStage_t *bump = NULL;
+	const shaderStage_t *diffuse = NULL;
+	for ( int i = 0; i < numStages; i++ ) {
+		const shaderStage_t &stage = pd->parseStages[i];
+		const bool lit = stage.lighting != SL_AMBIENT;
+		traits.customProgram |= stage.newStage != NULL;
+		traits.dynamicImage |= stage.texture.cinematic != NULL || stage.texture.dynamic != DI_STATIC;
+		traits.generatedTexCoords |= stage.texture.texgen != TG_EXPLICIT;
+		traits.needsSceneCapture |= R_IsSceneCaptureImage( stage.texture.image );
+		if ( stage.hasAlphaTest || stage.ignoreAlphaTest ) {
+			if ( stage.lighting == SL_DIFFUSE && stage.hasAlphaTest && !stage.ignoreAlphaTest ) {
+				traits.diffuseAlphaTest = true;
+			} else {
+				traits.otherAlphaTest = true;
+			}
+		}
+		if ( !lit ) {
+			const int blendBits = stage.drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS );
+			if ( blendBits == ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO ) ) {
+				traits.fullbright = true;
+			} else {
+				traits.glowStages++;
+			}
+			continue;
+		}
+		traits.vertexColor |= stage.vertexColor != SVC_IGNORE;
+		traits.textureMatrix |= stage.texture.hasMatrix;
+		traits.polygonOffset |= stage.privatePolygonOffset != 0.0f;
+		traits.conditional |= !constantTrue( stage.conditionRegister );
+		traits.missingImage |= stage.texture.image == NULL || stage.texture.image == globalImages->defaultImage;
+		if ( stage.lighting == SL_BUMP ) {
+			traits.bumpStages++;
+			bump = &stage;
+		} else if ( stage.lighting == SL_DIFFUSE ) {
+			traits.diffuseStages++;
+			diffuse = &stage;
+			// _white and _black stand in for a map the author left out
+			traits.missingImage |= stage.texture.image != NULL && stage.texture.image->GetName()[0] == '_';
+		} else {
+			traits.specularStages++;
+		}
+	}
+	traits.authoredPBR = pbrInfo.enabled;
+	traits.defaulted = TestMaterialFlag( MF_DEFAULTED );
+	traits.gui = HasGui();
+	traits.translucent = coverage != MC_OPAQUE && coverage != MC_PERFORATED;
+	traits.perforated = coverage == MC_PERFORATED;
+	traits.specialSort = sort != SS_OPAQUE;
+	traits.sky = TestMaterialFlag( MF_SKY ) || portalSky;
+	traits.polygonOffset |= TestMaterialFlag( MF_POLYGONOFFSET );
+	traits.deform = deform != DFRM_NONE;
+	traits.needsSceneCapture |= TestMaterialFlag( MF_NEED_CURRENT_RENDER );
+	traits.twoSided = cullType == CT_TWO_SIDED || shouldCreateBackSides;
+
+	autopbr::Decline eligible = autopbr::Eligible( traits );
+	// one more stage and a handful of constants must still fit
+	if ( eligible == autopbr::DECLINE_NONE
+			&& ( numStages >= MAX_SHADER_STAGES || numRegisters + 16 > MAX_EXPRESSION_REGISTERS ) ) {
+		eligible = autopbr::DECLINE_LIMITS;
+	}
+	autoPBRDecline = static_cast<unsigned char>( eligible );
+	autoPBRStageProperties = static_cast<unsigned char>( autopbr::StageProperties( traits ) );
+	if ( !R_AutoPBR_Active() ) {
+		return;
+	}
+	const char *diffuseName = diffuse != NULL && diffuse->texture.image != NULL ? diffuse->texture.image->GetName() : "";
+	// A level load purges every declaration to its default definition, so the
+	// first use of a material during play is not a reload.
+	if ( !globalImages->insideLevelLoad && !materialsReparsing && parsedOwnText && GetState() == DS_PARSED ) {
+		R_AutoPBR_LiveReload( diffuseName );
+	}
+	if ( eligible != autopbr::DECLINE_NONE ) {
+		return;
+	}
+	autoPBRResult_t result;
+	R_AutoPBR_Decide( *this, eligible, autoPBRStageProperties, diffuseName, result );
+	if ( result.sidecarNamesTooLong ) {
+		common->Warning( "material '%s': the maps beside %s are ignored, their names do not fit one image name", GetName(), diffuseName );
+	}
+	if ( !result.decision.enabled ) {
+		return;
+	}
+
+	const auto sampledLike = []( idImage *image, const idImage *reference ) {
+		pbrMaterialTexture_t texture;
+		memset( &texture, 0, sizeof( texture ) );
+		texture.image = image;
+		texture.present = image != NULL;
+		texture.filter = static_cast<int>( reference->GetFilter() );
+		texture.repeat = static_cast<int>( reference->GetRepeat() );
+		texture.allowPicmip = true;
+		return texture;
+	};
+	idImage *albedo = diffuse->texture.image;
+	idImage *normal = bump->texture.image;
+	idImage *orm = NULL;
+	if ( result.ormProgram[0] != '\0' ) {
+		orm = R_LoadMaterialImage( result.ormProgram, albedo->GetFilter(), albedo->GetRepeat(), TD_MATERIAL_DATA );
+	}
+
+	if ( traits.specularStages == 0 ) {
+		// Every per-light owner recognizes a material by its bump, diffuse and
+		// specular sequence. A black map adds nothing to the classic image.
+		static const char blackSpecular[] = "blend specularmap\nmap _black\n}\n";
+		idLexer generated;
+		generated.LoadMemory( blackSpecular, static_cast<int>( sizeof( blackSpecular ) - 1 ), "autoPBRSpecular" );
+		generated.SetFlags( LEXFL_NOFATALERRORS | LEXFL_NOSTRINGCONCAT | LEXFL_NOSTRINGESCAPECHARS | LEXFL_ALLOWPATHNAMES );
+		ParseStage( generated, TR_REPEAT );
+		generated.FreeSource();
+		pd->parseStages[numStages - 1].drawStateBits |= GLS_DEPTHFUNC_EQUAL | GLS_DEPTHMASK;
+	}
+
+	pbrInfo.enabled = true;
+	pbrInfo.workflow = PBR_WORKFLOW_METALLIC_ROUGHNESS;
+	pbrInfo.albedo = sampledLike( albedo, albedo );
+	if ( normal != globalImages->flatNormalMap ) {
+		pbrInfo.normal = sampledLike( normal, normal );
+		pbrInfo.normalFormat = PBR_NORMAL_QUAKE4_AGB;
+	}
+	pbrInfo.orm = sampledLike( orm, albedo );
+	pbrInfo.hasAuthoredClassicFallback = true;
+	pbrInfo.roughnessRegister = GetExpressionConstant( result.decision.values.roughness );
+	pbrInfo.metallicRegister = GetExpressionConstant( result.decision.values.metalness );
+	pbrInfo.aoRegister = pbrInfo.normalScaleRegister = GetExpressionConstant( 1.0f );
+	for ( int i = 0; i < 3; i++ ) {
+		pbrInfo.emissiveColorRegisters[i] = GetExpressionConstant( 0.0f );
+	}
+	pbrInfo.autoClassified = true;
+	pbrInfo.autoMicroShadow = result.decision.microShadow && orm != NULL;
+	pbrInfo.autoReflection = result.decision.values.reflection;
+	autoPBRSignature = result.signature;
+}
+
+const char *idMaterial::AutoPBRDiffuseName( void ) const {
+	for ( int i = 0; i < numStages; i++ ) {
+		if ( stages[i].lighting == SL_DIFFUSE && stages[i].texture.image != NULL ) {
+			return stages[i].texture.image->GetName();
+		}
+	}
+	return "";
 }
 
 /*
@@ -4671,6 +4994,9 @@ bool idMaterial::Parse( const char *text, const int textLength ) {
 	// translucent automatically implies noshadows
 	if ( coverage == MC_TRANSLUCENT ) {
 		SetMaterialFlag( MF_NOSHADOWS );
+		if ( HasAuthoredPBR() ) {
+			translucentPBRParsed = true;
+		}
 	} else {
 		// mark the contents as opaque
 		contentFlags |= CONTENTS_OPAQUE;
@@ -4734,9 +5060,14 @@ bool idMaterial::Parse( const char *text, const int textLength ) {
 		}
 	}
 
+	if ( TestMaterialFlag( MF_POLYGONOFFSET ) ) {
+		largestPolygonOffset = Max( largestPolygonOffset, idMath::Fabs( polygonOffset ) );
+	}
+
 	// set the drawStateBits depth flags
 	for ( i = 0 ; i < numStages ; i++ ) {
 		shaderStage_t	*pStage = &pd->parseStages[i];
+		largestPolygonOffset = Max( largestPolygonOffset, idMath::Fabs( pStage->privatePolygonOffset ) );
 		if ( sort == SS_POST_PROCESS ) {
 			// post-process effects fill the depth buffer as they draw, so only the
 			// topmost post-process effect is rendered
@@ -4853,6 +5184,8 @@ bool idMaterial::Parse( const char *text, const int textLength ) {
 	}
 */
 
+	ResolveAutoPBR();
+
 	if (numStages) {
 		stages = (shaderStage_t *)R_StaticAlloc( numStages * sizeof( stages[0] ) );
 		memcpy( stages, pd->parseStages, numStages * sizeof( stages[0] ) );
@@ -4908,6 +5241,7 @@ bool idMaterial::Parse( const char *text, const int textLength ) {
 	// materials whose images depended on the answer, and only when it differs
 	readsHighQualityHint = pd->readsHighQualityHint;
 	parsedIgnoringHighQuality = qualityInputs.ignoreHighQuality;
+	parsedOwnText = GetState() == DS_PARSED;
 	{
 		parsedMaterials_t &registry = R_ParsedMaterials();
 		const std::lock_guard<std::mutex> lock( registry.mutex );
@@ -5019,6 +5353,10 @@ void idMaterial::Print() const {
 	}
 	if ( specularProbeInfo.enabled && specularProbeInfo.cubeImage != NULL ) {
 		common->Printf( "Specular probe: cubeMap=%s\n", specularProbeInfo.cubeImage->GetName() );
+	}
+	if ( lightProfileInfo.enabled ) {
+		common->Printf( "Light profile: ies=%s intensity=%g candela=%g rotate=%g\n", lightProfileInfo.file.c_str(),
+			lightProfileInfo.intensity, lightProfileInfo.referenceCandela, lightProfileInfo.rotate );
 	}
 }
 
@@ -6049,6 +6387,73 @@ bool R_SpecularProbeMaterialParserSelfTest( void ) {
 
 /*
 ===================
+R_LightProfileMaterialParserSelfTest
+
+A sound block is recorded and changes no stage. An unsound one is dropped as a
+whole while the rest of the material, on both sides of it, still parses.
+===================
+*/
+bool R_LightProfileMaterialParserSelfTest( void ) {
+	static const struct {
+		const char *	block;
+		bool			sound;
+	} blocks[] = {
+		{ "{ ies \"lights/ies/a.ies\" intensity 2.5 candela 1200 rotate -45 }", true },
+		{ "{\n ies lights/ies/a.ies\n intensity 2.5\n candela 1200\n rotate -45\n}", true },
+		{ "{ IES \"lights\\ies\\a.IES\" rotate -45 candela 1200 intensity 2.5 }", true },
+		{ "{ }", false },
+		{ "{ intensity 1 }", false },
+		{ "{ ies }", false },
+		{ "{ ies 12 }", false },
+		{ "{ ies { \"a.ies\" } }", false },
+		{ "{ ies \"a.ies\" intensity { 1 } }", false },
+		{ "{ ies \"lights/ies/a.tga\" }", false },
+		{ "{ ies \"../a.ies\" }", false },
+		{ "{ ies \"/etc/a.ies\" }", false },
+		{ "{ ies \"c:/a.ies\" }", false },
+		{ "{ ies \"a.ies\" ies \"b.ies\" }", false },
+		{ "{ ies \"a.ies\" intensity }", false },
+		{ "{ ies \"a.ies\" intensity 0 }", false },
+		{ "{ ies \"a.ies\" intensity -1 }", false },
+		{ "{ ies \"a.ies\" intensity 65 }", false },
+		{ "{ ies \"a.ies\" intensity parm3 }", false },
+		{ "{ ies \"a.ies\" candela 0 }", false },
+		{ "{ ies \"a.ies\" rotate 361 }", false },
+		{ "{ ies \"a.ies\" rotate 1 rotate 1 }", false },
+		{ "{ ies \"a.ies\" bogus { 1 { 2 } } intensity 1 }", false },
+		{ "{ ies \"a.ies\" { 1 } }", false },
+		{ "{ ies \"a.ies\" } openQ4LightProfile { ies \"b.ies\" }", false },
+	};
+	bool ok = true;
+	for ( int i = 0; i < static_cast<int>( sizeof( blocks ) / sizeof( blocks[0] ) ); ++i ) {
+		idDecl *decl = declManager->AllocateDecl( DECL_MATERIAL );
+		if ( decl == NULL ) {
+			return false;
+		}
+		const idStr text = va( "material _light_profile_selftest {\n noShadows\n openQ4LightProfile %s\n"
+			" { map _white\n }\n noPortalFog\n }\n", blocks[i].block );
+		idMaterial *material = static_cast<idMaterial *>( decl );
+		const bool parsed = material->Parse( text.c_str(), text.Length() );
+		const lightProfileMaterialInfo_t &info = material->GetLightProfileInfo();
+		bool sound = parsed && !material->TestMaterialFlag( MF_DEFAULTED ) && material->TestMaterialFlag( MF_NOSHADOWS )
+			&& material->TestMaterialFlag( MF_NOPORTALFOG ) && material->GetNumStages() == 1
+			&& material->GetStage( 0 )->texture.image == globalImages->whiteImage
+			&& material->HasLightProfile() == blocks[i].sound;
+		if ( sound && blocks[i].sound ) {
+			sound = !info.file.Icmp( "lights/ies/a.ies" ) && info.intensity == 2.5f && info.referenceCandela == 1200.0f
+				&& info.rotate == -45.0f;
+		}
+		if ( !sound ) {
+			common->Printf( "RendererLightProfile material parser self-test: block %d failed: %s\n", i, blocks[i].block );
+			ok = false;
+		}
+		DeclManager_FreeAllocatedDecl( decl );
+	}
+	return ok;
+}
+
+/*
+===================
 R_MaterialConstantRegistersSelfTest
 
 A material hands every surface the one register block evaluated at parse time
@@ -6830,59 +7235,17 @@ bool idMaterial::ReparseForQualityInputs() {
 
 /*
 ===================
-R_CheckMaterialQualityInputs
+R_ReparseMaterials
 
-image_ignoreHighQuality is read while a material is parsed. It decides whether
-a stage that asks for "highquality" or "uncompressed" gets the uncompressed
-image identity, or the ordinary one that the texture reduction settings shrink.
-A level load re-parses only the materials that level owns, so menu and HUD
-materials, the main users of the hint, kept the old answer until the game was
-started again.
-
-Re-parse the materials that read the hint under the other answer. This runs at
-the start of a frame, after the previous frame's back end has finished and
-before any draw surface of the new frame exists, so nothing references the
-stages being rebuilt. Material pointers do not change.
+Parses `stale` again in place and gives the images that come and go the right
+lifetime. For the start of a frame, after the previous frame's back end has
+finished and before any draw surface of the new frame exists, so nothing
+references the stages being rebuilt. Material pointers do not change.
 ===================
 */
-void R_CheckMaterialQualityInputs( void ) {
-	if ( !image_ignoreHighQuality.IsModified() ) {
-		return;
-	}
-	// A level load is re-parsing its materials and has deferred every image
-	// load, and a checked image-policy attempt owns content mutation. The
-	// change stays pending until either is over.
-	if ( globalImages->insideLevelLoad || R_ImagePolicyActive() ) {
-		return;
-	}
-	image_ignoreHighQuality.ClearModified();
-
-	const bool ignoring = image_ignoreHighQuality.GetBool();
-	std::vector<idMaterial *> parsed;
-	{
-		parsedMaterials_t &registry = R_ParsedMaterials();
-		const std::lock_guard<std::mutex> lock( registry.mutex );
-		parsed.assign( registry.materials.begin(), registry.materials.end() );
-	}
-	idList<idMaterial *> stale;
-	int readers = 0;
-	for ( idMaterial *material : parsed ) {
-		if ( material->GetState() != DS_PARSED || !material->ReadsHighQualityHint() ) {
-			continue;
-		}
-		readers++;
-		if ( material->ParsedIgnoringHighQuality() != ignoring ) {
-			stale.Append( material );
-		}
-	}
-	if ( stale.Num() == 0 ) {
-		common->DPrintf( "High-quality texture hints %s: none of %d parsed materials (%d read the hint) needs another parse\n",
-			ignoring ? "ignored" : "honoured", static_cast<int>( parsed.size() ), readers );
-		return;
-	}
-
-	R_RenderThread_Sync( "material quality" );
-	const int startMsec = Sys_Milliseconds();
+static int R_ReparseMaterials( const std::vector<idMaterial *> &parsed, const idList<idMaterial *> &stale,
+		const char *reason, int &released ) {
+	R_RenderThread_Sync( reason );
 
 	// An image first loaded outside a level load is never purged by one. The
 	// images this pass loads stand in for images that already had a lifetime,
@@ -6900,6 +7263,7 @@ void R_CheckMaterialQualityInputs( void ) {
 	std::unordered_set<idImage *> dropped;
 	idList<idImage *> oldImages, newImages;
 	int reparsed = 0;
+	const materialsReparsingScope_t reparsing;
 	for ( int i = 0; i < stale.Num(); i++ ) {
 		oldImages.SetNum( 0, false );
 		newImages.SetNum( 0, false );
@@ -6922,6 +7286,19 @@ void R_CheckMaterialQualityInputs( void ) {
 				outside = outside || wasOutside( was );
 			}
 		}
+		// A slot that was empty, or a parse with other stages, has no image to
+		// take after: an image it brings in lives as long as the material's own.
+		bool materialOutside = true;
+		for ( int k = 0; k < oldImages.Num(); k++ ) {
+			materialOutside = materialOutside
+				&& ( oldImages[k] == NULL || !oldImages[k]->IsFileBacked() || wasOutside( oldImages[k] ) );
+		}
+		for ( int k = 0; k < newImages.Num(); k++ ) {
+			if ( newImages[k] != NULL && ( !aligned || oldImages[k] == NULL ) ) {
+				bool &outside = replacements[newImages[k]];
+				outside = outside || ( outsideBefore.find( newImages[k] ) == outsideBefore.end() && materialOutside );
+			}
+		}
 	}
 	for ( const auto &replacement : replacements ) {
 		replacement.first->SetLevelLoadLifetime( replacement.second || wasOutside( replacement.first ) );
@@ -6938,14 +7315,92 @@ void R_CheckMaterialQualityInputs( void ) {
 			held.insert( images[k] );
 		}
 	}
-	int released = 0;
+	released = 0;
 	for ( idImage *image : dropped ) {
 		if ( held.find( image ) == held.end() && image->IsLoaded() && image->IsFileBacked() ) {
 			image->PurgeImage();
 			released++;
 		}
 	}
+	return reparsed;
+}
 
+static void R_CopyParsedMaterials( std::vector<idMaterial *> &parsed ) {
+	parsedMaterials_t &registry = R_ParsedMaterials();
+	const std::lock_guard<std::mutex> lock( registry.mutex );
+	parsed.assign( registry.materials.begin(), registry.materials.end() );
+}
+
+/*
+===================
+R_CheckMaterialQualityInputs
+
+image_ignoreHighQuality is read while a material is parsed. It decides whether
+a stage that asks for "highquality" or "uncompressed" gets the uncompressed
+image identity, or the ordinary one that the texture reduction settings shrink.
+A level load re-parses only the materials that level owns, so menu and HUD
+materials, the main users of the hint, kept the old answer until the game was
+started again. Re-parse the materials that read the hint under the other answer.
+===================
+*/
+void R_CheckMaterialQualityInputs( void ) {
+	if ( !image_ignoreHighQuality.IsModified() ) {
+		return;
+	}
+	// A level load is re-parsing its materials and has deferred every image
+	// load, and a checked image-policy attempt owns content mutation. The
+	// change stays pending until either is over.
+	if ( globalImages->insideLevelLoad || R_ImagePolicyActive() ) {
+		return;
+	}
+	image_ignoreHighQuality.ClearModified();
+
+	const bool ignoring = image_ignoreHighQuality.GetBool();
+	std::vector<idMaterial *> parsed;
+	R_CopyParsedMaterials( parsed );
+	idList<idMaterial *> stale;
+	int readers = 0;
+	for ( idMaterial *material : parsed ) {
+		if ( material->GetState() != DS_PARSED || !material->ReadsHighQualityHint() ) {
+			continue;
+		}
+		readers++;
+		if ( material->ParsedIgnoringHighQuality() != ignoring ) {
+			stale.Append( material );
+		}
+	}
+	if ( stale.Num() == 0 ) {
+		common->DPrintf( "High-quality texture hints %s: none of %d parsed materials (%d read the hint) needs another parse\n",
+			ignoring ? "ignored" : "honoured", static_cast<int>( parsed.size() ), readers );
+		return;
+	}
+
+	const int startMsec = Sys_Milliseconds();
+	int released = 0;
+	const int reparsed = R_ReparseMaterials( parsed, stale, "material quality", released );
 	common->Printf( "High-quality texture hints %s: re-parsed %d of %d materials, released %d images (%d msec)\n",
 		ignoring ? "ignored" : "honoured", reparsed, stale.Num(), released, Sys_Milliseconds() - startMsec );
+}
+
+int R_ReparseMaterialsWhere( bool ( *isStale )( const idMaterial &material ), const char *reason ) {
+	std::vector<idMaterial *> parsed;
+	R_CopyParsedMaterials( parsed );
+	idList<idMaterial *> stale;
+	for ( idMaterial *material : parsed ) {
+		if ( material->GetState() == DS_PARSED && isStale( *material ) ) {
+			stale.Append( material );
+		}
+	}
+	int released = 0;
+	return stale.Num() > 0 ? R_ReparseMaterials( parsed, stale, reason, released ) : 0;
+}
+
+void R_ForEachParsedMaterial( void ( *visit )( const idMaterial &material, void *context ), void *context ) {
+	std::vector<idMaterial *> parsed;
+	R_CopyParsedMaterials( parsed );
+	for ( const idMaterial *material : parsed ) {
+		if ( material->GetState() == DS_PARSED ) {
+			visit( *material, context );
+		}
+	}
 }

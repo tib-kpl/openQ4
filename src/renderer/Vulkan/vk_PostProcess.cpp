@@ -73,6 +73,7 @@
 #include "vk_HDRScene.h"
 #include "vk_Image.h"
 #include "vk_RayTracing.h"
+#include "vk_SurfaceBuffer.h"
 #include "shaders/post_shaders_spv.h"
 #include "shaders/hdr_luminance_spv.h"
 #include "shaders/volumetric_shaders_spv.h"
@@ -326,6 +327,7 @@ typedef struct vkPostSceneState_s {
 	const viewDef_t *	ssaoFieldView;
 	int					ssaoFieldFrame;
 	bool				ssaoFieldFlip;		// its rows run opposite to the view's target
+	bool				ssaoFieldBent;		// drawn from the surface buffer, with bent normals
 
 	// The occlusion target (VK_Post_DrawSSAOOcclusion): r AO, g view depth, ba its slope
 	idImage *			ssaoOcclusion[ VK_POST_SCRATCH_BANKS ];
@@ -1372,6 +1374,12 @@ static idImage *VK_Post_EnsureImage( idImage *&image, const char *name, void ( *
 	if ( image == NULL && globalImages != NULL ) {
 		image = globalImages->ImageFromFunction( name, generator );
 	}
+	// These generators only give the image a format and storage. The image loader
+	// skips them on the render thread while the front end overlaps it
+	// (r_vkRenderThread 2), and an image without a format takes no copy.
+	if ( image != NULL && !image->IsLoaded() ) {
+		generator( image );
+	}
 	return image;
 }
 
@@ -1726,6 +1734,7 @@ int VK_PostProcess_WorldDepthCaptures( const viewDef_t *viewDef ) {
 	vkPostScene.ssaoClassicDepthFrame = -1;
 	vkPostScene.ssaoFieldFrame = -1;
 	vkPostScene.ssaoFieldView = NULL;
+	vkPostScene.ssaoFieldBent = false;
 	int captures = 0;
 	if ( VK_Post_CelInkRequested( viewDef ) ) {
 		captures |= VK_POST_CAPTURE_CEL_WORLD;
@@ -3176,6 +3185,7 @@ The caller re-establishes its draw state afterwards.
 bool VK_PostProcess_PrepareSSAOField( const viewDef_t *viewDef ) {
 	vkPostScene.ssaoFieldFrame = -1;
 	vkPostScene.ssaoFieldView = NULL;
+	vkPostScene.ssaoFieldBent = false;
 	const int width = VK_Post_ViewWidth( viewDef );
 	const int height = VK_Post_ViewHeight( viewDef );
 	if ( vkPostScene.ssaoClassicDepthFrame != backEnd.frameCount || vkPostScene.ssaoWorldDepthFrame != backEnd.frameCount
@@ -3235,6 +3245,74 @@ bool VK_PostProcess_PrepareSSAOField( const viewDef_t *viewDef ) {
 	vkPostScene.ssaoFieldFrame = backEnd.frameCount;
 	vkPostScene.ssaoFieldView = viewDef;
 	return true;
+}
+
+// ---- the field drawn from the surface buffer (vk_SurfaceBuffer.cpp) ----
+
+bool VK_PostProcess_SurfaceDepths( const viewDef_t *viewDef, idImage *&world, idImage *&finished, idImage *&classic ) {
+	const int bank = VK_Post_ScratchBank( viewDef );
+	finished = VK_Post_EnsureImage( vkPostScene.ssaoFieldDepth[ bank ],
+			bank == 0 ? "_vkSSAOFieldDepth" : "_vkSSAOFieldDepth_b1", VK_Post_DepthImage );
+	if ( !VK_Post_CaptureDepth( finished, viewDef ) ) {
+		return false;
+	}
+	world = finished;
+	classic = NULL;
+	if ( vkPostScene.ssaoWorldDepthFrame == backEnd.frameCount && vkPostScene.ssaoWorldDepthView == viewDef
+			&& vkPostScene.ssaoWorldDepthWidth == VK_Post_ViewWidth( viewDef )
+			&& vkPostScene.ssaoWorldDepthHeight == VK_Post_ViewHeight( viewDef ) ) {
+		world = vkPostScene.ssaoWorldDepthActive != NULL
+			? vkPostScene.ssaoWorldDepthActive : vkPostScene.ssaoWorldDepth[ bank ];
+		if ( vkPostScene.ssaoClassicDepthFrame == backEnd.frameCount ) {
+			classic = vkPostScene.ssaoClassicDepth[ bank ];
+		}
+	}
+	return world != NULL;
+}
+
+VkShaderModule VK_PostProcess_FullscreenVertex( void ) {
+	return VK_Post_EnsureModules() ? vkPost.fullscreenVert : VK_NULL_HANDLE;
+}
+
+idRenderTexture *VK_PostProcess_SurfaceFieldTarget( int width, int height ) {
+	return VK_Post_EnsureColorTarget( vkPostScene.ssaoField, vkPostScene.ssaoFieldTarget, "_vkSSAOField",
+		width, height, TF_NEAREST, "SSAO field" ) ? vkPostScene.ssaoFieldTarget : NULL;
+}
+
+void VK_PostProcess_PublishSurfaceField( const viewDef_t *viewDef, bool flip, bool bent ) {
+	vkPostScene.ssaoFieldFlip = flip;
+	vkPostScene.ssaoFieldFrame = backEnd.frameCount;
+	vkPostScene.ssaoFieldView = viewDef;
+	vkPostScene.ssaoFieldBent = bent;
+}
+
+idImage *VK_PostProcess_SurfaceFieldImage( const viewDef_t *viewDef ) {
+	return VK_Post_SSAOFieldValid( viewDef ) ? vkPostScene.ssaoField : NULL;
+}
+
+// Classic views have no field of their own to keep; native PBR ones make
+// theirs again.
+void VK_PostProcess_ReleaseSurfaceField( void ) {
+	vkPostScene.ssaoFieldFrame = -1;
+	vkPostScene.ssaoFieldView = NULL;
+	vkPostScene.ssaoFieldBent = false;
+	if ( vkPostScene.ssaoFieldTarget != NULL ) {
+		tr.DestroyRenderTexture( vkPostScene.ssaoFieldTarget );
+		vkPostScene.ssaoFieldTarget = NULL;
+	}
+	if ( vkPostScene.ssaoField != NULL ) {
+		vkPostScene.ssaoField->PurgeImage();
+		vkPostScene.ssaoField = NULL;
+	}
+	for ( int bank = 0; bank < VK_POST_SCRATCH_BANKS; bank++ ) {
+		if ( vkPostScene.ssaoFieldDepth[ bank ] != NULL ) {
+			vkPostScene.ssaoFieldDepth[ bank ]->Resize( 32, 32 );
+		}
+	}
+}
+
+bool VK_PostProcess_SSAOFieldBent( const viewDef_t *viewDef ) {
+	return vkPostScene.ssaoFieldBent && VK_Post_SSAOFieldValid( viewDef );
 }
 
 // ---- motion blur (RB_STD_MotionBlur) ----
@@ -5422,6 +5500,7 @@ static bool VK_Post_DrawSceneEffectsInView( const viewDef_t *viewDef ) {
 			VK_Post_WarnOnce( ssaoWarned, "r_ssao" );
 		}
 	}
+	drew |= VK_SurfaceBuffer_DrawDebug( viewDef );
 	// Depth of field before motion blur and bloom, as a camera would.
 	static bool dofWarned = false;
 	vkPostFailReason = NULL;
@@ -5670,7 +5749,7 @@ bool VK_PostProcess_DrawDebugView( const viewDef_t *viewDef, int mode ) {
 VkPipelineLayout VK_Exec_ShadowInteractionPipelineLayout( void );
 VkDescriptorSet VK_Exec_ShadowDescriptorSet( void );
 int VK_Exec_ShadowUniformAlloc( const void *data, int bytes );
-VkPipeline VK_Exec_VolumetricShadowPipeline( bool pointLight, VkShaderModule vertModule,
+VkPipeline VK_Exec_VolumetricShadowPipeline( volumetricShadowKind_t shadowKind, VkShaderModule vertModule,
 	VkShaderModule fragModule );
 
 // Shared 128-byte push constant block of the interaction/shadow layouts.
@@ -5712,7 +5791,7 @@ typedef struct vkVolumetricShadowBlock_s {
 	float	splitDepths[ 4 ];
 	float	depthBias[ 4 ];
 	float	info[ 4 ];			// cascade count, union flag, union uv offset
-	float	point[ 4 ];			// far, bias
+	float	point[ 4 ];			// far, bias, bias against the movers cube
 	float	pointOrigin[ 4 ];
 } vkVolumetricShadowBlock_t;
 
@@ -5734,6 +5813,7 @@ enum {
 	VK_VOLUMETRIC_MODULE_UNSHADOWED,
 	VK_VOLUMETRIC_MODULE_PROJECTED,
 	VK_VOLUMETRIC_MODULE_POINT,
+	VK_VOLUMETRIC_MODULE_POINT_SPLIT,
 	VK_VOLUMETRIC_MODULE_COMPOSITE,
 	VK_VOLUMETRIC_MODULE_COUNT
 };
@@ -5742,6 +5822,7 @@ static const vkPostModuleSource_t vkVolumetricModuleSources[ VK_VOLUMETRIC_MODUL
 	{ vk_volumetric_inject_frag_spv, vk_volumetric_inject_frag_spv_size, "volumetric march fragment" },
 	{ vk_volumetric_inject_projected_frag_spv, vk_volumetric_inject_projected_frag_spv_size, "volumetric projected-shadow march fragment" },
 	{ vk_volumetric_inject_point_frag_spv, vk_volumetric_inject_point_frag_spv_size, "volumetric point-shadow march fragment" },
+	{ vk_volumetric_inject_point_split_frag_spv, vk_volumetric_inject_point_split_frag_spv_size, "volumetric split point-shadow march fragment" },
 	{ vk_volumetric_composite_frag_spv, vk_volumetric_composite_frag_spv_size, "volumetric composite fragment" }
 };
 
@@ -5925,6 +6006,11 @@ static bool VK_Post_VolumetricShadow( const viewDef_t *viewDef, const viewLight_
 		block.pointOrigin[ 1 ] = lightState->pointLightOrigin[ 1 ];
 		block.pointOrigin[ 2 ] = lightState->pointLightOrigin[ 2 ];
 		block.pointOrigin[ 3 ] = 1.0f;
+		if ( pass->splitMovers ) {
+			kind = VOLUMETRIC_SHADOW_POINT_SPLIT;
+			block.point[ 2 ] = Max( Max( lightState->constantBias, 0.0f ),
+				R_ShadowMapPointReceiverSettings( lightState->pointFar, pass->moversSize ).texelBiasScale / pass->moversSize );
+		}
 		return true;
 	}
 	const vkShadowPassState_t *pass = global != NULL ? global : local;
@@ -6010,13 +6096,15 @@ static bool VK_Post_VolumetricDrawLight( const viewLight_t *vLight, const volume
 		pipeline = VK_RayTracing_VolumetricPipeline( vkPost.fullscreenVert );
 	} else {
 		const int module = kind == VOLUMETRIC_SHADOW_PROJECTED ? VK_VOLUMETRIC_MODULE_PROJECTED
-			: ( kind == VOLUMETRIC_SHADOW_POINT ? VK_VOLUMETRIC_MODULE_POINT : VK_VOLUMETRIC_MODULE_UNSHADOWED );
+			: kind == VOLUMETRIC_SHADOW_POINT ? VK_VOLUMETRIC_MODULE_POINT
+			: kind == VOLUMETRIC_SHADOW_POINT_SPLIT ? VK_VOLUMETRIC_MODULE_POINT_SPLIT
+			: VK_VOLUMETRIC_MODULE_UNSHADOWED;
 		const VkShaderModule fragModule = VK_Post_VolumetricModule( module );
 		pipeline = fragModule == VK_NULL_HANDLE ? VK_NULL_HANDLE
 			: ( kind == VOLUMETRIC_SHADOW_NONE
 				? VK_Exec_PostPipeline( VK_POST_VOLUMETRIC_INJECT, vkPost.fullscreenVert, fragModule,
 					GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE )
-				: VK_Exec_VolumetricShadowPipeline( kind == VOLUMETRIC_SHADOW_POINT, vkPost.fullscreenVert, fragModule ) );
+				: VK_Exec_VolumetricShadowPipeline( kind, vkPost.fullscreenVert, fragModule ) );
 	}
 	const VkDescriptorSet falloffSet = VK_Post_Descriptor( record.falloffImage );
 	if ( cmd == VK_NULL_HANDLE || pipeline == VK_NULL_HANDLE
@@ -6112,6 +6200,7 @@ static bool VK_Post_VolumetricDrawLight( const viewLight_t *vLight, const volume
 			block.boundsMin[ c ] = boundsMin[ c ];
 			block.boundsMax[ c ] = boundsMax[ c ];
 		}
+		block.lightColor[ 3 ] = stage.color[ 3 ];
 		const int uniformOffset = VK_Exec_InteractionUniformAlloc( &block, sizeof( block ) );
 		if ( uniformOffset < 0 ) {
 			continue;

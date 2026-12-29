@@ -598,13 +598,15 @@ def check_flare_warning() -> None:
     # m09's flares are not single quads: warn once per material, not every frame
     deform = read("src/renderer/tr_deform.cpp")
     # the last definition is the live one; an older copy sits in a comment above it
-    active = deform[deform.rfind("static void R_FlareDeform( drawSurf_t *surf )"):]
-    body = function_body(active, "static void R_FlareDeform( drawSurf_t *surf )", "tr_deform.cpp")
+    active = deform[deform.rfind("static void R_FlareDeform( const drawSurf_t *surf, deformGeo_t &geo )"):]
+    body = function_body(active, "static void R_FlareDeform( const drawSurf_t *surf, deformGeo_t &geo )", "tr_deform.cpp")
     # The seen-list is a fixed POD table, so exit teardown never frees it after
     # Mem_Shutdown; recording must stay inside its bounds. A material it has no
     # room for has never warned, so a full table prints one line for the rest
     # instead of warning every frame.
+    # The seen-list is the main thread's: a worker leaves the surface to it.
     require_order(body, ("tri->numVerts != 4 || tri->numIndexes != 6",
+                         "if ( R_DeformNeedsMainThread( geo ) ) {",
                          "static const idMaterial *warnedMaterials[64];",
                          "if ( warnedMaterials[w] == surf->material ) {",
                          "if ( !alreadyWarned ) {",

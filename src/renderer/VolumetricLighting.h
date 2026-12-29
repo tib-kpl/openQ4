@@ -91,6 +91,7 @@ typedef enum volumetricShadowKind_e {
 	VOLUMETRIC_SHADOW_NONE,
 	VOLUMETRIC_SHADOW_PROJECTED,	// atlas tile(s), cascades for sunlight
 	VOLUMETRIC_SHADOW_POINT,		// depth cube
+	VOLUMETRIC_SHADOW_POINT_SPLIT,	// the static casters' cube and the movers' (r_shadowMapPointSplit)
 	VOLUMETRIC_SHADOW_RT			// hardware ray-query TLAS shadow (RT-13)
 } volumetricShadowKind_t;
 
@@ -172,6 +173,8 @@ typedef struct volumetricShadowParams_s {
 	float		pointFar;
 	float		pointBias;
 	float		pointDepthMode;		// 1 raw red depth, 0 packed rg (OpenGL colour cube)
+	idImage *	pointMoversImage;	// OpenGL: the movers' depth cube, raw, of a split light
+	float		pointMoversBias;
 } volumetricShadowParams_t;
 
 typedef struct volumetricViewStats_s {

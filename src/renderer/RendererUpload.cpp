@@ -753,6 +753,66 @@ bool idUploadManager::AllocFrameTemp( void *data, int bytes, int alignment, rend
 	return true;
 }
 
+void *idUploadManager::MapFrameTemp( int bytes, int alignment, rendererUploadAllocation_t &allocation ) {
+	memset( &allocation, 0, sizeof( allocation ) );
+
+	if ( !initialized || bytes <= 0 || alignment <= 0
+			|| ( path != UPLOAD_PATH_PERSISTENT && path != UPLOAD_PATH_MAP_RANGE )
+			|| static_cast<long long>( ring.Used() ) + alignment + bytes > ring.Capacity() ) {
+		return NULL;
+	}
+	frameBuffer_t &frame = frameBuffers[currentFrameBuffer];
+	if ( frame.vbo == 0 || ( path == UPLOAD_PATH_PERSISTENT && frame.mapped == NULL ) ) {
+		return NULL;
+	}
+	bool wrapped = false;
+	const int offset = ring.Allocate( bytes, alignment, wrapped );
+	if ( offset < 0 ) {
+		return NULL;
+	}
+
+	void *memory;
+	if ( path == UPLOAD_PATH_PERSISTENT ) {
+		memory = frame.mapped + offset;
+		stats.framePersistentWrites++;
+	} else {
+		idVertexCache::InvalidateBufferBindings();
+		idVertexCache::BindArrayBuffer( frame.vbo );
+		memory = glMapBufferRange( GL_ARRAY_BUFFER, offset, bytes,
+			GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT );
+		R_GLStateCache_InvalidateBufferBinding( GL_ARRAY_BUFFER, "renderer upload frame stream" );
+		if ( memory == NULL ) {
+			// the range stays unused until the next frame
+			return NULL;
+		}
+		stats.frameMapRangeWrites++;
+	}
+
+	allocation.vbo = frame.vbo;
+	allocation.offset = offset;
+	allocation.size = bytes;
+	allocation.persistentMapped = path == UPLOAD_PATH_PERSISTENT;
+	allocation.mapRange = path == UPLOAD_PATH_MAP_RANGE;
+
+	stats.frameAllocations++;
+	stats.frameUploadBytes += bytes;
+	stats.frameRingUsedBytes = ring.Used();
+	stats.frameRingHighWaterBytes = ring.HighWater();
+	R_RendererMetrics_AddUploadBytes( bytes );
+	return memory;
+}
+
+bool idUploadManager::UnmapFrameTemp( const rendererUploadAllocation_t &allocation ) {
+	if ( !allocation.mapRange ) {
+		return true;
+	}
+	idVertexCache::InvalidateBufferBindings();
+	idVertexCache::BindArrayBuffer( allocation.vbo );
+	const bool kept = glUnmapBuffer( GL_ARRAY_BUFFER ) != GL_FALSE;
+	R_GLStateCache_InvalidateBufferBinding( GL_ARRAY_BUFFER, "renderer upload frame stream" );
+	return kept;
+}
+
 bool idUploadManager::AllocStaticBuffer( void *data, int bytes, bool indexBuffer, bool streamDraw, unsigned int &vbo ) {
 	if ( !initialized || !stats.staticBufferAllocator || bytes <= 0 ) {
 		return false;
@@ -1062,6 +1122,14 @@ void R_RendererUpload_EndFrame( void ) {
 
 bool R_RendererUpload_AllocFrameTemp( void *data, int bytes, int alignment, rendererUploadAllocation_t &allocation ) {
 	return rg_uploadManager.AllocFrameTemp( data, bytes, alignment, allocation );
+}
+
+void *R_RendererUpload_MapFrameTemp( int bytes, int alignment, rendererUploadAllocation_t &allocation ) {
+	return rg_uploadManager.MapFrameTemp( bytes, alignment, allocation );
+}
+
+bool R_RendererUpload_UnmapFrameTemp( const rendererUploadAllocation_t &allocation ) {
+	return rg_uploadManager.UnmapFrameTemp( allocation );
 }
 
 bool R_RendererUpload_AllocStaticBuffer( void *data, int bytes, bool indexBuffer, bool streamDraw, unsigned int &vbo ) {

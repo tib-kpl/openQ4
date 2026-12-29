@@ -206,8 +206,7 @@ void main() {
     bool sssOn = (pc.a.z <= 0.5) && SkinSubsurfaceActive();
     vec3 diffuseNdotL = sssOn ? EvaluateSkinSubsurfaceDiffuse(dot(lightDir, localNormal)) : vec3(ndotl);
 
-    vec3 falloffProj = textureProj(lightFalloffMap, vLightFalloffTexCoord).rgb
-        * textureProj(lightProjectionMap, vLightProjectionTexCoord).rgb;
+    vec3 falloffProj = InteractionLightAttenuation();
     vec3 light = diffuseNdotL * falloffProj;
 
     vec3 diffuseSample = RetailTexture(diffuseMap, diffuseTexCoord, gPBRAlbedoDx, gPBRAlbedoDy).rgb;

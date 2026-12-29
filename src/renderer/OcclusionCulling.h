@@ -7,8 +7,8 @@
 /*
 ===============================================================================
 
-	Backend-neutral SIMD masked software occlusion culling & unified
-	REN-16 visibility telemetry (OpenGL + Vulkan).
+	Software occlusion culling in the front end, and the counters that it and
+	the GPU-driven passes of both back ends report into.
 
 ===============================================================================
 */
@@ -17,13 +17,14 @@
 
 struct viewDef_s;
 class idCmdArgs;
+class idRenderWorldLocal;
 
 struct occlusionStats_t {
 	uint64_t	viewsEvaluated;
 	uint64_t	viewsSkippedIndoor;
+	uint64_t	viewsResting;
 	uint64_t	viewsSkippedSpecial;
-	uint64_t	occluderTrisPrepared;
-	uint64_t	occluderTrisRasterized;
+	uint64_t	trisVisited;
 	uint64_t	entitiesTested;
 	uint64_t	entitiesCulled;
 	uint64_t	lightsTested;
@@ -31,11 +32,12 @@ struct occlusionStats_t {
 	uint64_t	worldSurfsTested;
 	uint64_t	worldSurfsCulled;
 	uint64_t	worldTrisCulled;
-	uint64_t	totalCpuUs;
+	double		totalCpuUs;
+	float		maxCpuUs;
 	uint32_t	lastEntitiesCulled;
 	uint32_t	lastLightsCulled;
 	uint32_t	lastWorldSurfsCulled;
-	uint32_t	lastCpuUs;
+	float		lastCpuUs;
 
 	// GPU-driven backend summary (published by Vulkan vk_GpuDriven or OpenGL gl_GpuDriven).
 	uint64_t	gpuViews;
@@ -59,9 +61,11 @@ struct occlusionStats_t {
 	char		gpuBackendName[ 32 ];
 };
 
-// Front-end SIMD masked software occlusion pass (runs in R_RenderView after
-// FindViewLightsAndEntities / R_ConstrainViewFrustum and before R_AddLightSurfaces).
+// Takes hidden entities, lights and world surfaces out of a view. Runs in
+// R_RenderView after the portal flood and before R_AddLightSurfaces.
 void	R_Occlusion_CullViewFrontEnd( struct viewDef_s *viewDef );
+void	R_Occlusion_WorldLoaded( const idRenderWorldLocal *world );
+void	R_Occlusion_WorldFreed( const idRenderWorldLocal *world );
 
 // Reset accumulated counters and report status.
 void	R_Occlusion_ResetStats( void );

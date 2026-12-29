@@ -7425,6 +7425,18 @@ static void Session_BuildLevelLoadCacheSettings( idStr &settings ) {
 		settings += cvarSystem->GetCVarString( settingNames[ i ] );
 		settings += ';';
 	}
+	// Automatic PBR adds the sidecar maps it finds to a level's images. Named
+	// only while it is on: a manifest learned without it stays valid.
+	static const char *const optInNames[] = {
+		"r_pbrInferFromLegacyMaterials",
+		"r_pbrSidecarMaps"
+	};
+	for ( unsigned int i = 0; i < sizeof( optInNames ) / sizeof( optInNames[ 0 ] ); i++ ) {
+		if ( cvarSystem->GetCVarBool( optInNames[ i ] ) ) {
+			settings += optInNames[ i ];
+			settings += "=1;";
+		}
+	}
 }
 
 /*

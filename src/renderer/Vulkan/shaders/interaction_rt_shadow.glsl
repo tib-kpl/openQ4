@@ -310,7 +310,8 @@ void main() {
     vec3 faceCross = cross(dFdx(vWorldPos), dFdy(vWorldPos));
     bool inLightFrustum = (vLightProjectionTexCoord.w > 0.0);
     vec4 safeProjCoord = vec4(vLightProjectionTexCoord.xy, vLightProjectionTexCoord.z, max(vLightProjectionTexCoord.w, 1.0e-5));
-    vec3 falloffProj = textureProj(lightFalloffMap, vLightFalloffTexCoord).rgb
+    vec3 falloffProj = (inter.localLightOrigin.w > 0.5) ? InteractionLightAttenuation()
+                     : textureProj(lightFalloffMap, vLightFalloffTexCoord).rgb
                      * textureProj(lightProjectionMap, safeProjCoord).rgb;
     if (!inLightFrustum) {
         falloffProj = vec3(0.0);

@@ -2209,6 +2209,17 @@ bool R_RendererUpload_AllocFrameTemp( void *data, int bytes, int alignment, rend
 	return false;
 }
 
+void *R_RendererUpload_MapFrameTemp( int bytes, int alignment, rendererUploadAllocation_t &allocation ) {
+	(void)bytes; (void)alignment;
+	memset( &allocation, 0, sizeof( allocation ) );
+	return NULL;
+}
+
+bool R_RendererUpload_UnmapFrameTemp( const rendererUploadAllocation_t &allocation ) {
+	(void)allocation;
+	return true;
+}
+
 bool R_RendererUpload_AllocStaticBuffer( void *data, int bytes, bool indexBuffer, bool dynamic, unsigned int &handle ) {
 	(void)data; (void)bytes; (void)indexBuffer; (void)dynamic;
 	handle = 0;
@@ -2257,7 +2268,10 @@ bool RB_ShadowMapPointPoolHasRoom( void ) {
 void RB_ShutdownShadowMapResources( void ) {
 }
 
+void VK_SurfaceBuffer_FreeImages( void );	// vk_SurfaceBuffer.cpp
+
 void RB_ShutdownScenePostProcess( void ) {
+	VK_SurfaceBuffer_FreeImages();
 }
 
 // The debug-tool buffers, RB_DrawBounds and RB_ShutdownDebugTools come from

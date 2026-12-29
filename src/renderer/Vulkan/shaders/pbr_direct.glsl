@@ -13,6 +13,15 @@
 // gradients, so the hit never selects a wrong mip. Flat surfaces sample
 // exactly as they always did.
 #include "../../ParallaxOcclusion.h"
+#include "interaction_light.glsl"
+
+// Automatic PBR materials (REN-28) are single-layer: data flag 8192 marks one,
+// whose albedo is the classic diffuse image as stored, flag 16384 lets its AO
+// shade direct light, and inter.flatDiffuseParams.x, which a PBR draw does not
+// use otherwise, is its reflection value.
+#ifndef VK_PBR_BLEND_LAYER
+#include "../../AutoPBRShading.h"
+#endif
 
 #ifdef VK_PBR_BLEND_LAYER
 layout(set = 0, binding = 1) uniform sampler2D blendAlbedoMap;
@@ -228,9 +237,22 @@ vec3 PBRSampleAlbedo(vec2 texCoord, float blendW) {
     vec3 a1 = PBRAlbedoTexture(blendAlbedoMap, texCoord).rgb;
     return mix(a1, a0, blendW);
 #else
+    if ((int(pc.c.x + 0.5) & 8192) != 0) {
+        a0 = vec3(PBRSRGBToLinear(a0.r), PBRSRGBToLinear(a0.g), PBRSRGBToLinear(a0.b));
+    }
     return a0;
 #endif
 }
+
+#ifndef VK_PBR_BLEND_LAYER
+// What an automatic material mirrors per unit of irradiance.
+vec3 PBRAutoSurroundings(vec3 f0, float NoV, float roughness, float ao) {
+    float reflection = inter.flatDiffuseParams.x;
+    return vec3(AutoPBRSurroundings(f0.r, NoV, roughness, ao, reflection),
+        AutoPBRSurroundings(f0.g, NoV, roughness, ao, reflection),
+        AutoPBRSurroundings(f0.b, NoV, roughness, ao, reflection));
+}
+#endif
 
 // SSAO occludes indirect light only, as the lesser of its occlusion and the
 // material AO: both describe the same crevices. The field sits in slot 0
@@ -294,6 +316,11 @@ vec3 PBRUniformEnvironmentLight(vec3 irradiance, vec3 albedo, float metallic, fl
             PBRUniformEnvironmentSpecular(f0.b, NoV, roughness))
         * PBRMultiBounceAOColor(PBRSpecularOcclusion(NoV, ao, roughness), f0)
         * PBRHorizonOcclusion(dot(reflect(-v, n), SafeNormalize(vertexNormal)));
+#ifndef VK_PBR_BLEND_LAYER
+    if ((int(pc.c.x + 0.5) & 8192) != 0) {
+        specular *= inter.flatDiffuseParams.x;
+    }
+#endif
     vec3 diffuse = (vec3(1.0) - fresnel) * diffuseColor * PBRMultiBounceAOColor(ao, diffuseColor);
     return (diffuse + specular) * irradiance * (1.0 / 3.14159265);
 }
@@ -341,9 +368,7 @@ vec3 EvaluatePBRDirect(vec3 localNormal, vec2 albedoTexCoord,
     aoValue = mix(clamp(ao1, 0.0, 1.0), aoValue, blendW);
 #endif
     vec3 baseRadiance = PBRClassicLightIrradianceColor(
-        textureProj(lightFalloffMap, vLightFalloffTexCoord).rgb
-        * textureProj(lightProjectionMap, vLightProjectionTexCoord).rgb
-        * inter.diffuseColor.rgb);
+        InteractionLightAttenuation() * inter.diffuseColor.rgb);
     vec3 radiance = baseRadiance * shadowFactor;
     float roughness = PBRRoughness(rawRoughness);
     // A flat tangent-space normal still varies across a curved surface.
@@ -417,6 +442,15 @@ vec3 EvaluatePBRDirect(vec3 localNormal, vec2 albedoTexCoord,
     vec3 diffuse = (vec3(1.0) - fresnel) * (1.0 - metallic)
         * albedo * (1.0 / 3.14159265);
     float parallaxVis = PBRParallaxShadow(vLightVector);
+#ifndef VK_PBR_BLEND_LAYER
+    if ((dataFlags & 8192) != 0) {
+        // The occlusion map's own relief shades the direct terms; what the
+        // surroundings send back is already occluded inside its kernel.
+        float microVis = (dataFlags & 16384) != 0 ? AutoPBRMicroShadow(aoValue, ndotl) : 1.0;
+        diffuse *= microVis;
+        specular = specular * microVis + PBRAutoSurroundings(f0, ndotv, roughness, aoValue);
+    }
+#endif
 #ifdef VK_INTERACTION_EFFECTS
     if (sssOn) {
         float directVis = shadowFactor * parallaxVis;

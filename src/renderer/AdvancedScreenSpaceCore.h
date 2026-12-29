@@ -97,6 +97,14 @@ inline bool AdvancedScreenSpaceCore_Requested(
 	return config.effectMask != ADVANCED_SCREEN_SPACE_EFFECT_NONE;
 }
 
+// The same tail for a view whose reflections are already in its scene.
+inline advancedScreenSpaceConfig_t AdvancedScreenSpaceCore_WithoutReflections(
+		const advancedScreenSpaceConfig_t &config ) {
+	advancedScreenSpaceConfig_t result = config;
+	result.effectMask &= ~static_cast<unsigned int>( ADVANCED_SCREEN_SPACE_EFFECT_SSR );
+	return result;
+}
+
 // Layout: mask, froxel density/distance/slices, SSR intensity/distance/steps,
 // SSGI intensity.  Keep this stable across both native backends.
 inline void AdvancedScreenSpaceCore_Pack(

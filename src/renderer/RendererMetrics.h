@@ -21,6 +21,8 @@ enum rendererGpuTimerSlot_t {
 	RENDERER_GPU_TIMER_MODERN_FORWARD,
 	RENDERER_GPU_TIMER_MODERN_COMPOSITE,
 	RENDERER_GPU_TIMER_GPU_DRIVEN_INDIRECT,
+	RENDERER_GPU_TIMER_MODERN_DEPTH,
+	RENDERER_GPU_TIMER_MODERN_CLASSIC,
 	RENDERER_GPU_TIMER_COUNT
 };
 
@@ -84,6 +86,8 @@ void R_RendererMetrics_BeginGpuBackendFrame( void );
 void R_RendererMetrics_EndGpuBackendFrame( void );
 void R_RendererMetrics_BeginGpuTimer( rendererGpuTimerSlot_t slot );
 void R_RendererMetrics_EndGpuTimer( void );
+// gfxInfo: the mean GPU time of each pass since the last report
+void R_RendererMetrics_PrintGpuPassTotals( void );
 bool R_RendererMetrics_PauseGpuTimer( rendererGpuTimerSlot_t slot );
 void R_RendererMetrics_ResumeGpuTimer( rendererGpuTimerSlot_t slot, bool resume );
 void R_RendererMetrics_ShutdownGpuTimers( void );

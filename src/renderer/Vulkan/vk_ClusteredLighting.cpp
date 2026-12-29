@@ -1830,7 +1830,7 @@ bool VK_Clustered_DrawPreparedView( const viewDef_t *viewDef,
 		if ( !lightDrop ) {
 			for ( int k = i; k < groupEnd; ++k ) {
 				const shaderStage_t *st = vLight->lightShader->GetStage( plan.lightStageIndices[ k ] );
-				idImage *projImg = ( st != NULL ) ? st->texture.image : NULL;
+				idImage *projImg = vLight->profileImage != NULL ? vLight->profileImage : ( st != NULL ) ? st->texture.image : NULL;
 				const int pIdx = ( projImg != NULL ) ? bindless.RegisterCookie( projImg ) : -1;
 				if ( pIdx < 0 ) {
 					lightDrop = true;
@@ -1869,6 +1869,7 @@ bool VK_Clustered_DrawPreparedView( const viewDef_t *viewDef,
 		if ( vLight->lightShader->LightEffectsBackSides() ) {
 			baseLightFlags |= VK_CLUSTERED_LIGHT_FLAG_BACKSIDES;
 		}
+		if ( R_LightDrawsByDirection( vLight ) ) { baseLightFlags |= VK_CLUSTERED_LIGHT_FLAG_BY_DIRECTION; }
 		if ( vLight->falloffImage != NULL && vLight->falloffImage->GetRepeat() == TR_CLAMP_TO_ZERO ) {
 			baseLightFlags |= VK_CLUSTERED_LIGHT_FLAG_FALLOFF_CLAMP_ZERO;
 		}
@@ -1924,7 +1925,7 @@ bool VK_Clustered_DrawPreparedView( const viewDef_t *viewDef,
 			for ( int p = 0; p < 4; ++p ) {
 				worldProj[ p ] = vLight->lightProject[ p ];
 			}
-			if ( st->texture.hasMatrix ) {
+			if ( st->texture.hasMatrix && vLight->profileImage == NULL ) {
 				float texMat[ 16 ];
 				RB_GetShaderTextureMatrix( lightRegs, &st->texture, texMat );
 				RB_BakeTextureMatrixIntoTexgen( worldProj, texMat );

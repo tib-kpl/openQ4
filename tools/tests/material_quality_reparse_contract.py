@@ -114,13 +114,18 @@ def main() -> None:
             "material->ParsedIgnoringHighQuality() != ignoring" in check,
             "only parsed materials that read the hint under the other answer are re-parsed")
     require("DeclByIndex" not in check, "walking the declaration list allocates a material for every declaration")
-    sync = check.index('R_RenderThread_Sync( "material quality" );')
-    require(sync < check.index("ReparseForQualityInputs()"), "the back end must be idle before stages are rebuilt")
-    require("SetLevelLoadLifetime( replacement.second || wasOutside( replacement.first ) )" in check,
+    require('R_ReparseMaterials( parsed, stale, "material quality", released )' in check,
+            "the check hands its stale materials to the shared in-place pass")
+
+    # The pass itself, shared with the automatic PBR switches (AutoPBR.cpp).
+    shared = body(material, "static int R_ReparseMaterials( const std::vector<idMaterial *> &parsed, const idList<idMaterial *> &stale,")
+    sync = shared.index("R_RenderThread_Sync( reason );")
+    require(sync < shared.index("ReparseForQualityInputs()"), "the back end must be idle before stages are rebuilt")
+    require("SetLevelLoadLifetime( replacement.second || wasOutside( replacement.first ) )" in shared,
             "a replacement image inherits the level-load lifetime of what it replaced")
-    purge = check.index("image->PurgeImage();")
-    guard = check.rindex("held.find( image ) == held.end() && image->IsLoaded() && image->IsFileBacked()", 0, purge)
-    require(check.index("material->CollectImages( images );") < guard < purge,
+    purge = shared.index("image->PurgeImage();")
+    guard = shared.rindex("held.find( image ) == held.end() && image->IsLoaded() && image->IsFileBacked()", 0, purge)
+    require(shared.index("material->CollectImages( images );") < guard < purge,
             "an image another parsed material still holds must not be purged")
 
     collect = body(material, "void idMaterial::CollectImages( idList<idImage *> &images ) const {")

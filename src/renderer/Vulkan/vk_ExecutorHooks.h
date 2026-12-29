@@ -37,10 +37,12 @@ static const int VK_EXTRA_PIPELINE_POINTS = 1 << 3;			// point-list topology
 static const int VK_EXTRA_PIPELINE_POST_COMPOSITE = 1 << 4;	// post composite layout (sets 0..6 + set 7 aux)
 
 // VK_Exec_ExtraPipeline kind ranges: vk_PostProcess.cpp 1-31,
-// vk_SceneEffects.cpp 32-63, vk_DebugTools.cpp 64-95, vk_GuiExecutor.cpp 96+
+// vk_SceneEffects.cpp 32-63, vk_DebugTools.cpp 64-95, vk_GuiExecutor.cpp
+// 96-111, vk_SurfaceBuffer.cpp 112+
 static const int VK_EXTRA_KIND_SCENE_BASE = 32;
 static const int VK_EXTRA_KIND_DEBUG_BASE = 64;
 static const int VK_EXTRA_KIND_EXECUTOR_BASE = 96;
+static const int VK_EXTRA_KIND_SURFACE_BASE = 112;
 
 // OpenXR (vk_VRPresentation.cpp): an eye or the virtual screen stands in for
 // the window while a VR frame renders into it, so everything that draws to,
@@ -144,6 +146,8 @@ VkPipeline			VK_Exec_CreateGpuDrivenDepthPipeline( VkShaderModule vertModule,
 							VkShaderModule fragModule, VkPipelineLayout layout,
 							bool colorWriteOff );
 VkFormat			VK_Exec_ActiveDepthFormat( void );
+bool				VK_Exec_SampleActiveDepth( VkImageView &outView, bool &outLowerOrigin,
+							uint32_t &outActiveWidth, uint32_t &outActiveHeight );
 bool				VK_Exec_CaptureConservativeHiZDepth( VkImage dstDepthImage,
 							VkImageView dstAttachView, VkFormat dstFormat,
 							uint32_t dstWidth, uint32_t dstHeight,
@@ -153,7 +157,7 @@ bool				VK_Exec_CaptureViewColor( const viewDef_t *viewDef );
 bool				VK_Exec_DrawFullViewTexture( const viewDef_t *viewDef, VkDescriptorSet imageSet );
 bool				VK_Exec_DrawFullViewTextureCAS( const viewDef_t *viewDef, VkDescriptorSet imageSet,
 							VkShaderModule casFragModule, float sharpness, bool linearInput );
-VkPipeline VK_Exec_ProbeEnvironmentPipeline( bool transparent );
+VkPipeline VK_Exec_ProbeEnvironmentPipeline( bool transparent, bool bentNormals );
 VkPipelineLayout VK_Exec_ProbeEnvironmentPipelineLayout();
 // Source-alpha variants of the interaction pipelines; shadowMode is
 // 0 unshadowed, 1 projected, 2 point, matching vkInterPass_t::shadowMode.
@@ -337,7 +341,7 @@ void				VK_Interactions_SetDrawInteraction( const shaderStage_t *surfaceStage,
 
 // Complete native baked-lighting admission, before HDR framebuffer ownership.
 bool VK_LightGrid_PrepareModern( const viewDef_t *view, const drawSurf_t *surf,
-    idImage *images[3], float params[7][4] );
+    idImage *images[3], float params[10][4] );
 void VK_PBR_PrepareBakedView( const viewDef_t *view );
 bool VK_PBR_BakedViewReady( const viewDef_t *view );
 bool VK_PBR_RetargetBakedView( const viewDef_t *view );
@@ -348,7 +352,7 @@ bool VK_PBR_GridOwned( const viewDef_t *view, const drawSurf_t *surf );
 // The ambient walk visits a PBR surface without authored ambient stages when
 // its environment pass has work: environment light, a diagnostic or a grid.
 bool VK_PBR_EnvironmentVisit( const viewDef_t *view, const drawSurf_t *surf );
-VkPipeline VK_Exec_BakedEnvironmentPipeline( bool probes );
+VkPipeline VK_Exec_BakedEnvironmentPipeline( bool probes, bool bentNormals );
 VkPipelineLayout VK_Exec_BakedEnvironmentPipelineLayout();
 VkDescriptorSet VK_Exec_BakedDescriptor( idImage * const images[3], VkDescriptorSet probes );
 void VK_LightGrid_PrepareModernView( const viewDef_t *view );

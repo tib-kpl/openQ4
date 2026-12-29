@@ -126,10 +126,35 @@ void TestMultiThreadConcurrentStress() {
 	}
 }
 
+#if defined( OPENQ4_FRAME_ARENA_ASAN )
+// What the sanitizer has to know to report a stale or overrunning use.
+void TestSanitizerBounds() {
+	openq4::FrameMemoryArenaPool pool( 8192 );
+	for ( int slot : { 0, 5, openq4::FrameMemoryArenaPool::kMaxWorkerSlots } ) {
+		unsigned char *first = static_cast<unsigned char *>( pool.Alloc( slot, 100 ) );
+		unsigned char *large = static_cast<unsigned char *>( pool.Alloc( slot, 20000 ) );
+		Check( __asan_region_is_poisoned( first, 100 ) == nullptr, "a live allocation must be usable" );
+		Check( __asan_region_is_poisoned( large, 20000 ) == nullptr, "a live allocation in its own block must be usable" );
+		Check( __asan_address_is_poisoned( first + 100 ) != 0, "the byte after an allocation must be reported" );
+		pool.Reset();
+		Check( __asan_address_is_poisoned( first ) != 0 && __asan_address_is_poisoned( first + 99 ) != 0
+			&& __asan_address_is_poisoned( large + 19999 ) != 0, "memory of a finished frame must be reported" );
+		unsigned char *again = static_cast<unsigned char *>( pool.Alloc( slot, 40 ) );
+		Check( again == first, "a reset slab must hand out the same memory" );
+		Check( __asan_region_is_poisoned( again, 40 ) == nullptr && __asan_address_is_poisoned( again + 40 ) != 0,
+			"only the new allocation may be usable" );
+		pool.Reset();
+	}
+}
+#endif
+
 } // namespace
 
 int main() {
 	TestSingleThreadInvariants();
+#if defined( OPENQ4_FRAME_ARENA_ASAN )
+	TestSanitizerBounds();
+#endif
 	TestMultiThreadConcurrentStress();
 	std::printf( "FrameMemoryArenaTest PASS\n" );
 	return 0;

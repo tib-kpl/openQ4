@@ -54,11 +54,18 @@ const int MODERN_CLUSTER_LIGHT_FLAG_PROJ_REPEAT = 1 << 12;
 const int MODERN_CLUSTER_LIGHT_FLAG_FALLOFF_REPEAT = 1 << 13;
 const int MODERN_CLUSTER_LIGHT_FLAG_CORRIDOR_OWNED = 1 << 14;
 const int MODERN_CLUSTER_LIGHT_FLAG_BACKSIDES = 1 << 15;
+const int MODERN_CLUSTER_LIGHT_FLAG_BY_DIRECTION = 1 << 16;	// projection image is a point light's profile
 
 static bool ( *rg_clusteredCorridorOwnedLightFilter )( const viewLight_t * ) = NULL;
 
 void R_ModernClusteredLighting_SetCorridorOwnedLightFilter( bool ( *filter )( const viewLight_t * ) ) {
 	rg_clusteredCorridorOwnedLightFilter = filter;
+}
+
+static bool rg_clusteredLightProfileLookup = false;
+
+void R_ModernClusteredLighting_SetLightProfileLookup( bool ready ) {
+	rg_clusteredLightProfileLookup = ready;
 }
 
 static_assert( RENDERER_CLUSTER_SPECULAR_PROBES_PER_CLUSTER == ADVANCED_LIGHTING_PROBES_PER_CLUSTER,
@@ -1991,6 +1998,10 @@ static const idImage *R_ModernClusteredLighting_FirstStageImage( const viewLight
 }
 
 static const idImage *R_ModernClusteredLighting_ProjectionImageForStage( const viewLight_t *vLight, const shaderStage_t *lightStage ) {
+	const idImage *profileImage = vLight != NULL ? R_LightProfileImage( vLight, rg_clusteredLightProfileLookup ) : NULL;
+	if ( profileImage != NULL ) {
+		return profileImage;
+	}
 	if ( lightStage != NULL && lightStage->texture.image != NULL ) {
 		return lightStage->texture.image;
 	}
@@ -2050,7 +2061,8 @@ static void R_ModernClusteredLighting_LightProjectionForStage( const viewLight_t
 	lightProject[0] = vLight->lightProject[0];
 	lightProject[1] = vLight->lightProject[1];
 	lightProject[2] = vLight->lightProject[2];
-	if ( lightStage == NULL || !lightStage->texture.hasMatrix || vLight->shaderRegisters == NULL ) {
+	if ( lightStage == NULL || !lightStage->texture.hasMatrix || vLight->shaderRegisters == NULL
+			|| R_LightProfileImage( vLight, rg_clusteredLightProfileLookup ) != NULL ) {
 		return;
 	}
 
@@ -2144,6 +2156,9 @@ static void R_ModernClusteredLighting_FillDescriptor( modernClusterLightRecord_t
 	}
 	if ( vLight != NULL && vLight->lightShader != NULL && vLight->lightShader->LightEffectsBackSides() ) {
 		record.flags |= MODERN_CLUSTER_LIGHT_FLAG_BACKSIDES;
+	}
+	if ( vLight != NULL && rg_clusteredLightProfileLookup && R_LightDrawsByDirection( vLight ) ) {
+		record.flags |= MODERN_CLUSTER_LIGHT_FLAG_BY_DIRECTION;
 	}
 	if ( vLight != NULL && rg_clusteredCorridorOwnedLightFilter != NULL && rg_clusteredCorridorOwnedLightFilter( vLight ) ) {
 		record.flags |= MODERN_CLUSTER_LIGHT_FLAG_CORRIDOR_OWNED;

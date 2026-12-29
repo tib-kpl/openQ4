@@ -817,7 +817,7 @@ void RB_DetermineLightScale( void ) {
 	RB_GLESD3_DetermineLightScale();
 }
 
-void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void ( *DrawInteraction )( const drawInteraction_t * ) ) {
+void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void ( *DrawInteraction )( const drawInteraction_t * ), bool ) {
 	( void )surf; ( void )DrawInteraction;
 }
 

@@ -49,6 +49,16 @@ enum vkGpuPhase_t {
 	// HDR display output phases (VK-08)
 	VK_GPU_PHASE_HDR_OUTPUT_REF,		// scene tone-map reference copy for highlight expansion
 	VK_GPU_PHASE_HDR_OUTPUT,			// final HDR10 / scRGB output encode pass
+	// Occlusion culling: the first of each in the frame
+	VK_GPU_PHASE_OCCLUSION_DEPTH,		// making the prepass depth readable, by copy or resolve if need be
+	VK_GPU_PHASE_OCCLUSION_PYRAMID,
+	VK_GPU_PHASE_OCCLUSION_CULL,		// tests against the previous view's pyramid
+	VK_GPU_PHASE_OCCLUSION_RESCUE,		// tests what those left out against this view's
+	// The surface buffer (vk_SurfaceBuffer.cpp)
+	VK_GPU_PHASE_SURFACE_FILL,			// its own pass; the merged one is part of the world depth
+	VK_GPU_PHASE_SURFACE_DEPTH,			// linear depth and its levels
+	VK_GPU_PHASE_SURFACE_OCCLUSION,		// occlusion, history, filter and field
+	VK_GPU_PHASE_SURFACE_REFLECTION,	// scene copy, rays, history, filter and composite
 	VK_GPU_PHASE_COUNT
 };
 bool VK_GpuPhaseTiming_Begin( VkCommandBuffer commandBuffer, vkGpuPhase_t phase );

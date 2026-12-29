@@ -103,6 +103,7 @@ jobs:
             tools/tests/mp_mvd_quota_smoke.py \
             tools/tests/mp_mvd_seek_smoke.py \
             tools/tests/performance_presets_smoke.py \
+            tools/tests/renderer_transparency_batch.py \
             tools/tests/rendering_selection_smoke.py \
             tools/build/android_cross.py \
             tools/build/android_elf.py \
@@ -145,6 +146,7 @@ jobs:
             tools/validation/release_qualification.py \
             tools/validation/run_parallel_commands.py \
             tools/validation/stock_asset_baseline.py \
+            tools/tests/renderer_modern_lit_frame.py \
             tools/tests/renderer_validation_matrix.py \
             tools/tests/aas_compiler_contract.py \
             tools/tests/aas_routing_capacity.py \
@@ -393,6 +395,7 @@ jobs:
             tools/tests/renderer_frame_ownership.py \
             tools/tests/renderer_trisurf_ownership.py \
             tools/tests/renderer_snapshot_copy.py \
+            tools/tests/renderer_occlusion_culling.py \
             tools/tests/renderer_overlap_benchmark_test.py \
             tools/tests/presentation_reference_suite_test.py \
             tools/tests/hdr_postprocess_math.py \
@@ -401,6 +404,7 @@ jobs:
             tools/tests/lexer_input_safety.py \
             tools/tests/lexer_peek_contract.py \
             tools/tests/key_bind_presentation.py \
+            tools/tests/classic_gui_text_autofit.py \
             tools/tests/levelshot_inventory.py \
             tools/tests/linux_arm64_cross_compile.py \
             tools/tests/linux_arm64_ci_coverage.py \
@@ -522,6 +526,7 @@ jobs:
             tools/tests/oob_reply_budget_state.py \
             tools/tests/oob_reply_contract.py \
             tools/tests/network_security.py \
+            tools/tests/media_parser_security.py \
             tools/tests/multiplayer_trust.py \
             tools/tests/untrusted_file_bounds.py \
             tools/tests/openurl_security.py \
@@ -567,6 +572,9 @@ jobs:
             tools/tests/renderer_pbr_materials.py \
             tools/tests/renderer_gles_symbol_closure.py \
             tools/tests/parallax_occlusion_contract.py \
+            tools/tests/light_profile_contract.py \
+            tools/tests/light_profile_reference.py \
+            tools/tests/renderer_light_profiles.py \
             tools/tests/material_constant_registers_contract.py \
             tools/tests/material_quality_reparse_contract.py \
             tools/tests/renderer_gl_window_view_contract.py \
@@ -801,6 +809,7 @@ jobs:
             tools/tests/openxr_vr_wall_clearance_smoke.py \
             tools/tests/openxr_vr_haptics_smoke.py \
             tools/tests/openxr_vr_detection_smoke.py \
+            tools/tests/openxr_vr_surface_buffer_smoke.py \
             tools/tests/openxr_vr_wrist_smoke.py \
             tools/tests/renderer_display_presentation.py \
             tools/tests/renderer_debug_readback.py \
@@ -872,8 +881,13 @@ jobs:
             tools/tests/core09_fast_map_contract.py \
             tools/tests/keyboard_international_contract.py \
             tools/tests/renderer_cinematic_dof.py \
+            tools/tests/renderer_parallel_frontend.py \
+            tools/tests/renderer_point_shadow_split.py \
             tools/tests/renderer_shadow_adaptive_tiers.py \
+            tools/tests/renderer_auto_pbr.py \
             tools/tests/renderer_shadow_vogel_pcf.py \
+            tools/tests/renderer_surface_buffer.py \
+            tools/tests/renderer_surface_buffer_contract.py \
             tools/tests/renderer_vk07_diagnostics_capture.py \
             tools/tests/renderer_vulkan_hdr_combinations.py \
             tools/tests/renderer_vulkan_material_parity.py \
@@ -1085,6 +1099,7 @@ jobs:
           python tools/tests/lexer_input_safety.py
           python tools/tests/lexer_peek_contract.py
           python tools/tests/key_bind_presentation.py
+          python tools/tests/classic_gui_text_autofit.py
           python tools/tests/levelshot_inventory.py
           python tools/tests/linux_arm64_cross_compile.py
           python tools/tests/linux_arm64_ci_coverage.py
@@ -1178,6 +1193,7 @@ jobs:
           python tools/tests/bse_retail_parity.py
           python tools/tests/terrain_effects_contract.py
           python tools/tests/renderer_low_tier_costs.py
+          python tools/tests/renderer_surface_buffer_contract.py
           python tools/tests/mp_lag_compensation_contract.py
           python tools/tests/mp_lag_compensation_state.py
           python tools/tests/mp_predicted_hitscan_state.py
@@ -1200,6 +1216,7 @@ jobs:
           python tools/tests/oob_reply_budget_state.py
           python tools/tests/oob_reply_contract.py
           python tools/tests/network_security.py
+          python tools/tests/media_parser_security.py
           python tools/tests/multiplayer_trust.py
           python tools/tests/untrusted_file_bounds.py
           python tools/tests/openurl_security.py
@@ -1234,6 +1251,7 @@ jobs:
           python tools/tests/renderer_pbr_materials.py
           python tools/tests/renderer_gles_symbol_closure.py
           python tools/tests/parallax_occlusion_contract.py
+          python tools/tests/light_profile_contract.py
           python tools/tests/material_constant_registers_contract.py
           python tools/tests/material_quality_reparse_contract.py
           python tools/tests/renderer_gl_window_view_contract.py

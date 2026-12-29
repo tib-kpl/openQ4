@@ -78,9 +78,10 @@ void R_CalcInteractionFacing( const idRenderEntityLocal *ent, const srfTriangles
 
 	R_GlobalPointToLocal( ent->modelMatrix, light->globalLightOrigin, localLightOrigin );
 
+	const srfCullMemory_t *memory = cullInfo.memory;
 	int numFaces = tri->numIndexes / 3;
 	if ( numFaces <= 0 ) {
-		cullInfo.facing = (byte *) R_StaticAlloc( sizeof( cullInfo.facing[0] ) );
+		cullInfo.facing = memory != NULL ? memory->facing : (byte *) R_StaticAlloc( sizeof( cullInfo.facing[0] ) );
 		cullInfo.facing[ 0 ] = 1;
 		return;
 	}
@@ -89,10 +90,11 @@ void R_CalcInteractionFacing( const idRenderEntityLocal *ent, const srfTriangles
 		R_DeriveFacePlanes( const_cast<srfTriangles_t *>(tri) );
 	}
 
-	cullInfo.facing = (byte *) R_StaticAlloc( ( numFaces + 1 ) * sizeof( cullInfo.facing[0] ) );
+	cullInfo.facing = memory != NULL ? memory->facing : (byte *) R_StaticAlloc( ( numFaces + 1 ) * sizeof( cullInfo.facing[0] ) );
 
 	// calculate back face culling
-	OPENQ4_ALLOC16_SCRATCH( float, planeSide, numFaces );
+	OPENQ4_ALLOC16_SCRATCH( float, planeSideScratch, memory != NULL ? 0 : numFaces );
+	float *planeSide = memory != NULL ? memory->planeSide : planeSideScratch;
 
 	// exact geometric cull against face
 	SIMDProcessor->Dot( planeSide, localLightOrigin, tri->facePlanes, numFaces );
@@ -142,7 +144,8 @@ void R_CalcInteractionCullBits( const idRenderEntityLocal *ent, const srfTriangl
 		return;
 	}
 
-	cullInfo.cullBits = (byte *) R_StaticAlloc( tri->numVerts * sizeof( cullInfo.cullBits[0] ) );
+	const srfCullMemory_t *memory = cullInfo.memory;
+	cullInfo.cullBits = memory != NULL ? memory->cullBits : (byte *) R_StaticAlloc( tri->numVerts * sizeof( cullInfo.cullBits[0] ) );
 
 #if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
 	const rvSilTraceVertT *silTraceVerts = R_GetInteractionSilTraceVerts( tri );
@@ -163,7 +166,8 @@ void R_CalcInteractionCullBits( const idRenderEntityLocal *ent, const srfTriangl
 
 	SIMDProcessor->Memset( cullInfo.cullBits, 0, tri->numVerts * sizeof( cullInfo.cullBits[0] ) );
 
-	OPENQ4_ALLOC16_SCRATCH( float, planeSide, tri->numVerts );
+	OPENQ4_ALLOC16_SCRATCH( float, planeSideScratch, memory != NULL ? 0 : tri->numVerts );
+	float *planeSide = memory != NULL ? memory->planeSide : planeSideScratch;
 
 	for ( i = 0; i < 6; i++ ) {
 		// if completely infront of this clipping plane
@@ -188,6 +192,12 @@ R_FreeInteractionCullInfo
 ================
 */
 void R_FreeInteractionCullInfo( srfCullInfo_t &cullInfo ) {
+	if ( cullInfo.memory != NULL ) {
+		cullInfo.memory = NULL;
+		cullInfo.facing = NULL;
+		cullInfo.cullBits = NULL;
+		return;
+	}
 	if ( cullInfo.facing != NULL ) {
 		R_StaticFree( cullInfo.facing );
 		cullInfo.facing = NULL;

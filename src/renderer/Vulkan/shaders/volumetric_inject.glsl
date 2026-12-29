@@ -5,7 +5,10 @@
 // The pass draws post_fullscreen.vert's covering triangle into the target
 // with a positive viewport, so gl_FragCoord.y counts rows the way the
 // VK_Exec_CopyRender depth capture stores them: bottom-up, like OpenGL.
-// Variants define VOL_SHADOW_PROJECTED or VOL_SHADOW_POINT.
+// Variants define VOL_SHADOW_PROJECTED or VOL_SHADOW_POINT, the latter with
+// VOL_SHADOW_POINT_SPLIT for a light whose movers are in a cube of their own.
+
+#include "light_profile.glsl"
 
 layout(set = 0, binding = 0) uniform sampler2D uDepth;
 layout(set = 1, binding = 0) uniform sampler2D uProjection;
@@ -36,7 +39,8 @@ layout(std140, set = 6, binding = 0) uniform VolumetricBlock {
     vec4 projT;
     vec4 projQ;
     vec4 falloffS;
-    vec4 lightColor;    // rgb stage colour (with fog albedo * fogIntensity in a fog pass)
+    vec4 lightColor;    // rgb stage colour (with fog albedo * fogIntensity in a fog pass),
+                        // w 1 when uProjection is a point light's profile, looked up by direction
     vec4 boundsMin;     // xyz overlap AABB min
     vec4 boundsMax;     // xyz overlap AABB max
 } vol;
@@ -52,7 +56,7 @@ layout(std140, set = 7, binding = 1) uniform VolumetricShadowBlock {
     vec4 depthBias;
     vec4 info;          // x cascade count, y 1 when a second block holds the
                         // global casters (PCSS GLOBAL pass), zw its uv offset
-    vec4 point;         // x far, y bias
+    vec4 point;         // x far, y bias, z bias against the movers cube
     vec4 pointOrigin;   // the origin the cube was rendered from
 } vshadow;
 #endif
@@ -60,6 +64,9 @@ layout(std140, set = 7, binding = 1) uniform VolumetricShadowBlock {
 layout(set = 7, binding = 2) uniform sampler2D shadowRawMap;
 #elif defined(VOL_SHADOW_POINT)
 layout(set = 7, binding = 2) uniform samplerCube shadowRawMap;
+#if defined(VOL_SHADOW_POINT_SPLIT)
+layout(set = 7, binding = 4) uniform samplerCube shadowMoversRawMap;
+#endif
 #endif
 
 layout(location = 0) out vec4 outColor;
@@ -158,6 +165,11 @@ float ShadowVisibility(vec3 p, float viewDepth) {
     if (depth <= 0.0 || depth >= 1.0) {
         return 1.0;
     }
+#if defined(VOL_SHADOW_POINT_SPLIT)
+    if (depth - vshadow.point.z > textureLod(shadowMoversRawMap, v, 0.0).r) {
+        return 0.0;
+    }
+#endif
     return depth - vshadow.point.y <= textureLod(shadowRawMap, v, 0.0).r ? 1.0 : 0.0;
 #elif defined(VOL_SHADOW_RT)
     bool isLocal = vol.lightOrigin.w > 0.5;
@@ -332,6 +344,15 @@ void main() {
         float q = lq0 + t * ldq;
         vec2 projUv = vec2(ls0 + t * lds, lt0 + t * ldt) / q;
         float fall = lf0 + t * ldf;
+        if (vol.lightColor.w > 0.5) {
+            vec3 box = 2.0 * vec3(projUv, fall) - 1.0;
+            float radius = length(box);
+            if (radius >= 1.0) {
+                continue;
+            }
+            projUv = LightProfileImageUV(box);
+            fall = 0.5 + 0.5 * radius;
+        }
         vec3 light = textureLod(uProjection, projUv, 0.0).rgb
             * textureLod(uFalloff, vec2(fall, 0.5), 0.0).rgb;
         if (light.r + light.g + light.b <= 0.0001) {

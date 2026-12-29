@@ -30,6 +30,7 @@ extern	idCVar				bse_maxParticles;
 extern	idCVar				bse_particleListEarlyOut;
 extern	idCVar				bse_particlePrefetch;
 extern	idCVar				bse_parallelEmit;
+extern	idCVar				bse_parallelMinCost;
 
 // Temporary BSE frame counters (spawned/serviced/rendered), reset each StartFrame.
 extern int					bse_frameSpawned;

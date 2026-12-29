@@ -23,6 +23,17 @@ version.
 #include <mutex>
 #include <new>
 
+#if defined( __SANITIZE_ADDRESS__ )
+#define OPENQ4_FRAME_ARENA_ASAN 1
+#elif defined( __has_feature )
+#if __has_feature( address_sanitizer )
+#define OPENQ4_FRAME_ARENA_ASAN 1
+#endif
+#endif
+#if defined( OPENQ4_FRAME_ARENA_ASAN )
+#include <sanitizer/asan_interface.h>
+#endif
+
 namespace openq4 {
 
 #if defined( _MSC_VER )
@@ -39,6 +50,10 @@ namespace openq4 {
 //
 // Memory blocks stay allocated across frames and are rewound in Reset() when
 // the parent frameData_t slot recycles after its consumer finishes.
+//
+// An AddressSanitizer build reports any use of slab memory that is not part of
+// an allocation of the current frame: before it is handed out, past its end,
+// and after the Reset() that ended its life.
 class FrameMemoryArenaPool {
 public:
 	static constexpr int kMaxWorkerSlots = 128;
@@ -68,22 +83,9 @@ public:
 	// Allocates 16-byte-aligned frame memory for the given worker slot.
 	// Caller must validate bytes >= 0 && bytes <= INT_MAX - 16.
 	void *Alloc( int workerSlot, int bytes ) {
-		const int alignedBytes = AlignSize( bytes );
-
-		if ( workerSlot >= 0 && workerSlot < kMaxWorkerSlots ) {
-			WorkerArena &arena = slots_[workerSlot];
-			if ( !arena.touched ) {
-				arena.touched = true;
-				RecordTouchedSlot( workerSlot );
-			}
-			return AllocFromChain( arena.head, arena.alloc, alignedBytes );
-		}
-
-		std::lock_guard<std::mutex> lock( overflowMutex_ );
-		if ( !overflowTouched_.load( std::memory_order_relaxed ) ) {
-			overflowTouched_.store( true, std::memory_order_release );
-		}
-		return AllocFromChain( overflowHead_, overflowAlloc_, alignedBytes );
+		void *buf = AllocAligned( workerSlot, AlignSize( bytes ) );
+		Unpoison( buf, bytes );
+		return buf;
 	}
 
 	// True if data lies within any live allocation handed out this frame.
@@ -151,6 +153,7 @@ public:
 				continue;
 			}
 			for ( Block *b = arena.head; b != nullptr; b = b->next ) {
+				Poison( b->base, b->used );
 				b->used = 0;
 			}
 			arena.alloc = arena.head;
@@ -160,6 +163,7 @@ public:
 
 		if ( overflowTouched_.load( std::memory_order_acquire ) ) {
 			for ( Block *b = overflowHead_; b != nullptr; b = b->next ) {
+				Poison( b->base, b->used );
 				b->used = 0;
 			}
 			overflowAlloc_ = overflowHead_;
@@ -198,6 +202,35 @@ private:
 		bool touched;
 	};
 
+	void *AllocAligned( int workerSlot, int alignedBytes ) {
+		if ( workerSlot >= 0 && workerSlot < kMaxWorkerSlots ) {
+			WorkerArena &arena = slots_[workerSlot];
+			if ( !arena.touched ) {
+				arena.touched = true;
+				RecordTouchedSlot( workerSlot );
+			}
+			return AllocFromChain( arena.head, arena.alloc, alignedBytes );
+		}
+
+		std::lock_guard<std::mutex> lock( overflowMutex_ );
+		if ( !overflowTouched_.load( std::memory_order_relaxed ) ) {
+			overflowTouched_.store( true, std::memory_order_release );
+		}
+		return AllocFromChain( overflowHead_, overflowAlloc_, alignedBytes );
+	}
+
+	static void Poison( [[maybe_unused]] void *data, [[maybe_unused]] int bytes ) {
+#if defined( OPENQ4_FRAME_ARENA_ASAN )
+		__asan_poison_memory_region( data, static_cast<std::size_t>( bytes ) );
+#endif
+	}
+
+	static void Unpoison( [[maybe_unused]] void *data, [[maybe_unused]] int bytes ) {
+#if defined( OPENQ4_FRAME_ARENA_ASAN )
+		__asan_unpoison_memory_region( data, static_cast<std::size_t>( bytes ) );
+#endif
+	}
+
 	static Block *AllocateBlock( int size ) {
 		const std::size_t totalBytes = offsetof( Block, base ) + static_cast<std::size_t>( size );
 		void *raw = ::operator new( totalBytes, std::align_val_t( kAlignment ) );
@@ -205,12 +238,14 @@ private:
 		block->next = nullptr;
 		block->size = size;
 		block->used = 0;
+		Poison( block->base, size );
 		return block;
 	}
 
 	static void FreeChain( Block *head ) {
 		while ( head != nullptr ) {
 			Block *next = head->next;
+			Unpoison( head->base, head->size );
 			::operator delete( head, std::align_val_t( kAlignment ) );
 			head = next;
 		}

@@ -81,6 +81,9 @@ modernLightAtlasReject_t R_ModernLightImageAtlas_Acquire( const idImage *image, 
 // caller controls, after that build and before anything samples the atlas.
 void R_ModernLightImageAtlas_FlushUploads( void );
 
+// The image's texels changed in place: copy it again when it is next acquired.
+void R_ModernLightImageAtlas_Invalidate( const idImage *image );
+
 const char *ModernLightAtlasReject_Name( modernLightAtlasReject_t reject );
 unsigned int R_ModernLightImageAtlas_Texture( void );
 bool R_ModernLightImageAtlas_Ready( void );

@@ -3589,6 +3589,8 @@ bool VK_Device_Init( const renderWindowServices_s *windowServices, uint32_t firs
 	features13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
 	features13.dynamicRendering = VK_TRUE;
 	features13.synchronization2 = VK_TRUE;
+	// Every Vulkan 1.3 device has it; the reflection passes end empty pixels so.
+	features13.shaderTerminateInvocation = VK_TRUE;
 	if ( enableFeatures12 ) {
 		features12.pNext = &features13;
 	}

@@ -334,6 +334,22 @@ static int R_ModernLightImageAtlas_ClaimEntry( void ) {
 
 /*
 ==================
+R_ModernLightImageAtlas_Invalidate
+
+For an image given other texels in place. The texture name and the dimensions
+are how a reload is noticed, and a driver hands a freed name out again.
+==================
+*/
+void R_ModernLightImageAtlas_Invalidate( const idImage *image ) {
+	for ( int i = 0; i < MODERN_LIGHT_ATLAS_MAX_ENTRIES; ++i ) {
+		if ( rg_modernLightAtlasEntries[i].resident && rg_modernLightAtlasEntries[i].image == image ) {
+			rg_modernLightAtlasEntries[i].sourceTexnum = 0;
+		}
+	}
+}
+
+/*
+==================
 R_ModernLightImageAtlas_FlushUploads
 
 Acquire is deliberately CPU-only: it runs from the clustered-light descriptor

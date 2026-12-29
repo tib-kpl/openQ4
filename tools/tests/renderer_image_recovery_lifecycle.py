@@ -17,6 +17,7 @@ static void ShutdownBoundary(const char* name){++shutdownCalls;if(shutdownHook)s
 static bool r_initialRendererDevicePending=false;
 static void R_RenderThread_Shutdown(){} // no render thread in this harness
 static void R_EmissiveFill_ClearCache(){}
+static void R_LightProfiles_Shutdown(){}
 static bool R_RendererRestartError(char* error,int size,const char* reason){idStr::Copynz(error,reason,size);return false;}
 struct {bool isInitialized=true;}glConfig;
 struct Common{void Printf(const char*){ShutdownBoundary("log");}} commonInstance;

@@ -7,22 +7,22 @@
 /*
 ===============================================================================
 
-	Shared CPU/GPU math, conservative Hi-Z pyramid sizing, frustum extraction,
-	and std430-verified buffer layouts for Vulkan GPU-Driven Visibility + Hi-Z
-	Occlusion Culling & Multi-Draw Indirect (REN-16).
+	Maths and buffer layouts of the GPU-driven visibility passes, shared by the
+	Vulkan and OpenGL back ends and mirrored by gpu_cull.comp, hiz_downsample.comp
+	and their OpenGL counterparts.
 
-	Key conservativeness guarantees:
-	- Mip 0 has exact ceil-halved dimensions: W0 = max(1, (W + 1) >> 1),
-	  H0 = max(1, (H + 1) >> 1), and mip (k + 1) has W_{k+1} = (W_k + 1) >> 1.
-	  Therefore every mip-k texel (tx, ty) covers at most a 2x2 block of
-	  mip-(k-1) texels and is the EXACT conservative MAX over full-resolution
-	  pixels [tx << (k+1) .. min(((tx+1) << (k+1)) - 1, W - 1)].
-	- Integer mip selection loops until (tx1 - tx0 <= 1 && ty1 - ty0 <= 1) so
-	  at most 2x2 texels at mip k cover 100% of ANY screen-space bounding rect
-	  at ANY resolution (even, odd, prime, or dynamic-resolution scaled) with
-	  zero log2 rounding drift and zero missed border pixels.
-	- Supports both OpenGL [-1, 1] clip Z (VK_EXT_depth_clip_control) and
-	  Vulkan [0, 1] remapped clip Z via explicit flag bit.
+	The depth pyramid ("Hi-Z") keeps, for blocks of 8x8 pixels and larger, the
+	farthest depth inside the block. A bounding box whose nearest point lies
+	behind that depth in every block it touches is hidden. All rounding goes
+	towards larger rectangles and farther depths.
+
+	- Level 0 has one texel per 8x8 pixels and is a whole number of 16x16 texel
+	  groups wide and high, so each of the five levels halves exactly and one
+	  dispatch builds them all.
+	- Pixels outside the viewport count as the nearest depth: a query stays inside
+	  the viewport, so they must not spoil the blocks along its edge.
+	- Clip-space depth is [-1, 1] in OpenGL and with VK_EXT_depth_clip_control,
+	  and [0, 1] otherwise.
 
 ===============================================================================
 */
@@ -32,14 +32,20 @@
 #include <string.h>
 #include <math.h>
 
-static constexpr uint32_t VK_GPU_DRIVEN_MAX_HIZ_MIPS = 14u;
-static constexpr uint32_t VK_GPU_DRIVEN_HIZ_MIPS_PER_PASS = 5u;
-static constexpr uint32_t VK_GPU_DRIVEN_MAX_HIZ_PASSES = 3u;		// 3 * 5 = 15 >= 14 mips
+static constexpr uint32_t VK_GPU_DRIVEN_HIZ_BASE_SHIFT = 3u;		// a texel of level 0 covers 8x8 pixels
+static constexpr uint32_t VK_GPU_DRIVEN_HIZ_LEVELS = 5u;			// blocks of 8, 16, 32, 64 and 128 pixels
+static constexpr uint32_t VK_GPU_DRIVEN_HIZ_GROUP_TEXELS = 16u;		// level 0 texels per work group side
+static constexpr int32_t VK_GPU_DRIVEN_HIZ_QUERY_TEXELS = 4;		// a query reads the finest level that it spans with this many texels
+static constexpr int32_t VK_GPU_DRIVEN_HIZ_QUERY_LIMIT = 8;			// and gives up beyond this many on the last level
 static constexpr uint32_t VK_GPU_DRIVEN_MAX_EYES = 2u;				// mono/left = 0, right = 1
 static constexpr uint32_t VK_GPU_DRIVEN_MAX_CANDIDATES = 16384u;	// per view/slot
 static constexpr uint32_t VK_GPU_DRIVEN_MAX_BATCHES = 128u;			// per dispatch
 static constexpr uint32_t VK_GPU_DRIVEN_MAX_PASSES_PER_SLOT = 32u;	// depth + clustered + CSM/spot shadows + stereo
 static constexpr uint32_t VK_GPU_DRIVEN_WORKGROUP_SIZE = 64u;
+
+// Bits of the planes that VK_GpuDriven_ExtractFrustumPlanes writes.
+static constexpr uint32_t VK_GPU_DRIVEN_NEAR_PLANE = 1u << 4;
+static constexpr uint32_t VK_GPU_DRIVEN_ALL_PLANES = 0x3fu;
 
 // Candidate flags
 static constexpr uint32_t VK_GPU_DRIVEN_CAND_FLAG_ALLOW_HIZ = 1u << 0;
@@ -71,9 +77,9 @@ static constexpr uint32_t VK_GPU_DRIVEN_STAT_CLUSTERED_HIZ_CULLED = 7u;
 struct vkGpuDrivenCullViewUniforms_t {
 	float		currVP[ 16 ];
 	float		prevVP[ 16 ];
-	float		frustumPlanes[ 6 ][ 4 ];	// outward-or-inward normalized: dot(p.xyz, pos) + p.w >= 0 is INSIDE
-	float		viewportDims[ 4 ];			// [0]=vpW, [1]=vpH, [2]=hizW0, [3]=hizH0
-	float		hizParams[ 4 ];				// [0]=mipCount, [1]=hasHiZ (0/1), [2]=mode (0/1/2), [3]=depthBias
+	float		frustumPlanes[ 6 ][ 4 ];	// normalized: dot( p.xyz, pos ) + p.w >= 0 is inside
+	float		viewportDims[ 4 ];			// [0]=vpW, [1]=vpH, others unused
+	float		hizParams[ 4 ];				// [0]=unused, [1]=hasHiZ (0/1), [2]=mode (0/1/2), [3]=depthBias
 	uint32_t	cullCounts[ 4 ];			// [0]=candidateCount, [1]=batchCount, [2]=viewFlags, [3]=reserved
 };
 static_assert( sizeof( vkGpuDrivenCullViewUniforms_t ) == 272, "vkGpuDrivenCullViewUniforms_t layout mismatch" );
@@ -119,120 +125,48 @@ struct vkGpuDrivenShadowDrawData_t {
 static_assert( sizeof( vkGpuDrivenShadowDrawData_t ) == 96, "vkGpuDrivenShadowDrawData_t layout mismatch" );
 
 struct vkGpuDrivenHiZPush_t {
-	int32_t		srcWidth;
-	int32_t		srcHeight;
-	int32_t		dstWidth;
-	int32_t		dstHeight;
-	int32_t		srcMip;
-	int32_t		flipY;
-	int32_t		vpOffsetX;
-	int32_t		vpOffsetY;
-	int32_t		numOutMips;
+	int32_t		viewWidth;
+	int32_t		viewHeight;
+	int32_t		viewX;						// of the viewport in the depth image
+	int32_t		viewY;
+	int32_t		flipY;						// the depth image stores its rows bottom up
 };
-static_assert( sizeof( vkGpuDrivenHiZPush_t ) == 36, "vkGpuDrivenHiZPush_t layout mismatch" );
+static_assert( sizeof( vkGpuDrivenHiZPush_t ) == 20, "vkGpuDrivenHiZPush_t layout mismatch" );
 
 struct vkGpuDrivenStatsGpu_t {
 	uint32_t	counters[ 8 ];
 };
 static_assert( sizeof( vkGpuDrivenStatsGpu_t ) == 32, "vkGpuDrivenStatsGpu_t layout mismatch" );
 
-struct vkGpuDrivenHiZLevel_t {
-	uint32_t	width;
+struct vkGpuDrivenHiZLayout_t {
+	uint32_t	width;						// of level 0, in texels
 	uint32_t	height;
+	uint32_t	groupsX;
+	uint32_t	groupsY;
 };
 
-// Compute exact ceil-halved conservative Hi-Z mip pyramid dimensions from a
-// viewport of size (vpWidth, vpHeight).
-static inline uint32_t VK_GpuDriven_ComputeHiZMips(
-		uint32_t vpWidth, uint32_t vpHeight,
-		vkGpuDrivenHiZLevel_t outLevels[ VK_GPU_DRIVEN_MAX_HIZ_MIPS ] ) {
-	if ( vpWidth == 0u || vpHeight == 0u || vpWidth > 8192u || vpHeight > 8192u ) {
-		return 0u;
+static inline bool VK_GpuDriven_HiZLayout( uint32_t vpWidth, uint32_t vpHeight, vkGpuDrivenHiZLayout_t &out ) {
+	if ( vpWidth == 0u || vpHeight == 0u || vpWidth > 32768u || vpHeight > 32768u ) {
+		return false;
 	}
-	uint32_t w = ( vpWidth + 1u ) >> 1u;
-	uint32_t h = ( vpHeight + 1u ) >> 1u;
-	if ( w == 0u ) w = 1u;
-	if ( h == 0u ) h = 1u;
-
-	uint32_t count = 0u;
-	while ( count < VK_GPU_DRIVEN_MAX_HIZ_MIPS ) {
-		outLevels[ count ].width = w;
-		outLevels[ count ].height = h;
-		++count;
-		if ( w == 1u && h == 1u ) {
-			break;
-		}
-		w = ( w > 1u ) ? ( ( w + 1u ) >> 1u ) : 1u;
-		h = ( h > 1u ) ? ( ( h + 1u ) >> 1u ) : 1u;
-	}
-	return count;
+	const uint32_t groupPixels = VK_GPU_DRIVEN_HIZ_GROUP_TEXELS << VK_GPU_DRIVEN_HIZ_BASE_SHIFT;
+	out.groupsX = ( vpWidth + groupPixels - 1u ) / groupPixels;
+	out.groupsY = ( vpHeight + groupPixels - 1u ) / groupPixels;
+	out.width = out.groupsX * VK_GPU_DRIVEN_HIZ_GROUP_TEXELS;
+	out.height = out.groupsY * VK_GPU_DRIVEN_HIZ_GROUP_TEXELS;
+	return true;
 }
 
-// Compute Vulkan-standard mip dimensions (floor halving from mip 0 = ceil(vp/2)).
-// NOTE: Standard Vulkan vkCreateImage mip dimensions ALWAYS halve via max(1, dim >> 1) (floor)!
-// Wait: for exact conservative coverage under Vulkan's hardware mip sizing (floor halving),
-// when srcDim is ODD, the last dst texel (dstDim - 1) covers THREE source texels
-// [2*dst, 2*dst+1, 2*dst+2], and mip 0 of size (vpW, vpH) or power-of-two ceiling avoids
-// ANY mismatch with VkImage mip extents!
-//
-// EVEN CLEANER: Allocate the Hi-Z VkImage with mip 0 = NextPow2(ceil(vpW/2))? No — then
-// unused border stays 1.0 (far, conservative!). Wait: check power-of-two sizing!
-// Let W0 = NextPow2( (vpW + 1) >> 1 ), H0 = NextPow2( (vpH + 1) >> 1 )!
-// For 1280x720 -> ceil/2 = 640x360 -> NextPow2 = 1024x512 (or 2560x1440 -> 1280x720 -> 2048x1024).
-// WAIT: with power-of-two W0 x H0:
-//   1. EVERY SINGLE MIP level has exact dimensions W0 >> k, H0 >> k (BOTH floor AND ceil agree 100%!).
-//   2. Every mip k texel (tx, ty) covers the EXACT 2^(k+1) x 2^(k+1) full-res pixel square
-//      [tx << (k+1) .. ((tx+1) << (k+1)) - 1] x [ty << (k+1) .. ((ty+1) << (k+1)) - 1]!
-//   3. Out-of-viewport padded texels in mip 0 are written as 1.0 (far = NEVER occludes!),
-//      so border texels are 100% conservative at EVERY mip level!
-//   4. Mip selection is exact integer shift: tx0 = px0 >> (k+1), tx1 = px1 >> (k+1)
-//      with ZERO odd-dimension drift and ZERO VkImage mip-size discrepancy!
-//
-// That's SO MUCH CLEANER than floor vs ceil mismatch! Let's verify memory cost:
-// 2048x1024 R32F + mips = 2048*1024*4 * 1.33 = 10.6 MiB total (only 2.6 MiB at 720p!).
-static inline uint32_t VK_GpuDriven_NextPow2( uint32_t v ) {
-	if ( v <= 1u ) {
-		return 1u;
-	}
-	--v;
-	v |= v >> 1u;
-	v |= v >> 2u;
-	v |= v >> 4u;
-	v |= v >> 8u;
-	v |= v >> 16u;
-	return v + 1u;
+// What the depth pass of a view pays for a pyramid, with the cull dispatches and
+// the interrupted render pass, and gets back for a triangle it need not draw. In
+// nanoseconds of a GeForce RTX 4060 Laptop, by timestamp. Only their ratio
+// matters: it decides when auto mode leaves the pyramid out.
+static inline float VK_GpuDriven_HiZCost( uint32_t vpWidth, uint32_t vpHeight ) {
+	return 35000.0f + 0.009f * static_cast<float>( vpWidth ) * static_cast<float>( vpHeight );
 }
 
-static inline uint32_t VK_GpuDriven_ComputePow2HiZ(
-		uint32_t vpWidth, uint32_t vpHeight,
-		uint32_t &outW0, uint32_t &outH0,
-		vkGpuDrivenHiZLevel_t outLevels[ VK_GPU_DRIVEN_MAX_HIZ_MIPS ] ) {
-	outW0 = 0u;
-	outH0 = 0u;
-	if ( vpWidth == 0u || vpHeight == 0u || vpWidth > 8192u || vpHeight > 8192u ) {
-		return 0u;
-	}
-	uint32_t w = VK_GpuDriven_NextPow2( ( vpWidth + 1u ) >> 1u );
-	uint32_t h = VK_GpuDriven_NextPow2( ( vpHeight + 1u ) >> 1u );
-	if ( w > 4096u ) w = 4096u;
-	if ( h > 4096u ) h = 4096u;
-	outW0 = w;
-	outH0 = h;
-
-	uint32_t count = 0u;
-	while ( count < VK_GPU_DRIVEN_MAX_HIZ_MIPS ) {
-		if ( outLevels != NULL ) {
-			outLevels[ count ].width = w;
-			outLevels[ count ].height = h;
-		}
-		++count;
-		if ( w == 1u && h == 1u ) {
-			break;
-		}
-		w = ( w > 1u ) ? ( w >> 1u ) : 1u;
-		h = ( h > 1u ) ? ( h >> 1u ) : 1u;
-	}
-	return count;
+static inline float VK_GpuDriven_HiZSaving( uint32_t triangles ) {
+	return 0.3f * static_cast<float>( triangles );
 }
 
 // Extract 6 inward-facing normalized frustum planes (dot(p.xyz, pos) + p.w >= 0 inside)
@@ -280,8 +214,12 @@ static inline void VK_GpuDriven_ExtractFrustumPlanes(
 // Conservative AABB vs 6 inward-facing frustum planes test.
 // Returns true if visible (intersects or inside frustum), false if strictly outside.
 static inline bool VK_GpuDriven_FrustumIntersectsAABB(
-		const float planes[ 6 ][ 4 ], const float bMin[ 3 ], const float bMax[ 3 ] ) {
+		const float planes[ 6 ][ 4 ], const float bMin[ 3 ], const float bMax[ 3 ],
+		uint32_t planeMask = VK_GPU_DRIVEN_ALL_PLANES ) {
 	for ( int p = 0; p < 6; ++p ) {
+		if ( ( planeMask & ( 1u << p ) ) == 0u ) {
+			continue;
+		}
 		const float px = ( planes[ p ][ 0 ] >= 0.0f ) ? bMax[ 0 ] : bMin[ 0 ];
 		const float py = ( planes[ p ][ 1 ] >= 0.0f ) ? bMax[ 1 ] : bMin[ 1 ];
 		const float pz = ( planes[ p ][ 2 ] >= 0.0f ) ? bMax[ 2 ] : bMin[ 2 ];
@@ -292,51 +230,37 @@ static inline bool VK_GpuDriven_FrustumIntersectsAABB(
 	return true;
 }
 
-// Exact integer Hi-Z mip selection and 2x2 texel coordinate computation matching
-// gpu_cull.comp bit-for-bit.
-// Given clamped full-res pixel rect [px0..px1] x [py0..py1] inside [0..vpW-1] x [0..vpH-1],
-// finds the smallest mip k in [0..mipCount-1] where at most 2x2 texels cover the entire rect.
+// The texels of the pyramid that cover the pixels [px0..px1] x [py0..py1] of the
+// viewport. False if the rectangle is too large to be worth reading.
 struct vkGpuDrivenHiZQuery_t {
-	int32_t		mip;
+	int32_t		level;
 	int32_t		tx0;
 	int32_t		ty0;
 	int32_t		tx1;
 	int32_t		ty1;
 };
 
-static inline vkGpuDrivenHiZQuery_t VK_GpuDriven_SelectHiZMip(
-		int32_t px0, int32_t py0, int32_t px1, int32_t py1,
-		int32_t mipCount, uint32_t hizW0, uint32_t hizH0 ) {
-	vkGpuDrivenHiZQuery_t q;
-	q.mip = 0;
-	q.tx0 = px0 >> 1;
-	q.ty0 = py0 >> 1;
-	q.tx1 = px1 >> 1;
-	q.ty1 = py1 >> 1;
-
-	while ( q.mip + 1 < mipCount && ( ( q.tx1 - q.tx0 ) > 1 || ( q.ty1 - q.ty0 ) > 1 ) ) {
+static inline bool VK_GpuDriven_SelectHiZLevel(
+		int32_t px0, int32_t py0, int32_t px1, int32_t py1, vkGpuDrivenHiZQuery_t &q ) {
+	q.level = 0;
+	q.tx0 = px0 >> VK_GPU_DRIVEN_HIZ_BASE_SHIFT;
+	q.ty0 = py0 >> VK_GPU_DRIVEN_HIZ_BASE_SHIFT;
+	q.tx1 = px1 >> VK_GPU_DRIVEN_HIZ_BASE_SHIFT;
+	q.ty1 = py1 >> VK_GPU_DRIVEN_HIZ_BASE_SHIFT;
+	while ( q.level + 1 < static_cast<int32_t>( VK_GPU_DRIVEN_HIZ_LEVELS )
+			&& ( q.tx1 - q.tx0 >= VK_GPU_DRIVEN_HIZ_QUERY_TEXELS || q.ty1 - q.ty0 >= VK_GPU_DRIVEN_HIZ_QUERY_TEXELS ) ) {
 		q.tx0 >>= 1;
 		q.ty0 >>= 1;
 		q.tx1 >>= 1;
 		q.ty1 >>= 1;
-		++q.mip;
+		++q.level;
 	}
-
-	const int32_t mipW = static_cast<int32_t>( ( hizW0 >> q.mip ) > 0u ? ( hizW0 >> q.mip ) : 1u );
-	const int32_t mipH = static_cast<int32_t>( ( hizH0 >> q.mip ) > 0u ? ( hizH0 >> q.mip ) : 1u );
-	if ( q.tx0 < 0 ) q.tx0 = 0;
-	if ( q.ty0 < 0 ) q.ty0 = 0;
-	if ( q.tx1 >= mipW ) q.tx1 = mipW - 1;
-	if ( q.ty1 >= mipH ) q.ty1 = mipH - 1;
-	if ( q.tx0 > q.tx1 ) q.tx0 = q.tx1;
-	if ( q.ty0 > q.ty1 ) q.ty0 = q.ty1;
-	return q;
+	return q.tx1 - q.tx0 < VK_GPU_DRIVEN_HIZ_QUERY_LIMIT && q.ty1 - q.ty0 < VK_GPU_DRIVEN_HIZ_QUERY_LIMIT;
 }
 
-// Project a world-space AABB into full-res screen pixel rect [px0..px1] x [py0..py1]
-// in canonical top-left Vulkan coordinates (x: 0..vpW-1 left->right, y: 0..vpH-1 top->bottom
-// matching negative-height viewport where ndc.y = +1 maps to y = 0 and ndc.y = -1 maps to y = vpH).
-// Returns false if the box crosses the near plane or leaves screen bounds (treat as VISIBLE!).
+// Project a world-space AABB into the pixels [px0..px1] x [py0..py1] of the
+// viewport, counted from its top left corner. Returns false for a box that
+// crosses the near plane or lies off the screen: it counts as visible.
 static inline bool VK_GpuDriven_ProjectAABBToHiZRect(
 		const float vp[ 16 ], bool clipZeroToOne,
 		const float bMin[ 3 ], const float bMax[ 3 ],
@@ -368,8 +292,6 @@ static inline bool VK_GpuDriven_ProjectAABBToHiZRect(
 		const float ndcX = cx * invW;
 		const float ndcY = cy * invW;
 		const float ndcZ = cz * invW;
-		// Canonical Vulkan negative-height viewport: ndc.x in [-1,1] -> [0, vpW],
-		// ndc.y in [+1,-1] -> [0, vpH] (top-to-bottom in Vulkan image coordinates).
 		const float sx = ( ndcX * 0.5f + 0.5f ) * static_cast<float>( vpW );
 		const float sy = ( 0.5f - ndcY * 0.5f ) * static_cast<float>( vpH );
 		const float sz = clipZeroToOne ? ndcZ : ( ndcZ * 0.5f + 0.5f );
@@ -380,8 +302,7 @@ static inline bool VK_GpuDriven_ProjectAABBToHiZRect(
 		if ( sz < minZ ) minZ = sz;
 	}
 
-	// If any part of the box fell off-screen in prevVP, treat as visible so newly
-	// frustum-entering geometry on rapid camera turns is NEVER culled in Phase 1.
+	// The pyramid knows nothing about a box that was off the screen.
 	if ( maxX < 0.0f || minX >= static_cast<float>( vpW )
 			|| maxY < 0.0f || minY >= static_cast<float>( vpH ) ) {
 		return false;
@@ -411,8 +332,7 @@ static inline bool VK_GpuDriven_ProjectAABBToHiZRect(
 	return true;
 }
 
-// Compute a conservative world-space AABB from a local-space AABB and column-major
-// 4x4 model matrix (Arvo's fast O(1) method).
+// World-space AABB of a transformed local AABB (column-major model matrix).
 static inline void VK_GpuDriven_TransformBounds(
 		const float modelMatrix[ 16 ],
 		const float localMin[ 3 ], const float localMax[ 3 ],

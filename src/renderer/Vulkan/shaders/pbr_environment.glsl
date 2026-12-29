@@ -40,6 +40,32 @@ vec3 PBREnvironmentWorld(vec3 objectDirection) {
         dot(inter.lightProjectionQ.xyz, objectDirection)));
 }
 
+// Set when the occlusion field (PBRScreenAO) also holds a world-space bent
+// normal. A pipeline constant, so that a view without them runs a program that
+// does not contain them.
+layout(constant_id = 0) const bool kBentNormals = false;
+
+// Where the least occluded light of the pixel comes from.
+vec3 PBRBentNormal(vec3 n, int dataFlags) {
+    if (!kBentNormals) {
+        return n;
+    }
+    ivec2 texel = ivec2(gl_FragCoord.xy);
+    if ((dataFlags & 64) != 0) {
+        texel.y = textureSize(specularTableMap, 0).y - 1 - texel.y;
+    }
+    vec4 field = texelFetch(specularTableMap, texel, 0);
+    if (field.b < 0.5 || field.a > 1.5) {
+        return n;
+    }
+    vec2 oct = vec2(field.b - 1.0, field.a) * 2.0 - 1.0;
+    vec3 bent = vec3(oct, 1.0 - abs(oct.x) - abs(oct.y));
+    float fold = max(-bent.z, 0.0);
+    bent.x += bent.x >= 0.0 ? -fold : fold;
+    bent.y += bent.y >= 0.0 ? -fold : fold;
+    return SafeNormalize(bent);
+}
+
 #ifdef PBR_AUTHORED_PROBES
 #include "pbr_probes.glsl"
 #endif
@@ -52,6 +78,7 @@ vec3 EvaluateBakedClassic() {
     vec3 tangentNormal = SafeNormalize(texture(bumpMap, vBumpTexCoord).agb * 2.0 - 1.0);
     mat3 basis = mat3(SafeNormalize(vPBRTangent0), SafeNormalize(vPBRTangent1), SafeNormalize(vPBRNormal));
     vec3 n = PBREnvironmentWorld(SafeNormalize(basis * tangentNormal));
+    n = PBRBentNormal(n, int(pc.c.x + 0.5));
     vec4 baked = ModernBakedIrradiance(vLightProjectionTexCoord.xyw, n, false);
     return ModernBakedClamp(texture(diffuseMap, vDiffuseTexCoord).rgb
         * inter.diffuseColor.rgb * vVertexColor * baked.rgb, baked.w);
@@ -102,7 +129,11 @@ vec3 EvaluatePBREnvironment() {
     vec3 n = PBREnvironmentWorld(objectNormal);
     vec3 v = PBREnvironmentWorld(vViewVector);
     float NoV = clamp(dot(n, v), 0.0, 1.0);
-    vec3 reflection = reflect(-v, n);
+    // Diffuse light arrives around the bent normal; a rough reflection is wide
+    // enough to lean the same way.
+    vec3 ambientNormal = PBRBentNormal(n, flags);
+    vec3 reflection = kBentNormals
+        ? reflect(-v, SafeNormalize(mix(n, ambientNormal, roughness * roughness))) : reflect(-v, n);
     float lod = roughness * 6.0;
     int low = int(floor(lod));
     // The analytic studio environment lights only the laboratory
@@ -110,15 +141,16 @@ vec3 EvaluatePBREnvironment() {
     // takes its environment from authored probes and baked light grids.
     vec3 prefiltered = mix(PBREnvironmentLevel(8, reflection, low),
         PBREnvironmentLevel(8, reflection, min(low + 1, 6)), fract(lod)) * pc.b.y;
-    vec3 octNormal = n / max(abs(n.x) + abs(n.y) + abs(n.z), 1.0e-6);
+    vec3 octNormal = ambientNormal
+        / max(abs(ambientNormal.x) + abs(ambientNormal.y) + abs(ambientNormal.z), 1.0e-6);
     vec2 oct = octNormal.xy;
-    if (n.z < 0.0) {
+    if (ambientNormal.z < 0.0) {
         oct = (1.0 - abs(octNormal.yx))
-            * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+            * vec2(ambientNormal.x >= 0.0 ? 1.0 : -1.0, ambientNormal.y >= 0.0 ? 1.0 : -1.0);
     }
     vec3 irradiance = PBREnvironmentTile(54 + 8, oct * 0.5 + 0.5, 32.0) * pc.b.y;
 #ifdef PBR_AUTHORED_PROBES
-    PBRProbeBlend(vLightProjectionTexCoord.xyw, reflection, n, roughness, prefiltered, irradiance);
+    PBRProbeBlend(vLightProjectionTexCoord.xyw, reflection, ambientNormal, roughness, prefiltered, irradiance);
 #endif
     vec2 brdf = PBREnvironmentTile(63, vec2(NoV, roughness), 128.0).rg;
     vec3 f0 = mix(vec3(0.04), albedo, metallic);
@@ -134,14 +166,31 @@ vec3 EvaluatePBREnvironment() {
     vec3 diffuse = (1.0 - fresnel) * diffuseColor * irradiance * diffuseAO;
     vec3 specular = prefiltered * (f0 * brdf.x + brdf.y)
         * PBREnergyCompensationColor(f0, brdf.x + brdf.y) * specularAO;
+#ifndef VK_PBR_BLEND_LAYER
+    if ((flags & 8192) != 0) {
+        specular *= inter.flatDiffuseParams.x;
+    }
+#endif
 #ifdef PBR_BAKED_LIGHTGRID
     // PBR shades in linear light whether the draw accumulates the laboratory
     // linear scene or encodes into the display-referred frame, so it always
     // decodes the display-encoded atlas texels.
-    vec4 baked = ModernBakedIrradiance(vLightProjectionTexCoord.xyw, n, true);
+    vec4 baked = ModernBakedIrradiance(vLightProjectionTexCoord.xyw, ambientNormal, true);
     diffuse = ModernBakedClamp((1.0 - fresnel) * diffuseColor
         * baked.rgb * diffuseAO * vertexTint, baked.w);
-    return PBRDisplayOutput(diffuse + specular * pc.c.z * vertexTint);
+    vec3 mirrored = specular * pc.c.z;
+#ifndef VK_PBR_BLEND_LAYER
+    if ((flags & 8192) != 0) {
+        // Where no probe covers the surface, the grid's irradiance is what its
+        // surroundings look like; the kernel takes E, the grid stores E / pi.
+        mirrored = max(mirrored, ModernBakedClamp(PBRAutoSurroundings(f0, PBRShadingNoV(NoV), roughness, ao)
+            * baked.rgb * 3.14159265, baked.w));
+    }
+#endif
+    // The weight splits the whole additive contribution, so a reflection is
+    // counted once at the seam.
+    return PBRDisplayOutput(diffuse + mirrored * vertexTint)
+        * ModernBakedPortalWeight(vLightProjectionTexCoord.xyw);
 #else
     return PBRDisplayOutput((diffuse + specular) * pc.c.z * vertexTint);
 #endif

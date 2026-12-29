@@ -1752,6 +1752,19 @@ void idMD5Mesh::SkinPreparedSurface( md5MeshSkinWork_t &work ) const {
 		R_DeriveTangents( tri, false );
 	}
 
+	// The planes of a drawn surface that still lacks its tangents come with those.
+	if ( work.deriveFacePlanes && !tri->facePlanesCalculated
+			&& ( work.shadowOnly || tri->tangentsCalculated || work.gpuSkinningContractAttached ) ) {
+		R_DeriveFacePlanes( tri );
+	}
+
+	if ( work.ambientStream != NULL && tri->tangentsCalculated ) {
+		SIMDProcessor->Memcpy( work.ambientStream, tri->verts, tri->numVerts * static_cast<int>( sizeof( tri->verts[0] ) ) );
+	}
+	if ( work.shadowStream != NULL ) {
+		SIMDProcessor->CreateVertexProgramShadowCache( &work.shadowStream->xyz, tri->verts, tri->numVerts );
+	}
+
 	if ( work.backTri != NULL ) {
 		srfTriangles_t *backTri = work.backTri;
 		backTri->bounds = tri->bounds;
@@ -2871,16 +2884,29 @@ idRenderModel *idRenderModelMD5::InstantiateDynamicModelInternal( const struct r
 
 /*
 ====================
+idRenderModelMD5::NumMeshVerts
+====================
+*/
+int idRenderModelMD5::NumMeshVerts( void ) const {
+	int numVerts = 0;
+	for ( int i = 0; i < meshes.Num(); ++i ) {
+		numVerts += meshes[i].NumVerts();
+	}
+	return numVerts;
+}
+
+/*
+====================
 idRenderModelMD5::PrepareParallelSurfaces
 
 Main-thread surface allocation, LOD check, temporal history capture, and GPU
 skinning contract setup for parallel MD5 skinning (CORE-15 / REN-31).
 entJoints already holds transformedJoints (when gpuJointPaletteReady) or
-ent->joints.
+ent->joints. shadowOnly asks for what InstantiateShadowDynamicModel makes.
 ====================
 */
 bool idRenderModelMD5::PrepareParallelSurfaces( const struct renderEntity_s *ent, const struct viewEntity_s *vEnt,
-		const idJointMat *entJoints, bool gpuJointPaletteReady, idRenderModelStatic *staticModel,
+		const idJointMat *entJoints, bool gpuJointPaletteReady, bool shadowOnly, idRenderModelStatic *staticModel,
 		idList<md5MeshSkinWork_t> &outMeshWork ) {
 	if ( ent == NULL || entJoints == NULL || staticModel == NULL ) {
 		return false;
@@ -2890,6 +2916,7 @@ bool idRenderModelMD5::PrepareParallelSurfaces( const struct renderEntity_s *ent
 	staticModel->bounds.Clear();
 
 	const bool useNewSkinning = r_useNewSkinning.GetBool();
+	const bool calculateTangents = !shadowOnly;
 	const bool useFastSkinning = r_useFastSkinning.GetBool();
 	const bool deriveBiTangents = r_deriveBiTangents.GetBool();
 	const bool useDeferredTangents = r_useDeferredTangents.GetBool();
@@ -2934,7 +2961,7 @@ bool idRenderModelMD5::PrepareParallelSurfaces( const struct renderEntity_s *ent
 		gpuSkinningSurface_t gpuSkinningSurface;
 		const bool hasGpuSkinningContract = ( surf->geometry != NULL
 			&& R_GpuSkinning_GetSurface( surf->geometry, gpuSkinningSurface ) );
-		const bool needsSkin = ( surf->geometry != NULL && !surf->geometry->tangentsCalculated && !hasGpuSkinningContract )
+		const bool needsSkin = ( !shadowOnly && surf->geometry != NULL && !surf->geometry->tangentsCalculated && !hasGpuSkinningContract )
 			|| mesh->UpdateLod( ent, vEnt, surf );
 
 		srfTriangles_t *frontTri = NULL;
@@ -3012,7 +3039,7 @@ bool idRenderModelMD5::PrepareParallelSurfaces( const struct renderEntity_s *ent
 			// pre-allocate facePlanes on the main thread when needed.
 			const bool willComputeTangentsInSkin = !useLegacySkinScale && !gpuContractAttached
 				&& mesh->scaledBaseVectors != NULL && mesh->weights != NULL
-				&& useNewSkinning && mesh->baseVectors != NULL;
+				&& useNewSkinning && calculateTangents && mesh->baseVectors != NULL;
 			if ( !willComputeTangentsInSkin && !useDeferredTangents && !gpuContractAttached
 					&& tri->dominantTris == NULL && tri->facePlanes == NULL && tri->numIndexes > 0 ) {
 				R_AllocStaticTriSurfPlanes( tri, tri->numIndexes );
@@ -3061,7 +3088,14 @@ bool idRenderModelMD5::PrepareParallelSurfaces( const struct renderEntity_s *ent
 			work.entJoints = entJoints;
 			work.tri = frontTri;
 			work.backTri = backTri;
-			work.calculateTangents = true;
+			work.shader = mesh->shader;
+			work.deriveFacePlanes = false;
+			work.shadowOnly = shadowOnly;
+			work.ambientStream = NULL;
+			work.shadowStream = NULL;
+			work.ambientStreamOffset = -1;
+			work.shadowStreamOffset = -1;
+			work.calculateTangents = calculateTangents;
 			work.gpuSkinningContractAttached = gpuContractAttached;
 			work.useNewSkinning = useNewSkinning;
 			work.useFastSkinning = useFastSkinning;

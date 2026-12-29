@@ -260,7 +260,7 @@ def test_cpu_diffuse_gate_preserves_alpha_layers_and_excludes_view_weapons():
         interactions,
         "void RB_CreateSingleDrawInteractionsFiltered( const drawSurf_t *surf, "
         "void (*DrawInteraction)(const drawInteraction_t *), "
-        "drawInteractionStageFilter_t StageFilter )",
+        "drawInteractionStageFilter_t StageFilter, bool profileByDirection )",
     )
     diffuse_at = interaction_body.find("case SL_DIFFUSE:")
     apply_at = interaction_body.find("RB_ApplyFlatDiffuseStage(")

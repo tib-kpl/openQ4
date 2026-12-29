@@ -195,6 +195,7 @@ typedef struct srfTriangles_s {
 	bool						didSilPremultiply;
 	bool						tempAmbientCache;
 	int							tempAmbientCacheFrame;
+	int							tempShadowCacheFrame;	// frame whose temporary memory holds shadowCache, 0 = it lasts
 	int							deformedFrame;
 #ifdef _DEBUG
 	char						description[64];

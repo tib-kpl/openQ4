@@ -25,6 +25,7 @@ enum {
 	RB_VOL_PROGRAM_UNSHADOWED,
 	RB_VOL_PROGRAM_PROJECTED,
 	RB_VOL_PROGRAM_POINT,
+	RB_VOL_PROGRAM_POINT_SPLIT,
 	RB_VOL_PROGRAM_COMPOSITE,
 	RB_VOL_PROGRAM_COUNT
 };
@@ -35,6 +36,7 @@ enum {
 	RB_VOL_U_FALLOFF,
 	RB_VOL_U_SHADOW_MAP,
 	RB_VOL_U_POINT_SHADOW_MAP,
+	RB_VOL_U_POINT_SHADOW_MOVERS_MAP,
 	RB_VOL_U_SCATTER,
 	RB_VOL_U_CLIP_TO_WORLD,
 	RB_VOL_U_EYE,
@@ -74,7 +76,7 @@ enum {
 };
 
 static const char *const rbVolumetricUniformNames[RB_VOL_UNIFORM_COUNT] = {
-	"uDepth", "uProjection", "uFalloff", "uShadowMap", "uPointShadowMap", "uScatter",
+	"uDepth", "uProjection", "uFalloff", "uShadowMap", "uPointShadowMap", "uPointShadowMoversMap", "uScatter",
 	"uClipToWorld", "uEye", "uViewForward", "uDepthRow", "uRayScale", "uTargetInfo", "uSceneInfo",
 	"uParams0", "uParams1", "uParams2",
 	"uFogProjS", "uFogProjT", "uFogProjQ", "uFogFalloffS", "uFogPlane", "uFogEdgeFade", "uFlags",
@@ -173,7 +175,10 @@ static const char *rbVolumetricInjectSource =
 	"uniform float uShadowCascadeCount;\n"
 	"#elif defined( VOL_SHADOW_POINT )\n"
 	"uniform samplerCube uPointShadowMap;\n"
-	"uniform vec4 uPointShadow;\n"	// far, bias, depth mode (1 raw red, 0 packed rg)
+	"uniform vec4 uPointShadow;\n"	// far, bias, depth mode (1 raw red, 0 packed rg), movers bias
+	"#if defined( VOL_SHADOW_POINT_SPLIT )\n"
+	"uniform samplerCube uPointShadowMoversMap;\n"
+	"#endif\n"
 	"#endif\n"
 	"uniform mat4 uClipToWorld;\n"
 	"uniform vec4 uEye;\n"
@@ -194,7 +199,7 @@ static const char *rbVolumetricInjectSource =
 	"uniform vec4 uProjT;\n"
 	"uniform vec4 uProjQ;\n"
 	"uniform vec4 uFalloffS;\n"
-	"uniform vec4 uLightColor;\n"
+	"uniform vec4 uLightColor;\n"	// w: 1 when uProjection is a point light's profile, looked up by direction
 	"uniform vec4 uBoundsMin;\n"
 	"uniform vec4 uBoundsMax;\n"
 	"float VolumeNoise( vec2 p ) {\n"
@@ -250,6 +255,9 @@ static const char *rbVolumetricInjectSource =
 	"	vec3 v = p - uLightOrigin.xyz;\n"
 	"	float depth = length( v ) / uPointShadow.x;\n"
 	"	if ( depth <= 0.0 || depth >= 1.0 ) return 1.0;\n"
+	"#if defined( VOL_SHADOW_POINT_SPLIT )\n"
+	"	if ( depth - uPointShadow.w > textureLod( uPointShadowMoversMap, v, 0.0 ).r ) return 0.0;\n"
+	"#endif\n"
 	"	vec4 encoded = textureLod( uPointShadowMap, v, 0.0 );\n"
 	"	float stored = uPointShadow.z > 0.5 ? encoded.r : encoded.r + encoded.g * ( 1.0 / 255.0 );\n"
 	"	return depth - uPointShadow.y <= stored ? 1.0 : 0.0;\n"
@@ -342,6 +350,17 @@ static const char *rbVolumetricInjectSource =
 	"		float q = lq0 + t * ldq;\n"
 	"		vec2 projUv = vec2( ls0 + t * lds, lt0 + t * ldt ) / q;\n"
 	"		float fall = lf0 + t * ldf;\n"
+	"		if ( uLightColor.w > 0.5 ) {\n"
+	"			vec3 box = 2.0 * vec3( projUv, fall ) - 1.0;\n"
+	"			float radius = length( box );\n"
+	"			if ( radius >= 1.0 ) {\n"
+	"				continue;\n"
+	"			}\n"
+	"			float around = ( box.x != 0.0 || box.y != 0.0 ) ? atan( box.y, box.x ) : 0.0;\n"
+	"			vec2 angles = vec2( around * 0.15915494309 + 0.5, atan( length( box.xy ), -box.z ) * 0.31830988618 );\n"
+	"			projUv = angles * 0.99609375 + 0.001953125;\n"
+	"			fall = 0.5 + 0.5 * radius;\n"
+	"		}\n"
 	"		vec3 light = textureLod( uProjection, projUv, 0.0 ).rgb * textureLod( uFalloff, vec2( fall, 0.5 ), 0.0 ).rgb;\n"
 	"		if ( light.r + light.g + light.b <= 0.0001 ) continue;\n"
 	"		vec3 p = uEye.xyz + dir * t;\n"
@@ -506,12 +525,14 @@ static const rbVolumetricProgram_t *RB_Volumetric_Program( int index ) {
 	}
 	static const char *const names[RB_VOL_PROGRAM_COUNT] = {
 		"builtin/volumetric_inject", "builtin/volumetric_inject_projected",
-		"builtin/volumetric_inject_point", "builtin/volumetric_composite"
+		"builtin/volumetric_inject_point", "builtin/volumetric_inject_point_split",
+		"builtin/volumetric_composite"
 	};
 	static const char *const defines[RB_VOL_PROGRAM_COUNT] = {
 		"#version 130\n",
 		"#version 130\n#define VOL_SHADOW_PROJECTED 1\n",
 		"#version 130\n#define VOL_SHADOW_POINT 1\n",
+		"#version 130\n#define VOL_SHADOW_POINT 1\n#define VOL_SHADOW_POINT_SPLIT 1\n",
 		"#version 130\n"
 	};
 	const char *body = index == RB_VOL_PROGRAM_COMPOSITE ? rbVolumetricCompositeSource : rbVolumetricInjectSource;
@@ -601,6 +622,9 @@ static const rbVolumetricProgram_t *RB_Volumetric_Program( int index ) {
 	}
 	if ( program.uniforms[RB_VOL_U_POINT_SHADOW_MAP] >= 0 ) {
 		glUniform1iARB( program.uniforms[RB_VOL_U_POINT_SHADOW_MAP], 3 );
+	}
+	if ( program.uniforms[RB_VOL_U_POINT_SHADOW_MOVERS_MAP] >= 0 ) {
+		glUniform1iARB( program.uniforms[RB_VOL_U_POINT_SHADOW_MOVERS_MAP], 4 );
 	}
 	glUseProgramObjectARB( 0 );
 	program.failed = false;
@@ -932,7 +956,7 @@ static void RB_Volumetric_DrawStages( const rbVolumetricProgram_t *program, cons
 	for ( int i = 0; i < record.stageCount; i++ ) {
 		const volumetricLightStage_t &stage = record.stages[i];
 		const float color[4] = { stage.color[0] * colorScale[0], stage.color[1] * colorScale[1],
-			stage.color[2] * colorScale[2], 1.0f };
+			stage.color[2] * colorScale[2], stage.color[3] };
 		const float flags[4] = { fogExtinction, stage.hasMatrix ? 1.0f : 0.0f, 0.0f, 0.0f };
 		RB_Volumetric_BindTexture( 1, stage.image );
 		RB_Volumetric_Uniform4( program, RB_VOL_U_PROJECT_S, stage.projectS );
@@ -1023,9 +1047,12 @@ void RB_Volumetric_GL_InjectLight( const viewLight_t *vLight, const volumetricSh
 		return;
 	}
 
-	const int programIndex = kind == VOLUMETRIC_SHADOW_PROJECTED ? RB_VOL_PROGRAM_PROJECTED : RB_VOL_PROGRAM_POINT;
+	const bool pointSplit = kind == VOLUMETRIC_SHADOW_POINT_SPLIT;
+	const int programIndex = kind == VOLUMETRIC_SHADOW_PROJECTED ? RB_VOL_PROGRAM_PROJECTED
+		: ( pointSplit ? RB_VOL_PROGRAM_POINT_SPLIT : RB_VOL_PROGRAM_POINT );
 	const rbVolumetricProgram_t *program = RB_Volumetric_Program( programIndex );
-	if ( program == NULL || shadow == NULL || shadow->image == NULL ) {
+	if ( program == NULL || shadow == NULL || shadow->image == NULL
+			|| ( pointSplit && shadow->pointMoversImage == NULL ) ) {
 		R_Volumetric_CountOutcome( state.stats, VOLUMETRIC_LIGHT_SKIPPED_FAILED );
 		return;
 	}
@@ -1063,12 +1090,17 @@ void RB_Volumetric_GL_InjectLight( const viewLight_t *vLight, const volumetricSh
 	// The shadow map is sampled raw: compare mode off for the pass, then
 	// restored as the receivers bound it, since the translucent receivers of
 	// this light still read it.
-	GLint savedCompare = GL_NONE;
-	GLint savedMinFilter = GL_NEAREST;
-	GLint savedMagFilter = GL_NEAREST;
-	const GLenum shadowTarget = kind == VOLUMETRIC_SHADOW_POINT ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
+	// A split point light has a second map, its movers cube, on the next unit.
+	idImage *const shadowImages[2] = { shadow->image, shadow->pointMoversImage };
+	const int shadowImageCount = pointSplit ? 2 : 1;
+	GLint savedCompare[2] = { GL_NONE, GL_NONE };
+	GLint savedMinFilter[2] = { GL_NEAREST, GL_NEAREST };
+	GLint savedMagFilter[2] = { GL_NEAREST, GL_NEAREST };
+	const GLenum shadowTarget = kind == VOLUMETRIC_SHADOW_PROJECTED ? GL_TEXTURE_2D : GL_TEXTURE_CUBE_MAP;
 	bool usedRawDepthSampler = false;
-	RB_Volumetric_BindTexture( 3, shadow->image );
+	for ( int i = shadowImageCount - 1; i >= 0; i-- ) {
+		RB_Volumetric_BindTexture( 3 + i, shadowImages[i] );
+	}
 	if ( glGenSamplers != NULL && glSamplerParameteri != NULL && glBindSampler != NULL ) {
 		if ( rbVolumetricRawDepthSampler == 0 || rbVolumetricRawDepthSamplerGen != tr.glContextGeneration ) {
 			rbVolumetricRawDepthSampler = 0;
@@ -1085,15 +1117,20 @@ void RB_Volumetric_GL_InjectLight( const viewLight_t *vLight, const volumetricSh
 		}
 	}
 	if ( rbVolumetricRawDepthSampler != 0 && rbVolumetricRawDepthSamplerGen == tr.glContextGeneration ) {
-		glBindSampler( 3, rbVolumetricRawDepthSampler );
+		for ( int i = 0; i < shadowImageCount; i++ ) {
+			glBindSampler( 3 + i, rbVolumetricRawDepthSampler );
+		}
 		usedRawDepthSampler = true;
 	} else {
-		glGetTexParameteriv( shadowTarget, GL_TEXTURE_COMPARE_MODE, &savedCompare );
-		glGetTexParameteriv( shadowTarget, GL_TEXTURE_MIN_FILTER, &savedMinFilter );
-		glGetTexParameteriv( shadowTarget, GL_TEXTURE_MAG_FILTER, &savedMagFilter );
-		glTexParameteri( shadowTarget, GL_TEXTURE_COMPARE_MODE, GL_NONE );
-		glTexParameteri( shadowTarget, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
-		glTexParameteri( shadowTarget, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+		for ( int i = shadowImageCount - 1; i >= 0; i-- ) {
+			RB_Volumetric_BindTexture( 3 + i, shadowImages[i] );
+			glGetTexParameteriv( shadowTarget, GL_TEXTURE_COMPARE_MODE, &savedCompare[i] );
+			glGetTexParameteriv( shadowTarget, GL_TEXTURE_MIN_FILTER, &savedMinFilter[i] );
+			glGetTexParameteriv( shadowTarget, GL_TEXTURE_MAG_FILTER, &savedMagFilter[i] );
+			glTexParameteri( shadowTarget, GL_TEXTURE_COMPARE_MODE, GL_NONE );
+			glTexParameteri( shadowTarget, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+			glTexParameteri( shadowTarget, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+		}
 	}
 	if ( kind == VOLUMETRIC_SHADOW_PROJECTED ) {
 		float rows[4][VOLUMETRIC_MAX_CASCADES * 4];
@@ -1112,7 +1149,7 @@ void RB_Volumetric_GL_InjectLight( const viewLight_t *vLight, const volumetricSh
 		const float count = static_cast<float>( shadow->cascadeCount );
 		RB_Volumetric_Uniform1( program, RB_VOL_U_SHADOW_COUNT, &count );
 	} else {
-		const float point[4] = { shadow->pointFar, shadow->pointBias, shadow->pointDepthMode, 0.0f };
+		const float point[4] = { shadow->pointFar, shadow->pointBias, shadow->pointDepthMode, shadow->pointMoversBias };
 		RB_Volumetric_Uniform4( program, RB_VOL_U_POINT_SHADOW, point );
 	}
 
@@ -1164,15 +1201,17 @@ void RB_Volumetric_GL_InjectLight( const viewLight_t *vLight, const volumetricSh
 		}
 	}
 
-	if ( usedRawDepthSampler ) {
-		glBindSampler( 3, 0 );
-	} else {
-		RB_Volumetric_BindTexture( 3, shadow->image );
-		glTexParameteri( shadowTarget, GL_TEXTURE_COMPARE_MODE, savedCompare );
-		glTexParameteri( shadowTarget, GL_TEXTURE_MIN_FILTER, savedMinFilter );
-		glTexParameteri( shadowTarget, GL_TEXTURE_MAG_FILTER, savedMagFilter );
+	for ( int i = 0; i < shadowImageCount; i++ ) {
+		if ( usedRawDepthSampler ) {
+			glBindSampler( 3 + i, 0 );
+		} else {
+			RB_Volumetric_BindTexture( 3 + i, shadowImages[i] );
+			glTexParameteri( shadowTarget, GL_TEXTURE_COMPARE_MODE, savedCompare[i] );
+			glTexParameteri( shadowTarget, GL_TEXTURE_MIN_FILTER, savedMinFilter[i] );
+			glTexParameteri( shadowTarget, GL_TEXTURE_MAG_FILTER, savedMagFilter[i] );
+		}
 	}
-	for ( int unit = 3; unit >= 0; unit-- ) {
+	for ( int unit = 2 + shadowImageCount; unit >= 0; unit-- ) {
 		RB_Volumetric_BindTexture( unit, NULL );
 	}
 	backEnd.renderTexture = sceneTarget;

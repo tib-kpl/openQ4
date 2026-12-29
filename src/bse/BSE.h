@@ -179,6 +179,8 @@ public:
 	void					RenderTrail(rvBSE* effect, const struct renderEffect_s* owner, idRenderModel* model, float time);
 	void					Render(rvBSE* effect, const struct renderEffect_s* owner, idRenderModel* model, float time);
 	bool					CanParallelRender(const idRenderModel* model);
+							// roughly the nanoseconds Render will take
+	int						EstimateRenderCost(void) const;
 protected:
 	// Fixed at spawn time
 	int						mSegmentTemplateHandle;
@@ -543,6 +545,8 @@ public:
 	virtual void			DisplayDebugInfo(const struct renderEffect_s* parms, const struct viewDef_s* view, idBounds& bounds);
 	void					InitModel(idRenderModel* model);
 	bool					CanParallelRender(const idRenderModel* model);
+							// roughly the nanoseconds Render will take
+	int						EstimateRenderCost(void) const;
 	idRenderModel* Render(idRenderModel* model, const struct renderEffect_s* owner, const struct viewDef_s* view);
 	const char* GetDeclName(void);
 	rvSegment* GetTrailSegment(int child) { return (child >= 0 && child < mSegments.Num()) ? &mSegments[child] : NULL; }

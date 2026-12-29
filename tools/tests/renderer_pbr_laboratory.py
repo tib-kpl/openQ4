@@ -57,6 +57,10 @@ BASE = {
     'r_rendererModernOpaque': '1', 'r_rendererModernDeferred': '1',
     'r_rendererForwardPlus': '1', 'r_rendererModernVisible': '1',
     'r_rendererModernLightingParity': '0', 'r_rendererModernQuality': '1',
+    # A hardware preset may turn the volumetric haze on. ARB2 draws it and a
+    # modern-owned view declines it by name, so every native reference would
+    # carry about 8 levels of haze its modern counterpart cannot have.
+    'r_rendererFroxelVolumetrics': '0',
     'r_rendererModernClassicShapes': '127',
     'r_rendererModernAutoPromote': '0', 'r_rendererClusteredDecals': '0',
     'r_rendererSharedWorldFogBlend':'0',
@@ -74,7 +78,7 @@ BASE = {
     'r_pbrAnalyticEnvironment': '1',
     'r_bloom': '0', 'r_ssao': '0', 'r_postAA': '0', 'r_motionBlur': '0',
     'r_ssaoRadius': '36', 'r_ssaoIntensity': '1.35', 'r_ssaoDebug': '0', 'r_ssaoMaxDistance': '220',
-    'r_ssaoResolution': '0', 'r_ssaoMethod': '0',
+    'r_ssaoResolution': '0', 'r_ssaoMethod': '0', 'r_surfaceBuffer': '0', 'r_gtaoBentNormals': '1', 'r_rendererSSR': '0',
     'r_hdrToneMap': '0', 'r_hdrAutoExposure': '0', 'r_hdrSceneTarget': '1',
     'r_hdrExposure': '1', 'r_hdrHighlightDesaturation': '0', 'r_hdrGamutCompression': '0',
     'r_hdrWhitePoint':'6', 'r_hdrLift':'0', 'r_hdrPostGamma':'1', 'r_hdrGain':'1',
@@ -237,6 +241,12 @@ CASES = {
            'r_lightGridIntensity':'2' if suffix=='-double' else '0' if suffix=='-zero' else '1',
            'r_lightGridMaxContribution':'0', 'r_lightGridIrradianceGamma':'1'}
        for suffix in ('-clear','','-double','-zero','-off','-restored')},
+    # REN-23: baked light looked up along the bump normal, then along the bent
+    # normal of GTAO over the surface buffer.
+    **{f'lightgrid-surface{suffix}': {**SSAO_SETTINGS, 'r_ssaoMethod': '2', 'r_surfaceBuffer': '1',
+           'r_gtaoBentNormals': '1' if suffix else '0', 'r_pbrIBL': '0', 'r_useLightGrid': '1',
+           'r_lightGridIntensity': '1', 'r_lightGridMaxContribution': '0', 'r_lightGridIrradianceGamma': '1'}
+       for suffix in ('', '-bent')},
     'production-no-scissor': {'r_rendererModernLightingParity':'0','r_useScissor':'0'},
     'production-no-scissor-native': {'r_rendererModernLightingParity':'0','r_useScissor':'0','r_pbrMaterials':'0','r_rendererReflectionProbes':'0'},
     'ownership': {'r_pbrDebug': '7'},
@@ -252,7 +262,11 @@ CASES = {
     'ssao-debug-classic-half': {**SSAO_HALF, 'r_ssaoDebug': '1', 'r_pbrMaterials': '0'},
     # REN-10: the same controls with HBAO (r_ssaoMethod 1) and GTAO (2), whose
     # visibility native PBR folds through multi-bounce and specular occlusion.
-    **{method + name[4:]: {**settings, 'r_ssaoMethod': value} for method, value in (('hbao', '1'), ('gtao', '2'))
+    # REN-23, surface: GTAO over the surface buffer. Its bent normals move the
+    # environment lookup, so the controls that bound the darkening hold them off.
+    **{method + name[4:]: {**settings, **extra}
+       for method, extra in (('hbao', {'r_ssaoMethod': '1'}), ('gtao', {'r_ssaoMethod': '2'}),
+                             ('surface', {'r_ssaoMethod': '2', 'r_surfaceBuffer': '1', 'r_gtaoBentNormals': '0'}))
        for name, settings in (
         ('ssao-ownership', {**SSAO_FADED, 'r_pbrDebug': '7'}),
         ('ssao-off', dict(SSAO_FADED)),
@@ -264,6 +278,11 @@ CASES = {
         ('ssao-debug-classic', {**SSAO_SETTINGS, 'r_ssaoDebug': '1', 'r_pbrMaterials': '0'}),
         ('ssao-classic-half', {**SSAO_HALF, 'r_pbrMaterials': '0'}),
         ('ssao-debug-classic-half', {**SSAO_HALF, 'r_ssaoDebug': '1', 'r_pbrMaterials': '0'}))},
+    'surface-bent': {**SSAO_SETTINGS, 'r_ssaoMethod': '2', 'r_surfaceBuffer': '1', 'r_gtaoBentNormals': '1'},
+    'surface-direct-bent': {**SSAO_SETTINGS, 'r_ssaoMethod': '2', 'r_surfaceBuffer': '1', 'r_gtaoBentNormals': '1', 'r_pbrIBL': '0'},
+    # REN-23: reflections traced through the surface buffer.
+    'reflections-off': {'r_surfaceBuffer': '1', 'r_rendererSSR': '0'},
+    'reflections-on': {'r_surfaceBuffer': '1', 'r_rendererSSR': '1'},
     'albedo': {'r_pbrDebug': '1'},
     'normals': {'r_pbrDebug': '2'},
     **{f'normal-{name}': {'r_pbrDebug':'2'} for name in ('xyz','rg','agb','zero','flat')},
@@ -497,7 +516,7 @@ LEGACY_CASES.update(('production-no-scissor-native','production-fixed-native','p
 LEGACY_CASES.update(f'{kind}-{mode}' for kind in ('fog','blend') for mode in ('native','off','fallback-native'))
 LEGACY_CASES.update(('lightgrid-native','lightgrid-off'))
 LEGACY_CASES.update(('lightgrid-pbr-master-off','lightgrid-pbr-native'))
-LEGACY_CASES.update(f'{method}-{name}' for method in ('ssao','hbao','gtao') for name in ('classic','debug-classic','classic-half','debug-classic-half'))
+LEGACY_CASES.update(f'{method}-{name}' for method in ('ssao','hbao','gtao','surface') for name in ('classic','debug-classic','classic-half','debug-classic-half'))
 # The classic skin leaves the specimen, the only PBR surface in view, classic.
 LEGACY_CASES.update(case for case in CASES if case.startswith('skin-') and '-classic' in case)
 CASE_COMMANDS = {'shader-reload':['rendererShaderLibraryReload'], 'image-reload':['reloadImages all'],
@@ -1287,7 +1306,9 @@ def compare_ssao_captures(results: list[dict], prefix: str = 'ssao') -> None:
     exactly: with the environment off, SSAO changes none of them. With it on,
     each lies between its direct-only value and its unoccluded value, and some
     darken. Classic pixels darken exactly as in a frame without native PBR,
-    and the debug view shows the same occlusion with and without it.
+    and the debug view shows the same occlusion with and without it. Prefix
+    surface (REN-23) reads each material's own normals, so its debug view is
+    compared on the classic pixels only.
     """
     by_case = {r['case']: r for r in results}
     names = (f'{prefix}-ownership', f'{prefix}-off', f'{prefix}-on', f'{prefix}-direct-off', f'{prefix}-direct-on',
@@ -1333,7 +1354,7 @@ def compare_ssao_captures(results: list[dict], prefix: str = 'ssao') -> None:
     outside_classic_changed = classic_changed - cutout_classic_changed
     classic_darkened = sum(1 for i in classic if any(with_pbr[c] + 2 <= images[f'{prefix}-off'][c] for c in channels(i)))
     debug, debug_classic = images[f'{prefix}-debug'], images[f'{prefix}-debug-classic']
-    debug_diff = [i for i in range(0, len(debug), 3)
+    debug_diff = [i for i in (classic if prefix == 'surface' else range(0, len(debug), 3))
                   if any(abs(debug[c] - debug_classic[c]) > 1 for c in channels(i))]
     debug_changed = len(debug_diff)
     cutout_debug_changed = sum(1 for i in debug_diff if in_cutout_bounds(i))
@@ -1395,6 +1416,84 @@ def compare_ssao_captures(results: list[dict], prefix: str = 'ssao') -> None:
     if cutout_debug_changed > debug_limit:
         row['failures'].append(f'the SSAO debug view differs on {cutout_debug_changed} pixels with native PBR (limit {debug_limit})')
     compare_ssao_half_resolution(by_case, images[f'{prefix}-off'], prefix)
+
+
+def compare_surface_bent_captures(results: list[dict]) -> None:
+    """Bent normals (REN-23) move native PBR's environment lookup and nothing else."""
+    by_case = {r['case']: r for r in results}
+    names = ('surface-ownership', 'surface-on', 'surface-bent', 'surface-direct-on', 'surface-direct-bent')
+    if not all(name in by_case for name in names):
+        return
+    images = {name: capture_rgb(Path(by_case[name]['screenshot'])) for name in names}
+    row = by_case['surface-bent']
+    if any(image is None for image in images.values()):
+        row['failures'].append('the bent normal controls are missing captures')
+        return
+    owner, on, bent = (images[name] for name in names[:3])
+    # The display mapping can tint the green marker: opaque native PBR is the
+    # bright green, and translucent native PBR a darker one.
+    owned = [i for i in range(0, len(owner), 3)
+             if owner[i + 1] >= 200 and owner[i + 1] > 4 * owner[i] and owner[i + 1] > 4 * owner[i + 2]]
+    classic = [i for i in range(0, len(owner), 3)
+               if not (owner[i + 1] >= 48 and owner[i + 1] > 2 * owner[i] and owner[i + 1] > 2 * owner[i + 2])]
+    moved = sum(1 for i in owned if any(abs(bent[c] - on[c]) > 1 for c in range(i, i + 3)))
+    classic_changed = sum(1 for i in classic if bent[i:i + 3] != on[i:i + 3])
+    direct_changed = sum(1 for a, b in zip(images['surface-direct-on'], images['surface-direct-bent']) if a != b)
+    row['bentNormals'] = {'nativePixels': len(owned), 'nativeChanged': moved,
+                          'classicChanged': classic_changed, 'directChanged': direct_changed}
+    if len(owned) < 4096:
+        row['failures'].append('the bent normal scene shows too few native PBR pixels')
+    if moved < 64:
+        row['failures'].append(f'bent normals changed only {moved} native PBR pixels')
+    if classic_changed or direct_changed:
+        row['failures'].append(f'bent normals changed {classic_changed} classic pixels and {direct_changed} directly lit values')
+
+
+def compare_surface_grid_captures(results: list[dict]) -> None:
+    """Bent normals (REN-23) also turn the baked light grid's lookup, where something occludes."""
+    by_case = {r['case']: r for r in results}
+    if 'lightgrid-surface' not in by_case or 'lightgrid-surface-bent' not in by_case:
+        return
+    row = by_case['lightgrid-surface-bent']
+    flat, bent = (capture_rgb(Path(by_case[name]['screenshot'])) for name in ('lightgrid-surface', 'lightgrid-surface-bent'))
+    if flat is None or bent is None:
+        row['failures'].append('the baked light controls are missing captures')
+        return
+    differences = [max(abs(flat[c] - bent[c]) for c in range(i, i + 3)) for i in range(0, len(flat), 3)]
+    row['bentLightGrid'] = {'changed': sum(1 for d in differences if d > 1), 'largest': max(differences)}
+    if row['bentLightGrid']['changed'] < 64:
+        row['failures'].append(f"bent normals changed only {row['bentLightGrid']['changed']} pixels of baked light")
+
+
+def compare_reflection_captures(results: list[dict], stations: dict[str, tuple[int, int]]) -> None:
+    """Reflections (REN-23) follow each sphere's roughness and metalness."""
+    by_case = {r['case']: r for r in results}
+    if 'reflections-off' not in by_case or 'reflections-on' not in by_case:
+        return
+    row = by_case['reflections-on']
+    off, on = (capture_rgb(Path(by_case[name]['screenshot'])) for name in ('reflections-off', 'reflections-on'))
+    if off is None or on is None:
+        row['failures'].append('the reflection controls are missing captures')
+        return
+    change = {}
+    for name, (px, py) in stations.items():
+        offsets = [((py + dy) * 1280 + px + dx) * 3 for dy in range(-44, 45) for dx in range(-44, 45) if dx * dx + dy * dy <= 1936]
+        change[name] = round(sum(max(0, max(abs(off[c] - on[c]) for c in range(i, i + 3)) - 1) for i in offsets) / len(offsets), 3)
+    row['reflectionChange'] = change
+    for name in ('dielectric_5', 'metal_5'):
+        if change[name] > 0:
+            row['failures'].append(f'{name} is rough and reflects: {change[name]} levels')
+    if change['metal_0'] < 1 or change['metal_0'] <= change['metal_4'] or change['metal_0'] <= change['dielectric_0']:
+        row['failures'].append(f'a polished metal must reflect more than a rough one and than a dielectric: {change}')
+
+
+def overview_stations(runtime_root: Path) -> dict[str, tuple[int, int]]:
+    """Where each sphere of the overview camera is in a 1280x800 capture."""
+    manifest = json.loads((runtime_root / 'pbr-lab.json').read_text())
+    camera, focal = manifest['cameras']['overview'], 800 * (2 / 3)
+    return {station['name']: (round(640 + (station['origin'][0] - camera[0]) * focal / (station['origin'][1] - camera[1])),
+                              round(400 - (station['origin'][2] - camera[2]) * focal / (station['origin'][1] - camera[1])))
+            for station in manifest['stations']}
 
 
 def compare_ssao_half_resolution(by_case: dict, unoccluded: bytes, prefix: str = 'ssao') -> None:
@@ -2254,7 +2353,7 @@ def inspect_capture(args: argparse.Namespace, case: str, text: str, shot: Path) 
     # SSAO occludes only PBR's indirect light, which the classic light loop's
     # native owner does: the modern visible path declines those frames to it.
     ssao_declined = (active_pbr and args.backend == 'gl' and not getattr(args, 'gl_native', False)
-                     and case.startswith(('ssao-', 'hbao-', 'gtao-')))
+                     and case.startswith(('ssao-', 'hbao-', 'gtao-', 'surface-')))
     if ssao_declined:
         visible = next((line for line in telemetry if line.startswith('Modern visible frame:')), '')
         if not re.search(r'\bblocked=1\b', visible) or 'reason=pbr-ssao-indirect-only' not in visible:
@@ -2854,6 +2953,11 @@ def main() -> int:
     compare_ssao_captures(results)
     compare_ssao_captures(results, 'hbao')
     compare_ssao_captures(results, 'gtao')
+    compare_ssao_captures(results, 'surface')
+    compare_surface_bent_captures(results)
+    compare_surface_grid_captures(results)
+    if args.camera == 'overview':
+        compare_reflection_captures(results, overview_stations(args.runtime_root))
     compare_transparency_captures(results)
     compare_post_captures(results)
     compare_msaa_captures(results)

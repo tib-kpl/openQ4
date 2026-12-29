@@ -50,6 +50,15 @@ struct portalArea_s;
 #define LIGHT_CULL_ALL_FRONT		reinterpret_cast< byte * >( static_cast<uintptr_t>( -1 ) )
 #define	LIGHT_CLIP_EPSILON			0.1f
 
+// Caller-owned arrays the culling of one surface is written to instead of the
+// heap: numIndexes / 3 + 1 facing bytes, numVerts cull-bit bytes, and as many
+// floats as the larger of the two counts, each aligned to 16 bytes.
+typedef struct {
+	byte *					facing;
+	byte *					cullBits;
+	float *					planeSide;
+} srfCullMemory_t;
+
 typedef struct {
 	// For each triangle a byte set to 1 if facing the light origin.
 	byte *					facing;
@@ -62,6 +71,10 @@ typedef struct {
 
 	// Clip planes in surface space used to calculate the cull bits.
 	idPlane					localClipPlanes[6];
+
+	// Where facing and cullBits go; NULL allocates them. Set by the caller for
+	// as long as it uses the arrays, dropped by R_FreeInteractionCullInfo.
+	const srfCullMemory_t *	memory;
 } srfCullInfo_t;
 
 /*
@@ -151,6 +164,7 @@ public:
 
 	int						lastMovedFrameNum;		// the frame its shape last changed (origin, axes, radius,
 													// projection): lastModifiedFrameNum also follows colour
+	int						castVolumesFrame;		// the last frame that built a stencil volume of something that moves for it
 	bool					lightHasMoved;			// the light has changed its position since it was
 													// first added, so the prelight model is not valid
 
@@ -257,6 +271,7 @@ public:
 	unsigned long long		dynamicModelJointsHash;
 	bool					dynamicModelJointsHashValid;
 	bool					dynamicModelShadowOnly;		// dynamicModel was instantiated without tangents/non-shadow overlays for an off-screen caster
+	int						callbackAheadView;		// view that has made the next call of parms.callback already, -1 = none
 	bool					dynamicModelHasTempCache;	// surfaces on dynamicModel may hold frame-temp ambientCache blocks from dynamicModelFrameCount
 
 	idBounds				referenceBounds;		// the local bounds used to place entityRefs, either from parms or a model
@@ -280,6 +295,8 @@ public:
 	areaReference_t *		entityRefs;				// chain of all references
 	idInteraction *			firstInteraction;		// doubly linked list
 	idInteraction *			lastInteraction;
+
+	int						interactionWork;		// nanoseconds of interaction work to expect in the next view (FrontEndPrep.h)
 
 	bool					needsPortalSky;
 

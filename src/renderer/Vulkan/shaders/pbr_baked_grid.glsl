@@ -4,7 +4,10 @@
 layout(set = 7, binding = 1) uniform sampler2D uBakedIrradiance;
 layout(set = 7, binding = 2) uniform sampler2D uBakedVisibility;
 layout(set = 7, binding = 3) uniform sampler2D uBakedRelocation;
-layout(set = 7, binding = 4, std140) uniform BakedGridBlock { vec4 uBakedGrid[7]; };
+layout(set = 7, binding = 4, std140) uniform BakedGridBlock {
+    vec4 uBakedGrid[7];
+    vec4 uBakedPortal[3]; // plane, expanded bounds and signed blend radius
+};
 vec3 ModernClassicSceneColor(vec3 color) {
     vec3 c = max(color, vec3(0.0));
     return mix(c / 12.92, pow((c + vec3(0.055)) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
@@ -62,6 +65,17 @@ vec4 ModernBakedIrradiance(vec3 position, vec3 normal, bool pbr) {
     }
     if (validWeight > 0.0 && validWeight < 0.9999) irradiance /= validWeight;
     return vec4(irradiance * uBakedGrid[2].w, uBakedGrid[6].w);
+}
+// Match lightgrid_indirect.fs. Two draws split a receiver across a portal: the
+// neighbour's grid (positive radius) and its own (negative) sum to one.
+float ModernBakedPortalWeight(vec3 worldPosition) {
+    float radius = uBakedPortal[1].w;
+    if (radius == 0.0) return 1.0;
+    float planeDist = abs(dot(vec4(worldPosition, 1.0), uBakedPortal[0]));
+    vec3 nearest = clamp(worldPosition, uBakedPortal[1].xyz, uBakedPortal[2].xyz);
+    float neighbor = 0.5 * (1.0 - smoothstep(0.0, abs(radius), planeDist))
+        * (1.0 - smoothstep(0.0, abs(radius), length(worldPosition - nearest)));
+    return radius > 0.0 ? neighbor : 1.0 - neighbor;
 }
 vec3 ModernBakedClamp(vec3 value, float cap) {
     return max(cap > 0.0 ? min(value, vec3(cap)) : value, vec3(0.0));

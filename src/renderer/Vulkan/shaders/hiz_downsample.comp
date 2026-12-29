@@ -1,179 +1,85 @@
 #version 450
 
-// openQ4 REN-16: 5-Mip-Per-Dispatch LDS Conservative MAX Hi-Z Depth Pyramid Downsample.
+// Builds the depth pyramid of VulkanGpuDrivenMath.h in one dispatch.
 //
-// Each 16x16 workgroup reduces a 32x32 tile of uSrcDepth into up to 5 consecutive
-// power-of-two Hi-Z mips (+0: 16x16, +1: 8x8, +2: 4x4, +3: 2x2, +4: 1x1) using
-// ping-pong LDS shared memory with zero global barriers between mips.
-//
-// Cuts an 11-mip 720p or 12-mip 1440p Hi-Z build from 11-12 sequential dispatches
-// and GPU pipeline stalls down to 3 dispatches and 2 inter-pass barriers.
+// A work group covers 128x128 pixels. Each of its 16x16 invocations takes the
+// farthest depth of 8x8 pixels, four at a time, and the group then folds the
+// result down to a single texel through shared memory.
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
-layout(set = 0, binding = 0) uniform sampler2D uSrcDepth;
-layout(set = 0, binding = 1, r32f) uniform writeonly image2D uDstMip0;
-layout(set = 0, binding = 2, r32f) uniform writeonly image2D uDstMip1;
-layout(set = 0, binding = 3, r32f) uniform writeonly image2D uDstMip2;
-layout(set = 0, binding = 4, r32f) uniform writeonly image2D uDstMip3;
-layout(set = 0, binding = 5, r32f) uniform writeonly image2D uDstMip4;
+layout(set = 0, binding = 0) uniform sampler2D uDepth;
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D uLevel0;
+layout(set = 0, binding = 2, r32f) uniform writeonly image2D uLevel1;
+layout(set = 0, binding = 3, r32f) uniform writeonly image2D uLevel2;
+layout(set = 0, binding = 4, r32f) uniform writeonly image2D uLevel3;
+layout(set = 0, binding = 5, r32f) uniform writeonly image2D uLevel4;
 
 layout(push_constant) uniform HiZPush {
-    int srcWidth;
-    int srcHeight;
-    int dstWidth;
-    int dstHeight;
-    int srcMip;
+    ivec2 viewSize;
+    ivec2 viewOrigin;
     int flipY;
-    int vpOffsetX;
-    int vpOffsetY;
-    int numOutMips;
 } pc;
 
 shared float s_a[16][16];
 shared float s_b[8][8];
 
-float FetchPass0(int sx, int sy) {
-    if (sx < 0 || sy < 0 || sx >= pc.srcWidth || sy >= pc.srcHeight) {
-        return 1.0;
-    }
-    int imgX = pc.vpOffsetX + sx;
-    int imgY = (pc.flipY != 0)
-        ? (pc.vpOffsetY + (pc.srcHeight - 1 - sy))
-        : (pc.vpOffsetY + sy);
-    ivec2 texSize = textureSize(uSrcDepth, 0);
-    imgX = clamp(imgX, 0, max(texSize.x - 1, 0));
-    imgY = clamp(imgY, 0, max(texSize.y - 1, 0));
-    return texelFetch(uSrcDepth, ivec2(imgX, imgY), 0).r;
-}
-
-float FetchPrevMip(int sx, int sy) {
-    int cx = clamp(sx, 0, max(pc.srcWidth - 1, 0));
-    int cy = clamp(sy, 0, max(pc.srcHeight - 1, 0));
-    return texelFetch(uSrcDepth, ivec2(cx, cy), pc.srcMip).r;
-}
-
 void main() {
-    int lx = int(gl_LocalInvocationID.x);
-    int ly = int(gl_LocalInvocationID.y);
-    int wgx = int(gl_WorkGroupID.x);
-    int wgy = int(gl_WorkGroupID.y);
+    ivec2 local = ivec2(gl_LocalInvocationID.xy);
+    ivec2 group = ivec2(gl_WorkGroupID.xy);
+    ivec2 texel = group * 16 + local;
+    vec2 texelSize = 1.0 / vec2(textureSize(uDepth, 0));
 
-    // Mip +0 (16x16 per workgroup).
-    int w0 = pc.dstWidth;
-    int h0 = pc.dstHeight;
-    int gx0 = wgx * 16 + lx;
-    int gy0 = wgy * 16 + ly;
-    float d0 = 0.0;
-    if (gx0 < w0 && gy0 < h0) {
-        int baseX = gx0 * 2;
-        int baseY = gy0 * 2;
-        float f00, f10, f01, f11;
-        if (pc.srcMip < 0) {
-            f00 = FetchPass0(baseX + 0, baseY + 0);
-            f10 = FetchPass0(baseX + 1, baseY + 0);
-            f01 = FetchPass0(baseX + 0, baseY + 1);
-            f11 = FetchPass0(baseX + 1, baseY + 1);
-        } else {
-            f00 = FetchPrevMip(baseX + 0, baseY + 0);
-            f10 = FetchPrevMip(baseX + 1, baseY + 0);
-            f01 = FetchPrevMip(baseX + 0, baseY + 1);
-            f11 = FetchPrevMip(baseX + 1, baseY + 1);
+    // Pixels outside the viewport count as the nearest depth. A 2x2 block that
+    // straddles its edge may read one of them, which can only add distance.
+    float farthest = 0.0;
+    for (int y = 0; y < 8; y += 2) {
+        for (int x = 0; x < 8; x += 2) {
+            ivec2 pixel = texel * 8 + ivec2(x, y);
+            if (pixel.x >= pc.viewSize.x || pixel.y >= pc.viewSize.y) {
+                continue;
+            }
+            if (pc.flipY != 0) {
+                pixel.y = pc.viewSize.y - 2 - pixel.y;
+            }
+            vec4 depths = textureGather(uDepth, vec2(pc.viewOrigin + pixel + 1) * texelSize);
+            farthest = max(farthest, max(max(depths.x, depths.y), max(depths.z, depths.w)));
         }
-        d0 = max(max(f00, f10), max(f01, f11));
-        imageStore(uDstMip0, ivec2(gx0, gy0), vec4(d0, 0.0, 0.0, 0.0));
     }
-    if (pc.numOutMips <= 1) {
-        return;
-    }
-    s_a[ly][lx] = d0;
+    imageStore(uLevel0, texel, vec4(farthest));
+    s_a[local.y][local.x] = farthest;
+    memoryBarrierShared();
     barrier();
 
-    // Mip +1 (8x8 per workgroup).
-    int lw0 = min(16, w0);
-    int lh0 = min(16, h0);
-    int w1 = max(w0 >> 1, 1);
-    int h1 = max(h0 >> 1, 1);
-    if (lx < 8 && ly < 8) {
-        int gx1 = wgx * 8 + lx;
-        int gy1 = wgy * 8 + ly;
-        float d1 = 0.0;
-        if (gx1 < w1 && gy1 < h1) {
-            int x0 = lx * 2;
-            int y0 = ly * 2;
-            int x1 = min(x0 + 1, lw0 - 1);
-            int y1 = min(y0 + 1, lh0 - 1);
-            d1 = max(max(s_a[y0][x0], s_a[y0][x1]), max(s_a[y1][x0], s_a[y1][x1]));
-            imageStore(uDstMip1, ivec2(gx1, gy1), vec4(d1, 0.0, 0.0, 0.0));
-        }
-        s_b[ly][lx] = d1;
+    if (local.x < 8 && local.y < 8) {
+        ivec2 p = local * 2;
+        farthest = max(max(s_a[p.y][p.x], s_a[p.y][p.x + 1]), max(s_a[p.y + 1][p.x], s_a[p.y + 1][p.x + 1]));
+        imageStore(uLevel1, group * 8 + local, vec4(farthest));
+        s_b[local.y][local.x] = farthest;
     }
-    if (pc.numOutMips <= 2) {
-        return;
-    }
+    memoryBarrierShared();
     barrier();
 
-    // Mip +2 (4x4 per workgroup).
-    int lw1 = min(8, w1);
-    int lh1 = min(8, h1);
-    int w2 = max(w1 >> 1, 1);
-    int h2 = max(h1 >> 1, 1);
-    if (lx < 4 && ly < 4) {
-        int gx2 = wgx * 4 + lx;
-        int gy2 = wgy * 4 + ly;
-        float d2 = 0.0;
-        if (gx2 < w2 && gy2 < h2) {
-            int x0 = lx * 2;
-            int y0 = ly * 2;
-            int x1 = min(x0 + 1, lw1 - 1);
-            int y1 = min(y0 + 1, lh1 - 1);
-            d2 = max(max(s_b[y0][x0], s_b[y0][x1]), max(s_b[y1][x0], s_b[y1][x1]));
-            imageStore(uDstMip2, ivec2(gx2, gy2), vec4(d2, 0.0, 0.0, 0.0));
-        }
-        s_a[ly][lx] = d2;
+    if (local.x < 4 && local.y < 4) {
+        ivec2 p = local * 2;
+        farthest = max(max(s_b[p.y][p.x], s_b[p.y][p.x + 1]), max(s_b[p.y + 1][p.x], s_b[p.y + 1][p.x + 1]));
+        imageStore(uLevel2, group * 4 + local, vec4(farthest));
+        s_a[local.y][local.x] = farthest;
     }
-    if (pc.numOutMips <= 3) {
-        return;
-    }
+    memoryBarrierShared();
     barrier();
 
-    // Mip +3 (2x2 per workgroup).
-    int lw2 = min(4, w2);
-    int lh2 = min(4, h2);
-    int w3 = max(w2 >> 1, 1);
-    int h3 = max(h2 >> 1, 1);
-    if (lx < 2 && ly < 2) {
-        int gx3 = wgx * 2 + lx;
-        int gy3 = wgy * 2 + ly;
-        float d3 = 0.0;
-        if (gx3 < w3 && gy3 < h3) {
-            int x0 = lx * 2;
-            int y0 = ly * 2;
-            int x1 = min(x0 + 1, lw2 - 1);
-            int y1 = min(y0 + 1, lh2 - 1);
-            d3 = max(max(s_a[y0][x0], s_a[y0][x1]), max(s_a[y1][x0], s_a[y1][x1]));
-            imageStore(uDstMip3, ivec2(gx3, gy3), vec4(d3, 0.0, 0.0, 0.0));
-        }
-        s_b[ly][lx] = d3;
+    if (local.x < 2 && local.y < 2) {
+        ivec2 p = local * 2;
+        farthest = max(max(s_a[p.y][p.x], s_a[p.y][p.x + 1]), max(s_a[p.y + 1][p.x], s_a[p.y + 1][p.x + 1]));
+        imageStore(uLevel3, group * 2 + local, vec4(farthest));
+        s_b[local.y][local.x] = farthest;
     }
-    if (pc.numOutMips <= 4) {
-        return;
-    }
+    memoryBarrierShared();
     barrier();
 
-    // Mip +4 (1x1 per workgroup).
-    int lw3 = min(2, w3);
-    int lh3 = min(2, h3);
-    int w4 = max(w3 >> 1, 1);
-    int h4 = max(h3 >> 1, 1);
-    if (lx == 0 && ly == 0) {
-        int gx4 = wgx;
-        int gy4 = wgy;
-        if (gx4 < w4 && gy4 < h4) {
-            int x1 = min(1, lw3 - 1);
-            int y1 = min(1, lh3 - 1);
-            float d4 = max(max(s_b[0][0], s_b[0][x1]), max(s_b[y1][0], s_b[y1][x1]));
-            imageStore(uDstMip4, ivec2(gx4, gy4), vec4(d4, 0.0, 0.0, 0.0));
-        }
+    if (local.x == 0 && local.y == 0) {
+        farthest = max(max(s_b[0][0], s_b[0][1]), max(s_b[1][0], s_b[1][1]));
+        imageStore(uLevel4, group, vec4(farthest));
     }
 }

@@ -92,6 +92,7 @@ def validate_sealed_record_contract() -> None:
         "R_ClassicDeformDomain_RecordFreshForFrame",
         "R_ClassicDeformDomain_RecordMatchesDrawSurf",
         "R_ClassicDeformDomain_SameProvenance",
+        "R_ClassicDeformDomain_SameSealedProvenance",
         "R_ClassicDeformDomain_HasCompletedOutput",
         "R_ClassicDeformDomain_HasEmptyOutput",
         "R_ClassicDeformDomain_IsFailClosed",
@@ -207,12 +208,25 @@ def validate_sealed_record_contract() -> None:
     for token in ("frameToken != 0", "record.initialized", "record.frameToken == frameToken"):
         require(freshness, token, "frame freshness proof")
 
-    provenance = braced_body(
+    received = braced_body(
         source,
         "bool R_ClassicDeformDomain_SameProvenance(",
+        "received material-deform provenance",
+    )
+    for token in (
+        "R_ClassicDeformDomain_SameSealedProvenance( a, b )",
+        "R_ClassicDeformDomain_ValidateRecord( a )",
+        "R_ClassicDeformDomain_ValidateRecord( b )",
+    ):
+        require(received, token, "received material-deform provenance")
+
+    provenance = braced_body(
+        source,
+        "bool R_ClassicDeformDomain_SameSealedProvenance(",
         "material-deform provenance identity",
     )
     for token in (
+        "a.valid && b.valid",
         "a.frameToken == b.frameToken",
         "a.semanticHash == b.semanticHash",
         "a.role == b.role",
@@ -356,13 +370,13 @@ def validate_frontend_packet_provenance() -> None:
     )
     for token in (
         "R_ScenePackets_GeometryLookupKey( geo, classicDeform )",
-        "R_ClassicDeformDomain_SameProvenance(",
+        "R_ClassicDeformDomain_SameSealedProvenance(",
         "record.classicDeform = classicDeform;",
         "record.hasClassicDeformRecord =",
         "R_ClassicDeformDomain_ValidateRecordForFrame( classicDeform,",
     ):
         require(geometry, token, "provenance-sensitive geometry record")
-    if geometry.count("R_ClassicDeformDomain_SameProvenance(") < 2:
+    if geometry.count("R_ClassicDeformDomain_SameSealedProvenance(") < 2:
         raise AssertionError("Both hashed and linear geometry lookup paths must verify provenance")
 
     add_draw = braced_body(

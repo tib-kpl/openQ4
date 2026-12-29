@@ -2710,6 +2710,13 @@ static bool ValidateLight( const viewLight_t &viewLight, int lightOrdinal,
 			0, -1, -1, lightOrdinal );
 		return false;
 	}
+	if ( R_LightDrawsByDirection( &viewLight ) ) {
+		// A sealed primitive describes its light by planes. The backend's own
+		// interaction path looks a point light's profile up by direction.
+		SetError( error, CLASSIC_INTERACTION_FAILURE_UNSUPPORTED_STATE,
+			0, -1, -1, lightOrdinal );
+		return false;
+	}
 	if ( viewLight.shaderRegisters == NULL || shader->GetNumRegisters() <= 0 ) {
 		SetError( error,
 			CLASSIC_INTERACTION_FAILURE_MISSING_SHADER_REGISTERS,
@@ -2918,7 +2925,7 @@ static bool BuildBasePrimitive( classicInteractionDomainPrimitive_t &base,
 		std::memcpy( base.lightProjection[ planeIndex ], localPlane.ToFloatPtr(),
 			sizeof( base.lightProjection[ planeIndex ] ) );
 	}
-	if ( lightStage.texture.hasMatrix ) {
+	if ( lightStage.texture.hasMatrix && viewLight->profileImage == NULL ) {
 		BakeTextureMatrixIntoProjection( base.lightProjection,
 			lightTextureMatrix );
 	}
@@ -3115,7 +3122,8 @@ static bool PrepareSurfacePrimitives(
 
 		std::uint64_t lightImageResourceId = 0;
 		std::uint64_t falloffImageResourceId = 0;
-		if ( !AddTexture( lightStage.texture.image, lightImageResourceId,
+		idImage *profileImage = R_LightProfileImage( viewLight, false );
+		if ( !AddTexture( profileImage != NULL ? profileImage : lightStage.texture.image, lightImageResourceId,
 				error, lightStageIndex )
 				|| !AddTexture( viewLight->falloffImage,
 					falloffImageResourceId, error, lightStageIndex ) ) {
@@ -3412,7 +3420,8 @@ static bool R_ClassicInteractionDomain_PrepareView(
 	// only PBR-authored materials, and ValidateSurfaceMaterial rejects every
 	// PBR receiver, so a view without one stays eligible.
 	if ( r_enhancedMaterials.GetBool()
-			|| r_pbrInferFromLegacyMaterials.GetBool() ) {
+			|| r_pbrInferFromLegacyMaterials.GetBool()
+			|| r_pbrSidecarMaps.GetBool() ) {
 		SetError( error, CLASSIC_INTERACTION_FAILURE_ENHANCED_MATERIAL );
 		return FailView( view, arenaCheckpoint, error );
 	}
