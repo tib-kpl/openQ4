@@ -1,6 +1,6 @@
 # Audio and voice
 
-> **Development status:** This document describes the current source tree and its evidence, not the contents of the latest available 0.15.0 package. The 0.14.0 release was withdrawn. See [release status](../../user/release-status.md).
+> **Development status:** This document describes the current source tree and its evidence, not the contents of the latest available 0.16.0 package. The 0.14.0 release was withdrawn. See [release status](../../user/release-status.md).
 
 Part of the [openQ4 development roadmap](../roadmap.md), which carries the summary and the open-task list. This document holds the full checkpoints, acceptance conditions and evidence; update both together, as [maintaining the roadmap](maintaining.md) describes.
 
@@ -13,8 +13,8 @@ Sources: [audio implementation and remaining limits](../audio-modernization.md),
 qualification debt rather than missing core implementations. However, mobile
 memory bounds are substantive outstanding scope, not automatically satisfied by
 a listening pass. Subtitles now cover nearly every campaign line from installed data
-(lip-sync transcripts, helmet-radio copies and shader script lines); caption
-packs, which openQ4 supports but does not ship, correct or translate them, and
+(lip-sync transcripts, helmet-radio copies and shader script lines) and openQ4's
+own translatable captions for the gaps; caption packs correct or translate them, and
 the non-verbal remainder is marked for players rather than counted as covered.
 
 | Task / state | Completed points and evidence | Remaining completion subpoints |
@@ -25,7 +25,7 @@ the non-verbal remainder is marked for players rather than counted as covered.
 | AUD-04 — Partial | Center routing, HRTF/stereo fallback, live layout changes and mod wet-send rolloff measured with loopback audio; real-device harness passes on real stereo endpoints, including a forced layout and a mid-line device switch. | Run `audio_surround_endpoint.py` on a real 5.1/7.1 endpoint and listen on speakers; preserve positional mix and stock zero-rolloff behavior. |
 | AUD-05 — Partial | Consent/PTT/capture pipeline, codec/transport/moderation and bounded playback pass multi-process Windows/Linux and clock/loss tests. | Physical microphone/capture hotplug, independent-machine clocks and OS/device breadth. Existing 1:59:29 run is not a two-hour pass; cancelled rerun is not silently reinstated. |
 | AUD-06 — Partial | Localized dialogue gain, complete installed-reference routing audit, extensive scripted-scene mute/save checks and a 42-map progression sweep with fights (1,052 kills, no mute leak) exist. | Ordered human play, including `walker` past the step where the probe player dies, and physical listening/device checks; retain effects/music separation. |
-| AUD-07 — Partial | Implementation complete: playback-driven captions, fallback/mapping policy, authored caption-pack declarations, an optional marker for untranscribed speech, a reading hold after a line ends, portrait overlap, real save/load checks and the fight-gated scene corpus (1,546 distinct lines across retained reports, no untranscribed cue). | Qualification only: ordered human play and physical stereo-HUD readability. Installed text is English only. Lines without a lip-sync transcript show their shader's script line, and helmet-radio copies their dry line's transcript (#221); only non-verbal sounds show the marker unless a caption pack supplies text. The multiplayer announcer is never captioned (`SSF_NO_CAPTION`, set by its playback), not even with a marker or its shader's script line. |
+| AUD-07 — Partial | Implementation complete: playback-driven captions, fallback/mapping policy, authored caption-pack declarations, an optional marker for untranscribed speech, a reading hold after a line ends, portrait overlap, real save/load checks and the fight-gated scene corpus (1,546 distinct lines across retained reports, no untranscribed cue). | Qualification only: ordered human play and physical stereo-HUD readability. Installed text is English only. Lines without a lip-sync transcript show their shader's script line, and helmet-radio copies their dry line's transcript (#221); only non-verbal sounds show the marker unless a caption pack supplies text. The multiplayer announcer is never captioned (`SSF_NO_CAPTION`, set by its playback), not even with a marker or its shader's script line. With `ui_subtitleClosedCaptions` on, 263 campaign sounds are described too (#299), in slots speech leaves free; The Awakening's own sounds are not yet. |
 
 ## AUD task evidence and acceptance
 

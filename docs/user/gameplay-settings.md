@@ -1,6 +1,6 @@
 # Gameplay settings
 
-> This guide matches openQ4 0.15.0. Anything new in 0.15.0 is marked **New in 0.15.0**. See [release status](release-status.md) for what each download includes.
+> This guide matches openQ4 0.16.0. Labels such as **New in 0.16.0** show when something arrived; anything marked **After 0.16.0** is only in development builds for now. See [release status](release-status.md) for what each download includes.
 
 This guide covers how the game plays, looks and sounds: difficulty and Turbo Mode, the HUD and crosshair, multiplayer hit feedback, field of view, subtitles and sound, and a few convenience options. For keys, mouse and controllers, see [Input settings](input-settings.md).
 
@@ -43,6 +43,21 @@ Turbo makes you move faster and removes weapon reloads, including the shotgun pu
 
 The console setting is `g_turboMode` (`0` off, `1` on). Turning it on during a reload cancels that reload; turning it off restores normal magazines and reloads.
 
+## Single-player cheats
+
+**Settings → Game Options → General → Protect Companions** keeps your companions alive: marines and everyone else on your side, the vehicles they drive and the marines' tram lose no health. Companions still flinch when they are hit, and enemies take damage as usual. **After 0.16.0.**
+
+It starts at **Off** every time you launch the game, isn't stored in saved games and is greyed out in a multiplayer game, where it does nothing.
+
+`god` has no menu row. To use either from the console, open it with `` ` ``, `~` or `Shift+Esc` and type:
+
+| Type | What it does |
+|---|---|
+| `god` | You lose no health, and neither does a vehicle while you drive it. Type it again to turn it off. |
+| `g_protectCompanions 1` | The same as **Protect Companions**; `g_protectCompanions 0` turns it off. |
+
+Characters the story means to kill still die, so no mission gets stuck. For the same reason a companion who already has 10 health or less isn't covered: turn the setting on before a fight, or let a medic heal them first.
+
 ## HUD and crosshair
 
 ### Gameplay status bar
@@ -74,7 +89,7 @@ If the new HUD cannot load, the classic HUD appears automatically.
 
 ### Color vision
 
-In builds after 0.16.0, open **Settings → Game Options → Accessibility → Color Vision**. Changes take effect immediately and stay saved.
+**After 0.16.0**, open **Settings → Game Options → Accessibility → Color Vision**. Changes take effect immediately and stay saved.
 
 Under **Screen Filter**, try **Protan** for reds, **Deutan** for greens or **Tritan** for blues. Adjust **Filter Strength** while looking at a familiar scene. Start at 65 and move toward 100 for a stronger effect. Zero restores the unfiltered picture. Choose **Off** to disable the filter without losing your preferred strength.
 
@@ -216,13 +231,23 @@ The weapon on screen has its own controls on **Settings → Game Options → Vie
 
 ## Dialogue subtitles
 
-Turn on **Settings → Game Options → Accessibility → Dialogue Subtitles**, under **Subtitles** (**Settings → Audio** in the classic menus, and in 0.15.0). Subtitles work in both interfaces, including The Awakening, and stay visible when dialogue or master volume is muted. Up to two speakers appear at once, and long lines advance in pages as the audio plays. When a line finishes, its last words stay up for half a second more, and a short line stays up for at least a second and a half, so you have time to read it; a line that is cut off clears at once. Pausing, saving and loading keep the caption at the current point in the line. **Subtitle Size**, **Subtitle Background**, **Speaker Names** and **Untranscribed Speech** sit beside it. **Speaker Names** puts the character's name before their line, for example *Medic Anderson: There. He's stabilized for the moment.*, and **Radio** before a radio line whose speaker is unknown. **New in 0.15.0:** in 0.14.1 Speaker Names showed only the radio label, never a character's name. The emotion cues the game's dialogue text carries for its facial animation show as stage directions, for example *(Furrow) Let's not lose focus here.* **New in 0.15.0:** 0.14.1 shows them raw, as `{furrow}`.
+Turn on **Settings → Game Options → Accessibility → Dialogue Subtitles**, under **Subtitles** (**Settings → Audio** in the classic menus, and in 0.15.0). Subtitles work in both interfaces, including The Awakening, and stay visible when dialogue or master volume is muted. Up to two speakers appear at once, and long lines advance in pages as the audio plays. When a line finishes, its last words stay up for half a second more, and a short line stays up for at least a second and a half, so you have time to read it; a line that is cut off clears at once. Pausing, saving and loading keep the caption at the current point in the line. **Subtitle Size**, **Subtitle Background**, **Speaker Names**, **Untranscribed Speech** and **Sound Effects (CC)** sit beside it. **Speaker Names** puts the character's name before their line, for example *Medic Anderson: There. He's stabilized for the moment.*, and **Radio** before a radio line whose speaker is unknown. **New in 0.15.0:** in 0.14.1 Speaker Names showed only the radio label, never a character's name. The emotion cues the game's dialogue text carries for its facial animation show as stage directions, for example *(Furrow) Let's not lose focus here.* **New in 0.15.0:** 0.14.1 shows them raw, as `{furrow}`. **New since 0.16.0:** they appear in your menu language.
 
-The text comes from your installed game. Most lines use its lip-sync transcripts. Radio chatter and the other lines that have none show the line as written in the game's script, which its sound files carry; now and then the actor says a shorter or slightly different take. A marine heard over the helmet radio shows the same text as when you hear them face to face. The installed text is English only (the Steam release installs English, and The Awakening's is written in English), so other menu languages show English captions. Screams, laughter and pain sounds have no words to show. With **Untranscribed Speech** on (the default) such a sound, or any other speech without text, shows **[untranscribed speech]**, after the speaker's name when it is known, so you can tell someone is making it; where that does not fit on one line, as in a narrow window at large text sizes, it shortens to **[speech]**. Turn it off to leave those blank. Enemies' growls, alerts and taunts are never captioned, not even with a marker, because no one ever wrote down what they say. Enemies that do speak real lines, such as the Valkaryne in The Awakening, keep their captions. The multiplayer announcer is never captioned either, not even with a marker, whichever announcer voice you choose. **New since 0.15.0:** 0.15.0 showed **[untranscribed speech]** for enemy barks, and for a few of them a developer's note about the sound. Stage directions in the script, such as *(pain grunt)*, are never shown as captions. Voice chat and sound effects are not transcribed. In portrait windows, cinematic captions sit below the picture, clear of title cards; at the largest text sizes they show one line at a time there, with a second speaker above the picture. A speaker name too wide for half the line is left out.
+The text comes from your installed game. Most lines use its lip-sync transcripts. Radio chatter and the other lines that have none show openQ4's own caption or the line as written in the game's script, which its sound files carry; now and then the actor says a shorter or slightly different take. A marine heard over the helmet radio shows the same text as when you hear them face to face. The installed text is English only (the Steam release installs English, and The Awakening's is written in English), so most other menu languages show English captions. **New since 0.16.0:** Russian has captions of its own for the original campaign. Screams, laughter and pain sounds have no words to show. With **Untranscribed Speech** on (the default) such a sound, or any other speech without text, shows **[untranscribed speech]**, after the speaker's name when it is known, so you can tell someone is making it; where that does not fit on one line, as in a narrow window at large text sizes, it shortens to **[speech]**. Turn it off to leave those blank. Enemies' growls, alerts and taunts never count as speech without text, because no one ever wrote down what they say; **Sound Effects (CC)** below describes them instead. Enemies that do speak real lines, such as the Valkaryne in The Awakening, keep their captions. The multiplayer announcer is never captioned either, not even with a marker, whichever announcer voice you choose. **New since 0.15.0:** 0.15.0 showed **[untranscribed speech]** for enemy barks, and for a few of them a developer's note about the sound. Stage directions in the script, such as *(pain grunt)*, are never shown as captions. Voice chat is not transcribed. In portrait windows, cinematic captions sit below the picture, clear of title cards; at the largest text sizes they show one line at a time there, with a second speaker above the picture. A speaker name too wide for half the line is left out.
+
+### Sound effect captions
+
+**New since 0.16.0:** with **Dialogue Subtitles** on, turn on **Sound Effects (CC)** beside it (`ui_subtitleClosedCaptions`, off by default) to see the sounds that matter as well, in all 12 menu languages:
+
+- **Enemies:** growls, battle cries, cries of pain, chatter, gunfire, heavy footsteps, a railgun charging, a flamethrower, a raised shield.
+- **Danger:** explosions, grenades launched and bouncing, falling bombs, alarms, Strogg aircraft.
+- **You and the level:** weapon reloads, an empty weapon, doors, elevators, teleports, breaking glass, screams.
+
+They appear in square brackets, such as **[Strogg growl]** or **[Weapon reload]**, and the Strogg computers' announcements appear as speech. Spoken lines always come first: a sound only uses a line that speech leaves free, and none is shown beside a line that needs both. Sounds of one kind share a caption, which goes away after four seconds and comes back once that kind of sound has paused. Very faint sounds, music and everyday noise such as your own footsteps and shots have none. Sounds made for The Awakening have no captions yet.
 
 ### Caption packs
 
-A caption pack is a mod that replaces a line's text, for example with a translation or an exact transcript where the script line differs from what is said, or adds text for a line that has none. openQ4 does not ship one and copies no transcripts: its captions come from the game you installed. Install a pack like any other mod, as a PK4 in your game folder or a mod folder. A pack's text takes priority over the installed text for the same line; an entry with no text, or a missing `#str_` key, leaves the installed text in place.
+A caption pack is a mod that replaces a line's text, for example with a translation or an exact transcript where the script line differs from what is said, or adds text for a line that has none. openQ4's own captions only fill lines the installed game has no transcript for, and a pack replaces those too. Install a pack like any other mod, as a PK4 in your game folder or a mod folder. A pack's text takes priority over the installed text for the same line; an entry with no text, or a missing `#str_` key, leaves the installed text in place.
 
 For pack authors: a pack is `lipsync/<name>.lipsync` with one entry per line, named `subtitle/` plus either the sound shader's name or the voice file's path without its extension:
 
@@ -233,7 +258,7 @@ lipSync subtitle/sound/vo/airdefense/1_1_1_150_2 { text "Your own words for this
 
 Use the shader name for a sound that has one voice file. A shader that picks one of several files at random needs one entry per file path, because each file is a different line. The text can be literal or a `#str_` key; keys come from the pack's own `strings/<language>_<name>.lang` files, so one pack can carry every language and falls back to English where a language has no entry. These entries are only captions: they do not change lip sync. Publish only text you have the right to publish.
 
-To list the lines without a lip-sync transcript of their own, run `python tools/tests/audio_asset_inventory.py --assets <game folder> --output report.json --pack-template mypack.lipsync` from an openQ4 source checkout. It writes an empty entry for every such line, about 1,400 for Quake 4 and 70 for The Awakening, with no transcript text. Most of them already show a script line or a helmet copy's transcript, which an entry replaces. In the console, `listSubtitles` shows each caption's source as `installed`, `script` (the line as written in the game's script), `authored` (from a pack) or `none`.
+To list the lines without a lip-sync transcript of their own, run `python tools/tests/audio_asset_inventory.py --assets <game folder> --output report.json --pack-template mypack.lipsync` from an openQ4 source checkout. It writes an empty entry for every such line, about 1,400 for Quake 4 and 70 for The Awakening, with no transcript text. Most of them already show a script line or a helmet copy's transcript, which an entry replaces. An entry for a sound that is not speech describes that sound: it shows only with **Sound Effects (CC)** on and replaces openQ4's own description. Write it in square brackets. In the console, `listSubtitles` shows each caption's source as `installed`, `script` (the line as written in the game's script), `authored` (from a pack or openQ4's own captions), `effect` (a described sound) or `none`.
 
 ## Sound
 
@@ -278,6 +303,8 @@ These are on by default and rarely need changing. Each takes effect after `s_res
 - **Settings → Audio → Original Game Sound** (`s_retailUpsampling`, off by default): turn it on for the original game's sound. The sound restarts for a moment when you change it. Quake 4's own mixer brought its 11 and 22 kHz sounds up to 44.1 kHz by repeating each sample, which keeps a little more treble and adds a bright, gritty edge above it that the recordings themselves do not have. With it on, openQ4 does exactly that, and `s_resampler` then only converts 44.1 kHz to your device's rate. Those sounds take twice the sound memory (four times at 11 kHz): Air Defense holds 213 MiB instead of 139 MiB, of a 256 MiB budget that `s_audioMemoryMB` sets (192 MiB on phones with 4 GiB of memory or less, where a few rarely heard sounds may be left out with it on). 44 kHz sounds and music are unchanged.
 - `s_outputLimiter 1`: loud scenes compress instead of clipping.
 - `s_airAbsorption 1`: distant sounds lose a little treble, as each room's reverb sets.
+
+**After 0.16.0:** [VHS mode](display-settings.md) plays the sound as a worn tape too, with wavering speed, dulled treble and a quiet hiss. `s_vhs` sets how much of that you hear, from `1` (default) down to `0` for none, and applies at once.
 
 ## Other options
 
@@ -385,6 +412,7 @@ All of these are saved automatically. Type them in the console, or put them in a
 |---|---:|---|
 | `g_skill` | `1` | Difficulty, `0` Private to `4` Warlord. A saved game brings back its own. |
 | `g_turboMode` | `0` | Turbo Mode (single-player). |
+| `g_protectCompanions` | `0` | `1` keeps your companions and their vehicles from losing health (single-player cheat, not saved; **Protect Companions** in the menu). **After 0.16.0.** |
 | `ui_autoSwitch` | `2` | Weapon pickups: `0` never switch, `1` always switch (Quake 4), `2` smart. **New in 0.15.0:** Quake 4's switch was `0` or `1`, default `1`. |
 | `g_fov` | `90` | Field of view, measured on a 4:3 screen. |
 | `com_skipLogoVideos` | `0` | `1` skips the logo movies at launch. |
@@ -417,6 +445,7 @@ All of these are saved automatically. Type them in the console, or put them in a
 | `s_retailUpsampling` | `0` | `1` repeats samples to bring 11 and 22 kHz sounds up to 44.1 kHz, as the original game's mixer did; takes effect on `s_restart`. |
 | `s_outputLimiter` | `1` | Compresses loud scenes instead of clipping. |
 | `s_airAbsorption` | `1` | Distant sounds lose a little treble. |
+| `s_vhs` | `1` | How much of VHS mode (`r_vhs`) the sound gets, `0` to `1`; `0` leaves the sound alone. |
 | `ui_subtitles` | `0` | `1` shows dialogue subtitles. |
 | `ui_subtitleScale` | `1` | Subtitle text size, `1` to `2`; also follows the interface text size. |
 | `ui_subtitleBackground` | `0.6` | Opacity of the black backing, `0` to `1`. |

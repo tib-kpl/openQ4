@@ -10,6 +10,100 @@ the [development roadmap](../roadmap.md) for current scope.
 
 ## Highlights
 
+- **VHS mode.** Play the whole game like a worn video tape, with smeared color,
+  grain and rolling tracking lines, and sound that wavers and hisses to match. Turn it on
+  under **Settings → Display → Effects**, and set `s_vhs 0` in the console to
+  keep the sound clean.
+- **Chromatic aberration.** A new switch on the same page adds color fringes
+  toward the edges of the 3D view, like a camera lens. Your HUD and menus stay
+  sharp.
+- **See the room in its windows.** Bake a map's rooms once with `bakeRoomCubes`,
+  then set `r_glassRoomCubes 2`: glass shows the room you are standing in, lined
+  up with its walls, without turning on screen-space reflections. It is off by
+  default (#351).
+- **`bakeRoomCubes` and `bakeReflectionProbes` write every picture under its own
+  name.** On maps with many rooms a few used to end up under a wrong one. If you
+  baked a map before, bake it again (#351).
+- **Load your guns by hand in VR.** Pull out the magazine, grab a fresh one from
+  your belt, push it in and rack the bolt. Pump the shotgun after every shot and
+  feed it shells. If you hesitate, a guide at the gun shows where your hand goes
+  next and which way to move it. Set **Manual Reload** to **With Guide** under
+  **Settings → Game Options → Virtual Reality**, or to **Without Guide** once you
+  know the moves. It is for the campaign, off by default, and no headset has
+  tried it yet, so
+  [tell us how it feels](https://github.com/openQ4/openQ4/issues/new?template=vr-headset-report.yml).
+  **Separate VR Profile** moved into **VR Settings Profile** on the same tab.
+- **The Lightning Gun asks less of your graphics card.** Its beam now lights the
+  room with one steady light, about as bright as before, instead of six or seven
+  on the same spot. That matters most with weapon light shadows on, as on
+  Quality, Ultra and Maximum (#344).
+- **Every gun draws its muzzle flash shadows once, not twice.** On Quality, Ultra
+  and Maximum, Quake 4's own flash and openQ4's brighter one each cast shadows
+  from almost the same spot. Now only the brighter one does, and Quake 4's flash
+  is shadowless again, as in the original (#344).
+- **Russian subtitles for the campaign.** Set the language to Russian and turn
+  on **Dialogue Subtitles** to read the original campaign's dialogue and radio
+  chatter in Russian. Voices stay as installed (#307).
+- **Stage directions in your language.** Cues such as *(Furrow)* are now
+  translated in all 12 menu languages (#307).
+- **Closed captions for sound effects.** With **Dialogue Subtitles** on, turn on
+  **Sound Effects (CC)** to read what you'd otherwise hear, such as
+  *[Strogg growl]*, *[Explosion]* or *[Weapon reload]*, in all 12 menu languages.
+  Spoken lines always come first, and repeated sounds share one caption. It is off
+  by default and doesn't cover The Awakening's own sounds yet (#299).
+- **The campaign runs at Quake 4's own speed again.** Everything in it moves
+  about 4% faster than in 0.16.0, and automatic weapons fire at their original
+  rate. Your saves keep working (#315).
+- **Campaign motion at 120 FPS is more even** with V-Sync on OpenGL. The other
+  modes we measured are at least as smooth as before (#315).
+- **Multiplayer runs at Quake 4's own speed too.** Movement, weapons and the
+  match clock are about 4% faster than in 0.16.0, on every kind of server and in
+  Horde. Everyone in a match needs this version (#315).
+- **Your match recordings play at the speed they were played.** Whole-match
+  recordings from older versions used to run about 4% fast (#315).
+- **Faster lighting on Vulkan.** Lights are drawn with shaders fitted to each
+  surface, and several full-screen steps are gone. The gain depends on the scene
+  and graphics card.
+- **Fewer stutters on Vulkan.** The game no longer pauses to save its shader
+  cache while you play, and mouse and keyboard input is read later, so it is
+  fresher when the graphics card is the limit (#258).
+- **Your log explains stutters.** When a frame takes much longer than usual, the
+  log says what it waited for. Type `listHitches` in the console for the latest
+  ones, and include the log when you report a performance problem (#258).
+- **Sharper textures after a level change on Vulkan.** Textures no longer lose
+  detail while there is still room in video memory, and one that failed to load
+  is tried again.
+- **Levels load completely on Vulkan when you switch away.** Minimizing the
+  game during a level change no longer leaves walls, models and weapons black
+  (#259).
+- **Toggle Crouch is easy to find.** It sits beside Toggle Zoom on
+  **Settings → Controls → Mouse**, and Jump ends the crouch (#324).
+- **Marines land on the Nexus Core lift.** They no longer hang in their
+  landing pose for several seconds while the lift goes down (#326).
+- **The Tower Guard stays down.** His body comes to rest in Network 2, also
+  with Corpse Time set to Never (#325).
+- **Keep your companions alive.** **Protect Companions** under
+  **Settings → Game Options → General** is a new single-player cheat that
+  covers the marines on your side and their vehicles. Scripted deaths still
+  happen (#270).
+- **Your gun can't slip off the screen.** A very low Weapon FOV or extreme
+  weapon offsets no longer hide it, and your saved numbers stay as they are.
+  Turn off Show Gun if you prefer to play without one (#328).
+- **The weapon wheel opens more smoothly.** Its longest frame is about a
+  quarter shorter. A short hitch can remain (#258).
+- **Aim by moving your Android handheld.** Gamepads without a gyro can use
+  the device's own. Turn on **Gyro** under **Settings → Controls → Aim**. It
+  is experimental, so tell us if a direction feels wrong (#330).
+- **Whole reflections instead of thin lines** with the experimental
+  Screen-Space Reflections (#323).
+- **Drag the console to the size you want.** Pull the handle on its lower
+  border for the height, from 10% to 100% of the screen in steps of 5%. Pull
+  either side to narrow it to 21:9, 16:9, 16:10 or 4:3, always centered, which
+  is handy on ultrawide and multi-monitor setups. openQ4 remembers both.
+- **The end credits fill your whole screen.** On ultrawide, 4:3 and portrait
+  displays alike, the picture reaches every edge and the orange bars sweep in
+  from the sides. Thanks to ipfsd-acc (#329).
+- **The Steam Frame grip no longer opens the weapon wheel** during play (#275).
 - **Safer recovery when a save uses different scripts.** A failed load
   could leave the game in a state that caused a crash when leaving the map.
   You can keep your existing saves.
@@ -76,8 +170,8 @@ the [development roadmap](../roadmap.md) for current scope.
   brackets, hit arcs, pointers, and laser beams under a unified `ui_antialias`
   control (on by default).
 
-- **Co-op Horde Mode (`MP-26`).** Quake 4's Strogg army enters multiplayer in a
-  12-wave or endless co-operative survival mode (solo with bots or co-op with
+- **Horde mode (`MP-26`).** Quake 4's Strogg army enters multiplayer in a
+  12-wave or endless survival mode (play alone, with bots or with
   friends), featuring flanking swarm AI (`g_hordeSwarmCoord`), jump-pad and
   teleporter pathing, auto-built arena AAS navigation, an octagonal heading-up
   **Tactical Radar** (`hud_hordeRadar`), Quad-shelled **Champions**, 6 opt-in
@@ -706,6 +800,21 @@ the [development roadmap](../roadmap.md) for current scope.
 
 ## Upgrade Notes
 
+- **Xbox-type controllers on Windows may use a newer driver.** openQ4 now reads
+  them through Microsoft's GameInput when your PC has it. If yours stops
+  working or behaves oddly, set the Windows environment variable
+  `SDL_JOYSTICK_GAMEINPUT` to `0` to go back, and please report the model.
+- **Update your server and your players together.** Network games now use
+  protocol 2.45, and 0.16.0 can't join them or host for this version. Older
+  recordings still play (#315).
+- **Clustered lighting on Vulkan has a new setting value.** If you had turned on
+  `r_vkClusteredForwardPlus`, your saved `1` now means automatic, which usually
+  keeps standard lighting. Set it to `2` to keep clustered lighting always on.
+
+- **Campaign videos can look slightly slow.** The default frame-exact recording
+  plays about 4% slower than the game now runs. Set **Video Timing** to **Real
+  Time** under **Settings → Game Options** to record at the speed you play (#315).
+
 - **Multiplayer has a new announcer voice by default.** To keep Quake 4's
   original announcer, open Multiplayer, then Player Setup, and on the HUD tab
   set **Announcer** to **Quake 4** (or `g_announcer 0` in the console).
@@ -841,7 +950,7 @@ the [development roadmap](../roadmap.md) for current scope.
   Enabled by default (`hud_scorePlums 1`) and toggleable under **Score Plums**
   on **Multiplayer → Player Setup → HUD** and in-match **Settings → HUD**.
 
-- **Horde co-op wave mode feels sharper, fairer, and more readable.**
+- **Horde mode feels sharper, fairer, and more readable.**
   Opening waves now start calm and relaxed—smaller squads arriving at an
   unhurried pace under a gently climbing simultaneous enemy cap—before
   building steady, unmistakable momentum wave by wave through wave 12 and into
@@ -877,7 +986,7 @@ the [development roadmap](../roadmap.md) for current scope.
   post-spawn protection, battle-scarred comeback health, and at most one modest
   backup weapon so dying never turns into a free weapon farm. Pacing adapts
   smoothly to live combat pressure, monsters coordinate flanks and spread out
-  intelligently across fighters, co-op bots spread across packs and focus
+  intelligently across fighters, bots spread across packs and focus
   bosses, warmup spawns practice monsters, stray split-monster fragments clean
   up across waves, deserted bot-only runs end cleanly once every human leaves,
   Horde stays unranked without PvP ratings or awards reels, built-in **Horde**
@@ -1293,7 +1402,11 @@ the [development roadmap](../roadmap.md) for current scope.
 - Demos recorded on servers without cheats can be paused, slowed and sped up
   again, and the playback timeline follows the position. Playback took over
   the server's cheat setting, which locked those controls.
-- The bundled libraries are updated to their latest releases. SDL 3.4.18
+- openQ4 now builds on SDL-SZ and RmlUi-SZ, speed-focused versions of the
+  libraries behind its window, input and menus. Expect the same frame rate:
+  the gain shows in small tests of the library, not in the game. Replace the
+  whole package as usual.
+- The bundled libraries are updated. SDL
   adds support for the Flydigi Apex 6 controller, stops the Keychron Q6
   System Control from appearing as a gamepad, and fixes a startup crash on
   PCs with a broken EZFRD64.DLL installed. The OpenXR loader 1.1.65 copes

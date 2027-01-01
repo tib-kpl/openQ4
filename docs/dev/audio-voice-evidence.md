@@ -114,9 +114,10 @@ scratch, queued PCM and conservative VFS bookkeeping. Stop and purge release
 decoders, file handles and queue buffers. Short-track decode jobs now include
 their fixed 2 MiB arenas in `s_decodeMemoryMB` reservations as well.
 
-`tools/tests/audio_streaming.py` generates original mono/stereo Ogg fixtures at
-22.05/44.1/48/96 kHz (ffmpeg or `imageio_ffmpeg` required), then compiles the real
-bounded reader and production queue transitions. Full and streamed PCM compare
+`tools/tests/audio_streaming.py` reads original mono/stereo Ogg fixtures at
+22.05/44.1/48/96 kHz (committed in `tools/tests/data/audio`; only `--regenerate`
+needs ffmpeg or `imageio_ffmpeg`), then compiles the real bounded reader and
+production queue transitions. Full and streamed PCM compare
 exactly, including sample seeks, independent overlapping cursors, short reads,
 EOF, compressed leadin/loop, mixed static/streamed transitions and a self-loop
 from a restored offset. Upload failure releases the decoder. A stopped streaming
@@ -1854,6 +1855,10 @@ lip-sync text. For a single-sample shader's leadin with neither:
    collapsed and a stray mark before the first word removed. A description
    with no words left, a `#` note or a lone sound label (laugh, pain, death,
    scream and the like) gives nothing, so it still shows the marker.
+
+Since #307, openQ4's own `caption/<sample path>` or `caption/<shader>`
+declaration comes between the two (`transcript=authored`). It carries a string
+key, so a language can translate it, which a script line cannot be.
 
 Random-variant shaders never use a description: it cannot say which file
 plays. Lip sync is unchanged; neither fallback is read for mouth animation.

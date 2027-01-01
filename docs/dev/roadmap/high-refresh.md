@@ -1,6 +1,6 @@
 # High refresh presentation and input
 
-> **Development status:** This document describes the current source tree and its evidence, not the contents of the latest available 0.15.0 package. The 0.14.0 release was withdrawn. See [release status](../../user/release-status.md).
+> **Development status:** This document describes the current source tree and its evidence, not the contents of the latest available 0.16.0 package. The 0.14.0 release was withdrawn. See [release status](../../user/release-status.md).
 
 Part of the [openQ4 development roadmap](../roadmap.md), which carries the summary and the open-task list. This document holds the full checkpoints, acceptance conditions and evidence; update both together, as [maintaining the roadmap](maintaining.md) describes.
 
@@ -41,7 +41,13 @@ reference budgets, and physical display checks remain open.
   [clock ownership contract](../presentation-clock.md), one-million-tick production
   scheduler/SP/MP/network agreement and deterministic event/state fixtures across
   presentation caps. Cross-system qualification subsequently closed under HF-06;
-  reference pacing and physical review remain HF-07/HF-08.
+  reference pacing and physical review remain HF-07/HF-08. The reserved
+  gameplay-timing project was accepted by the maintainer on 30 December 2026 for
+  the campaign (#315): its ticks keep advancing 16 ms and are now also 16 ms apart
+  in real time, as in Quake 4, instead of 1000/60 ms. On the same day the
+  maintainer accepted the same correction for multiplayer, as a separate change
+  after the campaign and under the same condition: motion at 120 fps has to be at
+  least as even as before. Network games run at that pace since protocol 2.45.
 - [x] **HF-02 — P1, implementation: improve fractional presentation precision.**
   Replace or justify millisecond-quantized draw-phase sampling using one
   high-resolution monotonic tick-phase source and one frozen scene sample. Keep

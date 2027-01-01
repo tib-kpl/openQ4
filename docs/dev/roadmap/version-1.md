@@ -1,6 +1,6 @@
 # The road to 1.0
 
-> **Development status:** This document describes the current source tree and its evidence, not the contents of the latest available 0.15.0 package. The 0.14.0 release was withdrawn. See [release status](../../user/release-status.md).
+> **Development status:** This document describes the current source tree and its evidence, not the contents of the latest available 0.16.0 package. The 0.14.0 release was withdrawn. See [release status](../../user/release-status.md).
 
 Part of the [openQ4 development roadmap](../roadmap.md). It defines what openQ4 1.0 is, which roadmap tasks must close before it ships, and how release versions are numbered before and after it. It adds no tasks of its own: every task below is defined, and its acceptance recorded, in its category document.
 
@@ -82,12 +82,12 @@ Every other open task, with its current priority. The roadmap keeps scheduling t
 
 - **Presentation:** HF-08, HF-09, VK-08, VK-09, FPS-08, REN-02, REN-05, REN-06, REN-07, REN-09, REN-12, REN-13, REN-16, REN-19, REN-20, REN-21, REN-22, REN-23, REN-24, REN-25, REN-26, REN-28, REN-29, REN-30, REN-31.
 - **Ray tracing:** RT-07.
-- **Virtual reality:** VR-02, VR-04, VR-07, VR-08, VR-09.
+- **Virtual reality:** VR-02, VR-04, VR-07, VR-08, VR-09, VR-10.
 - **Android and Apple:** AND-02, AND-03, AND-04, AND-05, IOS-01, IOS-02, IOS-03, IOS-04, IOS-05, IOS-06.
 - **Interface (D1):** UI-04, UI-06, UI-08, UI-09.
 - **Campaign:** Q4-04 (D2), Q4-06, Q4-08, Q4-09.
 - **Physics:** PHYS-06.
-- **Multiplayer:** MP-01, MP-04, MP-06, MP-07, MP-09, MP-10, MP-11, MP-12, MP-13, MP-14, MP-15, MP-16, MP-17, MP-19, MP-20, MP-21, MP-22, MP-23, MP-24, MP-25, MP-26.
+- **Multiplayer:** MP-01, MP-04, MP-06, MP-07, MP-09, MP-10, MP-11, MP-12, MP-13, MP-14, MP-15, MP-16, MP-17, MP-19, MP-20, MP-21, MP-22, MP-23, MP-24, MP-25, MP-26, MP-27, MP-28, MP-29, MP-30, MP-31, MP-32, MP-33, MP-34, MP-35, MP-36, MP-37, MP-38.
 - **Audio:** AUD-03, AUD-04, AUD-05, AUD-06.
 - **Controller:** PAD-03, PAD-04, PAD-07, PAD-08, PAD-10.
 - **Platforms and packaging:** PLAT-02, PLAT-03, PLAT-04, PLAT-05, PKG-05.

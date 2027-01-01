@@ -1,6 +1,6 @@
 # Frame-rate recovery and performance budgets
 
-> **Development status:** This document describes the current source tree and its evidence, not the contents of the latest available 0.15.0 package. The 0.14.0 release was withdrawn. See [release status](../../user/release-status.md).
+> **Development status:** This document describes the current source tree and its evidence, not the contents of the latest available 0.16.0 package. The 0.14.0 release was withdrawn. See [release status](../../user/release-status.md).
 
 Part of the [openQ4 development roadmap](../roadmap.md), which carries the summary and the open-task list. This document holds the full checkpoints, acceptance conditions and evidence; update both together, as [maintaining the roadmap](maintaining.md) describes.
 
@@ -1009,6 +1009,21 @@ equal work), FPS-07 (one unexplained event-pump stall, not the build's) and FPS-
   and the optional Vulkan render thread. No slowdown over budget held up
   on repeat. The suite now removes each spawned wave and retries launches
   that unexpectedly pick up a frame cap, even if the GPU was busy earlier.
+  **30 December 2026, the Lightning Gun's light (#344).** The gun raised a
+  shadowed classic flash of 100 ms on every tic, so six or seven full light
+  passes and shadow cubes lay on one spot. One held light replaces them.
+  In a dark room of storage2 the lit wall gained 33.1 of 255 on Vulkan and
+  34.1 on OpenGL, against 35.2 and 35.8 before, taken halfway between the start
+  and the end of a tic: 5 to 6% darker. The old lights swung from 43.7 to 26.8
+  within every tic, and the held one does not. `classic_flash_hold_contract.py`
+  runs the flash pool both ways and covers the build-up, the fade and the random
+  radius of each flash. Frame times before and after were not measured.
+  **31 December 2026, the second shadowed flash (#344).** Each player weapon's
+  authored flash also cast shadows, from almost the same spot as the classic one.
+  It now goes without while the classic flash casts, which leaves one shadowed
+  muzzle light per firing weapon instead of two. In a Storage 2 lift shaft (Vulkan,
+  Ultra, 2560x1440, two runs of each build) the Lightning Gun's median GPU frame
+  time fell from 9.86 and 9.90 ms to 9.33 and 9.21 ms.
 - [x] **FPS-09 — P1, qualification: regression gate.** Use the optional
   [performance suite](../performance-report.md#9-regression-prevention)
   to measure changes against the FPS-01 budgets. Publishing no longer requires

@@ -31,7 +31,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "tr_local.h"
 #include "AssetResidency.h"
 #include "AutoPBR.h"
+#include "FrameStall.h"
 #include "GLDebugScope.h"
+#include "ImageDemandLoad.h"
 #include "Model_local.h"
 #include "ModernGLExecutor.h"
 #include "RendererBootstrap.h"
@@ -421,6 +423,7 @@ void RB_BeginCommandFrame( const emptyCommand_t *cmds ) {
 			cmd = reinterpret_cast<const emptyCommand_t *>( cmd->next ) ) {
 		if ( cmd->commandId == RC_SET_BUFFER ) {
 			backEnd.frameCount = reinterpret_cast<const setBufferCommand_t *>( cmd )->frameCount;
+			backEnd.frameTimeMsec = reinterpret_cast<const setBufferCommand_t *>( cmd )->timeMsec;
 			return;
 		}
 	}
@@ -540,6 +543,10 @@ static bool R_IssueRenderCommandsOnRenderThread( void ) {
 		return false;
 	}
 	if ( R_RenderThread_OverlapRequested() ) R_PrepareRenderFrameResources( frameData->cmdHead );
+	// Textures the last frame's draws found missing, and those the preparation
+	// just queued. The back end is joined and has not begun this frame, so what
+	// loads now is drawn by it, whichever thread draws it.
+	R_ImageDemand_Service();
 	if ( !R_RenderThread_Begin( frameData->cmdHead ) ) return false;
 	// Only advance producer history once a worker owns this frame. Inline
 	// reconstruction still needs the previous history until command retirement.
@@ -847,10 +854,21 @@ static void R_CheckCvars( void ) {
 	GLimp_EnableLogging( r_logFile.GetInteger() != 0 );
 }
 
-void idRenderSystemLocal::BeginLowLatencyFrame( void ) {
+void idRenderSystemLocal::TakeFrameStalls( renderFrameStalls_t &out ) {
+	R_FrameStall_Take( out );
 #ifdef OPENQ4_RENDERER_VK_MODULE
-	extern void VK_LowLatency_BeginFrame( void );
-	VK_LowLatency_BeginFrame();
+	extern void VK_Device_ExplainLongWait( renderFrameStalls_t &stalls );
+	VK_Device_ExplainLongWait( out );
+#endif
+}
+
+int idRenderSystemLocal::BeginLowLatencyFrame( int presentationCap ) {
+#ifdef OPENQ4_RENDERER_VK_MODULE
+	extern int VK_LowLatency_BeginFrame( int presentationCap );
+	return VK_LowLatency_BeginFrame( presentationCap );
+#else
+	(void)presentationCap;
+	return 0;
 #endif
 }
 
@@ -1963,6 +1981,7 @@ void idRenderSystemLocal::BeginFrame( int windowWidth, int windowHeight ) {
 	cmd = (setBufferCommand_t *)R_GetCommandBuffer( sizeof( *cmd ) );
 	cmd->commandId = RC_SET_BUFFER;
 	cmd->frameCount = frameCount;
+	cmd->timeMsec = frameShaderTimeMsec;
 
 	if ( r_frontBuffer.GetBool() ) {
 		cmd->buffer = (int)GL_FRONT;
@@ -3426,6 +3445,7 @@ void idRenderSystemLocal::GetPresentationState( renderPresentationState_t &state
 		: R_TemporalPresentation_TemporalAARequested();
 	state.captureFrozen = frame.captureFrozen;
 	state.captureForcedNative = frame.captureForcedNative;
+	state.advancedScreenSpaceSupported = R_TemporalPresentation_ScreenSpaceEffectsSupported();
 }
 
 /*

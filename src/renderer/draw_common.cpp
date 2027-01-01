@@ -53,6 +53,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "MotionBlurCore.h"
 #include "DepthOfFieldCore.h"
 #include "FilmicToneMapCore.h"
+#include "ScreenFilters.h"
 #include "RasterSmoke.h"
 #include "SurfaceBuffer.h"
 #include "ARBHeatHazeDepthReject.h"
@@ -188,8 +189,6 @@ static bool RB_MaterialUsesCurrentRender( const idMaterial *material ) {
 	return false;
 }
 
-static idCVar r_postProcessCaptureOnDemand( "r_postProcessCaptureOnDemand", "1", CVAR_RENDERER | CVAR_BOOL,
-	"copy the view into _currentRender for a post-process pass only when a material in the pass samples it; 0 = copy it for every post-process pass" );
 static idCVar r_lightGridDepthOnDemand( "r_lightGridDepthOnDemand", "1", CVAR_RENDERER | CVAR_BOOL,
 	"copy the depth buffer for the light grid pass only in a 3D view of a world with a light grid, and keep that copy across the fog pass; 0 = copy it in every view and again after fog" );
 
@@ -6796,11 +6795,16 @@ static bool RB_EnsureTemporalResolveProgram( void ) {
 		"bool ScreenEffectEnabled( float bitValue ) {\n"
 		"\treturn mod( floor( ScreenEffects0.x / bitValue ), 2.0 ) > 0.5;\n"
 		"}\n"
-		"vec3 CurrentViewPosition( vec2 uv, float depth ) {\n"
+		"float SceneDepthAt( vec2 uv ) {\n"
+		"\treturn texture2D( DepthBuffer, clamp( uv, vec2( 0.0 ), vec2( 1.0 ) ) ).r;\n"
+		"}\n"
+		"vec3 ViewPositionAtZ( vec2 uv, float viewZ ) {\n"
 		"\tvec2 ndc = uv * 2.0 - 1.0;\n"
-		"\tfloat viewZ = ViewZFromDepth( depth );\n"
 		"\treturn vec3( -viewZ * ( ndc.x + CurrentReconstructInfo.z ) * CurrentReconstructInfo.x,\n"
 		"\t\t-viewZ * ( ndc.y + CurrentReconstructInfo.w ) * CurrentReconstructInfo.y, viewZ );\n"
+		"}\n"
+		"vec3 CurrentViewPosition( vec2 uv, float depth ) {\n"
+		"\treturn ViewPositionAtZ( uv, ViewZFromDepth( depth ) );\n"
 		"}\n"
 		"vec2 ProjectCurrentView( vec3 viewPosition ) {\n"
 		"\tfloat w = -viewPosition.z;\n"
@@ -6810,17 +6814,27 @@ static bool RB_EnsureTemporalResolveProgram( void ) {
 		"\t\t+ CurrentReconstructInfo.zw * viewPosition.z;\n"
 		"\treturn clipXY / w * 0.5 + 0.5;\n"
 		"}\n"
-		"vec3 DepthNormal( vec2 uv, vec3 centerPosition ) {\n"
-		"\tvec2 dx = vec2( InvSceneSize.x, 0.0 );\n"
-		"\tvec2 dy = vec2( 0.0, InvSceneSize.y );\n"
-		"\tvec2 leftUV = clamp( uv - dx, vec2( 0.0 ), vec2( 1.0 ) );\n"
-		"\tvec2 rightUV = clamp( uv + dx, vec2( 0.0 ), vec2( 1.0 ) );\n"
-		"\tvec2 downUV = clamp( uv - dy, vec2( 0.0 ), vec2( 1.0 ) );\n"
-		"\tvec2 upUV = clamp( uv + dy, vec2( 0.0 ), vec2( 1.0 ) );\n"
-		"\tvec3 tangentX = CurrentViewPosition( rightUV, texture2D( DepthBuffer, rightUV ).r )\n"
-		"\t\t- CurrentViewPosition( leftUV, texture2D( DepthBuffer, leftUV ).r );\n"
-		"\tvec3 tangentY = CurrentViewPosition( upUV, texture2D( DepthBuffer, upUV ).r )\n"
-		"\t\t- CurrentViewPosition( downUV, texture2D( DepthBuffer, downUV ).r );\n"
+		// The change of position along one axis of the view, over the two texels
+		// on the side that lies on this surface: across a plane the depth buffer
+		// is linear, so that side foretells this texel's depth, also beside a
+		// silhouette or a corner.
+		"vec3 SurfaceTangent( vec2 uv, float depth, vec3 position, vec2 texel ) {\n"
+		"\tvec2 backUV = uv - texel * 2.0;\n"
+		"\tvec2 aheadUV = uv + texel * 2.0;\n"
+		"\tfloat backDepth = SceneDepthAt( backUV );\n"
+		"\tfloat aheadDepth = SceneDepthAt( aheadUV );\n"
+		"\tfloat backError = abs( SceneDepthAt( uv - texel ) * 2.0 - backDepth - depth );\n"
+		"\tfloat aheadError = abs( SceneDepthAt( uv + texel ) * 2.0 - aheadDepth - depth );\n"
+		"\tbool insideBack = min( backUV.x, backUV.y ) > 0.0;\n"
+		"\tbool insideAhead = max( aheadUV.x, aheadUV.y ) < 1.0;\n"
+		"\tif ( insideBack && ( !insideAhead || backError < aheadError ) ) {\n"
+		"\t\treturn position - CurrentViewPosition( backUV, backDepth );\n"
+		"\t}\n"
+		"\treturn CurrentViewPosition( aheadUV, aheadDepth ) - position;\n"
+		"}\n"
+		"vec3 DepthNormal( vec2 uv, float depth, vec3 centerPosition ) {\n"
+		"\tvec3 tangentX = SurfaceTangent( uv, depth, centerPosition, vec2( InvSceneSize.x, 0.0 ) );\n"
+		"\tvec3 tangentY = SurfaceTangent( uv, depth, centerPosition, vec2( 0.0, InvSceneSize.y ) );\n"
 		"\tvec3 normalCross = cross( tangentX, tangentY );\n"
 		"\tfloat normalLengthSquared = dot( normalCross, normalCross );\n"
 		"\tvec3 normal = normalLengthSquared > 1.0e-12 ? normalCross * inversesqrt( normalLengthSquared ) : vec3( 0.0, 0.0, 1.0 );\n"
@@ -6853,6 +6867,106 @@ static bool RB_EnsureTemporalResolveProgram( void ) {
 		"\tfloat receive = 0.08 + 0.12 * ( 1.0 - clamp( Luminance( baseColor ), 0.0, 1.0 ) );\n"
 		"\treturn baseColor + indirect * ScreenEffects1.w * receive;\n"
 		"}\n"
+		// A view-space point as camera uv and reciprocal view depth. Both change
+		// linearly along the image of a ray, so its points are mixes of its ends.
+		"vec3 RayOnScreen( vec3 viewPosition ) {\n"
+		"\treturn vec3( ProjectCurrentView( viewPosition ), -1.0 / viewPosition.z );\n"
+		"}\n"
+		// The view z of the surface drawn at a point, from the nearest texel: a
+		// filtered depth would hold a surface between the two sides of a silhouette.
+		"float SceneSurfaceZ( vec2 uv ) {\n"
+		"\tvec2 texel = floor( uv / InvSceneSize ) + 0.5;\n"
+		"\treturn ViewZFromDepth( SceneDepthAt( texel * InvSceneSize ) );\n"
+		"}\n"
+		// How far a ray point is behind the surface drawn there; negative in front.
+		"float RayBehindSurface( vec3 rayPoint ) {\n"
+		"\treturn 1.0 / rayPoint.z + SceneSurfaceZ( rayPoint.xy );\n"
+		"}\n"
+		// Follows a mirror ray to the surface it meets. Returns the camera uv of the
+		// hit and how far it can be trusted: 0 for none.
+		//
+		// The steps only find an interval the ray enters in front of what the screen
+		// shows and leaves behind it. The hit is then narrowed down inside it, so
+		// where it lands does not depend on where the steps fell. Accepting a step
+		// that happened to end just behind a surface instead drew one line of the
+		// reflection per step along every wall seen at a grazing angle.
+		"vec3 TraceReflection( vec3 position, vec3 normal, vec3 start, vec3 direction, float maxDistance, float maxSteps ) {\n"
+		"\tvec3 none = vec3( 0.0 );\n"
+		"\tfloat clearance = max( 1.0, abs( position.z ) * 0.002 );\n"
+		// The ray ends where it leaves the view, so no interval is lost there.
+		"\tvec2 startClip = start.xy / CurrentReconstructInfo.xy + CurrentReconstructInfo.zw * start.z;\n"
+		"\tvec2 directionClip = direction.xy / CurrentReconstructInfo.xy + CurrentReconstructInfo.zw * direction.z;\n"
+		"\tvec2 toHigh = ( vec2( -start.z ) - startClip ) / max( directionClip + vec2( direction.z ), vec2( 1.0e-6 ) );\n"
+		"\tvec2 toLow = ( vec2( -start.z ) + startClip ) / max( vec2( direction.z ) - directionClip, vec2( 1.0e-6 ) );\n"
+		"\tfloat toNear = ( -0.5 - start.z ) / max( direction.z, 1.0e-6 );\n"
+		"\tfloat reach = min( min( maxDistance, toNear ), min( min( toHigh.x, toHigh.y ), min( toLow.x, toLow.y ) ) );\n"
+		"\tif ( reach <= 0.0 ) {\n"
+		"\t\treturn none;\n"
+		"\t}\n"
+		"\tvec3 from = RayOnScreen( start );\n"
+		"\tvec3 to = RayOnScreen( start + direction * reach );\n"
+		"\tvec2 across = ( to.xy - from.xy ) / InvSceneSize;\n"
+		"\tfloat texels = length( across );\n"
+		"\tif ( texels < 1.0 ) {\n"
+		"\t\treturn none;\n"
+		"\t}\n"
+		"\tvec2 oneTexel = across / texels * InvSceneSize;\n"
+		// Steps shorter than a few texels find nothing more.
+		"\tfloat steps = clamp( ceil( texels * 0.25 ), 1.0, maxSteps );\n"
+		"\tfloat before = 0.0;\n"
+		"\tfloat gapBefore = -clearance;\n"
+		"\tfor ( int i = 0; i < 16; ++i ) {\n"
+		"\t\tif ( float( i ) >= steps ) {\n"
+		"\t\t\tbreak;\n"
+		"\t\t}\n"
+		"\t\tfloat along = ( float( i ) + 1.0 ) / steps;\n"
+		"\t\tfloat gap = RayBehindSurface( mix( from, to, along ) );\n"
+		"\t\tif ( gap >= 0.0 && gapBefore < 0.0 ) {\n"
+		"\t\t\tfloat front = before;\n"
+		"\t\t\tfloat back = along;\n"
+		"\t\t\tfloat gapFront = gapBefore;\n"
+		"\t\t\tfloat gapBack = gap;\n"
+		"\t\t\tfor ( int j = 0; j < 5; ++j ) {\n"
+		"\t\t\t\tfloat middle = 0.5 * ( front + back );\n"
+		"\t\t\t\tfloat gapMiddle = RayBehindSurface( mix( from, to, middle ) );\n"
+		"\t\t\t\tif ( gapMiddle < 0.0 ) {\n"
+		"\t\t\t\t\tfront = middle;\n"
+		"\t\t\t\t\tgapFront = gapMiddle;\n"
+		"\t\t\t\t} else {\n"
+		"\t\t\t\t\tback = middle;\n"
+		"\t\t\t\t\tgapBack = gapMiddle;\n"
+		"\t\t\t\t}\n"
+		"\t\t\t}\n"
+		"\t\t\tfloat depthFront = 1.0 / mix( from.z, to.z, front );\n"
+		"\t\t\tfloat depthBack = 1.0 / mix( from.z, to.z, back );\n"
+		"\t\t\tvec3 hit = mix( from, to, mix( front, back, gapFront / ( gapFront - gapBack ) ) );\n"
+		"\t\t\tfloat hitDepth = 1.0 / hit.z;\n"
+		"\t\t\tfloat surfaceZ = SceneSurfaceZ( hit.xy );\n"
+		"\t\t\tfloat gapHit = hitDepth + surfaceZ;\n"
+		// The ray passed behind the edge of something nearer unless the
+		// surface is here too, give or take what is left of the interval
+		// and how much its depth changes from texel to texel on this side.
+		"\t\t\tfloat slope = abs( surfaceZ - SceneSurfaceZ( hit.xy + ( gapHit < 0.0 ? -oneTexel : oneTexel ) ) );\n"
+		"\t\t\tfloat thickness = max( 4.0, hitDepth * 0.02 ) + abs( depthBack - depthFront ) + min( slope, hitDepth * 0.1 );\n"
+		// Depth changes so fast along a surface seen at a grazing angle
+		// that a ray can seem to pass behind the one it left.
+		"\t\t\tfloat height = dot( ViewPositionAtZ( hit.xy, surfaceZ ) - position, normal );\n"
+		"\t\t\tif ( abs( gapHit ) < thickness && height > clearance * 0.5 ) {\n"
+		"\t\t\t\tfloat reached = length( ViewPositionAtZ( hit.xy, -hitDepth ) - start );\n"
+		"\t\t\t\tvec2 edge = smoothstep( vec2( 0.0 ), vec2( 0.08 ), hit.xy )\n"
+		"\t\t\t\t\t* smoothstep( vec2( 0.0 ), vec2( 0.08 ), vec2( 1.0 ) - hit.xy );\n"
+		// Fade out before the longest ray, and for rays that come
+		// back toward the eye: they meet what faces away from it.
+		"\t\t\t\tfloat trust = edge.x * edge.y * ( 1.0 - smoothstep( 0.7, 1.0, reached / maxDistance ) )\n"
+		"\t\t\t\t\t* ( 1.0 - smoothstep( 0.3, 0.8, dot( direction, normalize( -position ) ) ) );\n"
+		"\t\t\t\treturn vec3( hit.xy, trust );\n"
+		"\t\t\t}\n"
+		"\t\t}\n"
+		"\t\tbefore = along;\n"
+		"\t\tgapBefore = gap;\n"
+		"\t}\n"
+		"\treturn none;\n"
+		"}\n"
 		"vec3 ApplyScreenSpaceReflection( vec3 baseColor, vec2 uv, float depth, vec3 position, vec3 normal ) {\n"
 		"\tif ( !ScreenEffectEnabled( 2.0 ) || MotionParams.z < 0.5 || depth >= 0.99999 ) return baseColor;\n"
 		"\tvec3 ssrNormal = normal;\n"
@@ -6875,30 +6989,11 @@ static bool RB_EnsureTemporalResolveProgram( void ) {
 		"\t}\n"
 		"\tvec3 incident = normalize( position );\n"
 		"\tvec3 rayDirection = normalize( reflect( incident, ssrNormal ) );\n"
-		"\tfloat stepCount = clamp( floor( ScreenEffects1.z + 0.5 ), 4.0, 16.0 );\n"
-		"\tfloat stepLength = ScreenEffects1.y / stepCount;\n"
-		"\tvec3 rayPosition = position + ssrNormal * max( 1.0, abs( position.z ) * 0.002 );\n"
-		"\tvec3 hitColor = baseColor;\n"
-		"\tfloat hitWeight = 0.0;\n"
-		"\tfor ( int i = 0; i < 16; ++i ) {\n"
-		"\t\tif ( float( i ) >= stepCount ) break;\n"
-		"\t\trayPosition += rayDirection * stepLength;\n"
-		"\t\tif ( rayPosition.z >= -0.5 ) break;\n"
-		"\t\tvec2 rayUV = ProjectCurrentView( rayPosition );\n"
-		"\t\tif ( rayUV.x <= 0.0 || rayUV.y <= 0.0 || rayUV.x >= 1.0 || rayUV.y >= 1.0 ) break;\n"
-		"\t\tfloat rayDepth = texture2D( DepthBuffer, rayUV ).r;\n"
-		"\t\tif ( rayDepth >= 0.99999 ) continue;\n"
-		"\t\tfloat sceneZ = ViewZFromDepth( rayDepth );\n"
-		"\t\tfloat thickness = max( 4.0, abs( rayPosition.z ) * 0.02 );\n"
-		"\t\tfloat crossing = sceneZ - rayPosition.z;\n"
-		"\t\tif ( i > 0 && crossing >= 0.0 && crossing < thickness ) {\n"
-		"\t\t\tvec2 edge = smoothstep( vec2( 0.0 ), vec2( 0.08 ), rayUV )\n"
-		"\t\t\t\t* smoothstep( vec2( 0.0 ), vec2( 0.08 ), vec2( 1.0 ) - rayUV );\n"
-		"\t\t\thitColor = texture2D( Scene, rayUV ).rgb;\n"
-		"\t\t\thitWeight = edge.x * edge.y;\n"
-		"\t\t\tbreak;\n"
-		"\t\t}\n"
-		"\t}\n"
+		"\tvec3 hit = TraceReflection( position, normal,\n"
+		"\t\tposition + ssrNormal * max( 1.0, abs( position.z ) * 0.002 ), rayDirection,\n"
+		"\t\tScreenEffects1.y, clamp( floor( ScreenEffects1.z + 0.5 ), 4.0, 16.0 ) );\n"
+		"\tfloat hitWeight = hit.z;\n"
+		"\tvec3 hitColor = hitWeight > 0.0 ? texture2D( Scene, hit.xy ).rgb : baseColor;\n"
 		"\tfloat facing = clamp( dot( -incident, ssrNormal ), 0.0, 1.0 );\n"
 		"\tfloat fresnel = 0.04 + 0.96 * pow( 1.0 - facing, 5.0 );\n"
 		"\tfloat reflMix = hitWeight * fresnel * ScreenEffects1.x;\n"
@@ -6929,7 +7024,7 @@ static bool RB_EnsureTemporalResolveProgram( void ) {
 		"\tvec4 current = texture2D( Scene, sceneUV );\n"
 		"\tif ( ScreenEffects0.x > 0.5 ) {\n"
 		"\t\tvec3 centerPosition = centerDepth < 0.99999 ? CurrentViewPosition( sceneUV, centerDepth ) : vec3( 0.0, 0.0, -ScreenEffects0.z );\n"
-		"\t\tvec3 centerNormal = centerDepth < 0.99999 ? DepthNormal( sceneUV, centerPosition ) : vec3( 0.0, 0.0, 1.0 );\n"
+		"\t\tvec3 centerNormal = centerDepth < 0.99999 ? DepthNormal( sceneUV, centerDepth, centerPosition ) : vec3( 0.0, 0.0, 1.0 );\n"
 		"\t\tcurrent.rgb = ApplyScreenSpaceGI( current.rgb, sceneUV, centerDepth, centerPosition, centerNormal );\n"
 		"\t\tcurrent.rgb = ApplyScreenSpaceReflection( current.rgb, sceneUV, centerDepth, centerPosition, centerNormal );\n"
 		"\t}\n"
@@ -8823,6 +8918,190 @@ static void RB_STD_Underwater( void ) {
 }
 // openQ4 END
 
+// openQ4 BEGIN
+/*
+=====================
+Screen filters (ScreenFilters.h)
+
+Chromatic aberration is what the lens does to the world, so it is a scene pass
+like the underwater view. VHS mode is what the tape does to the recording, HUD
+and all, so it is a back-buffer pass, and it runs before the CRT filter: the
+tape plays on the television, not the other way round.
+=====================
+*/
+enum rbChromaticAberrationUniformIndex_t {
+	RB_CHROMATIC_ABERRATION_UNIFORM_INV_TEX_SIZE = 0,
+	RB_CHROMATIC_ABERRATION_UNIFORM_TEX_SCALE,
+	RB_CHROMATIC_ABERRATION_UNIFORM_PARAMS,
+	RB_CHROMATIC_ABERRATION_UNIFORM_COUNT
+};
+
+enum rbVHSUniformIndex_t {
+	RB_VHS_UNIFORM_INV_TEX_SIZE = 0,
+	RB_VHS_UNIFORM_TEX_SCALE,
+	RB_VHS_UNIFORM_TAPE_PARAMS,
+	RB_VHS_UNIFORM_TAPE_CLOCK,
+	RB_VHS_UNIFORM_COUNT
+};
+
+static newShaderStage_t rbChromaticAberrationStage;
+static newShaderStage_t rbVHSStage;
+static bool rbScreenFilterStagesInitialized = false;
+
+static void RB_InitScreenFilterStage( newShaderStage_t &stage, const char *program,
+		const rbBuiltinUniformDef_t *uniforms, int numUniforms ) {
+	memset( &stage, 0, sizeof( stage ) );
+	stage.glslProgram = true;
+	idStr::Copynz( stage.glslProgramName, program, sizeof( stage.glslProgramName ) );
+	stage.numShaderParms = numUniforms;
+	for ( int i = 0; i < numUniforms; i++ ) {
+		idStr::Copynz( stage.shaderParmNames[i], uniforms[i].name, sizeof( stage.shaderParmNames[i] ) );
+		stage.shaderParmNumRegisters[i] = uniforms[i].components;
+	}
+	stage.numShaderTextures = 1;
+	idStr::Copynz( stage.shaderTextureNames[0], "Scene", sizeof( stage.shaderTextureNames[0] ) );
+}
+
+static void RB_InitScreenFilterStages( void ) {
+	if ( rbScreenFilterStagesInitialized ) {
+		return;
+	}
+	static const rbBuiltinUniformDef_t aberrationUniforms[RB_CHROMATIC_ABERRATION_UNIFORM_COUNT] = {
+		{ "invTexSize", 2 },
+		{ "texScale", 2 },
+		{ "aberrationParams", 2 }
+	};
+	static const rbBuiltinUniformDef_t vhsUniforms[RB_VHS_UNIFORM_COUNT] = {
+		{ "invTexSize", 2 },
+		{ "texScale", 2 },
+		{ "tapeParams", 4 },
+		{ "tapeClock", 2 }
+	};
+	RB_InitScreenFilterStage( rbChromaticAberrationStage, "chromaticaberration.fs", aberrationUniforms, RB_CHROMATIC_ABERRATION_UNIFORM_COUNT );
+	RB_InitScreenFilterStage( rbVHSStage, "vhs.fs", vhsUniforms, RB_VHS_UNIFORM_COUNT );
+	rbScreenFilterStagesInitialized = true;
+}
+
+// Binds the program, the copied scene and the two uniforms both filters share.
+static void RB_BindScreenFilter( const newShaderStage_t &stage, idImage *sceneImage, int width, int height ) {
+	GL_SelectTexture( 0 );
+	sceneImage->Bind();
+	glUseProgramObjectARB( (GLhandleARB)stage.glslProgramObject );
+	if ( stage.shaderTextureLocations[0] >= 0 ) {
+		glUniform1iARB( stage.shaderTextureLocations[0], 0 );
+	}
+	const GLfloat textureWidth = static_cast<GLfloat>( sceneImage->GetOpts().width );
+	const GLfloat textureHeight = static_cast<GLfloat>( sceneImage->GetOpts().height );
+	const GLfloat invTexSize[2] = { 1.0f / textureWidth, 1.0f / textureHeight };
+	const GLfloat texScale[2] = {
+		static_cast<GLfloat>( width ) / textureWidth,
+		static_cast<GLfloat>( height ) / textureHeight
+	};
+	// both stages declare these first, in this order
+	if ( stage.shaderParmLocations[0] >= 0 ) {
+		glUniform2fvARB( stage.shaderParmLocations[0], 1, invTexSize );
+	}
+	if ( stage.shaderParmLocations[1] >= 0 ) {
+		glUniform2fvARB( stage.shaderParmLocations[1], 1, texScale );
+	}
+}
+
+static void RB_STD_ChromaticAberration( void ) {
+	const GLfloat strength = R_ScreenChromaticAberration( r_chromaticAberration.GetBool(), r_chromaticAberrationAmount.GetFloat() );
+	if ( strength <= 0.0f || r_skipPostProcess.GetBool() || !glConfig.GLSLProgramAvailable
+			|| !RB_IsMainScenePostProcessView() ) {
+		return;
+	}
+	const viewDef_t *viewDef = backEnd.viewDef;
+	const int viewportWidth = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+	const int viewportHeight = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+	idImage *sceneImage = globalImages->currentRenderImage;
+	if ( viewportWidth <= 0 || viewportHeight <= 0 || sceneImage == NULL ) {
+		return;
+	}
+	RB_InitScreenFilterStages();
+	if ( !R_ValidateGLSLProgram( &rbChromaticAberrationStage ) ) {
+		return;
+	}
+
+	RB_LogComment( "---------- RB_STD_ChromaticAberration ----------\n" );
+
+	sceneImage->CopyFramebuffer( viewDef->viewport.x1, viewDef->viewport.y1, viewportWidth, viewportHeight );
+	const int textureWidth = sceneImage->GetOpts().width;
+	const int textureHeight = sceneImage->GetOpts().height;
+	if ( textureWidth <= 0 || textureHeight <= 0 ) {
+		return;
+	}
+
+	backEnd.currentScissor = viewDef->scissor;
+	RB_BeginFullscreenPostProcessPass(
+		viewDef->viewport.x1 + viewDef->scissor.x1,
+		viewDef->viewport.y1 + viewDef->scissor.y1,
+		viewDef->scissor.x2 - viewDef->scissor.x1 + 1,
+		viewDef->scissor.y2 - viewDef->scissor.y1 + 1 );
+	RB_BindScreenFilter( rbChromaticAberrationStage, sceneImage, viewportWidth, viewportHeight );
+	const GLfloat params[2] = {
+		strength,
+		static_cast<GLfloat>( viewportWidth ) / static_cast<GLfloat>( viewportHeight )
+	};
+	if ( rbChromaticAberrationStage.shaderParmLocations[RB_CHROMATIC_ABERRATION_UNIFORM_PARAMS] >= 0 ) {
+		glUniform2fvARB( rbChromaticAberrationStage.shaderParmLocations[RB_CHROMATIC_ABERRATION_UNIFORM_PARAMS], 1, params );
+	}
+	RB_DrawFullscreenPostProcessQuad( viewportWidth, viewportHeight, textureWidth, textureHeight );
+	glUseProgramObjectARB( 0 );
+	globalImages->BindNull();
+	RB_EndFullscreenPostProcessPass();
+
+	backEnd.currentRenderCopied = false;
+}
+
+void RB_ApplyVHSToBackBuffer( void ) {
+	screenVHSParms_t parms;
+	if ( !R_ScreenVHSParms( r_vhs.GetBool(), r_vhsAmount.GetFloat(), r_vhsColorBleed.GetFloat(), r_vhsNoise.GetFloat(),
+			r_vhsWobble.GetFloat(), backEnd.frameTimeMsec, parms )
+			|| r_skipPostProcess.GetBool() || !glConfig.GLSLProgramAvailable ) {
+		return;
+	}
+	const int viewportWidth = glConfig.vidWidth;
+	const int viewportHeight = glConfig.vidHeight;
+	idImage *sceneImage = globalImages->currentRenderImage;
+	if ( viewportWidth <= 0 || viewportHeight <= 0 || sceneImage == NULL ) {
+		return;
+	}
+	RB_InitScreenFilterStages();
+	if ( !R_ValidateGLSLProgram( &rbVHSStage ) ) {
+		return;
+	}
+
+	RB_LogComment( "---------- RB_ApplyVHSToBackBuffer ----------\n" );
+
+	idRenderTexture::BindNull();
+	backEnd.renderTexture = NULL;
+	R_SetDefaultDrawAndReadBuffers();
+	glViewport( 0, 0, viewportWidth, viewportHeight );
+	glScissor( 0, 0, viewportWidth, viewportHeight );
+
+	sceneImage->CopyFramebuffer( 0, 0, viewportWidth, viewportHeight );
+	const int textureWidth = sceneImage->GetOpts().width;
+	const int textureHeight = sceneImage->GetOpts().height;
+	if ( textureWidth <= 0 || textureHeight <= 0 ) {
+		return;
+	}
+
+	RB_BeginFullscreenPostProcessPass( 0, 0, viewportWidth, viewportHeight );
+	RB_BindScreenFilter( rbVHSStage, sceneImage, viewportWidth, viewportHeight );
+	if ( rbVHSStage.shaderParmLocations[RB_VHS_UNIFORM_TAPE_PARAMS] >= 0 ) {
+		glUniform4fvARB( rbVHSStage.shaderParmLocations[RB_VHS_UNIFORM_TAPE_PARAMS], 1, parms.tape );
+	}
+	if ( rbVHSStage.shaderParmLocations[RB_VHS_UNIFORM_TAPE_CLOCK] >= 0 ) {
+		glUniform2fvARB( rbVHSStage.shaderParmLocations[RB_VHS_UNIFORM_TAPE_CLOCK], 1, parms.clock );
+	}
+	RB_DrawFullscreenPostProcessQuad( viewportWidth, viewportHeight, textureWidth, textureHeight );
+	glUseProgramObjectARB( 0 );
+	RB_EndFullscreenPostProcessPass();
+}
+// openQ4 END
+
 void RB_ApplyCRTToBackBuffer( void ) {
 	if ( r_skipPostProcess.GetBool() || !r_crt.GetBool() ) {
 		return;
@@ -9613,8 +9892,10 @@ static bool RB_PrepareStageTexturing( const shaderStage_t *pStage, const drawSur
 		if ( tr.backEndRenderer == BE_ARB2 ) {
 			// see if there is also a bump map specified
 			const shaderStage_t *bumpStage = surf->material->GetBumpStage();
+			const bool room = R_SurfaceBuffer_StageParallax( backEnd.viewDef, &pStage->texture )
+				&& RB_ARB2_BindRoomEnvironmentProgram( surf, bumpStage != NULL );
 			if ( bumpStage ) {
-				if ( !R_BindARBProgram( GL_FRAGMENT_PROGRAM_ARB, FPROG_BUMPY_ENVIRONMENT, "bumpy environment fragment program", false ) ||
+				if ( ( !room && !R_BindARBProgram( GL_FRAGMENT_PROGRAM_ARB, FPROG_BUMPY_ENVIRONMENT, "bumpy environment fragment program", false ) ) ||
 					!R_BindARBProgram( GL_VERTEX_PROGRAM_ARB, VPROG_BUMPY_ENVIRONMENT, "bumpy environment vertex program", false ) ) {
 					return false;
 				}
@@ -9637,7 +9918,7 @@ static bool RB_PrepareStageTexturing( const shaderStage_t *pStage, const drawSur
 				glEnable( GL_FRAGMENT_PROGRAM_ARB );
 				glEnable( GL_VERTEX_PROGRAM_ARB );
 			} else {
-				if ( !R_BindARBProgram( GL_FRAGMENT_PROGRAM_ARB, FPROG_ENVIRONMENT, "environment fragment program", false ) ||
+				if ( ( !room && !R_BindARBProgram( GL_FRAGMENT_PROGRAM_ARB, FPROG_ENVIRONMENT, "environment fragment program", false ) ) ||
 					!R_BindARBProgram( GL_VERTEX_PROGRAM_ARB, VPROG_ENVIRONMENT, "environment vertex program", false ) ) {
 					return false;
 				}
@@ -21251,6 +21532,9 @@ void	RB_STD_DrawView( void ) {
 	// Last thing that touches the world, so everything in it is seen through the water - but still
 	// inside the 3D view, so the HUD, menus and debug tools stay dry.
 	RB_STD_Underwater();
+
+	// The lens is between the eye and all of that, water included.
+	RB_STD_ChromaticAberration();
 // openQ4 END
 
 	RB_RenderDebugTools( drawSurfs, numDrawSurfs );

@@ -7663,12 +7663,23 @@ static bool RB_ShadowMapEnsureResources( const viewLight_t *vLight ) {
 
 static void RB_ShadowMapPurgeImage( idImage *image );
 
+static void RB_ModernShadowMapBatchForgetPointCube( const idRenderTexture *renderTexture );
+
 // A cube's two images and its target are made together and resized together.
 // When the cube has to change shape (with or without a colour image) all
 // three go, and the next pass makes them again at the current size. Keeping
 // the depth image across that would wrap a target around whatever size it
 // was left at.
 static void RB_PointShadowMapReleaseCube( idImage *&colorImage, idImage *&depthImage, idRenderTexture *&renderTexture ) {
+	// The selected cube and the one a modern batch puts back outlive this call.
+	if ( renderTexture != NULL ) {
+		if ( g_pointShadowMapRenderTexture == renderTexture ) {
+			g_pointShadowMapColorImage = NULL;
+			g_pointShadowMapDepthImage = NULL;
+			g_pointShadowMapRenderTexture = NULL;
+		}
+		RB_ModernShadowMapBatchForgetPointCube( renderTexture );
+	}
 	RB_ShadowMapDestroyRenderTexture( renderTexture );
 	RB_ShadowMapPurgeImage( colorImage );
 	colorImage = NULL;
@@ -10496,6 +10507,7 @@ struct modernReceiverPoolSlot_t {
 	bool						hasDynamicCasters = false;
 	const idRenderWorldLocal *	renderWorld = NULL;
 	int							lightDefIndex = -1;
+	bool						localReceivers = false;
 	int							signature = 0;
 	std::uint64_t				dynamicSignature = 0;
 	int							sourceSize = 0;
@@ -10589,7 +10601,7 @@ bool ModernReceiverAtlasAllocate( modernReceiverAtlas_t &atlas,
 		const char *name, int requestedTileSize, int tiles, bool point ) {
 	atlas.used = atlas.published = 0;
 	if ( tiles <= 0 ) { return true; }
-	const int maximum = Min( 8192, glConfig.maxTextureSize );
+	const int maximum = Min( MODERN_SHADOW_RECEIVER_ATLAS_SIZE, glConfig.maxTextureSize );
 	if ( maximum < 256 || requestedTileSize < 128 || requestedTileSize > 2048 ) { return false; }
 	const int slotStride = point ? 6 : 4;
 	const int requestedSlots = Min( ( tiles + slotStride - 1 ) / slotStride, MODERN_RECEIVER_POOL_MAX_SLOTS );
@@ -10604,9 +10616,7 @@ bool ModernReceiverAtlasAllocate( modernReceiverAtlas_t &atlas,
 			tileSize = atlas.tileSize;
 		}
 	}
-	while ( tileSize > 128 && ( maximum / tileSize ) * ( maximum / tileSize ) < neededTiles ) {
-		tileSize /= 2;
-	}
+	tileSize = R_ModernShadowPlanner_ReceiverTileSize( tileSize, neededTiles );
 	if ( ( maximum / tileSize ) * ( maximum / tileSize ) < neededTiles ) { return false; }
 
 	int size = tileSize;
@@ -10682,7 +10692,7 @@ bool ModernReceiverPoolClipPlanesMatch( const modernReceiverPoolSlot_t &slot,
 	return true;
 }
 
-bool ModernShadowComputeDynamicCasterSignature( const viewLight_t *light, std::uint64_t &outSignature ) {
+bool ModernShadowComputeDynamicCasterSignature( const viewLight_t *light, const bool localReceivers, std::uint64_t &outSignature ) {
 	outSignature = 14695981039346656037ull;
 	if ( light == NULL ) { return false; }
 	auto hashBytes = [&]( const void *data, size_t bytes ) {
@@ -10692,7 +10702,7 @@ bool ModernShadowComputeDynamicCasterSignature( const viewLight_t *light, std::u
 			outSignature *= 1099511628211ull;
 		}
 	};
-	const drawSurf_t *chains[2] = { light->globalShadowMapDynamicCasters, light->localShadowMapDynamicCasters };
+	const drawSurf_t *chains[2] = { light->globalShadowMapDynamicCasters, localReceivers ? NULL : light->localShadowMapDynamicCasters };
 	int count = 0;
 	for ( int c = 0; c < 2; ++c ) {
 		for ( const drawSurf_t *surf = chains[c]; surf != NULL; surf = surf->nextOnLight ) {
@@ -10742,13 +10752,13 @@ int ModernReceiverPoolFindHit( modernReceiverAtlas_t &atlas, const idRenderWorld
 	return -1;
 }
 
-int ModernReceiverPoolClaimSlot( modernReceiverAtlas_t &atlas, const idRenderWorldLocal *renderWorld, int lightIndex ) {
-	// Reuse this light's own stale slot first so moving/dynamic lights do not
+int ModernReceiverPoolClaimSlot( modernReceiverAtlas_t &atlas, const idRenderWorldLocal *renderWorld, int lightIndex, bool localReceivers ) {
+	// Reuse this map's own stale slot first so moving/dynamic lights do not
 	// evict static neighbours in the pool.
 	for ( int i = 0; i < atlas.slotCapacity; ++i ) {
 		const modernReceiverPoolSlot_t &slot = atlas.slots[i];
 		if ( slot.valid && slot.renderWorld == renderWorld && slot.lightDefIndex == lightIndex
-				&& slot.lastUsedFrame != tr.frameCount ) {
+				&& slot.localReceivers == localReceivers && slot.lastUsedFrame != tr.frameCount ) {
 			return i;
 		}
 	}
@@ -10852,6 +10862,17 @@ struct modernShadowMapBatchState_t {
 	GLint							matrixMode;
 };
 static modernShadowMapBatchState_t g_modernShadowMapBatchState;
+
+// A pass of the batch can rebuild the cube the classic path had selected, for
+// example when the modern path has just been turned on and needs its colour.
+static void RB_ModernShadowMapBatchForgetPointCube( const idRenderTexture *renderTexture ) {
+	modernShadowMapBatchState_t &b = g_modernShadowMapBatchState;
+	if ( b.active && b.savedPointTarget == renderTexture ) {
+		b.savedPointColor = NULL;
+		b.savedPointDepth = NULL;
+		b.savedPointTarget = NULL;
+	}
+}
 
 static void RB_ModernShadowMapBatchMaterialize( const viewDef_t *view ) {
 	if ( g_modernShadowMapBatchState.active || view == NULL ) {
@@ -10962,11 +10983,15 @@ bool RB_ModernShadowMapRender( const viewDef_t *view, modernShadowLightDescripto
 			|| descriptor.resolution < 128 || descriptor.resolution > 2048 ) { return false; }
 	const int columns = atlas.size / atlas.tileSize;
 	const int lightIndex = RB_ShadowMapLightIndex( light );
-	const int signature = RB_ShadowMapBuildPassSignatureForView( light, view, SHADOWMAP_PASS_GLOBAL, descriptor.pointLight );
+	const bool localReceivers = descriptor.localReceivers;
+	const shadowMapPassKind_t passKind = localReceivers ? SHADOWMAP_PASS_LOCAL : SHADOWMAP_PASS_GLOBAL;
+	const drawSurf_t *localCasters = localReceivers ? NULL : light->localShadowMapCasters;
+	const drawSurf_t *localDynamicCasters = localReceivers ? NULL : light->localShadowMapDynamicCasters;
+	const int signature = RB_ShadowMapBuildPassSignatureForView( light, view, passKind, descriptor.pointLight );
 	const bool highPrecision = descriptor.pointLight ? RB_PointShadowMapHighPrecisionEnabled() : false;
-	const bool hasDynamicCasters = light->shadowMapDynamicCasterCount > 0;
+	const bool hasDynamicCasters = localReceivers ? light->globalShadowMapDynamicCasters != NULL : light->shadowMapDynamicCasterCount > 0;
 	std::uint64_t dynamicSignature = 0;
-	const bool dynamicCacheable = !hasDynamicCasters || ModernShadowComputeDynamicCasterSignature( light, dynamicSignature );
+	const bool dynamicCacheable = !hasDynamicCasters || ModernShadowComputeDynamicCasterSignature( light, localReceivers, dynamicSignature );
 	const bool staticCacheAllowed = r_shadowMapStaticCache.GetBool()
 		&& !hasDynamicCasters
 		&& g_shadowMapCacheRenderWorld == view->renderWorld;
@@ -11000,7 +11025,7 @@ bool RB_ModernShadowMapRender( const viewDef_t *view, modernShadowLightDescripto
 		}
 	}
 
-	const int claimedSlot = ModernReceiverPoolClaimSlot( atlas, view->renderWorld, lightIndex );
+	const int claimedSlot = ModernReceiverPoolClaimSlot( atlas, view->renderWorld, lightIndex, localReceivers );
 	if ( claimedSlot < 0 ) { return false; }
 	const int firstTile = claimedSlot * atlas.slotStride;
 	if ( firstTile + tiles > columns * columns ) { return false; }
@@ -11040,7 +11065,7 @@ bool RB_ModernShadowMapRender( const viewDef_t *view, modernShadowLightDescripto
 			pointShadowMapCacheEntry_t &entry = g_pointShadowMapCache[slot];
 			if ( entry.valid && entry.renderWorld == view->renderWorld
 					&& entry.lightIndex == lightIndex
-					&& entry.passKind == static_cast<int>( SHADOWMAP_PASS_GLOBAL )
+					&& entry.passKind == static_cast<int>( passKind )
 					&& entry.signature == signature
 					&& entry.size == pointSize && entry.size == descriptor.resolution
 					&& entry.highPrecision == highPrecision
@@ -11056,11 +11081,11 @@ bool RB_ModernShadowMapRender( const viewDef_t *view, modernShadowLightDescripto
 	}
 	if ( !complete ) {
 		complete = descriptor.pointLight
-			? RB_RenderPointShadowMap( light->globalShadowMapCasters, light->localShadowMapCasters,
-				light->globalShadowMapDynamicCasters, light->localShadowMapDynamicCasters,
+			? RB_RenderPointShadowMap( light->globalShadowMapCasters, localCasters,
+				light->globalShadowMapDynamicCasters, localDynamicCasters,
 				SHADOWMAP_RENDER_FULL, NULL, descriptor.resolution )
-			: RB_RenderShadowMap( light->globalShadowMapCasters, light->localShadowMapCasters,
-				light->globalShadowMapDynamicCasters, light->localShadowMapDynamicCasters );
+			: RB_RenderShadowMap( light->globalShadowMapCasters, localCasters,
+				light->globalShadowMapDynamicCasters, localDynamicCasters );
 		pointCopyTarget = g_pointShadowMapRenderTexture;
 	}
 	if ( descriptor.pointLight && complete
@@ -11169,6 +11194,7 @@ bool RB_ModernShadowMapRender( const viewDef_t *view, modernShadowLightDescripto
 	slot.hasDynamicCasters = hasDynamicCasters;
 	slot.renderWorld = view->renderWorld;
 	slot.lightDefIndex = lightIndex;
+	slot.localReceivers = localReceivers;
 	slot.signature = signature;
 	slot.dynamicSignature = dynamicSignature;
 	slot.sourceSize = descriptor.resolution;
@@ -20463,6 +20489,88 @@ static const char arb2StencilShadowDebugProgram[] =
 	"MOV result.color, program.local[0];\n"
 	"END\n";
 
+// The stock environment programs with the room's cube map (r_glassRoomCubes 2):
+// the cube is looked up where the reflection leaves the room, seen from where
+// the cube was captured. room_environment.frag does the same on Vulkan. They run
+// behind the stock vertex programs, which hand over the vector to the eye.
+static const GLuint	FPROG_ROOM_ENVIRONMENT = PROG_USER + MAX_GLPROGS + 1;
+static const GLuint	FPROG_ROOM_BUMPY_ENVIRONMENT = PROG_USER + MAX_GLPROGS + 2;
+
+// local[0], [1]: the room's bounds, local[2]: the capture point, all minus the
+// view origin. eye: the vector to the eye in global space, R0: the reflection.
+#define ARB2_ROOM_CUBE_LOOKUP \
+	"MAX	at, -eye, program.local[0];\n" \
+	"MIN	at, at, program.local[1];\n" \
+	"ABS	R1, R0;\n" \
+	"SUB	R1, R1, small;\n" \
+	"CMP	R0, R1, small, R0;\n" \
+	"RCP	R1.x, R0.x;\n" \
+	"RCP	R1.y, R0.y;\n" \
+	"RCP	R1.z, R0.z;\n" \
+	"SUB	low, program.local[0], at;\n" \
+	"MUL	low, low, R1;\n" \
+	"SUB	high, program.local[1], at;\n" \
+	"MUL	high, high, R1;\n" \
+	"MAX	high, high, low;\n" \
+	"MIN	R1.x, high.x, high.y;\n" \
+	"MIN	R1.x, R1.x, high.z;\n" \
+	"MAD	R0, R0, R1.x, at;\n" \
+	"SUB	R0, R0, program.local[2];\n" \
+	"TEX	R0, R0, texture[0], CUBE;\n"
+
+// local[3] to [5]: rows of the model matrix.
+static const char arb2RoomEnvironmentProgram[] =
+	"!!ARBfp1.0\n"
+	"TEMP	R0, R1, eye, normal, at, low, high;\n"
+	"PARAM	two = { 2, 2, 2, 2 };\n"
+	"PARAM	small = { 0.00001, 0.00001, 0.00001, 0.00001 };\n"
+	"DP3	normal.x, fragment.texcoord[0], program.local[3];\n"
+	"DP3	normal.y, fragment.texcoord[0], program.local[4];\n"
+	"DP3	normal.z, fragment.texcoord[0], program.local[5];\n"
+	"DP3	R0, normal, normal;\n"
+	"RSQ	R0, R0.x;\n"
+	"MUL	normal, normal, R0;\n"
+	"DP3	eye.x, fragment.texcoord[1], program.local[3];\n"
+	"DP3	eye.y, fragment.texcoord[1], program.local[4];\n"
+	"DP3	eye.z, fragment.texcoord[1], program.local[5];\n"
+	"DP3	R0, eye, eye;\n"
+	"RSQ	R0, R0.x;\n"
+	"MUL	R1, eye, R0;\n"
+	"DP3	R0, R1, normal;\n"
+	"MUL	R0, R0, normal;\n"
+	"MAD	R0, R0, two, -R1;\n"
+	ARB2_ROOM_CUBE_LOOKUP
+	"MUL	result.color, R0, fragment.color;\n"
+	"END\n";
+
+static const char arb2RoomBumpyEnvironmentProgram[] =
+	"!!ARBfp1.0\n"
+	"TEMP	R0, R1, eye, bump, normal, at, low, high;\n"
+	"PARAM	two = { 2, 2, 2, 2 };\n"
+	"PARAM	minusOne = { -1, -1, -1, -1 };\n"
+	"PARAM	one = { 1, 1, 1, 1 };\n"
+	"PARAM	small = { 0.00001, 0.00001, 0.00001, 0.00001 };\n"
+	"TEX	bump, fragment.texcoord[0], texture[1], 2D;\n"
+	"MOV	bump.x, bump.a;\n"
+	"MAD	bump, bump, two, minusOne;\n"
+	"DP3	R1, bump, bump;\n"
+	"RSQ	R1, R1.x;\n"
+	"MUL	bump.xyz, bump, R1;\n"
+	"DP3	normal.x, bump, fragment.texcoord[2];\n"
+	"DP3	normal.y, bump, fragment.texcoord[3];\n"
+	"DP3	normal.z, bump, fragment.texcoord[4];\n"
+	"MOV	eye, fragment.texcoord[1];\n"
+	"DP3	R0, eye, eye;\n"
+	"RSQ	R0, R0.x;\n"
+	"MUL	R1, eye, R0;\n"
+	"DP3	R0, R1, normal;\n"
+	"MUL	R0, R0, normal;\n"
+	"MAD	R0, R0, two, -R1;\n"
+	ARB2_ROOM_CUBE_LOOKUP
+	"MOV	result.color.xyz, R0;\n"
+	"MOV	result.color.w, one.x;\n"
+	"END\n";
+
 // a single file can have both a vertex program and a fragment program
 static progDef_t	progs[MAX_GLPROGS] = {
 	{ GL_VERTEX_PROGRAM_ARB, VPROG_TEST, "test.vfp" },
@@ -20517,6 +20625,8 @@ static progDef_t	progs[MAX_GLPROGS] = {
 	{ GL_VERTEX_PROGRAM_ARB, ARB2_MD5R_BASIC_FOG_VPROG_BASE + 2, "md5rbasicfog4.vp" },
 
 	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_STENCIL_SHADOW_DEBUG, "stencilShadowDebug.fp", arb2StencilShadowDebugProgram },
+	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_ROOM_ENVIRONMENT, "roomEnvironment.fp", arb2RoomEnvironmentProgram },
+	{ GL_FRAGMENT_PROGRAM_ARB, FPROG_ROOM_BUMPY_ENVIRONMENT, "roomBumpyEnvironment.fp", arb2RoomBumpyEnvironmentProgram },
 
 	// additional programs can be dynamically specified in materials
 };
@@ -20900,6 +21010,38 @@ bool RB_ARB2_BindStencilShadowDebugProgram( void ) {
 		return false;
 	}
 	glEnable( GL_FRAGMENT_PROGRAM_ARB );
+	return true;
+}
+
+/*
+==================
+RB_ARB2_BindRoomEnvironmentProgram
+
+Binds the fragment program of a reflecting stage that shows the room's cube map
+lined up with the room. False, with nothing changed, when it cannot be used: the
+stock program then looks the cube up by direction alone.
+==================
+*/
+bool RB_ARB2_BindRoomEnvironmentProgram( const drawSurf_t *surf, bool bumpy ) {
+	if ( glProgramLocalParameter4fvARB == NULL
+			|| !R_BindARBProgram( GL_FRAGMENT_PROGRAM_ARB, bumpy ? FPROG_ROOM_BUMPY_ENVIRONMENT : FPROG_ROOM_ENVIRONMENT,
+				"room reflection fragment program", false ) ) {
+		return false;
+	}
+	const viewDef_t *viewDef = backEnd.viewDef;
+	const idVec3 points[3] = { viewDef->glassCubeBounds[0], viewDef->glassCubeBounds[1], viewDef->glassCubeOrigin };
+	for ( int i = 0; i < 3; i++ ) {
+		const idVec4 point( points[i].x - viewDef->renderView.vieworg.x, points[i].y - viewDef->renderView.vieworg.y,
+			points[i].z - viewDef->renderView.vieworg.z, 0.0f );
+		glProgramLocalParameter4fvARB( GL_FRAGMENT_PROGRAM_ARB, i, point.ToFloatPtr() );
+	}
+	if ( !bumpy ) {
+		const float *model = surf->space->modelMatrix;
+		for ( int i = 0; i < 3; i++ ) {
+			const idVec4 row( model[i], model[4 + i], model[8 + i], 0.0f );
+			glProgramLocalParameter4fvARB( GL_FRAGMENT_PROGRAM_ARB, 3 + i, row.ToFloatPtr() );
+		}
+	}
 	return true;
 }
 

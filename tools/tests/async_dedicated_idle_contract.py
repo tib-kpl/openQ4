@@ -124,7 +124,6 @@ static int Sys_Milliseconds() { return simClockMs; }
 
 struct TestCommon {
     int GetUserCmdMSec() const { return 16; }
-    int GetUserCmdDeltaMsec( int frame ) const { return ( frame % 3 == 0 ) ? 16 : 17; }
     void Printf( const char *, ... ) {}
 };
 static TestCommon commonStore, *common = &commonStore;
@@ -248,10 +247,6 @@ struct TestGame {
 };
 static TestGame gameStore, *game = &gameStore;
 
-static inline int AsyncServer_NextGameFrameMsec( int gameFrame ) {
-    return common->GetUserCmdDeltaMsec( gameFrame + 1 );
-}
-static inline int AsyncServer_SnapshotFrameInterval() { return 3; }
 static inline void AsyncServer_SendFragmentBurst( TestChannel &, TestPort &, int ) {}
 
 /* @SERVER_CONST_AND_HELPERS@ */
@@ -391,6 +386,31 @@ int main() {
             check( t == DEDICATED_IDLE_PACKET_MSEC, "empty dedicated server did not wait for DEDICATED_IDLE_PACKET_MSEC" );
         }
 
+        // 1b. With a player, a minute is a minute: a frame counts 16 ms of game time and
+        // runs every 16 ms (#315). 1000/60 ms apart ran every match 4% slow.
+        resetEnv( srv, true );
+        srv.clients[ 0 ].clientState = SCS_INGAME;
+        srv.clients[ 0 ].channel.remote.type = NA_IP;
+        while ( simClockMs < 60000 ) {
+            srv.RunFrame( true );
+            if ( srv.gameTimeResidual < common->GetUserCmdMSec() ) {
+                ++simClockMs;
+            }
+        }
+        srv.RunFrame( false );
+        check( simClockMs < 60016 && gameStore.runFrameCalls == simClockMs / 16 && srv.gameFrame == simClockMs / 16 &&
+               srv.gameTime + srv.gameTimeResidual == simClockMs,
+               "a minute of a network game does not last a minute" );
+
+        // 1c. net_serverSnapshotDelay is met by the nearest whole number of 16 ms frames: the
+        // default of 33 by two, 50 by three.
+        const int intervals[][2] = { { 0, 1 }, { 16, 1 }, { 20, 1 }, { 33, 2 }, { 50, 3 }, { 66, 4 }, { 80, 5 }, { 100, 6 } };
+        for ( const auto &interval : intervals ) {
+            idAsyncNetwork::serverSnapshotDelay.intVal = interval[ 0 ];
+            check( AsyncServer_SnapshotFrameInterval() == interval[ 1 ], "net_serverSnapshotDelay gives another interval" );
+        }
+        idAsyncNetwork::serverSnapshotDelay.intVal = 50;
+
         // 2. Fresh dedicated map with bot_enable 1 and bot_minPlayers 2:
         // must keep ticking so rvBotManager::CheckMinPlayers() runs and adds bots.
         resetEnv( srv, true );
@@ -406,7 +426,7 @@ int main() {
         };
         while ( simClockMs < 100 && addBotAtMs < 0 ) {
             srv.RunFrame( true );
-            if ( srv.gameTimeResidual < AsyncServer_NextGameFrameMsec( srv.gameFrame ) ) {
+            if ( srv.gameTimeResidual < common->GetUserCmdMSec() ) {
                 ++simClockMs;
             }
         }
@@ -433,7 +453,7 @@ int main() {
         };
         while ( simClockMs < 1100 && addBotAtMs < 0 ) {
             srv.RunFrame( true );
-            if ( srv.gameTimeResidual < AsyncServer_NextGameFrameMsec( srv.gameFrame ) ) {
+            if ( srv.gameTimeResidual < common->GetUserCmdMSec() ) {
                 ++simClockMs;
             }
         }
@@ -468,7 +488,7 @@ int main() {
         };
         while ( simClockMs < 650 && addBotAtMs < 0 ) {
             srv.RunFrame( true );
-            if ( srv.gameTimeResidual < AsyncServer_NextGameFrameMsec( srv.gameFrame ) ) {
+            if ( srv.gameTimeResidual < common->GetUserCmdMSec() ) {
                 ++simClockMs;
             }
         }
@@ -553,7 +573,7 @@ int main() {
             if ( botsRemoved == 1 ) {
                 check( !srv.ShouldPauseEmptyDedicated(), "server paused while a manual bot still held a slot" );
             }
-            if ( srv.gameTimeResidual < AsyncServer_NextGameFrameMsec( srv.gameFrame ) ) {
+            if ( srv.gameTimeResidual < common->GetUserCmdMSec() ) {
                 ++simClockMs;
             }
         }
@@ -607,7 +627,7 @@ int main() {
         }
         while ( simClockMs < 80 && !manualBotRemoved ) {
             srv.RunFrame( true );
-            if ( srv.gameTimeResidual < AsyncServer_NextGameFrameMsec( srv.gameFrame ) ) {
+            if ( srv.gameTimeResidual < common->GetUserCmdMSec() ) {
                 ++simClockMs;
             }
         }
@@ -660,7 +680,7 @@ int main() {
         srv.RunFrame( true );
         while ( simClockMs < 80 && !normalBotRemoved ) {
             srv.RunFrame( true );
-            if ( srv.gameTimeResidual < AsyncServer_NextGameFrameMsec( srv.gameFrame ) ) {
+            if ( srv.gameTimeResidual < common->GetUserCmdMSec() ) {
                 ++simClockMs;
             }
         }
@@ -983,9 +1003,7 @@ static bool openQ4_ShouldUseSmoothSingleplayerSlowTime( float ) { return smoothS
 struct idCommonLocal {
     void Async();
     void SingleAsyncTic() { ++com_ticNumber; }
-    int GetUserCmdMsecNumerator() const { return 1000; }
-    int GetUserCmdMsecDenominator() const { return 60; }
-    /* @USERCMD_INTERVAL@ */
+    int GetUserCmdMSec() const { return 16; }
 };
 static idCommonLocal commonValue;
 static idCommonLocal *common = &commonValue;
@@ -1028,11 +1046,11 @@ static void resetTimer( float scale = 1.0f, bool smooth = false ) {
 
 int main() {
     try {
-        // 1. Linux Sys_AsyncThread over 1000 ms at 60 Hz hits 60 tics with far fewer than 1000 wakes.
+        // 1. Linux Sys_AsyncThread over 1000 ms runs a tic every 16 ms with far fewer than 1000 wakes.
         resetTimer();
         stopAtNow = 1000;
         Sys_AsyncThread();
-        require( com_ticNumber >= 59 && com_ticNumber <= 61, "60 Hz async thread drifted off cadence" );
+        require( com_ticNumber >= 62 && com_ticNumber <= 63, "async thread drifted off the 16 ms cadence" );
         require( events == com_ticNumber, "wake event count did not match tic count" );
         require( recordedSleeps.size() < 250, "async thread is still polling every millisecond" );
 
@@ -1055,7 +1073,7 @@ int main() {
         require( openQ4_GetAsyncThreadSleepMsec() == 1, "wrap boundary did not return 1 ms" );
         common->Async();
         require( com_ticNumber >= 1, "Async() did not recover at wrap boundary" );
-        require( openQ4_GetAsyncThreadSleepMsec() == 15, "60 Hz sleep did not resume after wrap" );
+        require( openQ4_GetAsyncThreadSleepMsec() == 15, "sleep did not resume after wrap" );
 
         // 4. Slow timescale cap applied in floating point before int cast (extreme slow & degenerate).
         resetTimer( 1e-30f, false );
@@ -1719,11 +1737,12 @@ def build_server_source() -> str:
     idle_const = re.search(r"^const int DEDICATED_IDLE_PACKET_MSEC\s*=\s*\d+;", server, re.M)
     require(idle_const is not None, "Missing DEDICATED_IDLE_PACKET_MSEC in AsyncServer.cpp")
     elapsed_fn = function_body(server, "static ID_INLINE std::uint32_t AsyncServer_Elapsed(")
+    snapshot_interval = function_body(server, "static int AsyncServer_SnapshotFrameInterval(")
     should_pause = function_body(server, "bool idAsyncServer::ShouldPauseEmptyDedicated(")
     run_frame = function_body(server, "void idAsyncServer::RunFrame(")
     return (
         SERVER_SUPPORT
-        .replace("/* @SERVER_CONST_AND_HELPERS@ */", idle_const.group(0) + "\n\n" + elapsed_fn)
+        .replace("/* @SERVER_CONST_AND_HELPERS@ */", idle_const.group(0) + "\n\n" + elapsed_fn + "\n\n" + snapshot_interval)
         .replace("/* @SERVER_METHODS@ */", should_pause + "\n\n" + run_frame)
         + SERVER_MAIN
     )
@@ -1731,9 +1750,7 @@ def build_server_source() -> str:
 
 def build_timer_source() -> str:
     common_cpp = (ROOT / "src/framework/Common.cpp").read_text(encoding="utf-8")
-    common_h = (ROOT / "src/framework/Common.h").read_text(encoding="utf-8")
     linux_main = (ROOT / "src/sys/linux/main.cpp").read_text(encoding="utf-8")
-    interval = definition(common_h, "GetUserCmdMsecFloat")
     funcs = "\n\n".join((
         function_body(common_cpp, "void idCommonLocal::Async("),
         function_body(common_cpp, "int openQ4_GetAsyncThreadSleepMsec("),
@@ -1741,7 +1758,6 @@ def build_timer_source() -> str:
     ))
     return (
         TIMER_SUPPORT
-        .replace("/* @USERCMD_INTERVAL@ */", interval)
         .replace("/* @TIMER_FUNCTIONS@ */", funcs)
         + TIMER_MAIN
     )

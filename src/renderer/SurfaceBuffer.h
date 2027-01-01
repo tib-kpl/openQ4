@@ -10,7 +10,7 @@
 #include "SurfaceBufferCore.h"
 
 extern idCVar r_surfaceBuffer;			// allow the buffer; it exists only while a consumer asks
-extern idCVar r_surfaceBufferMerge;		// Vulkan: fill it inside the depth prepass where that is possible
+extern idCVar r_surfaceBufferMerge;		// Vulkan: fill it inside the depth prepass; OpenGL: build the depth levels in one dispatch
 extern idCVar r_surfaceBufferDebug;		// show one of its inputs
 extern idCVar r_gtaoDepthMips;			// march the prefiltered depth levels
 extern idCVar r_gtaoBentNormals;		// how far ambient lookups follow the bent normal, 0 off
@@ -18,6 +18,7 @@ extern idCVar r_gtaoTemporal;			// accumulate GTAO over frames
 extern idCVar r_screenReflectionResolution;		// 1 full, 2 half size rays
 extern idCVar r_screenReflectionMaxRoughness;	// from here on nothing reflects
 extern idCVar r_screenReflectionTemporal;		// accumulate reflections over frames
+extern idCVar r_glassRoomCubes;				// the room's baked cube on glass, also without reflections
 extern idCVar r_screenReflectionRoomCubes;		// rays that find nothing read the room's baked cube
 
 // The surfaceConsumer_t bits that ask for the buffer in this view. A new
@@ -83,11 +84,16 @@ void		R_SurfaceBuffer_ReflectionExtent( int viewWidth, int viewHeight, int &widt
 // screen and for glass. The front end selects it (viewDef_t::roomCube): it can
 // load an image. bakeRoomCubes writes them.
 void		R_SurfaceBuffer_SelectRoomCube( viewDef_t *viewDef );
+// Where an area's cube is captured from. False when the area holds no point.
+bool		R_SurfaceBuffer_RoomCubePoint( const idRenderWorldLocal *world, int area, idVec3 &point );
 void		R_SurfaceBuffer_RoomCubeName( const idRenderWorldLocal *world, int area, idStr &name );
 // Forgets which rooms have a cube: after a bake, and at a map change.
 void		R_SurfaceBuffer_ForgetRoomCubes( void );
 // The cube a reflecting stage of the view draws with: its own, or the room's.
 idImage *	R_SurfaceBuffer_StageCube( const viewDef_t *viewDef, const textureStage_t *texture, idImage *image );
+// True when that cube is to be looked up where the reflection leaves the room
+// (viewDef_t::glassCubeBounds) rather than by its direction alone.
+bool		R_SurfaceBuffer_StageParallax( const viewDef_t *viewDef, const textureStage_t *texture );
 
 // The histories a view keeps, one of each per viewDef_t::temporalHistorySlot.
 // Begin fills frameInfo.yz, reproject and previousProjection of the block and
@@ -174,6 +180,7 @@ typedef struct surfaceBufferStatus_s {
 	bool		bent;				// ambient lookups follow its bent normals
 	int			occlusionWidth, occlusionHeight;
 	int			depthLevels;
+	bool		levelsDispatched;	// built in one compute dispatch, not drawn one by one
 	const char *history;			// "on", "started", "off" or why not
 	bool		reflection;			// drawn over the lit view
 	int			reflectionWidth, reflectionHeight;

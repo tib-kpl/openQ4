@@ -543,7 +543,8 @@ private:
 
 // openQ4: the network protocol minor whose snapshot layout this game writes, and the older
 // openQ4 layouts it still reads from a multiview demo (idGameLocal::IsDemoProtocolCompatible)
-const int GAME_SNAPSHOT_PROTOCOL			= 44;
+const int GAME_SNAPSHOT_PROTOCOL			= 45;
+const int GAME_SNAPSHOT_PROTOCOL_244		= 44;
 const int GAME_SNAPSHOT_PROTOCOL_243		= 43;
 const int GAME_SNAPSHOT_PROTOCOL_242		= 42;
 const int GAME_SNAPSHOT_PROTOCOL_LEGACY		= 41;
@@ -1068,6 +1069,8 @@ public:
 	size_t					GetEntityMemoryUsage ( void ) const;
 // RAVEN END
 	bool					CheatsOk( bool requirePlayer = true );
+	// True when g_protectCompanions spares ent this hit; damageDef may be NULL.
+	bool					IsProtectedCompanion( idEntity *ent, const idDict *damageDef ) const;
 	void					SetSkill( int value );
 	gameState_t				GameState( void ) const;
 	void					SetGameState( gameState_t newState ) { gamestate = newState; }
@@ -1081,7 +1084,8 @@ public:
 	int						GetPreviousTime() const { return previousTime; }
 // RAVEN END
 	int						GetSpawnId( const idEntity *ent ) const;
-	float					GetPresentationTicFraction( void ) const;
+	double					GetTicRate( void ) const;
+	float					GetPresentationTicFraction( bool drawing = false ) const;
 	void					RecordPresentationClockSample( void );
 	int						GetPresentationTimeMsec( void ) const;
 	int						GetPresentationAnimationTimeMsec( void ) const { return presentationAnimationTime; }

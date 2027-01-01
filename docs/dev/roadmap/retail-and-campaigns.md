@@ -1,6 +1,6 @@
 # Retail Quake 4 compatibility and campaigns
 
-> **Development status:** This document describes the current source tree and its evidence, not the contents of the latest available 0.15.0 package. The 0.14.0 release was withdrawn. See [release status](../../user/release-status.md).
+> **Development status:** This document describes the current source tree and its evidence, not the contents of the latest available 0.16.0 package. The 0.14.0 release was withdrawn. See [release status](../../user/release-status.md).
 
 Part of the [openQ4 development roadmap](../roadmap.md), which carries the summary and the open-task list. This document holds the full checkpoints, acceptance conditions and evidence; update both together, as [maintaining the roadmap](maintaining.md) describes.
 
@@ -97,6 +97,22 @@ Completion substeps must keep three forms of evidence distinct:
   drain and scripted damage can bypass protection. Companions on foot
   remain vulnerable. The request for optional escort protection stays open.
 
+  **Companion protection ([#270](https://github.com/openQ4/openQ4/issues/270), 30 December 2026).**
+  With `g_protectCompanions 1`, one hit left a marine at 105, a Walker with a
+  friendly driver at 930 and the marines' tram at 549. Enemies and an empty
+  Walker still took damage. Low health plus a hit, `kill()` and a gib hit
+  still killed. The full Convoy escort was not played. The **Protect
+  Companions** row in Game Options switched it in play: the same hit took
+  Cortez from 125 to 117 with the row off and left 117 with it on.
+
+  **Network 2 and Nexus Core ([#325](https://github.com/openQ4/openQ4/issues/325), [#326](https://github.com/openQ4/openQ4/issues/326), 30 December 2026).**
+  Killed during his crash landing, the Tower Guard now rests 7.1 s after
+  death with Corpse Time on Never and on 5 s, and the end of the level loads
+  `game/core1`. There, 8 of 8 marines that jump onto the lift stand on the
+  next tick, with Enhanced Physics on and off. Before, five of eight hung for
+  over four seconds. Pieces bound to movers on splines report no speed and
+  still sink away from under a monster.
+
   **Automatic fire ([#315](https://github.com/openQ4/openQ4/issues/315), 27 December 2026).**
   On Windows, held fire in `game/airdefense2` and `game/convoy2b` gave
   the same intervals on OpenGL and Vulkan. The unzoomed machinegun and
@@ -126,6 +142,39 @@ Completion substeps must keep three forms of evidence distinct:
   averaging 116.8 ms. The recordings show a steadier rhythm in openQ4.
   They do not establish that the sound mixer dropped shots or let them
   overlap.
+
+  The campaign now runs at 62.5 ticks per second, a decision
+  [HF-01](high-refresh.md) records. All three weapons match retail's intervals
+  (112, 112 and 160 ms). A 45-second cinematic drifts 0.1 ms from its sound
+  instead of 1.8 s. Multiplayer follows it since protocol 2.45. Saves load in both directions
+  between 0.16.0 and this build, and command demos end in the same state.
+
+  A first attempt was held back because the spread of drawn steps at 120 fps
+  rose from 23.9% to 30.3%. That was measured with V-Sync waiting for two
+  refreshes, and mostly showed jitter in when frames started. Frames under
+  V-Sync are now timed to the display (see
+  [the presentation clock](../presentation-clock.md)). Recorded from a 240 Hz
+  screen and compared with the build before the change:
+
+  | Mode | Runs per build | Position error (RMS) | Step error (RMS) |
+  |---|---|---|---|
+  | OpenGL, V-Sync, 120 fps | 10 | 1.78 → 1.03 ms | 1.96 → 1.04 ms |
+  | OpenGL, V-Sync, 60 fps | 10 | 1.53 → 1.43 ms | 1.53 → 1.08 ms |
+  | Vulkan, V-Sync, 240 fps | 5 | 1.22 → 0.42 ms | 0.70 → 0.35 ms |
+  | OpenGL, 120 fps cap | 10 | 1.16 → 1.20 ms | 1.65 → 1.59 ms |
+  | Vulkan, 120 fps cap | 10 | 1.25 → 1.14 ms | 1.58 → 1.52 ms |
+  | OpenGL, 240 fps cap | 10 | 0.59 → 0.49 ms | 0.51 → 0.47 ms |
+
+  These are medians. OpenGL with V-Sync at 120 fps is clearly more even. The
+  other two V-Sync modes are better in the median, but the runs vary too much
+  to prove each value. Without V-Sync there is no measurable difference at 120
+  and 240 fps. Three runs each at caps of 75, 144 and 165 fps were more even,
+  and 60 fps showed no clear difference. A display with a variable refresh rate
+  and a real 60 Hz display were not measured.
+
+  With presentation interpolation off, 60 fps cannot show 62.5 ticks, so the
+  campaign skips one about three times a second. Before, that varied between
+  0.1 and 3.6 times from run to run. At 120 fps neither build skips any.
 
   **Nexus Hub ambush ([#310](https://github.com/openQ4/openQ4/issues/310), 27 December 2026).**
   The convoy truck’s joint-bound collision box (`truck_clip_1`) already

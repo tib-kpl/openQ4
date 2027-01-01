@@ -1,6 +1,6 @@
 # openQ4 development roadmap
 
-> **Development status:** This document describes the current source tree and its evidence, not the contents of the latest available 0.15.0 package. The 0.14.0 release was withdrawn. See [release status](../user/release-status.md).
+> **Development status:** This document describes the current source tree and its evidence, not the contents of the latest available 0.16.0 package. The 0.14.0 release was withdrawn. See [release status](../user/release-status.md).
 
 This is openQ4's single active development plan: where each area stands and what is still open. Each category's full checkpoints, acceptance conditions and evidence are in its own document under [`roadmap/`](roadmap/), linked from its section below.
 
@@ -14,12 +14,12 @@ Status reconciled on 29 November 2026 against the task checkboxes, the UI regist
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **88 / 212** (124 open) |
+| Roadmap tasks closed | **91 / 225** (134 open) |
 | Categories | 21: 1 complete, 19 partial, 1 not started; the nine OPT decisions are not scored |
 | UI requirements | 0 / 317 verified (120 partial, 197 pending); 0 / 358 migration variants and 0 / 7 final gates accepted |
 | Quality frame-time gate | Failing: p99 of 7.30-8.40 ms on Vulkan and 9.25-10.90 ms on OpenGL against 6.67 ms (28 November) |
 | Preset frame rates | Every tier meets its refresh class at 2560x1440 on GL and Vulkan; Ultra runs at 136-193 fps on GL and 123-198 fps on Vulkan on the reference laptop (29 November; [performance report](performance-report.md)) |
-| Release acceptance | 0 / 4 REL tasks closed; 0.15.0 is the available release |
+| Release acceptance | 0 / 4 REL tasks closed; 0.16.0 is the available release |
 | [1.0 gate](roadmap/version-1.md#the-10-gate) | 3 / 34 gate tasks closed (proposed, not yet approved) |
 
 Completion estimates are engineering judgments, accurate to about ±10 points, not measured effort; do not average them. See [completion estimates](roadmap/maintaining.md#completion-estimates).
@@ -30,15 +30,15 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | [High refresh (HF)](#high-refresh-presentation-and-input) | 82% | 6 / 9 | Quality p99 floor, physical latency and motion review |
 | [Vulkan (VK)](#vulkan-rendering) | 82% | 5 / 9 | Driver breadth, pacing, HDR display check, multi-threaded secondary recording, async compute & Clustered Forward+ |
 | [Ray tracing (RT)](#vulkan-ray-tracing) | 92% | 13 / 14 | Linux/second-vendor RT, Awakening, remaining stock-map Rule 6 breadth |
-| [Modern rendering (REN)](#modern-rendering-engine) | 61% | 17 / 31 | Lighting ownership, parallel front-end, G-buffer GTAO/SSR, auto-PBR, transparency overdraw capping (partial), IES lights |
+| [Modern rendering (REN)](#modern-rendering-engine) | 78% | 20 / 31 | Modern lighting speed, occlusion gains outdoors, front-end gains in Horde, performance runs, look reviews, other hardware |
 | [Frame rate (FPS)](#frame-rate-recovery-and-performance-budgets) | 80% | 7 / 10 | 0.13.2 regressions, one stall, CPU cost |
-| [Virtual reality (VR)](#virtual-reality) | 74% | 4 / 9 | Real-headset gameplay, comfort and budgets |
+| [Virtual reality (VR)](#virtual-reality) | 74% | 4 / 10 | Real-headset gameplay, comfort and budgets |
 | [Android (AND)](#android-and-mobile-rendering) | 78% | 1 / 5 | Physical Adreno/Mali/SD/portrait breadth, release-signing continuity, Quest headset |
 | [iOS and visionOS (IOS)](#ios-ipados-and-visionos) | 68% | 0 / 6 | macOS CI Xcode runs, author signoff, real Apple hardware qualification |
 | [User interface (UI)](#new-user-interface) | 31% | 2 / 11 | Toolkit, editor, migration and seven gates |
 | [Retail and campaigns (Q4)](#retail-quake-4-compatibility-and-campaigns) | 75% | 1 / 9 | Full playthroughs, effect parity, save breadth |
 | [Physics (PHYS)](#rigid-body-and-ragdoll-physics) | 98% | 5 / 6 | macOS, Android and real ARM64 hardware verification |
-| [Multiplayer (MP)](#multiplayer-bots-arena-and-demos) | 55% | 3 / 26 | Human play, parity items, demos, splitscreen, Horde |
+| [Multiplayer (MP)](#multiplayer-bots-arena-and-demos) | 45% | 3 / 38 | Online play, human play, parity items, demos, splitscreen, Horde |
 | [Audio and voice (AUD)](#audio-and-voice) | 85% | 1 / 7 | Listening, device, mobile memory and subtitle checks |
 | [Controller (PAD)](#controller-experience) | 82% | 0 / 10 | Physical runs, keyboard, setup panel, feel reviews |
 | [Platforms (PLAT) and packaging (PKG)](#desktop-platforms-and-packaging) | 55% / 92% | 0 / 5, 4 / 6 | Physical signoffs; update measurements |
@@ -110,7 +110,7 @@ Checkpoints, acceptance and evidence: [roadmap/ray-tracing.md](roadmap/ray-traci
 
 ## Modern rendering engine
 
-Shared classic domains, TAA and dynamic resolution, post-processing, GTAO, parallax occlusion, opt-in character mesh refinement, filmic blue-noise output dithering, blue-noise Vogel-disk shadow PCF, adaptive shadow-map resolution tiers with VRAM-aware cache budgeting, screen-space contact shadows, perforated shadow density dithering with analytical skin subsurface scattering, environment-aware lit and absorbing raster smoke, auto-synthesized emissive-surface and in-world GUI fill lights, physically reactive surface-modifying decals, selectable filmic tone mappers with scotopic adaptation and 3D color-grading LUTs, and dual-cube and per-face point-shadow caching are closed. Open: aggregate lighting ownership, combined-effect and performance qualification, platform breadth, shadowed volumetrics, depth of field, outdoor/stereo occlusion culling, G-buffer GTAO and material-aware SSR, stock-asset auto-PBR with drop-in sidecars, screen-tile transparency overdraw capping, and IES photometric light profiles.
+Shared classic domains, TAA and dynamic resolution, post-processing, GTAO, parallax occlusion, opt-in character mesh refinement, filmic blue-noise output dithering, blue-noise Vogel-disk shadow PCF, adaptive shadow-map resolution tiers with VRAM-aware cache budgeting, screen-space contact shadows, perforated shadow density dithering with analytical skin subsurface scattering, environment-aware lit and absorbing raster smoke, auto-synthesized emissive-surface and in-world GUI fill lights, physically reactive surface-modifying decals, selectable filmic tone mappers with scotopic adaptation and 3D color-grading LUTs, dual-cube and per-face point-shadow caching, G-buffer GTAO and material-aware SSR, stock-asset auto-PBR with drop-in sidecars, and IES photometric light profiles are closed. Open: aggregate lighting ownership, combined-effect and performance qualification, platform breadth, shadowed volumetrics, depth of field, outdoor/stereo occlusion culling, screen-tile transparency overdraw capping, and the parallel front end.
 
 - **REN-02** Finish aggregate modern lit-frame ownership. *P2, partial.*
 - **REN-03** Shadow production scope. *P1, partial.*
@@ -121,13 +121,10 @@ Shared classic domains, TAA and dynamic resolution, post-processing, GTAO, paral
 - **REN-12** Depth of field. *P2, partial.*
 - **REN-13** Dynamic depth of field in the campaign's cinematics. *P2, partial.*
 - **REN-16** Software and hierarchical-Z occlusion culling for open scenes and stereo views. *P2, partial.*
-- **REN-23** G-buffer-backed GTAO and material-aware SSR. *P2, partial.*
-- **REN-28** Stock-asset auto-PBR classification and drop-in sidecar texture maps. *P2, partial.*
 - **REN-29** Screen-tile transparency overdraw capping and cross-emitter particle batching. *P2, partial.*
-- **REN-30** IES photometric light profiles. *P2, partial.*
 - **REN-31** Parallel renderer front-end and lock-free per-worker frame allocation (Phase 1). *P2, partial.*
 
-Closed: REN-01, REN-04, REN-08, REN-10, REN-11, REN-14, REN-15, REN-17, REN-18, REN-19, REN-20, REN-21, REN-22, REN-24, REN-25, REN-26, REN-27.
+Closed: REN-01, REN-04, REN-08, REN-10, REN-11, REN-14, REN-15, REN-17, REN-18, REN-19, REN-20, REN-21, REN-22, REN-23, REN-24, REN-25, REN-26, REN-27, REN-28, REN-30.
 
 Checkpoints, acceptance and evidence: [roadmap/modern-rendering.md](roadmap/modern-rendering.md).
 
@@ -145,13 +142,14 @@ Checkpoints, acceptance and evidence: [roadmap/frame-rate.md](roadmap/frame-rate
 
 ## Virtual reality
 
-PC OpenXR on OpenGL and Vulkan is qualified on the simulated runtime. Open: real-headset gameplay, comfort and frame budgets, physical stereo displays, headset detection on real runtimes and the VR menus read in a headset. Standalone Quest is AND-05.
+PC OpenXR on OpenGL and Vulkan is qualified on the simulated runtime. Open: real-headset gameplay, comfort and frame budgets, physical stereo displays, headset detection on real runtimes, the VR menus read in a headset and guns loaded by hand in one. Standalone Quest is AND-05.
 
 - **VR-02** Real headset gameplay and comfort. *P1, partial.*
 - **VR-04** Stereo frame cost. *P2, partial.*
 - **VR-07** Stereoscopic 3D without a headset. *P3, partial.*
 - **VR-08** Headset detection and automatic VR. *P2, partial.*
 - **VR-09** The VR interface. *P2, partial.*
+- **VR-10** Loading guns by hand. *P3, partial.*
 
 Closed: VR-01, VR-03, VR-05, VR-06.
 
@@ -230,7 +228,7 @@ Checkpoints, acceptance and evidence: [roadmap/physics.md](roadmap/physics.md).
 
 ## Multiplayer bots Arena and demos
 
-Bot traversal, broader navigation and demo reliability are closed. Open: human play and physical workflows, the reference-parity items (match flow, pools, modifiers, HUD, spectating, identity, moderation, discovery, movement), the demo container and workflow, splitscreen and Horde.
+Bot traversal, broader navigation and demo reliability are closed. Open: human play and physical workflows, the reference-parity items (match flow, pools, modifiers, HUD, spectating, identity, moderation, discovery, movement), the demo container and workflow, splitscreen, Horde and online play (confirmed defects first, then one denser network format, snapshots that fit the link, and shots judged against what was drawn).
 
 - **MP-01** Competitive framework release closure. *P1, partial.*
 - **MP-04** Arena completion. *P1, partial.*
@@ -254,7 +252,19 @@ Bot traversal, broader navigation and demo reliability are closed. Open: human p
 - **MP-23** Demo storage efficiency. *P2, partial.*
 - **MP-24** Demo robustness and platform breadth. *P1, partial.*
 - **MP-25** Multiplayer splitscreen for up to four local players. *P2, partial.*
-- **MP-26** Horde, a co-operative wave mode against Quake 4's Strogg. *P2, partial.*
+- **MP-26** Horde, a wave mode against Quake 4's Strogg. *P2, partial.*
+- **MP-27** Defects found by the online play audit. *P1, not started.*
+- **MP-28** Commands on time, from a measured link. *P1, not started.*
+- **MP-29** One denser network format. *P1, not started.*
+- **MP-30** Snapshots that fit the link. *P1, not started.*
+- **MP-31** Remote players on a timeline both ends know. *P1, not started.*
+- **MP-32** Hits that match the body on screen. *P2, not started.*
+- **MP-33** The shooter's own projectiles at once. *P2, not started.*
+- **MP-34** What the client predicts, and its cost. *P2, not started.*
+- **MP-35** What a client is told. *P2, not started.*
+- **MP-36** A connection display for players and hosts. *P2, not started.*
+- **MP-37** Reaching a server and staying on it. *P2, not started.*
+- **MP-38** Online play measured against budgets. *P1, not started.*
 
 Closed: MP-02, MP-03, MP-05.
 

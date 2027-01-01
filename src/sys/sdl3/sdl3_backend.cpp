@@ -26,6 +26,12 @@ along with Doom 3 Source Code.  If not, see <http://www.gnu.org/licenses/>.
 #define OPENQ4_SDL3_POSIX_HOST 1
 #endif
 
+// A phone or handheld lends its own gyro to a gamepad that has none (PAD-04).
+// A headset does not: its motion is the player's head.
+#if defined(OPENQ4_SDL3_ANDROID_HOST) && !defined(OPENQ4_ANDROID_HEADSET)
+#define OPENQ4_SDL3_DEVICE_MOTION 1
+#endif
+
 #include "../../framework/NativeInputDispatch.h"
 #include "SDL3WindowPolicy.h"
 #if defined(OPENQ4_SDL3_POSIX_HOST)
@@ -1543,6 +1549,9 @@ static void SDL3_SetMouseHintDefaults(void) {
 }
 
 static void SDL3_SetControllerHintDefaults(void) {
+#if defined(OPENQ4_SDL3_DEVICE_MOTION)
+	(void)SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_SENSOR_FUSION, "1", SDL_HINT_DEFAULT);
+#endif
 #if defined(OPENQ4_SDL3_POSIX_HOST)
 #if defined(__APPLE__) && TARGET_OS_IPHONE
 	// Disable HIDAPI on UIKit: SDL's iOS HIDAPI driver probes CoreBluetooth
@@ -3976,9 +3985,68 @@ static void SDL3_ResetGyroMotion(void) {
 	Sys_LeaveCriticalSection(CRITICAL_SECTION_ONE);
 }
 
+#if defined(OPENQ4_SDL3_DEVICE_MOTION)
+static bool s_gamepadDeviceMotion = false;	// the active gamepad's gyro is the device's own
+static int s_deviceMotionScreen = -1;		// the way the screen was held at the last sample
+
+static const char *SDL3_DisplayOrientationName(SDL_DisplayOrientation orientation);
+
+/*
+===============
+SDL3_GamepadUsesDeviceMotion
+
+Whether an enabled gyro is the device's, lent by SDL, and not the gamepad's.
+SDL does not say. It names no data rate for a lent one, but its Android driver
+names none for a gamepad's own either. Only lending opens the device's gyro,
+though: the game never does.
+===============
+*/
+static bool SDL3_GamepadUsesDeviceMotion(SDL_Gamepad *gamepad) {
+	if (SDL_GetGamepadSensorDataRate(gamepad, SDL_SENSOR_GYRO) > 0.0f) {
+		return false;
+	}
+	bool open = false;
+	int count = 0;
+	SDL_SensorID *sensors = SDL_GetSensors(&count);
+	for (int i = 0; sensors != NULL && i < count && !open; ++i) {
+		open = SDL_GetSensorTypeForID(sensors[i]) == SDL_SENSOR_GYRO && SDL_GetSensorFromID(sensors[i]) != NULL;
+	}
+	SDL_free(sensors);
+	return open;
+}
+
+/*
+===============
+SDL3_TurnDeviceMotion
+
+The device's motion as the player holds it now. Android turns the picture over
+in play, so the way up is read with every sample; the direction of the ground
+found before a turn is then measured again.
+===============
+*/
+static void SDL3_TurnDeviceMotion(openq4::GyroVector &rate, openq4::GyroVector &accel, openq4::GyroGravity &gravity) {
+	int screen = openq4::GYRO_SCREEN_LANDSCAPE;
+	switch (SDL_GetCurrentDisplayOrientation(SDL_GetPrimaryDisplay())) {
+		case SDL_ORIENTATION_LANDSCAPE_FLIPPED: screen = openq4::GYRO_SCREEN_LANDSCAPE_FLIPPED; break;
+		case SDL_ORIENTATION_PORTRAIT: screen = openq4::GYRO_SCREEN_PORTRAIT; break;
+		case SDL_ORIENTATION_PORTRAIT_FLIPPED: screen = openq4::GYRO_SCREEN_PORTRAIT_FLIPPED; break;
+		default: break;
+	}
+	if (screen != s_deviceMotionScreen) {
+		s_deviceMotionScreen = screen;
+		gravity = openq4::GyroGravity();
+	}
+	rate = openq4::GyroForScreen(rate, screen);
+	accel = openq4::GyroForScreen(accel, screen);
+}
+#endif
+
 static void SDL3_UpdateGamepadSensorState(bool logCapabilities) {
 	s_gamepadGyroEnabled = false;
 	s_gamepadAccelEnabled = false;
+#if defined(OPENQ4_SDL3_DEVICE_MOTION)
+	s_gamepadDeviceMotion = false;
+#endif
 	SDL3_ResetGyroMotion();
 
 	if (!s_sdlGamepad) {
@@ -4026,6 +4094,9 @@ static void SDL3_UpdateGamepadSensorState(bool logCapabilities) {
 		return;
 	}
 	s_gamepadGyroEnabled = wantsGyro;
+#if defined(OPENQ4_SDL3_DEVICE_MOTION)
+	s_gamepadDeviceMotion = wantsGyro && SDL3_GamepadUsesDeviceMotion(s_sdlGamepad);
+#endif
 	// the accelerometer tells Player Space which way is down, and rest from motion
 	if (hasAccel && SDL_SetGamepadSensorEnabled(s_sdlGamepad, SDL_SENSOR_ACCEL, wantsGyro)) {
 		s_gamepadAccelEnabled = wantsGyro;
@@ -4204,9 +4275,16 @@ static void SDL3_HandleGamepadSensorEvent(const SDL_GamepadSensorEvent &event, i
 		return;
 	}
 
-	const openq4::GyroVector calibrated = openq4::ApplyGyroCalibration(s_gyroCalibration, raw);
+	openq4::GyroVector calibrated = openq4::ApplyGyroCalibration(s_gyroCalibration, raw);
+	openq4::GyroVector accel = s_gyroAccel;
+#if defined(OPENQ4_SDL3_DEVICE_MOTION)
+	// after the calibration, whose bias belongs to the sensor and not to the way it is held
+	if (s_gamepadDeviceMotion) {
+		SDL3_TurnDeviceMotion(calibrated, accel, s_gyroGravity);
+	}
+#endif
 	if (s_gyroHaveAccel) {
-		openq4::UpdateGyroGravity(s_gyroGravity, calibrated, s_gyroAccel, deltaSeconds);
+		openq4::UpdateGyroGravity(s_gyroGravity, calibrated, accel, deltaSeconds);
 	}
 
 	openq4::GyroFilterSettings filterSettings;
@@ -4308,6 +4386,13 @@ static void SDL3_UpdateCopilotSensorState(void) {
 	if (!SDL_SetGamepadSensorEnabled(s_sdlCopilotGamepad, SDL_SENSOR_GYRO, wantsGyro)) {
 		return;
 	}
+#if defined(OPENQ4_SDL3_DEVICE_MOTION)
+	// the device has one motion, and the active gamepad already aims with it
+	if (wantsGyro && SDL3_GamepadUsesDeviceMotion(s_sdlCopilotGamepad)) {
+		(void)SDL_SetGamepadSensorEnabled(s_sdlCopilotGamepad, SDL_SENSOR_GYRO, false);
+		return;
+	}
+#endif
 	s_copilotGyroEnabled = wantsGyro;
 	if (hasAccel && SDL_SetGamepadSensorEnabled(s_sdlCopilotGamepad, SDL_SENSOR_ACCEL, wantsGyro)) {
 		s_copilotAccelEnabled = wantsGyro;
@@ -5716,6 +5801,13 @@ static void SDL3_PrintActiveGamepadDetails(void) {
 
 	SDL3_PrintGamepadSensorLine(s_sdlGamepad, SDL_SENSOR_GYRO, "gyro");
 	SDL3_PrintGamepadSensorLine(s_sdlGamepad, SDL_SENSOR_ACCEL, "accelerometer");
+#if defined(OPENQ4_SDL3_DEVICE_MOTION)
+	if (s_gamepadDeviceMotion) {
+		common->Printf("    gyro source: this device, not the gamepad; screen %s, naturally %s\n",
+			SDL3_DisplayOrientationName(SDL_GetCurrentDisplayOrientation(SDL_GetPrimaryDisplay())),
+			SDL3_DisplayOrientationName(SDL_GetNaturalDisplayOrientation(SDL_GetPrimaryDisplay())));
+	}
+#endif
 	static const char *const gyroSpaces[3] = { "yaw", "roll", "player" };
 	static const char *const gyroActivations[4] = { "always", "off while held", "on while held", "while zoomed" };
 	common->Printf("    gyro route: cvar=%s enabled=%s yawRatio=%.3f pitchRatio=%.3f space=%s%s activation=%s tightening=%.3f smoothing=%.3f invertYaw=%s invertPitch=%s menuPointer=%s\n",
@@ -6962,7 +7054,7 @@ static void SDL3_GetWindowPositionOnDisplay(SDL_DisplayID display, int width, in
 	}
 }
 
-// Since SDL 3.4.18, SDL_SetWindowBordered fails on video drivers without border
+// SDL_SetWindowBordered fails on video drivers without border
 // control (Android, KMSDRM, offscreen, dummy) even when nothing would change.
 // Ask SDL only for a real change, as earlier releases effectively did.
 static bool SDL3_SetWindowBorderedCompat(bool bordered) {
@@ -7270,6 +7362,7 @@ static int SDL3_ClampViewportPixel(double value, int minValue, int maxValue) {
 // stable, odd = update in progress), so SDL is only asked on the main thread
 // and readers always observe a consistent triple.
 static std::atomic<unsigned int> s_displayHDRGeneration{ 2 };
+static std::atomic<bool> s_displayHDRKnown{ false };
 static std::atomic<bool> s_displayHDREnabled{ false };
 static std::atomic<float> s_displayHDRWhiteLevel{ 1.0f };
 static std::atomic<float> s_displayHDRHeadroom{ 1.0f };
@@ -7287,6 +7380,9 @@ static void SDL3_RefreshDisplayHDRState( void ) {
 	}
 	if (!std::isfinite(whiteLevel) || whiteLevel <= 0.0f) whiteLevel = 1.0f;
 	if (!std::isfinite(headroom) || headroom < 1.0f) headroom = 1.0f;
+	const openq4::sdl3::VideoDriverKind driver = openq4::sdl3::ParseVideoDriverName(SDL_GetCurrentVideoDriver());
+	whiteLevel = openq4::sdl3::DisplayWhiteLevel(driver, enabled, whiteLevel);
+	s_displayHDRKnown.store(s_sdlWindow != nullptr && openq4::sdl3::ReportsDisplayHDR(driver), std::memory_order_release);
 	if (enabled == s_displayHDREnabled.load(std::memory_order_relaxed) &&
 			whiteLevel == s_displayHDRWhiteLevel.load(std::memory_order_relaxed) &&
 			headroom == s_displayHDRHeadroom.load(std::memory_order_relaxed)) {
@@ -7321,7 +7417,7 @@ static bool SDL3_WindowServices_QueryDisplayHDRState(renderDisplayHDRState_t *ou
 		}
 	}
 	outState->generation = generation;
-	return true;
+	return s_displayHDRKnown.load(std::memory_order_acquire);
 }
 
 // The window's safe area (SDL_GetWindowSafeArea, in window coordinates) as
@@ -11459,11 +11555,11 @@ static void SDL3_QueryDisplayViewport(renderWindowState_t &state) {
 }
 
 // SDL's Wayland driver emulates exclusive modes per window: it never switches
-// the output, so SDL_GetCurrentDisplayMode keeps the desktop, and the window's
-// buffer and viewport follow its own fullscreen mode, which
-// SDL_GetWindowFullscreenMode returns while it is fullscreen. Every other
-// driver, XWayland included, switches the display, whose current mode stays
-// authoritative.
+// the output, and SDL_GetCurrentDisplayMode reports either the desktop or, in
+// newer SDL, a visible fullscreen window's mode. The window's buffer and
+// viewport follow its own fullscreen mode, which SDL_GetWindowFullscreenMode
+// returns while it is fullscreen. Every other driver, XWayland included,
+// switches the display, whose current mode stays authoritative.
 static const SDL_DisplayMode *SDL3_StrictObservedMode(const renderWindowState_t &state) {
 	if (SDL3_IsNativeWaylandVideoDriver() && state.fullscreen && !state.fullscreenDesktop) {
 		const SDL_DisplayMode *applied = SDL_GetWindowFullscreenMode(s_sdlWindow);

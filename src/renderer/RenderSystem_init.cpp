@@ -604,6 +604,15 @@ idCVar r_crtMaskStrength( "r_crtMaskStrength", "0.35", CVAR_RENDERER | CVAR_ARCH
 idCVar r_crtCurvature( "r_crtCurvature", "0.01", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "screen curvature amount for the CRT monitor post-process", 0.0f, 0.25f );
 idCVar r_crtChromatic( "r_crtChromatic", "0.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "optional channel convergence offset in pixel units for the CRT monitor post-process", 0.0f, 0.35f );
 
+// openQ4 screen filters (ScreenFilters.h)
+idCVar r_chromaticAberration( "r_chromaticAberration", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "colour fringing toward the edges of the 3D view, as through a camera lens; the HUD and menus stay sharp" );
+idCVar r_chromaticAberrationAmount( "r_chromaticAberrationAmount", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "strength of r_chromaticAberration", 0.0f, 4.0f );
+idCVar r_vhs( "r_vhs", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "VHS mode: play the whole picture, HUD and menus included, as an old video tape; s_vhs gives the sound the same treatment" );
+idCVar r_vhsAmount( "r_vhsAmount", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "overall strength of VHS mode, picture and sound", 0.0f, 1.0f );
+idCVar r_vhsColorBleed( "r_vhsColorBleed", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "how far colours smear sideways in VHS mode", 0.0f, 2.0f );
+idCVar r_vhsNoise( "r_vhsNoise", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "grain, colour streaks and dropouts in VHS mode, and its tape hiss", 0.0f, 2.0f );
+idCVar r_vhsWobble( "r_vhsWobble", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "how much lines sway, jitter and lose tracking in VHS mode, and how unsteady the sound's speed is", 0.0f, 2.0f );
+
 // openQ4 underwater view
 idCVar r_underwater( "r_underwater", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable the underwater view post-process" );
 idCVar r_underwaterWarp( "r_underwaterWarp", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "refraction strength of the underwater view, 0 disables the warp", 0.0f, 4.0f );
@@ -663,7 +672,7 @@ idCVar r_shadowMapCharacterSelfShadow( "r_shadowMapCharacterSelfShadow", "0", CV
 idCVar r_shadowMapTranslucentMoments( "r_shadowMapTranslucentMoments", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "accumulate experimental translucent shadow moments for blended casters" );
 idCVar r_shadowMapTranslucentDensity( "r_shadowMapTranslucentDensity", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "density scale applied when resolving translucent shadow moments", 0.0f, 8.0f );
 idCVar r_shadowMapTranslucentMinAlpha( "r_shadowMapTranslucentMinAlpha", "0.02", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "minimum per-stage alpha considered by translucent shadow moments", 0.0f, 1.0f );
-idCVar r_shadowMapCustomGLSLReceiverWrapper( "r_shadowMapCustomGLSLReceiverWrapper", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "allow compatible custom GLSL lighting materials to use stock shadow-map receiver interactions" );
+idCVar r_shadowMapCustomGLSLReceiverWrapper( "r_shadowMapCustomGLSLReceiverWrapper", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "OpenGL: light a surface that has both stock and custom GLSL lighting stages with the stock stages alone where its light is shadow-mapped; 0 = draw the custom stages too, with stencil shadows, as Vulkan always does" );
 idCVar r_shadowMapReport( "r_shadowMapReport", "0", CVAR_RENDERER | CVAR_INTEGER, "shadow-map diagnostics: 0 = off, 1 = per-view summary, 2 = per-light joined planner/ARB2/modern decisions, 3 = verbose receiver-submit decisions", 0, 3, idCmdSystem::ArgCompletion_Integer<0,3> );
 idCVar r_shadowMapReportInterval( "r_shadowMapReportInterval", "30", CVAR_RENDERER | CVAR_INTEGER, "frames between shadow-map diagnostic reports when r_shadowMapReport is enabled", 1, 3600 );
 idCVar r_shadowMapModernStrict( "r_shadowMapModernStrict", "0", CVAR_RENDERER | CVAR_BOOL, "fail-visible modern shadow contract: lights whose descriptor promises shadows but cannot deliver renders black instead of silently unshadowed" );
@@ -826,13 +835,13 @@ idCVar r_smokeLightStrength( "r_smokeLightStrength", "1.0", CVAR_RENDERER | CVAR
 idCVar r_smokeAbsorbDensity( "r_smokeAbsorbDensity", "0.65", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "soot core darkening and alpha-absorption density multiplier for raster smoke", 0.0f, 1.5f );
 idCVar r_smokeForwardScatter( "r_smokeForwardScatter", "0.35", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "Henyey-Greenstein forward-scattering anisotropy g for backlit raster smoke plumes", 0.0f, 0.85f );
 // Opt-in screen-tile transparency overdraw capping & cross-emitter particle batching (REN-29).
-idCVar r_transparencyBatching( "r_transparencyBatching", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable opt-in REN-29 cross-emitter transparent/BSE particle global depth sorting and split absorbing/emissive stream batching (0 = classic per-segment rollback)" );
+idCVar r_transparencyBatching( "r_transparencyBatching", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable opt-in REN-29 cross-emitter transparent/BSE particle global depth sorting and split absorbing/emissive stream batching (0 = classic per-segment rollback). r_transparencyCapSkip decides which views use it" );
 idCVar r_transparencyOverdrawCap( "r_transparencyOverdrawCap", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable opt-in REN-29 screen-tile ring-buffer transparency overdraw capping dropping farthest occluded layers per tile (0 = uncapped)" );
 idCVar r_transparencyMaxLayers( "r_transparencyMaxLayers", "8", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "maximum surviving transparent layers per screen tile per optical stream when r_transparencyOverdrawCap is active (1..64)", 1, 64, idCmdSystem::ArgCompletion_Integer<1,64> );
 idCVar r_transparencyTileSize( "r_transparencyTileSize", "64", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "screen-space tile size in pixels for REN-29 transparency overdraw capping (16..256)", 16, 256, idCmdSystem::ArgCompletion_Integer<16,256> );
 idCVar r_transparencyMinTileCoverage( "r_transparencyMinTileCoverage", "0.20", CVAR_RENDERER | CVAR_FLOAT, "minimum fraction of a screen tile covered by a quad before it consumes a ring-buffer eviction slot (protects small foreground sparks/tracers)", 0.0f, 1.0f );
 idCVar r_transparencyOpacityCutoff( "r_transparencyOpacityCutoff", "0.96", CVAR_RENDERER | CVAR_FLOAT, "conservative cumulative absorbing opacity threshold per tile above which strictly farther layers are dropped early (1.0 = layer count cap only)", 0.50f, 1.0f );
-idCVar r_transparencyCapSkip( "r_transparencyCapSkip", "1", CVAR_RENDERER | CVAR_INTEGER, "0 always caps with r_transparencyOverdrawCap; 1 leaves a view uncapped while the estimated fill saving does not repay the CPU time, and fades the cap in and out; 2 never caps, to compare against", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
+idCVar r_transparencyCapSkip( "r_transparencyCapSkip", "1", CVAR_RENDERER | CVAR_INTEGER, "where r_transparencyBatching and r_transparencyOverdrawCap run: 1 only in views where the fill that the cap saves repays the CPU time of both, fading in and out, all others are drawn classically; 0 in every view; 2 in none, to compare against", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 idCVar r_showTransparencyOverdraw( "r_showTransparencyOverdraw", "0", CVAR_RENDERER | CVAR_INTEGER, "REN-29 transparency telemetry: 0 = off, 1 = screen-tile overdraw heatmap overlay, 2 = periodic console stats", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 idCVar r_enhancedMaterials( "r_enhancedMaterials", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use enhanced GLSL interaction shading for existing materials when supported" );
 idCVar r_enhancedMaterialNormalScale( "r_enhancedMaterialNormalScale", "1.25", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "tangent-space normal XY scale when enhanced material shading is enabled", 0.5f, 2.0f );
@@ -1071,7 +1080,7 @@ idCVar cl_gunfov( "cl_gunfov", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | 
 idCVar cl_gunfov_adjust( "cl_gunfov_adjust", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NOCHEAT, "when cl_gunfov is set, keep weapon FOV aspect-correct across screen ratios" );
 
 idCVar r_ignoreGLErrors( "r_ignoreGLErrors", "1", CVAR_RENDERER | CVAR_BOOL, "ignore GL errors" );
-idCVar r_finish( "r_finish", "0", CVAR_RENDERER | CVAR_BOOL, "force a call to glFinish() every frame" );
+idCVar r_finish( "r_finish", "0", CVAR_RENDERER | CVAR_BOOL, "OpenGL only: force a call to glFinish() every frame" );
 idCVar r_swapInterval( "r_swapInterval", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "controls the platform swap interval / VSync state" );
 idCVar r_vrr( "r_vrr", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "variable refresh rate (G-SYNC / FreeSync / Adaptive-Sync) frame pacing: keeps V-Sync enabled and caps presentation just below the active display refresh rate to avoid tearing and V-Sync latency" );
 idCVar r_lowLatency( "r_lowLatency", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "Vulkan low-latency frame pacing (VK_NV_low_latency2 / VK_AMD_anti_lag): 0 = off, 1 = on (minimise CPU-GPU render queue), 2 = on + boost (also requests higher GPU clocks on NVIDIA Reflex; acts as 1 on AMD Anti-Lag)", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
@@ -1153,7 +1162,7 @@ int R_WindowMultiSamplesForNewDevice( void ) {
 	return r_windowCarriesMultisampling ? r_multiSamples.GetInteger() : 0;
 }
 idCVar r_glCoreProfileFirst( "r_glCoreProfileFirst", "0", CVAR_RENDERER | CVAR_BOOL, "with a forced r_glTier, try core-profile contexts before the compatibility fallback; needed to reach the modern path on drivers that cap compatibility below 3.3 (macOS caps it at 2.1), diagnostic only" );
-idCVar r_vkValidation( "r_vkValidation", "0", CVAR_RENDERER | CVAR_BOOL, "enable Vulkan validation layers for the Vulkan renderer module and rendererVkProbe" );
+idCVar r_vkValidation( "r_vkValidation", "0", CVAR_RENDERER | CVAR_INTEGER, "Vulkan validation layers for the Vulkan renderer module and rendererVkProbe: 0 = off, 1 = the layer's standard checks, 2 = also synchronization, 3 = also thread safety by request; applies when the Vulkan device starts (vid_restart)", 0, 3, idCmdSystem::ArgCompletion_Integer<0,3> );
 idCVar r_vkSampleLocations( "r_vkSampleLocations", "1", CVAR_RENDERER | CVAR_BOOL, "use lower-left standard MSAA locations when supported; read at Vulkan initialization" );
 idCVar r_vkStartupFailure( "r_vkStartupFailure", "0", CVAR_RENDERER | CVAR_INTEGER,
 		"diagnostic Vulkan startup failure: 0 = off, 1 = window, 2 = surface, 3 = swapchain, 4 = renderer resources", 0, 4 );
@@ -1237,6 +1246,7 @@ idCVar r_maxViewLights( "r_maxViewLights", "0", CVAR_RENDERER | CVAR_INTEGER | C
 #endif
 idCVar r_skipSuppress( "r_skipSuppress", "0", CVAR_RENDERER | CVAR_BOOL, "ignore the per-view suppressions" );
 idCVar r_skipPostProcess( "r_skipPostProcess", "0", CVAR_RENDERER | CVAR_BOOL, "skip all post-process renderings" );
+idCVar r_postProcessCaptureOnDemand( "r_postProcessCaptureOnDemand", "1", CVAR_RENDERER | CVAR_BOOL, "copy the view into _currentRender for a post-process pass only when a material in the pass samples it; 0 = copy it for every post-process pass" );
 idCVar r_skipLightScale( "r_skipLightScale", "0", CVAR_RENDERER | CVAR_BOOL, "don't do any post-interaction light scaling, makes things dim on low-dynamic range cards" );
 idCVar r_skipSky( "r_skipSky", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE, "skip sky rendering" );
 idCVar r_skipInteractions( "r_skipInteractions", "0", CVAR_RENDERER | CVAR_BOOL, "skip all light/surface interaction drawing" );
@@ -3791,6 +3801,9 @@ void idRenderSystemLocal::TakeScreenshot( int width, int height, const char *fil
 	if ( fileName == NULL || fileName[0] == '\0' ) {
 		return;
 	}
+	// The name may come from va(), whose few buffers the frames drawn below use up.
+	const idStr ownName( fileName );
+	fileName = ownName.c_str();
 	// cap each axis so the worst-case pix*2*3 blend accumulation buffer can't overflow int
 	if ( width < 1 || height < 1 || width > 16384 || height > 16384 ) {
 		common->Printf( "TakeScreenshot: bad dimensions %i x %i\n", width, height );
@@ -5234,7 +5247,7 @@ public:
 					cubeCaptureScope_t( void );
 					~cubeCaptureScope_t( void );
 private:
-	static const int NUM_SETTINGS = 12;
+	static const int NUM_SETTINGS = 13;
 	idCVar *		cvars[NUM_SETTINGS];
 	idStr			saved[NUM_SETTINGS];
 	bool			oldSuppressViewModels;
@@ -5248,7 +5261,7 @@ cubeCaptureScope_t::cubeCaptureScope_t( void ) {
 		{ &r_skipPostProcess, "1" }, { &r_skipGlowOverlay, "1" }, { &r_skipSubviews, "1" },
 		{ &r_rendererReflectionProbes, "0" }, { &r_hdrToneMap, "0" }, { &r_hdrAutoExposure, "0" },
 		{ &r_hdrExposure, "1" }, { &r_bloom, "0" }, { &r_motionBlur, "0" }, { &r_crt, "0" },
-		{ &r_gamma, "1" }, { &r_brightness, "1" },
+		{ &r_gamma, "1" }, { &r_brightness, "1" }, { &r_glassRoomCubes, "0" },
 	};
 	for ( int i = 0; i < NUM_SETTINGS; ++i ) {
 		cvars[i] = settings[i].cvar;
@@ -5385,71 +5398,14 @@ static void R_BakeReflectionProbes_f( const idCmdArgs &args ) {
 
 /*
 ==================
-R_RoomCubePoint
-
-Where an area's cube is captured from: the point of a grid over its bounds that
-stands farthest from everything outside the area, solid included. False when no
-point of the grid lies in the area.
-==================
-*/
-static bool R_RoomCubePoint( const idRenderWorldLocal *world, int area, idVec3 &point ) {
-	const int width = 12;
-	const int height = 6;
-	const idBounds &bounds = world->portalAreas[area].globalBounds;
-	if ( bounds.IsCleared() ) {
-		return false;
-	}
-	const idVec3 size = bounds[1] - bounds[0];
-	idVec3 inside[width * width * height];
-	idVec3 outside[width * width * height];
-	int numInside = 0;
-	int numOutside = 0;
-	for ( int z = 0; z < height; ++z ) {
-		for ( int y = 0; y < width; ++y ) {
-			for ( int x = 0; x < width; ++x ) {
-				const idVec3 at( bounds[0].x + size.x * ( x + 0.5f ) / width, bounds[0].y + size.y * ( y + 0.5f ) / width,
-					bounds[0].z + size.z * ( z + 0.5f ) / height );
-				if ( world->PointInArea( at ) == area ) {
-					inside[numInside++] = at;
-				} else {
-					outside[numOutside++] = at;
-				}
-			}
-		}
-	}
-	const idVec3 middle = bounds.GetCenter();
-	float bestRoom = -1.0f;
-	float bestOffset = 0.0f;
-	for ( int i = 0; i < numInside; ++i ) {
-		// Nothing outside the bounds belongs to the area either.
-		float room = idMath::INFINITY;
-		for ( int axis = 0; axis < 3; ++axis ) {
-			room = Min( room, Min( inside[i][axis] - bounds[0][axis], bounds[1][axis] - inside[i][axis] ) );
-		}
-		room *= room;
-		for ( int j = 0; j < numOutside && room > bestRoom; ++j ) {
-			room = Min( room, ( inside[i] - outside[j] ).LengthSqr() );
-		}
-		const float offset = ( inside[i] - middle ).LengthSqr();
-		if ( room > bestRoom || ( room == bestRoom && offset < bestOffset ) ) {
-			bestRoom = room;
-			bestOffset = offset;
-			point = inside[i];
-		}
-	}
-	return numInside > 0;
-}
-
-/*
-==================
 R_BakeRoomCubes_f
 
 bakeRoomCubes [size] [here]
 
 Captures a cube map from the middle of each portal area of the current map and
 writes its faces (env/rooms/<map>/area<N>_px.tga .. _nz.tga) under the save path:
-what reflections show where the screen does not hold it, on maps without
-authored reflection probes. "here" bakes only the area the view is in.
+what reflections show where the screen does not hold it, and glass with
+r_glassRoomCubes, on maps without authored reflection probes. "here" bakes only the area the view is in.
 ==================
 */
 static void R_BakeRoomCubes_f( const idCmdArgs &args ) {
@@ -5487,7 +5443,7 @@ static void R_BakeRoomCubes_f( const idCmdArgs &args ) {
 				break;
 			}
 			renderView_t ref = primary;
-			if ( !R_RoomCubePoint( world, area, ref.vieworg ) ) {
+			if ( !R_SurfaceBuffer_RoomCubePoint( world, area, ref.vieworg ) ) {
 				continue;
 			}
 			++asked;
@@ -6077,8 +6033,6 @@ void GfxInfo_f( const idCmdArgs &args ) {
 		common->Printf( "N/A\n" );
 	}
 	common->Printf( "CPU: %s\n", Sys_GetProcessorString() );
-
-	const char *active[2] = { "", " (ACTIVE)" };
 
 	common->Printf( "Requested renderer path: %s\n", r_renderer.GetString() );
 	common->Printf( "Active renderer path: %s\n", r_actualRenderer.GetString() );
@@ -6785,6 +6739,9 @@ void GfxInfo_f( const idCmdArgs &args ) {
 #endif
 	R_ModernClusteredLighting_PrintGfxInfo();
 	R_ModernShadowPlanner_PrintGfxInfo();
+#ifndef OPENQ4_RENDERER_VK_MODULE
+	// OpenGL state. The Vulkan module's memory, swapchain and present mode are
+	// printed above with its device information.
 	{
 		const rendererUploadStats_t &uploadStats = R_RendererUpload_Stats();
 		common->Printf(
@@ -6809,7 +6766,7 @@ void GfxInfo_f( const idCmdArgs &args ) {
 	}
 
 	if ( glConfig.allowARB2Path ) {
-		common->Printf( "ARB2 path ENABLED%s\n", active[tr.backEndRenderer == BE_ARB2] );
+		common->Printf( "ARB2 path ENABLED%s\n", tr.backEndRenderer == BE_ARB2 ? " (ACTIVE)" : "" );
 	} else {
 		common->Printf( "ARB2 path disabled\n" );
 	}
@@ -6868,6 +6825,11 @@ extern	PFNWGLSWAPINTERVALEXTPROC wglSwapIntervalEXT;
 	} else if ( tss ) {
 		common->Printf( "Using two sided stencil\n" );
 	}
+#else
+	if ( r_finish.GetBool() ) {
+		common->Printf( "r_finish has no effect on the Vulkan renderer\n" );
+	}
+#endif
 
 	if ( vertexCache.IsFast() ) {
 		common->Printf( "Vertex cache is fast\n" );
@@ -7574,6 +7536,7 @@ void R_InitCommands( void ) {
 	extern void R_RendererVulkanClusteredInfo_f( const idCmdArgs &args );
 	extern void R_RendererVulkanCheckpoints_f( const idCmdArgs &args );
 	extern void R_RendererVulkanPipelineStats_f( const idCmdArgs &args );
+	extern void R_RendererVulkanParallelRecordBench_f( const idCmdArgs &args );
 	cmdSystem->AddCommand( "rendererPresentTiming", R_RendererVulkanPresentTiming_f,
 			CMD_FL_RENDERER, "when frames reached the display since the last 'rendererPresentTiming reset' (r_vkPresentTiming 1, VK_KHR_present_wait)" );
 	cmdSystem->AddCommand( "rendererVulkanTemporalMotionSelfTest", R_RendererVulkanTemporalMotionSelfTest_f,
@@ -7590,6 +7553,8 @@ void R_InitCommands( void ) {
 			CMD_FL_RENDERER, "report VK_NV_device_diagnostic_checkpoints status, active queue checkpoints and recent breadcrumbs [count]" );
 	cmdSystem->AddCommand( "rendererVulkanPipelineStats", R_RendererVulkanPipelineStats_f,
 			CMD_FL_RENDERER, "report VK_KHR_pipeline_executable_properties shader statistics [filter | dump [filter] | reset]" );
+	cmdSystem->AddCommand( "vkParallelRecordBench", R_RendererVulkanParallelRecordBench_f,
+			CMD_FL_RENDERER, "time Vulkan command recording of this view's own draws against draw and worker counts: <depth,inter,shproj,shpoint|all> [draws,...] [workers,...] [iterations] [json file]" );
 	cmdSystem->AddCommand( "rendererVulkanHDRSelfTest", R_RendererVulkanHDRSelfTest_f,
 			CMD_FL_RENDERER, "test Vulkan floating-point scenes and exposure on the active GPU" );
 	cmdSystem->AddCommand( "rendererVulkanHDRInfo", R_RendererVulkanHDRInfo_f,

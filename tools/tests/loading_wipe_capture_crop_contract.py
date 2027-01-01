@@ -78,7 +78,6 @@ void VideoCapture_BeforePresent(){}
 void VideoCapture_AfterPresent(){}
 struct UI_SettingsRenderFrame {void Submitting(){} void Presented(){}};
 struct {void BeginFrame(){} void DrawMenuPointer(){} void EndFrame(){}} vrSystemValue,*vrSystem=&vrSystemValue;
-struct {bool GetBool()const{return false;}} com_speeds;
 struct {float GetFloat()const{return 1.0f;}} com_wipeSeconds;
 struct {void Close(){}} consoleValue,*console=&consoleValue;
 struct idMaterial {} fadeMaterial;
@@ -86,7 +85,7 @@ struct {const idMaterial *FindMaterial(const char*,bool){return &fadeMaterial;}}
 struct {int GetReadCount(){return 40;}} fileSystemValue,*fileSystem=&fileSystemValue;
 struct {
     int GetPresentationTime(){return clockMsec;}
-    int GetUserCmdTicsForMsecCeil(int msec){return (msec+15)/16;}
+    int GetTicsForMsecCeil(int msec){return (msec+15)/16;}
 } commonValue,*common=&commonValue;
 struct GUI {
     float shown=0.0f;
@@ -113,7 +112,7 @@ struct Renderer {
     void CaptureRenderToImage(const char*);
 } rendererValue,*renderSystem=&rendererValue;
 struct idSessionLocal {
-    bool insideExecuteMapChange=true,insidePacifierUpdate=false,insideUpdateScreen=false,startupLoadingHandoff=false;
+    bool insideExecuteMapChange=true,insidePacifierUpdate=false,insideUpdateScreen=false,startupLoadingHandoff=false,loadingVSyncRestored=false;
     bool mapSpawned=false;
     struct {int lastWaitMsec=0;} framePacingStats;
     int lastPacifierTime=0,bytesNeededForMapLoad=100;

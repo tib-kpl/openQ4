@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "MultiListener.h"
 #include "SoundDialogue.h"
 #include "SoundRadioFilter.h"
+#include "SoundTape.h"
 #include "../framework/declLipSync.h"
 
 idCVar s_singleEmitter( "s_singleEmitter", "0", CVAR_INTEGER, "mute all sounds but this emitter" );
@@ -649,9 +650,11 @@ static const rvDeclLipSync* SoundHelmetLipSync( const char* shaderName, const ch
 // transcript, for its leadin; variants need an explicit full sample-path
 // lipSync declaration. When the installed lip-sync data has no usable text for
 // a single-sample shader's leadin, a helmet-radio copy takes its dry line's
-// transcript, and failing that the shader's own script line (its description,
-// cleaned by SoundScriptCaption) is the last resort: most radio chatter has no
-// other text. Filenames and missing localization keys are never transcripts.
+// transcript, failing that openQ4's own caption ("caption/<sample path>" or
+// "caption/<shader>", openq4_script_captions.lipsync), which languages can
+// translate, and failing that the shader's own script line (its description,
+// cleaned by SoundScriptCaption) is the last resort. Filenames and missing
+// localization keys are never transcripts.
 // status, when asked for, says why there is no text.
 static const char* SoundTranscriptText( const idSoundShader* shader, const idSoundSample* sample, bool leadin, SoundTranscript* status ) {
 	const bool single = shader->GetNumEntries() == 1 && leadin;
@@ -670,14 +673,25 @@ static const char* SoundTranscriptText( const idSoundShader* shader, const idSou
 			return text;
 		}
 	}
-	// No installed text: say why, unless the dry line's transcript or the shader's
-	// script line can stand in.
+	// No installed text: say why, unless the dry line's transcript, openQ4's own
+	// caption or the shader's script line can stand in.
 	const auto untranscribed = [&]( SoundTranscript why ) -> const char* {
 		const rvDeclLipSync* dry = single ? SoundHelmetLipSync( shader->GetName(), key.c_str() ) : NULL;
 		const char* text = dry != NULL && dry->GetRawTranscribeText()[0] ? dry->GetSubtitleText() : NULL;
 		if( SoundSubtitleTextUsable( text ) ) {
 			if( status != NULL ) *status = SoundTranscript::Helmet;
 			return text;
+		}
+		idStr captionSample( "caption/" ); captionSample += key;
+		idStr captionShader( "caption/" ); captionShader += shader->GetName();
+		const char* captionNames[2] = { captionSample.c_str(), single ? captionShader.c_str() : NULL };
+		for( const char* name : captionNames ) {
+			const rvDeclLipSync* caption = name != NULL ? SoundDeclaredLipSync( name ) : NULL;
+			text = caption != NULL && caption->GetRawTranscribeText()[0] ? caption->GetSubtitleText() : NULL;
+			if( SoundSubtitleTextUsable( text ) ) {
+				if( status != NULL ) *status = SoundTranscript::Caption;
+				return text;
+			}
 		}
 		const char* script = single ? shader->GetScriptCaption() : NULL;
 		if( script != NULL && script[0] ) why = SoundTranscript::Script;
@@ -700,11 +714,31 @@ static const char* SoundTranscriptText( const idSoundShader* shader, const idSou
 	return text;
 }
 
+// What a sound is, for closed captions ("[Strogg growl]"): openQ4's own lipSync named
+// "effect/<sample path>" or "effect/<shader>" (openq4_effect_captions.lipsync). Unlike
+// words, a shader's description fits every sample it may choose.
+static const char* SoundEffectText( const idSoundShader* shader, const idSoundSample* sample ) {
+	const std::string_view baseSample = SoundRadioFilter_StripSampleName( sample->GetName() );
+	idStr key( "effect/" );
+	key.Append( baseSample.data(), static_cast<int>( baseSample.size() ) );
+	key.StripFileExtension();
+	idStr shaderKey( "effect/" ); shaderKey += shader->GetName();
+	const char* names[2] = { key.c_str(), shaderKey.c_str() };
+	for( const char* name : names ) {
+		const rvDeclLipSync* effect = SoundDeclaredLipSync( name );
+		const char* text = effect != NULL && effect->GetRawTranscribeText()[0] ? effect->GetSubtitleText() : NULL;
+		if( SoundSubtitleTextUsable( text ) ) return text;
+	}
+	return NULL;
+}
+
 // The caption a channel shows now, if any. Captions follow authored playback,
 // not the user's volume or hardware-voice allocation, so they remain useful with
 // dialogue muted or a lost audio device. A line that has reached its end shows
 // its last words until the mixer frees the channel. Speech without a transcript
-// gives a cue with no text; the caller decides whether to show it.
+// gives a cue with no text; the caller decides whether to show it. Closed captions
+// also describe sounds without words, a creature's growl included, and those cues
+// are marked as effects.
 static bool SoundChannelSubtitle( idSoundWorldLocal* world, idSoundEmitterLocal* emitter, idSoundChannel* channel, const int now, soundSubtitle_t& cue ) {
 	if( channel == NULL || channel->soundShader == NULL || channel->leadinSample == NULL || now < channel->startTime ) return false;
 	const int flags = channel->parms.soundShaderFlags;
@@ -723,9 +757,10 @@ static bool SoundChannelSubtitle( idSoundWorldLocal* world, idSoundEmitterLocal*
 			cursor = sample->LengthInMsec() - 1;
 		}
 	}
-	if( sample->IsDefault() || sample->LengthInMsec() <= 0 ||
-		!SoundIsDialogue( SoundUsesMusicVolume( channel->parms ),
-			( flags & ( SSF_IS_VO | SSF_VO_FOR_PLAYER ) ) != 0, sample->GetName() ) ) return false;
+	if( sample->IsDefault() || sample->LengthInMsec() <= 0 || SoundUsesMusicVolume( channel->parms ) ) return false;
+	const bool dialogue = SoundIsDialogue( false,
+			( flags & ( SSF_IS_VO | SSF_VO_FOR_PLAYER ) ) != 0, sample->GetName() );
+	if( !dialogue && !ui_subtitleClosedCaptions.GetBool() ) return false;
 	float audible = channel->parms.volume * channel->volumeFade.GetVolume( now );
 	if( channel->parms.soundClass >= 0 && channel->parms.soundClass < SOUND_MAX_CLASSES )
 		audible *= world->soundClassFade[channel->parms.soundClass].GetVolume( now );
@@ -737,10 +772,24 @@ static bool SoundChannelSubtitle( idSoundWorldLocal* world, idSoundEmitterLocal*
 	if( !std::isfinite( audible ) || audible <= SOUND_WORLD_VOLUME_EPSILON ) return false;
 	SoundTranscript transcript = SoundTranscript::Undeclared;
 	const char* text = SoundTranscriptText( channel->soundShader, sample, sample == channel->leadinSample, &transcript );
-	if( !SoundCaptionAllowed( ( flags & SSF_CREATURE_SPEECH ) != 0, transcript ) ) return false;
+	const bool allowed = SoundCaptionAllowed( ( flags & SSF_CREATURE_SPEECH ) != 0, transcript );
+	// openQ4's own caption/ entries are words even where the sound plays as an effect
+	// (the Strogg computers); a pack's entry for such a sound describes it.
+	const bool words = text != NULL && ( dialogue ? allowed : transcript == SoundTranscript::Caption );
+	bool effect = false;
+	if( !words && ui_subtitleClosedCaptions.GetBool() && audible > SOUND_EFFECT_CAPTION_VOLUME ) {
+		const char* description = !dialogue && transcript == SoundTranscript::Authored ? text : SoundEffectText( channel->soundShader, sample );
+		if( description != NULL ) {
+			text = description;
+			effect = true;
+		}
+	}
+	if( !words && !effect && ( !dialogue || !allowed ) ) return false;
 	cue = { text, channel->soundShader->GetName(), emitter->Index(), emitter->emitterId,
-		channel->startTime, cursor, sample->LengthInMsec(), IsRadioChatterChannel( channel ),
-		text != NULL, transcript == SoundTranscript::Authored, transcript == SoundTranscript::Script };
+			channel->startTime, cursor, sample->LengthInMsec(), IsRadioChatterChannel( channel ),
+			text != NULL, transcript == SoundTranscript::Authored || transcript == SoundTranscript::Caption,
+			transcript == SoundTranscript::Script, effect };
+	if( effect ) cue.authored = cue.script = false;
 	return true;
 }
 
@@ -761,6 +810,8 @@ static void SoundKeepNewestSubtitle( soundSubtitle_t* cues, int& count, const in
 void idSoundWorldLocal::RememberSubtitleTail( idSoundEmitterLocal* emitter, idSoundChannel* channel, const int now ) {
 	soundSubtitle_t cue;
 	if( emitter == NULL || !SoundChannelSubtitle( this, emitter, channel, now, cue ) ) return;
+	// An effect's caption keeps its own time and never costs a speaker their last words.
+	if( cue.effect ) return;
 	const int shown = Max( 0, now - cue.startTime );
 	const int until = now + Min( SOUND_SUBTITLE_MIN_DISPLAY_MSEC, Max( SOUND_SUBTITLE_TAIL_MSEC, SOUND_SUBTITLE_MIN_DISPLAY_MSEC - shown ) );
 	// Replace this emitter's older tail, else the one that ends first.
@@ -785,7 +836,23 @@ void idSoundWorldLocal::RememberSubtitleTail( idSoundEmitterLocal* emitter, idSo
 	if( slot == numSubtitleTails ) ++numSubtitleTails;
 }
 
+// A described sound is playing now. Sounds with the same text are one caption from the
+// first of them until they have all been quiet for SOUND_EFFECT_CAPTION_GAP_MSEC.
+void idSoundWorldLocal::HearEffectCaption( const soundSubtitle_t& cue, const idSoundShader* shader, const int now ) {
+	int slot = numEffectCaptions < SOUND_EFFECT_CAPTIONS ? numEffectCaptions : 0;
+	for( int i = 0; i < numEffectCaptions; ++i ) {
+		if( !effectCaptions[i].text.Cmp( cue.text ) ) {
+			effectCaptions[i].heardTime = now;
+			return;
+		}
+		if( numEffectCaptions == SOUND_EFFECT_CAPTIONS && effectCaptions[i].startTime < effectCaptions[slot].startTime ) slot = i;
+	}
+	effectCaptions[slot] = { cue.text, shader, cue.emitterIndex, cue.speakerId, now, now };
+	if( slot == numEffectCaptions ) ++numEffectCaptions;
+}
+
 void idSoundWorldLocal::ForgetSubtitleTails( const int emitterIndex, const int logicalChannel ) {
+	if( emitterIndex < 0 ) numEffectCaptions = 0;
 	for( int i = numSubtitleTails - 1; i >= 0; --i ) {
 		if( emitterIndex >= 0 && subtitleTails[i].emitterIndex != emitterIndex ) continue;
 		if( logicalChannel != SCHANNEL_ANY && subtitleTails[i].logicalChannel != logicalChannel ) continue;
@@ -795,15 +862,23 @@ void idSoundWorldLocal::ForgetSubtitleTails( const int emitterIndex, const int l
 }
 
 // The two newest transcribed lines, with untranscribed speech marked in any slot
-// they leave while ui_subtitleUntranscribed is set. No stale event queue survives
+// they leave while ui_subtitleUntranscribed is set, and sound effects described in
+// what is left after that. An effect comes before the speech beside it, so the line
+// being read keeps its place at the bottom of the panel. No stale event queue survives
 // stops or restore; held tails yield to a new line from the same emitter.
 int idSoundWorldLocal::GetSubtitles( soundSubtitle_t* cues, int capacity ) {
 	if( cues == NULL || capacity <= 0 ) return 0;
 	capacity = Min( capacity, 2 );
 	const int now = GetSoundTime();
 	const bool untranscribed = ui_subtitleUntranscribed.GetBool();
-	soundSubtitle_t spoken[2], marked[2];
-	int numSpoken = 0, numMarked = 0;
+	soundSubtitle_t spoken[2], marked[2], described[2];
+	int numSpoken = 0, numMarked = 0, numDescribed = 0;
+	for( int i = numEffectCaptions - 1; i >= 0; --i ) {
+		if( ui_subtitleClosedCaptions.GetBool() && now >= effectCaptions[i].heardTime &&
+			now - effectCaptions[i].heardTime < SOUND_EFFECT_CAPTION_GAP_MSEC ) continue;
+		effectCaptions[i] = effectCaptions[numEffectCaptions - 1];
+		--numEffectCaptions;
+	}
 	int liveEmitters[64], liveStarts[64], numLive = 0;
 	for( int e = 0; e < emitters.Num(); ++e ) {
 		idSoundEmitterLocal* emitter = emitters[e];
@@ -811,6 +886,10 @@ int idSoundWorldLocal::GetSubtitles( soundSubtitle_t* cues, int capacity ) {
 		for( int c = 0; c < emitter->channels.Num(); ++c ) {
 			soundSubtitle_t cue;
 			if( !SoundChannelSubtitle( this, emitter, emitter->channels[c], now, cue ) ) continue;
+			if( cue.effect ) {
+				HearEffectCaption( cue, emitter->channels[c]->soundShader, now );
+				continue;
+			}
 			if( numLive < 64 ) { liveEmitters[numLive] = cue.emitterIndex; liveStarts[numLive] = cue.startTime; ++numLive; }
 			if( cue.transcribed ) SoundKeepNewestSubtitle( spoken, numSpoken, capacity, cue );
 			else if( untranscribed ) SoundKeepNewestSubtitle( marked, numMarked, capacity, cue );
@@ -827,13 +906,24 @@ int idSoundWorldLocal::GetSubtitles( soundSubtitle_t* cues, int capacity ) {
 			continue;
 		}
 		const soundSubtitle_t cue = { tail.transcribed ? tail.text.c_str() : NULL, tail.shader->GetName(), tail.emitterIndex, tail.speakerId,
-			tail.startTime, tail.durationMsec - 1, tail.durationMsec, tail.radio, tail.transcribed, tail.authored, tail.script };
+			tail.startTime, tail.durationMsec - 1, tail.durationMsec, tail.radio, tail.transcribed, tail.authored, tail.script, false };
 		if( cue.transcribed ) SoundKeepNewestSubtitle( spoken, numSpoken, capacity, cue );
 		else if( untranscribed ) SoundKeepNewestSubtitle( marked, numMarked, capacity, cue );
 	}
+	for( int i = 0; i < numEffectCaptions; ++i ) {
+		const soundEffectCaption_t& effect = effectCaptions[i];
+		const int shown = now - effect.startTime, quiet = now - effect.heardTime;
+		if( shown >= SOUND_EFFECT_CAPTION_MAX_MSEC || ( quiet >= SOUND_SUBTITLE_TAIL_MSEC && shown >= SOUND_SUBTITLE_MIN_DISPLAY_MSEC ) ) continue;
+		SoundKeepNewestSubtitle( described, numDescribed, capacity, { effect.text.c_str(), effect.shader->GetName(), effect.emitterIndex,
+			effect.speakerId, effect.startTime, shown, SOUND_EFFECT_CAPTION_MAX_MSEC, false, true, false, false, true } );
+	}
+	soundSubtitle_t speech[2];
+	int numSpeech = 0;
+	for( int i = 0; i < numSpoken; ++i ) SoundKeepNewestSubtitle( speech, numSpeech, capacity, spoken[i] );
+	for( int i = 0; i < numMarked && numSpeech < capacity; ++i ) SoundKeepNewestSubtitle( speech, numSpeech, capacity, marked[i] );
 	int count = 0;
-	for( int i = 0; i < numSpoken; ++i ) SoundKeepNewestSubtitle( cues, count, capacity, spoken[i] );
-	for( int i = 0; i < numMarked && count < capacity; ++i ) SoundKeepNewestSubtitle( cues, count, capacity, marked[i] );
+	for( int i = 0; i < numDescribed && count + numSpeech < capacity; ++i ) cues[count++] = described[i];
+	for( int i = 0; i < numSpeech; ++i ) cues[count++] = speech[i];
 	return count;
 }
 
@@ -1183,7 +1273,8 @@ void idSoundChannel::UpdateHardware( float volumeAdd, int currentTime )
 		  ( emitter->crossesLiquidBoundary && ( parms.soundShaderFlags & SSF_NO_OCCLUSION ) == 0 ) );
 	hardwareVoice->SetWetLevel( wetLevel * ( liquidAcoustics ? 0.125f : 1.0f ) );
 	hardwareVoice->SetDryLevel( dryLevel );
-	hardwareVoice->SetPitch( SoundChannelPlaybackRate( this ) );
+	// VHS mode's unsteady tape speed averages out, so the sample clock keeps the nominal rate.
+	hardwareVoice->SetPitch( SoundChannelPlaybackRate( this ) * SoundTape_Speed() );
 
 	// Retail EAX source state (Quake4.exe 1.4.2): every mono voice feeds the reverb slot of its
 	// own area and the listener's slot. The radio channel stays out of the room and voice-over

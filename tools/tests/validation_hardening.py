@@ -874,6 +874,10 @@ def validate_validation_wiring() -> None:
         "light_profile_reference.py",
         "renderer_parallax_occlusion.py",
         "renderer_pbr_showcase.py",
+        "renderer_declined_features.py",
+        "renderer_render_thread_parity.py",
+        "renderer_image_residency_runtime.py",
+        "renderer_vulkan_parallel_record_bench.py",
         "renderer_transparency_batch.py",
         # The update core's committed fixtures, and the helper test the
         # openq4-updater-helper-apply Meson test runs against the built helper.
@@ -944,9 +948,7 @@ def validate_validation_wiring() -> None:
         # Plays on, and records the loopback of, real output devices the operator names.
         "audio_surround_endpoint.py",
         "endpoint_loopback.py",
-        "audio_mod_reverb.py",
         "audio_scene_audit.py",
-        "audio_streaming.py",
         "audio_subtitles_runtime.py",
         "voice_chat_runtime.py",
         "voice_chat_soak.py",
@@ -1118,6 +1120,7 @@ def validate_validation_wiring() -> None:
         "openxr_vr_wrist_smoke.py",
         "openxr_vr_menu_smoke.py",
         "openxr_vr_touch_smoke.py",
+        "openxr_vr_manual_reload_smoke.py",
         "openxr_vr_mp_smoke.py",
         "openxr_objective_markers.py",
         # Imported by the UI harnesses that compile wrap sources; the workflows
@@ -1152,6 +1155,7 @@ def validate_validation_wiring() -> None:
         "openxr_vr_detection_smoke.py",
         "openxr_vr_haptics_smoke.py",
         "openxr_vr_hold_closeup.py",
+        "openxr_vr_occlusion_smoke.py",
         "openxr_vr_playspace_smoke.py",
         "openxr_vr_stereo_cost.py",
         "openxr_vr_stereo_share_smoke.py",
@@ -1279,7 +1283,7 @@ def validate_validation_wiring() -> None:
 
 
 def wrap_tree_stem(directory: str) -> str:
-    return re.sub(r"-[0-9][0-9A-Za-z.]*$", "", directory)
+    return re.sub(r"-(?:[0-9][0-9A-Za-z.]*|[0-9a-f]{40})$", "", directory)
 
 
 def validate_workflow_wrap_paths() -> None:
@@ -1295,8 +1299,10 @@ def validate_workflow_wrap_paths() -> None:
             directory = config[section].get("directory")
             if directory:
                 pinned[wrap_tree_stem(directory)] = directory
-    if "SDL3" not in pinned:
-        raise AssertionError("subprojects/sdl3.wrap does not pin an SDL3 directory")
+    if "SDL-SZ" not in pinned:
+        raise AssertionError("subprojects/sdl3.wrap does not pin an SDL-SZ directory")
+    # A step still reading an upstream SDL release tree is just as stale.
+    pinned["SDL3"] = pinned["SDL-SZ"]
 
     for workflow in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
         text = workflow.read_text(encoding="utf-8")
@@ -1316,6 +1322,17 @@ def workflow_jobs(text: str) -> dict[str, str]:
         match.group(1): jobs[match.start():starts[index + 1].start() if index + 1 < len(starts) else len(jobs)]
         for index, match in enumerate(starts)
     }
+
+
+def validate_ci_job_time_limits() -> None:
+    # A hung job otherwise holds a runner for GitHub's six-hour default. A job
+    # that calls another workflow cannot set a limit; the called jobs do.
+    for workflow in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        for name, body in workflow_jobs(workflow.read_text(encoding="utf-8")).items():
+            if re.search(r"^    uses: ", body, re.MULTILINE):
+                continue
+            if not re.search(r"^    timeout-minutes: ", body, re.MULTILINE):
+                raise AssertionError(f"{workflow.name} job {name} has no timeout-minutes")
 
 
 def validate_ci_job_scope() -> None:
@@ -1502,6 +1519,7 @@ def main() -> None:
         validate_validation_wiring()
         validate_workflow_wrap_paths()
         validate_ci_job_scope()
+        validate_ci_job_time_limits()
         validate_check_shards_and_suites()
     finally:
         shutil.rmtree(WORK, ignore_errors=True)

@@ -79,6 +79,7 @@ and world weapon suppress their shadows in the muzzle-flash light id, which
 the view, world and classic flashes all carry, so the gun cannot shadow its
 own flash.  A shadow-casting flashlight takes that suppression slot, and the
 flashes then stay shadowless rather than throw the player's own silhouette.
+The view and world flashes only cast while no classic flash of this weapon does.
 ================
 */
 bool rvWeapon::MuzzleFlashCastsShadows( void ) const {
@@ -113,6 +114,7 @@ rvViewWeapon::rvViewWeapon()
 rvViewWeapon::rvViewWeapon() {
 	modelDefHandle		= -1;
 	vrArmsDefHandle		= -1;
+	vrShellDefHandle	= -1;
 	weapon				= NULL;
 		
 	Clear();
@@ -256,11 +258,27 @@ rvViewWeapon::FreeVRArmsDef
 ================
 */
 void rvViewWeapon::FreeVRArmsDef( void ) {
-	if ( vrArmsDefHandle != -1 ) {
-		if ( gameRenderWorld != NULL ) {
-			gameRenderWorld->FreeEntityDef( vrArmsDefHandle );
+	UpdateVRDef( vrArmsDefHandle, NULL );
+	UpdateVRDef( vrShellDefHandle, NULL );
+}
+
+/*
+================
+rvViewWeapon::UpdateVRDef
+
+An entity drawn with the view model for this frame, or, without one, gone.
+================
+*/
+void rvViewWeapon::UpdateVRDef( int &handle, const renderEntity_t *entity ) {
+	if ( entity == NULL ) {
+		if ( handle != -1 && gameRenderWorld != NULL ) {
+			gameRenderWorld->FreeEntityDef( handle );
 		}
-		vrArmsDefHandle = -1;
+		handle = -1;
+	} else if ( handle == -1 ) {
+		handle = gameRenderWorld->AddEntityDef( entity );
+	} else {
+		gameRenderWorld->UpdateEntityDef( handle, entity );
 	}
 }
 
@@ -546,7 +564,11 @@ void rvViewWeapon::UpdatePresentationModel( void ) {
 	int armSurfaces = 0;
 	const bool mirrored = presentationAnimator != NULL && weapon->GetVRArmsMirror( armsOrigin, armsAxis, armSurfaces );
 	const bool bodyArms = presentationAnimator != NULL && weapon->GetOwner() != NULL && weapon->GetOwner()->VRBodyHasArms();
-	if ( mirrored || bodyArms ) {
+	// loaded by hand, the gun's own parts move with the off hand (VRReload.h)
+	const bool handLoaded = presentationAnimator != NULL && weapon->vrReload.IsActive();
+	renderEntity_t shell;
+	bool drawShell = false;
+	if ( mirrored || bodyArms || handLoaded ) {
 		int armJointCount = presentationRenderEntity.numJoints;
 		idJointMat *armJoints = hasPresentationJoints ? presentationRenderEntity.joints : NULL;
 		if ( armJoints == NULL ) {
@@ -554,7 +576,7 @@ void rvViewWeapon::UpdatePresentationModel( void ) {
 			presentationAnimator->GetJoints( &armJointCount, &armJoints );
 		}
 		const idJointMat *posed = NULL;
-		if ( bodyArms ) {
+		if ( bodyArms || handLoaded ) {
 			int hideSurfaces = 0;
 			posed = weapon->PoseVRArms( armJoints, armJointCount, armsOrigin, armsAxis, hideSurfaces );
 			presentationRenderEntity.suppressSurfaceMask |= hideSurfaces;
@@ -572,22 +594,30 @@ void rvViewWeapon::UpdatePresentationModel( void ) {
 			mirroredArms.hModel->BoundsFromJoints( armsPose, mirroredArms.bounds );
 			presentationRenderEntity.suppressSurfaceMask |= armSurfaces;
 			drawMirroredArms = true;
-		} else if ( posed != NULL ) {
+			// the gun is not mirrored, so it keeps its own joints
+			posed = NULL;
+		}
+		if ( handLoaded && armJoints != NULL ) {
+			posed = weapon->vrReload.PoseGun( *weapon, posed != NULL ? posed : armJoints, armJointCount,
+				presentationAnimator->ModelDef()->JointParents(), mirrored, presentationRenderEntity.origin, presentationRenderEntity.axis );
+			shell = presentationRenderEntity;
+			shell.callback = NULL;
+			shell.numJoints = 0;
+			shell.joints = NULL;
+			shell.gui[ 0 ] = shell.gui[ 1 ] = shell.gui[ 2 ] = NULL;
+			shell.customSkin = NULL;
+			shell.suppressSurfaceMask = 0;
+			drawShell = weapon->vrReload.GetShell( armsOrigin, armsAxis, mirrored, shell );
+		}
+		if ( posed != NULL ) {
 			presentationRenderEntity.callback = NULL;
 			presentationRenderEntity.numJoints = armJointCount;
 			presentationRenderEntity.joints = const_cast<idJointMat *>( posed );
 			presentationRenderEntity.hModel->BoundsFromJoints( posed, presentationRenderEntity.bounds );
 		}
 	}
-	if ( drawMirroredArms ) {
-		if ( vrArmsDefHandle == -1 ) {
-			vrArmsDefHandle = gameRenderWorld->AddEntityDef( &mirroredArms );
-		} else {
-			gameRenderWorld->UpdateEntityDef( vrArmsDefHandle, &mirroredArms );
-		}
-	} else {
-		FreeVRArmsDef();
-	}
+	UpdateVRDef( vrArmsDefHandle, drawMirroredArms ? &mirroredArms : NULL );
+	UpdateVRDef( vrShellDefHandle, drawShell ? &shell : NULL );
 
 	presentationPoseHeld = true;
 	if ( modelDefHandle == -1 ) {
@@ -774,6 +804,7 @@ rvWeapon::rvWeapon ( void ) {
 	memset ( &wsfl, 0, sizeof(wsfl) );
 	memset ( &wfl, 0, sizeof(wfl) );
 	netRaiseStartTime = -1;
+	classicFlashSource = G_NewClassicFlashSource();
 
 	hitscanAttackDef = -1;
 	
@@ -1117,6 +1148,7 @@ void rvWeapon::InitViewModel( void ) {
 	vrHoldKnown = false;
 	vrPistolGrip = false;
 	vrArmsMirrorable = false;
+	vrReload.Clear();
 
 	// Eject offset
 	spawnArgs.GetVector ( "ejectOffset", "0 0 0", ejectOffset );
@@ -1521,7 +1553,9 @@ void rvWeapon::ApplyViewWeaponHand( const idVec3 &eye, const idMat3 &view, idVec
 	if ( cl_gunHand.GetInteger() == 2 ) {
 		// Reflect in the eye's forward/up plane. Keep the user's fine
 		// adjustment in screen space so positive Y always moves left.
-		origin = VRBody_MirrorPoint( origin, eye + left * cl_gun_y.GetFloat(), left );
+		float handOffset;
+		owner->GetViewWeaponOffset( handOffset );
+		origin = VRBody_MirrorPoint( origin, eye + left * handOffset, left );
 		for ( int i = 0; i < 3; ++i ) {
 			axis[i] = VRBody_MirrorPoint( axis[i], vec3_origin, left );
 		}
@@ -1896,15 +1930,18 @@ headset shows (vr_body, VRBody.h). The weapon hand stays on the grip as
 animated; its forearm swings to the body's elbow. The support hand follows
 the other controller, held the way the weapon hand holds its own, and
 returns to the gun for the two-handed grip and for whatever the animation
-has it do. joints are the model's joints for this draw and origin and axis
-where it is drawn.
+has it do. A gun loaded by hand (VRReload.h) has it follow the controller
+without the body's arms too, and takes hold of it where it works the gun.
+joints are the model's joints for this draw and origin and axis where it is
+drawn.
 
 Returns the joints to draw, or NULL to draw the model as it is; hideSurfaces
 gains the arm surfaces when the body's own arms take their place.
 ================
 */
 const idJointMat *rvWeapon::PoseVRArms( const idJointMat *joints, int numJoints, const idVec3 &origin, const idMat3 &axis, int &hideSurfaces ) {
-	if ( owner == NULL || joints == NULL || viewAnimator == NULL || !owner->VRBodyHasArms() ) {
+	const bool handLoaded = vrReload.IsActive();
+	if ( owner == NULL || joints == NULL || viewAnimator == NULL || ( !owner->VRBodyHasArms() && !handLoaded ) ) {
 		return NULL;
 	}
 	vrFrameState_t frame;
@@ -1988,21 +2025,12 @@ const idJointMat *rvWeapon::PoseVRArms( const idJointMat *joints, int numJoints,
 		vrOffHandFree += idMath::ClampFloat( -seconds * 6.0f, seconds * 6.0f, target - vrOffHandFree );
 		const float blend = vrOffHandFree * vrOffHandFree * ( 3.0f - 2.0f * vrOffHandFree );
 		if ( tracked && blend > 0.0f ) {
-			// The weapon hand's wrist against its own controller in the hold,
-			// mirrored left for right: the model turns onto the controller's
-			// axes by the turn that lays the barrel along the aim, and the left
-			// arm's joints are the right arm's with their first axis reversed.
-			const idMat3 toController = VRBody_Swing( barrel, idVec3( 1.0f, 0.0f, 0.0f ) );
-			idVec3 held = ( vrHoldWristOrigin - grip ) * toController;
-			idMat3 heldAxis = vrHoldWristAxis * toController;
-			held.y = -held.y;
-			for ( int i = 0; i < 3; i++ ) {
-				heldAxis[i].y = -heldAxis[i].y;
+			idVec3 freeOrigin;
+			idMat3 freeAxis;
+			GetVRFreeWrist( palm, aimAxis, origin, axis, freeOrigin, freeAxis );
+			if ( handLoaded ) {
+				vrReload.PlaceWrist( vrArmJoints, mirrored, freeOrigin, freeAxis );
 			}
-			heldAxis[0] = -heldAxis[0];
-			// held is in the model's units, drawn scale times larger
-			const idVec3 freeOrigin = ( palm + ( held * scale ) * aimAxis - origin ) * toModel;
-			const idMat3 freeAxis = heldAxis * aimAxis * toModelAxis;
 
 			const idVec3 animatedOrigin = vrArmJoints[ arm.wrist ].ToVec3();
 			const idMat3 animatedAxis = vrArmJoints[ arm.wrist ].ToMat3();
@@ -2016,6 +2044,10 @@ const idJointMat *rvWeapon::PoseVRArms( const idJointMat *joints, int numJoints,
 					VRBody_Carry( vrArmJoints[ i ], before, turn, animatedOrigin, moved );
 				}
 			}
+		}
+		if ( handLoaded ) {
+			const int armJoints[ 3 ] = { arm.wrist, arm.forearm, arm.elbow };
+			vrReload.PoseHand( vrArmJoints, numJoints, parents, armJoints, 3, tracked ? blend : 0.0f );
 		}
 		const idVec3 wristWorld = origin + vrArmJoints[ arm.wrist ].ToVec3() * axis;
 		idVec3 forwardWorld( vec3_origin );
@@ -2044,6 +2076,35 @@ const idJointMat *rvWeapon::PoseVRArms( const idJointMat *joints, int numJoints,
 		}
 	}
 	return vrArmJoints;
+}
+
+/*
+================
+rvWeapon::GetVRFreeWrist
+
+openQ4 VR: the weapon hand's wrist against its own controller in the hold,
+mirrored left for right: the model turns onto the controller's axes by the
+turn that lays the barrel along the aim, and the left arm's joints are the
+right arm's with their first axis reversed.
+================
+*/
+void rvWeapon::GetVRFreeWrist( const idVec3 &palm, const idMat3 &aimAxis, const idVec3 &origin, const idMat3 &axis,
+		idVec3 &wristOrigin, idMat3 &wristAxis ) const {
+	idVec3 barrel;
+	idVec3 grip;
+	GetVRHold( barrel, grip );
+	const idMat3 toController = VRBody_Swing( barrel, idVec3( 1.0f, 0.0f, 0.0f ) );
+	idVec3 held = ( vrHoldWristOrigin - grip ) * toController;
+	idMat3 heldAxis = vrHoldWristAxis * toController;
+	held.y = -held.y;
+	for ( int i = 0; i < 3; i++ ) {
+		heldAxis[i].y = -heldAxis[i].y;
+	}
+	heldAxis[0] = -heldAxis[0];
+	// held is in the model's units, drawn scale times larger
+	const float scale = Max( axis[ 0 ].Length(), 1e-3f );
+	wristOrigin = ( palm + ( held * scale ) * aimAxis - origin ) * axis.Transpose() * ( 1.0f / ( scale * scale ) );
+	wristAxis = heldAxis * aimAxis * axis.Transpose() * ( 1.0f / scale );
 }
 
 /*
@@ -2198,7 +2259,18 @@ void rvWeapon::Think ( void ) {
 		if ( OpenQ4_TurboWeaponReloadsDisabled() ) {
 			wsfl.reload = wsfl.netReload = wsfl.netEndReload = false;
 		}
+		// openQ4 VR: loaded by hand, the gun starts no reload of its own, and
+		// until it is ready it does not hear the trigger
+		const bool attack = wsfl.attack;
+		const bool handLoaded = vrReload.Step( *this );
+		if ( handLoaded ) {
+			wsfl.reload = false;
+			wsfl.attack = attack && vrReload.CanFire();
+		}
 		stateThread.Execute( );
+		if ( handLoaded ) {
+			wsfl.attack = attack;
+		}
 	}
 
 	if ( viewModel ) {
@@ -3110,6 +3182,10 @@ bool rvWeapon::AutoReload ( void ) {
 	if ( OpenQ4_TurboWeaponReloadsDisabled() ) {
 		return false;
 	}
+	// openQ4 VR: the player's hands do it (vr_manualReload)
+	if ( vrReload.IsActive() ) {
+		return false;
+	}
 
  	// on a network client, never predict reloads of other clients. wait for the server
  	if ( gameLocal.isClient ) {
@@ -3466,7 +3542,8 @@ void rvWeapon::MuzzleFlash ( void ) {
 		}
 		const bool classicShadows = MuzzleFlashCastsShadows();
 		G_ClassicMuzzleFlash( spawnArgs, classicOrigin,
-			classicShadows ? ( WPLIGHT_MUZZLEFLASH + 1 ) * 100 + owner->entityNumber : 0, classicShadows );
+			classicShadows ? ( WPLIGHT_MUZZLEFLASH + 1 ) * 100 + owner->entityNumber : 0, classicShadows,
+			classicFlashSource );
 	}
 // openQ4 END
 
@@ -3478,7 +3555,10 @@ void rvWeapon::MuzzleFlash ( void ) {
 		// these will be different each fire
 		light.shaderParms[ SHADERPARM_TIMEOFFSET ]	= -MS2SEC( gameLocal.time );
 		light.shaderParms[ SHADERPARM_DIVERSITY ]	= viewModel->GetRenderEntity()->shaderParms[ SHADERPARM_DIVERSITY ];
-		light.noShadows = !MuzzleFlashCastsShadows();
+		// openQ4: the classic flash on the same spot is the brighter and wider one.
+		// While it casts, the authored flash goes without shadows, as in retail,
+		// or every shot would draw the same shadows twice (#344).
+		light.noShadows = !MuzzleFlashCastsShadows() || G_ClassicFlashCastsFor( classicFlashSource );
 
 		lightWorld.shaderParms[ SHADERPARM_TIMEOFFSET ]	= -MS2SEC( gameLocal.time );
 		lightWorld.shaderParms[ SHADERPARM_DIVERSITY ]	= viewModel->GetRenderEntity()->shaderParms[ SHADERPARM_DIVERSITY ];

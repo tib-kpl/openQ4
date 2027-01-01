@@ -91,8 +91,9 @@ CVar g_turboMode, in_angleSpeedKey{1.5f}, in_yawSpeed{140}, in_pitchSpeed{140}, 
 CVar in_aimAssistSlow{1}, in_aimAssistYaw{0}, in_aimAssistPitch{0};
 struct UserInfo { bool GetBool(const char*)const{return true;} };
 struct Game {bool isMultiplayer=false,isClient=false;int time=1000;UserInfo userInfo[1];float aspect=16.0f/9.0f;float GetScreenAspectRatio()const{return aspect;}} gameLocal;
-struct Common {float seconds=1.0f/60;float GetUserCmdSec()const{return seconds;}
+struct Common {float seconds=1.0f/60;
     void Printf(const char*,...){} } commonObject,*common=&commonObject;
+static float Usercmd_TicSeconds(){return common->seconds;}
 @TURBO@
 static bool OpenQ4_TurboWeaponReloadsDisabled(){return OpenQ4_TurboModeActive();}
 struct Inventory {
@@ -106,7 +107,10 @@ enum {WP_READY,WP_OUTOFAMMO,ANIMCHANNEL_ALL,PMOD_FIRERATE,SRESULT_DONE,SRESULT_W
 using stateResult_t=int;
 #define SRESULT_STAGE(x) (100+(x))
 struct stateParms_t {int blendFrames=0,time=1000,stage=0;};
+// loading by hand in VR (VRReload.h): off here, unless a check turns it on
+struct idVRReload {bool active=false,pump=false;bool IsActive()const{return active;}bool IsPumpGun()const{return pump;}};
 struct rvWeapon {
+    idVRReload vrReload;
     Owner* owner=&::owner;View* viewModel=&view;
     int clipSize=8,ammoClip=8,ammoType=0,ammoRequired=1;
     int fireRate=800,nextAttackTime=0,hitscans=10;float spread=7;
@@ -275,6 +279,7 @@ int main() {
     vars.SetCVarBool("g_turboMode",false);owner.inventory.ammo=40;w.ammoClip=8;
     w.UseAmmo(1);assert(w.AmmoAvailable()==39 && w.AmmoInClip()==7 && w.ClipSize()==8);
     w.Reload();assert(w.wsfl.reload && w.AutoReload() && !w.SkipReload());
+    w.vrReload.active=true;assert(!w.AutoReload());w.vrReload.active=false;
     assert(w.RocketReload(p)==-1);
     p.time=gameLocal.time-300;w.state.clear();w.State_Fire(p);assert(w.ejected==24);
     // Preserve both Off and On after config replay, with and without a filter.

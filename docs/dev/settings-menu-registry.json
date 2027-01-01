@@ -2352,6 +2352,25 @@
       "accessibility": "Standard focusable choiceDef row."
     },
     {
+      "id": "game.toggle_crouch",
+      "pane": "Game Options",
+      "section": "Gameplay And View",
+      "path": "Settings > Game Options > Gameplay And View > Toggle Crouch",
+      "source": "game",
+      "container": "set_game_togglecrouch",
+      "widgets": [
+        "set_game_togglecrouch_value"
+      ],
+      "widget_type": "choice",
+      "label_key": "#str_232745",
+      "choices_key": "#str_200059",
+      "target_type": "cvar",
+      "target": "in_toggleCrouch",
+      "default": "0",
+      "restart_required": false,
+      "accessibility": "Standard focusable choiceDef row."
+    },
+    {
       "id": "game.scope_sensitivity",
       "pane": "Game Options",
       "section": "Gameplay And View",
@@ -3976,6 +3995,25 @@
       "accessibility": "Focusable choiceDef row. The physics mode is committed when a map loads, so a change applies from the next map or saved game; in multiplayer every peer follows the server's value."
     },
     {
+      "id": "game.protect_companions",
+      "pane": "Game Options",
+      "section": "Gameplay And View",
+      "path": "Settings > Game Options > Gameplay And View > Protect Companions",
+      "source": "game",
+      "container": "set_game_protectcompanions",
+      "widgets": [
+        "set_game_protectcompanions_value"
+      ],
+      "widget_type": "choice",
+      "label_key": "#str_234449",
+      "choices_key": "#str_234450",
+      "target_type": "cvar",
+      "target": "g_protectCompanions",
+      "default": "0",
+      "restart_required": false,
+      "accessibility": "Focusable choiceDef row under the Cheats heading. Greyed out and skipped while a multiplayer game runs; not archived, so it reads Off after each launch."
+    },
+    {
       "id": "game.gun_position",
       "pane": "Game Options",
       "section": "Gameplay And View",
@@ -4544,6 +4582,30 @@
       "default": "1",
       "restart_required": false,
       "accessibility": "Focusable choiceDef row. The off-hand grip on the gun's foregrip holds it in both hands; elsewhere it opens the weapon wheel."
+    },
+    {
+      "id": "game.vr_manualreload",
+      "pane": "Game Options",
+      "section": "Virtual Reality",
+      "path": "Settings > Game Options > Virtual Reality > Manual Reload",
+      "source": "game",
+      "container": "set_game_vr_manualreload",
+      "widgets": [
+        "set_game_vr_manualreload_value"
+      ],
+      "widget_type": "choice",
+      "label_key": "#str_234452",
+      "choices_key": "#str_234455",
+      "values": [
+        "0",
+        "1",
+        "2"
+      ],
+      "target_type": "cvar",
+      "target": "vr_manualReload",
+      "default": "0",
+      "restart_required": false,
+      "accessibility": "Focusable choiceDef row. Off by default. In the campaign with hand aim, the off hand pulls and seats magazines, loads shells and works the bolt or pump; multiplayer guns have no magazines, so it does nothing there. With Guide (1) shows the next step at the gun when the player hesitates; Without Guide (2) does not."
     },
     {
       "id": "game.vr_vignette",

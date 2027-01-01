@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 
@@ -23,6 +24,49 @@ def reject(haystack: str, needle: str, context: str) -> None:
         raise AssertionError(f"Unexpected {needle!r} in {context}")
 
 
+# Pull requests read the compiler cache; only other events write it.
+SAVE_CACHE_CONDITION = (
+    "        if: always() && steps.changes.outputs.docs_only != 'true'"
+    " && steps.compiler-cache.outcome == 'success' && github.event_name != 'pull_request'"
+)
+
+
+def validate_compiler_cache(source: str) -> None:
+    order = [
+        source.index(token)
+        for token in (
+            "              ccache \\\n",
+            "      - name: Restore sanitizer compiler cache\n",
+            "      - name: Run sanitizer build\n",
+            "      - name: Save sanitizer compiler cache\n" + SAVE_CACHE_CONDITION + "\n",
+        )
+    ]
+    if order != sorted(order):
+        raise AssertionError("the sanitizer job must restore its compiler cache before the build and save it after")
+    require(source, "CCACHE_DIR: ${{ github.workspace }}/.tmp/ccache", "sanitizer compiler cache location")
+    require(source, "CCACHE_COMPILERCHECK: content", "sanitizer compiler cache compiler identity")
+    require(source, "        id: compiler-cache\n", "sanitizer compiler cache restore step")
+    require(source, "CCACHE_MAXSIZE: ", "sanitizer compiler cache size limit")
+    if source.count("path: .tmp/ccache\n") != 2:
+        raise AssertionError("the sanitizer job must restore and save the same compiler cache path")
+    # actions/cache itself would also save from pull requests.
+    reject(source, "uses: actions/cache@", "sanitizer compiler cache, which pull requests must only read")
+
+
+def validate_main_workflow() -> None:
+    # Pull requests can only read caches made on their base branch, so without
+    # this run on main every pull request would compile from nothing.
+    source = read(".github/workflows/main-sanitizer.yml")
+    require(source, "on:\n  push:\n    branches:\n      - main\n", "main sanitizer trigger")
+    require(source, "    uses: ./.github/workflows/commit-validation.yml\n", "main sanitizer job reuse")
+    require(source, "      only_jobs: linux-sanitizer\n", "main sanitizer job selection")
+    require(source, "cancel-in-progress: false", "main sanitizer cache refresh")
+    commit = read(".github/workflows/commit-validation.yml")
+    require(commit, "  workflow_call:\n    inputs:\n      only_jobs:\n", "commit validation reuse")
+    # The caller's event is a push, so a condition on the event would run every job.
+    reject(commit, "github.event_name != 'workflow_dispatch' ||", "commit validation job selection")
+
+
 def validate_commit_workflow() -> None:
     workflow = read(".github/workflows/commit-validation.yml")
     start = workflow.index("  linux-sanitizer:")
@@ -30,6 +74,23 @@ def validate_commit_workflow() -> None:
     source = workflow[start:end]
 
     require(source, "linux-sanitizer:", "commit validation sanitizer job")
+    # A pull request that only changes Markdown files skips every step after the
+    # change check; any other change, and a manual run, runs them all.
+    before, after = source.split("      - name: Look for changes outside Markdown files\n")
+    require(before, "fetch-depth: 0", "commit validation sanitizer base branch for the change check")
+    check, *steps = after.split("\n      - name: ")
+    require(check, "if: github.event_name == 'pull_request'", "commit validation sanitizer change check")
+    require(check, "git diff --name-only --no-renames HEAD^1 HEAD", "commit validation changed file list")
+    require(check, "grep -qv '\\.md$'", "commit validation Markdown-only rule")
+    for step in steps:
+        name, condition = step.splitlines()[:2]
+        if condition not in (
+            "        if: steps.changes.outputs.docs_only != 'true'",
+            "        if: always() && steps.changes.outputs.docs_only != 'true'",
+            SAVE_CACHE_CONDITION,
+        ):
+            raise AssertionError(f"Sanitizer step {name!r} must run unless only Markdown changed")
+    validate_compiler_cache(source)
     require(source, "Linux x64 ASan+UBSan Commit Validation", "commit validation sanitizer job")
     require(source, "runs-on: ubuntu-24.04", "commit validation sanitizer runner")
     require(source, "ASAN_OPTIONS: halt_on_error=1:detect_leaks=0", "commit validation ASan options")
@@ -59,6 +120,11 @@ def validate_commit_workflow() -> None:
     require(source, '--basepath ""', "commit validation assetless base path")
     require(source, "--skip-official-pak-validation", "commit validation assetless package policy")
     require(source, '--output-dir "${output_dir}"', "commit validation sanitizer report output")
+    # The Vulkan renderer frees and rebuilds its objects on restart and recovery.
+    require(source, "Run sanitizer Vulkan renderer", "commit validation sanitizer Vulkan runtime")
+    require(source, "--cases renderer-vk-clear-startup,renderer-vk-probe-source-lifecycle,renderer-vk-present-resize,renderer-vk-present-recovery,renderer-vk-resources-recovery",
+            "commit validation sanitizer Vulkan cases")
+    require(source, "--output-dir .tmp/renderer-validation/sanitizer/vulkan", "commit validation sanitizer Vulkan report")
     require(source, "commit-linux-sanitizer-build-logs", "commit validation sanitizer artifact")
     require(source, ".tmp/validation/linux-sanitizer-builddir/meson-logs", "commit validation sanitizer logs")
     require(source, ".tmp/validation/linux-sanitizer-builddir/openq4_game_sources.json", "commit validation sanitizer source inventory")
@@ -74,7 +140,10 @@ def validate_commit_workflow() -> None:
         "libwayland-dev",
         "libx11-dev",
         "libxxf86vm-dev",
+        "mesa-vulkan-drivers",
+        "vulkan-validationlayers",
         "weston",
+        "xvfb",
     ):
         require(source, dependency, "commit validation sanitizer dependencies")
 
@@ -103,6 +172,23 @@ def validate_validation_runner() -> None:
         "case_skip_official_pak_validation = skip_official_pak_validation or case_assetless",
         "assetless stock-package bypass",
     )
+
+
+def validate_sanitizer_report_output() -> None:
+    sys.dont_write_bytecode = True
+    from renderer_validation_matrix import SANITIZER_REPORT_MAX_LINES, extract_sanitizer_report
+
+    noise = "libEGL warning: using software rendering"
+    asan = ["==7==ERROR: AddressSanitizer: heap-use-after-free on address 0x1", "    #0 0x1 in Reader()", "SUMMARY: AddressSanitizer: heap-use-after-free"]
+    if extract_sanitizer_report("\n".join([noise, *asan, "Shadow bytes around the buggy address:", "  0x1: fd"])) != asan:
+        raise AssertionError("an ASan report must print without unrelated output or the shadow dump")
+    ubsan = ["a.cpp:1:2: runtime error: signed integer overflow", "    #0 0x1 in Adder()"]
+    if extract_sanitizer_report("\n".join([noise, *ubsan])) != ubsan:
+        raise AssertionError("a UBSan report must print")
+    if extract_sanitizer_report(noise):
+        raise AssertionError("ordinary stderr is not a sanitizer report")
+    if len(extract_sanitizer_report("\n".join([asan[0]] * 500))) != SANITIZER_REPORT_MAX_LINES + 1:
+        raise AssertionError("a long sanitizer report must be truncated")
 
 
 def validate_documentation() -> None:
@@ -206,8 +292,10 @@ def validate_sanitizer_test_linkage() -> None:
 
 def main() -> None:
     validate_commit_workflow()
+    validate_main_workflow()
     validate_push_workflow()
     validate_validation_runner()
+    validate_sanitizer_report_output()
     validate_documentation()
     validate_release_note()
     validate_bse_without_pch()

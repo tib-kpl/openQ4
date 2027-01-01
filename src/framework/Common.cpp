@@ -51,6 +51,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "ArenaCampaign.h"
 #include "CVarCompletionSnapshot.h"
 #include "GameModuleDiagnostics.h"
+#include "HitchLogLocal.h"
 #include "RenderDoc.h"
 #include "ParallelJobSystem.h"
 #include "LevelEditor.h"
@@ -79,6 +80,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "../sys/NetworkEndpoint.h"
 
 #include "PresentationPacing.h"
+#include "PresentationSampleTime.h"
 #include "../sys/DisplayModeRule.h"
 #include "FrameWorkProfile.h"
 #include "WarningSummary.h"
@@ -658,6 +660,7 @@ static int commonLastPresentationCap = -1;
 static double commonNextPresentationFrameClock = 0.0;
 static bool commonNextPresentationFrameValid = false;
 static double commonPresentationFrameStartClock = 0.0;
+static openq4::PresentationSampleTime commonPresentationSampleTime;
 
 // How late each throttled wake came against its target, the limiter's own
 // precision apart from the work a frame does (framePacingSnapshot, HF-07).
@@ -899,8 +902,18 @@ float openQ4_GetDisplayRefreshHz( void ) {
 #endif
 }
 
+// Set while the renderer's low latency wait keeps the frame cap
+// (LOW_LATENCY_CAP_KEPT). Good for one frame: unless the next one says so again,
+// the limiter waits as ever, on the schedule Common_BeginLowLatencyFrame left.
+static bool commonRendererKeepsCap = false;
+
 static void Common_ThrottlePresentationFrame( void ) {
 	const int cap = Common_GetRequestedPresentationCap();
+	const bool capKept = commonRendererKeepsCap && cap == commonLastPresentationCap;
+	commonRendererKeepsCap = false;
+	if ( capKept ) {
+		return;
+	}
 
 	if ( cap <= 0 ) {
 		commonLastPresentationCap = cap;
@@ -1010,11 +1023,38 @@ static void Common_BeginPresentationFrame( bool throttle ) {
 
 	com_frameRealTime = Sys_Milliseconds();
 	commonPresentationFrameStartClock = Common_GetPresentationClockNow();
+	// What V-Sync waits for. r_vrr keeps V-Sync on, but frames below its cap are
+	// shown as they come.
+	const int swapInterval = cvarSystem->GetCVarBool( "r_vrr" ) ? 0 : cvarSystem->GetCVarInteger( "r_swapInterval" );
+	commonPresentationSampleTime.BeginFrame( openQ4_GetPresentationFrameStartMsec(), swapInterval,
+		swapInterval != 0 ? openQ4_GetDisplayRefreshHz() : 0.0f );
 }
 
 void openQ4_BeginPresentationFrame( void ) {
 	Common_BeginPresentationFrame( true );
 }
+
+#ifndef ID_DEDICATED
+// The renderer's own waits before input is read: the driver's low latency sleep,
+// and the wait for a GPU that limits the frame rate.
+static void Common_BeginLowLatencyFrame( void ) {
+	const int cap = Common_GetRequestedPresentationCap();
+	const int result = renderSystem->BeginLowLatencyFrame( cap );
+	if ( ( result & LOW_LATENCY_FRAME_HELD ) == 0 ) {
+		return;
+	}
+	// the limiter stamped the frame before this wait
+	com_frameRealTime = Sys_Milliseconds();
+	commonPresentationFrameStartClock = Common_GetPresentationClockNow();
+	if ( ( result & LOW_LATENCY_CAP_KEPT ) != 0 && cap > 0 ) {
+		commonRendererKeepsCap = true;
+		commonLastPresentationCap = cap;
+		commonNextPresentationFrameClock = commonPresentationFrameStartClock
+				+ Common_GetPresentationClockUnitsPerSecond() / static_cast<double>( cap );
+		commonNextPresentationFrameValid = true;
+	}
+}
+#endif
 
 void openQ4_BeginPacedPresentationFrame( void ) {
 	// The loading-frame pacer already decided this frame is due; the limiter
@@ -1065,7 +1105,7 @@ int				time_backend;			// renderSystem backend time
 int				com_frameTime;			// simulation time for the current frame in milliseconds
 int				com_frameRealTime;		// presentation time for the current frame in milliseconds
 int				com_frameNumber;		// variable frame number
-volatile int	com_ticNumber;			// 60 hz tics
+volatile int	com_ticNumber;			// scheduler tics, one per GetUserCmdMSec()
 int				com_editors;			// currently opened editor(s)
 bool			com_editorActive;		//  true if an editor has focus
 
@@ -1409,8 +1449,6 @@ public:
 	virtual int					GetUserCmdMSec( void ) const;
 	virtual void				SetGameTimeScale( float scale );
 	virtual float				GetGameTimeScale( void ) const;
-	virtual int					GetUserCmdTime( int ticNumber ) const;
-	virtual int					GetUserCmdDeltaMsec( int ticNumber ) const;
 	virtual int					GetFrameTime( void ) const;
 	virtual bool				IsRenderableGameFrame( void ) const;
 	virtual void				SetRenderableGameFrame( bool in );
@@ -1455,6 +1493,7 @@ public:
 	virtual void				RecordJobTimelineSpan( const char *name, uint8_t category, uint64_t startUs, uint64_t endUs, uint8_t flags = JOB_TRACE_FLAG_NONE );
 	virtual void				SetCurrentThreadTimelineName( const char *name );
 	virtual void				RunFrameParallelForNamed( int count, jobFrameFunction_t func, void *userData, int minGrain, jobLane_t lane, const char *debugName, uint8_t traceCategory = JOB_TRACE_CAT_JOB_FG );
+	virtual double				GetPresentationSampleTime( void );
 	void						CaptureWarningSnapshot( const char *filter, openq4WarningSummarySnapshot_t &out ) const;
 	virtual void				DPrintf( const char *fmt, ... ) id_attribute((format(printf,2,3)));
 	virtual void				Warning( const char *fmt, ... ) id_attribute((format(printf,2,3)));
@@ -2350,6 +2389,7 @@ idCommonLocal::WaitForJobCounter
 ==================
 */
 void idCommonLocal::WaitForJobCounter( jobCounter_t counter, bool releaseAfterWait ) {
+	const hitchJobScope_t jobs;
 	jobSystem.WaitForCounter( idJobCounter( counter.handle ), releaseAfterWait );
 }
 
@@ -2380,6 +2420,7 @@ void idCommonLocal::RunFrameParallelFor( int count, jobFrameFunction_t func, voi
 	if ( count <= 0 || func == NULL ) {
 		return;
 	}
+	const hitchJobScope_t jobs;
 	jobSystem.ParallelForFrame( count, func, userData, minGrain, Common_ToJobLane( lane ) );
 }
 
@@ -2421,6 +2462,7 @@ void idCommonLocal::RunFrameParallelForNamed( int count, jobFrameFunction_t func
 	if ( count <= 0 || func == NULL ) {
 		return;
 	}
+	const hitchJobScope_t jobs;
 	jobSystem.ParallelForFrame( count, func, userData, minGrain, Common_ToJobLane( lane ), debugName, traceCategory );
 }
 
@@ -3352,20 +3394,21 @@ float idCommonLocal::GetGameTimeScale( void ) const {
 
 /*
 ==================
-idCommonLocal::GetUserCmdTime
+idCommonLocal::GetPresentationSampleTime
 ==================
 */
-int idCommonLocal::GetUserCmdTime( int ticNumber ) const {
-	return idCommon::GetUserCmdTime( ticNumber );
-}
-
-/*
-==================
-idCommonLocal::GetUserCmdDeltaMsec
-==================
-*/
-int idCommonLocal::GetUserCmdDeltaMsec( int ticNumber ) const {
-	return idCommon::GetUserCmdDeltaMsec( ticNumber );
+double idCommonLocal::GetPresentationSampleTime( void ) {
+	const double clockUnitsPerSecond = Common_GetPresentationClockUnitsPerSecond();
+	if ( clockUnitsPerSecond <= 0.0 ) {
+		return 0.0;
+	}
+	const double now = ( Common_GetPresentationClockNow() * 1000.0 ) / clockUnitsPerSecond;
+	// A headset releases a frame after it began, so its frame starts are not
+	// what spaces it: there the moment itself is the even one.
+	if ( vrSystem != NULL && vrSystem->IsPacing() ) {
+		return now;
+	}
+	return commonPresentationSampleTime.Sample( now );
 }
 
 /*
@@ -8098,6 +8141,7 @@ idCommonLocal::InitCommands
 void idCommonLocal::InitCommands( void ) {
 	LevelEditor_InitCommands();
 	cmdSystem->AddCommand( "profileFrameWork", Com_ProfileFrameWork_f, CMD_FL_SYSTEM, "capture 1..60000 complete engine frames without per-frame logging into diagnostics/frame-work.csv or a named .csv; 0 stops early and writes the frames captured so far" );
+	cmdSystem->AddCommand( "listHitches", HitchLog_List_f, CMD_FL_SYSTEM, "list the last 32 long and the last 32 short hitches and what each frame spent its time on (com_hitchLog)" );
 	cmdSystem->AddCommand( "error", Com_Error_f, CMD_FL_SYSTEM|CMD_FL_CHEAT, "causes an error" );
 	cmdSystem->AddCommand( "crash", Com_Crash_f, CMD_FL_SYSTEM|CMD_FL_CHEAT, "causes a crash" );
 	cmdSystem->AddCommand( "freeze", Com_Freeze_f, CMD_FL_SYSTEM|CMD_FL_CHEAT, "freezes the game for a number of seconds" );
@@ -8641,7 +8685,9 @@ static void Com_ProfileFrameWork_f( const idCmdArgs &args ) {
 }
 
 static void Common_MarkFrameWork(openq4::FrameWorkPhase phase) {
-	if (commonFrameWorkProfile.Active()) commonFrameWorkProfile.Mark(phase,Common_FrameWorkNow());
+	const double now=Common_FrameWorkNow();
+	if (commonFrameWorkProfile.Active()) commonFrameWorkProfile.Mark(phase,now);
+	HitchLog_Mark(phase,now);
 }
 
 static void Common_EndFrameWork(int frame) {
@@ -8691,15 +8737,17 @@ void idCommonLocal::Frame( void ) {
 		commonProfilerLoadingResetPending = false;
 		const bool timelineActive = jobSystem.IsTimelineEnabled();
 		const uint64_t frameT0Us = ( timelineActive || profilerOverlayActive ) ? jobSystem.GetTimelineClockMicroseconds() : 0u;
-		if (commonFrameWorkProfile.Active()) commonFrameWorkProfile.Begin(Common_FrameWorkNow());
+		const double frameWorkStart=Common_FrameWorkNow();
+		if (commonFrameWorkProfile.Active()) commonFrameWorkProfile.Begin(frameWorkStart);
+		HitchLog_BeginFrame(frameWorkStart);
 		openQ4_BeginPresentationFrame();
 		Common_PresentationStallProbe();
 #ifndef ID_DEDICATED
 		if ( renderSystem != NULL && idAsyncNetwork::serverDedicated.GetInteger() != 1
 				&& ( vrSystem == NULL || !vrSystem->IsPacing() )
 				&& !idAsyncNetwork::multiViewDemo.IsTimeDemo()
-				&& Common_IsGameWindowShown() ) {
-			renderSystem->BeginLowLatencyFrame();
+				&& ( Common_IsGameWindowShown() || !com_hiddenWindowCap.GetBool() ) ) {
+			Common_BeginLowLatencyFrame();
 		}
 #endif
 		const uint64_t frameTWaitUs = ( timelineActive || profilerOverlayActive ) ? jobSystem.GetTimelineClockMicroseconds() : 0u;
@@ -8733,7 +8781,7 @@ void idCommonLocal::Frame( void ) {
 
 		eventLoop->RunEventLoop();
 
-		com_frameTime = GetUserCmdTime( com_ticNumber );
+		com_frameTime = GetTicTime( com_ticNumber );
 		LevelEditor_Frame();
 
 		idAsyncNetwork::RunFrame();
@@ -8782,6 +8830,12 @@ void idCommonLocal::Frame( void ) {
 			jobSystem.RecordTimelineSpan( "FrameDraw", JOB_TRACE_CAT_FRAME, frameTSessionUs, frameTDrawUs );
 		}
 		Common_MarkFrameWork(openq4::FrameWorkPhase::Draw);
+
+		// A dedicated server sleeps out its tics here and draws nothing.
+		if ( idAsyncNetwork::serverDedicated.GetInteger() != 1 ) {
+			HitchLog_EndFrame( com_frameNumber, Common_FrameWorkNow(), commonProfilerLoadingResetPending,
+				time_gameFrame, time_frontend, time_backend );
+		}
 
 		if ( commonProfilerLoadingResetPending ) {
 			commonProfilerFrameHead = 0;
@@ -8857,6 +8911,7 @@ void idCommonLocal::Frame( void ) {
 	catch( idException & ) {
 		speedsTimer.Reset();
 		commonFrameWorkProfile.Abort();
+		HitchLog_AbortFrame();
 		return;			// an ERP_DROP was thrown
 	}
 }
@@ -8872,7 +8927,7 @@ void idCommonLocal::GUIFrame( bool execCmd, bool network ) {
 	Sys_GenerateEvents();
 	UI_SettingsFrame( false ); // Poll only: loading callbacks must never restart recursively.
 	eventLoop->RunEventLoop( execCmd );	// and execute any commands
-	com_frameTime = GetUserCmdTime( com_ticNumber );
+	com_frameTime = GetTicTime( com_ticNumber );
 	if ( network ) {
 		idAsyncNetwork::RunFrame();
 	}
@@ -8899,8 +8954,8 @@ be VERY VERY careful about what it calls.
 */
 
 typedef struct {
-	int				milliseconds;			// should always be incremeting by 60hz
-	int				deltaMsec;				// should always be one exact 60 Hz tic
+	int				milliseconds;			// Sys_Milliseconds() when the tic ran
+	int				deltaMsec;				// should always be GetUserCmdMSec()
 	int				timeConsumed;			// msec spent in Com_AsyncThread()
 	int				clientPacketsReceived;
 	int				serverPacketsReceived;
@@ -8935,7 +8990,7 @@ void openQ4_GetAsyncTimingStats( openq4AsyncTimingStats_t &stats, int maxSamples
 		return;
 	}
 
-	const float targetDeltaMsec = 1000.0f / static_cast<float>( USERCMD_HZ );
+	const float targetDeltaMsec = static_cast<float>( USERCMD_MSEC );
 	float deltaSum = 0.0f;
 	float timeConsumedSum = 0.0f;
 	float jitterSum = 0.0f;
@@ -9034,7 +9089,7 @@ void idCommonLocal::Async( void ) {
 
 	int	msec = Sys_Milliseconds();
 	if ( !lastTicMsecValid ) {
-		lastTicMsec = static_cast<double>( msec ) - GetUserCmdMsecFloat();
+		lastTicMsec = static_cast<double>( msec ) - GetUserCmdMSec();
 		lastTicMsecValid = true;
 	}
 
@@ -9044,7 +9099,8 @@ void idCommonLocal::Async( void ) {
 		return;
 	}
 
-	double ticMsec = GetUserCmdMsecFloat();
+	// A tic takes as long as the game time it advances, not 1000/Hz (GetTicTime).
+	double ticMsec = GetUserCmdMSec();
 
 	// Accelerated time produces more tics. Slow time keeps the normal tic cadence
 	// and lets the single-player game advance simulation by a smaller delta.
@@ -9066,7 +9122,7 @@ void idCommonLocal::Async( void ) {
 	const double clampedCatchupMsec = 10.0 * ticMsec;
 #else
 	const bool boundCatchup = smoothSlowTime || timescale == 1.0f;
-	const double clampedCatchupMsec = 10.0 * GetUserCmdMsecFloat();
+	const double clampedCatchupMsec = 10.0 * GetUserCmdMSec();
 #endif
 	// openQ4: Sys_Milliseconds is an int and wraps to a large negative number
 	// after 24.86 days of uptime. The last tic used to be an int as well and
@@ -9093,7 +9149,7 @@ void idCommonLocal::Async( void ) {
 openQ4_GetAsyncThreadSleepMsec
 
 The POSIX (Linux/macOS) async thread used to poll every millisecond so Async()
-could hit the 60 Hz grid. Almost all of those wakes found nothing due. Sleep
+could hit the tic grid. Almost all of those wakes found nothing due. Sleep
 until just before the next tic instead. The last millisecond stays a short poll
 so the tic is not a whole scheduler quantum late, and com_preciseTic 0 keeps
 the historical 1 ms poll (one tic per wake).
@@ -9107,7 +9163,7 @@ int openQ4_GetAsyncThreadSleepMsec( void ) {
 	}
 
 	// Same interval Async() will use for the next tic, including timescale.
-	double ticMsec = common->GetUserCmdMsecFloat();
+	double ticMsec = common->GetUserCmdMSec();
 	const float timescale = com_timescale.GetFloat() * openQ4_gameTimeScale.load( std::memory_order_acquire );
 	if ( !openQ4_ShouldUseSmoothSingleplayerSlowTime( timescale ) && timescale != 1.0f ) {
 		if ( timescale > 0.0f && std::isfinite( timescale ) ) {

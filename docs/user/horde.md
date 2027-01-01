@@ -3,8 +3,7 @@
 In Horde, you fight waves of Strogg as a Marine, alone or alongside friends
 and bots. Clear every wave to win. The run ends if everyone runs out of lives.
 
-Horde is playable in builds from the current source. It arrived after
-[0.15.0](release-status.md).
+Horde arrived in [0.16.0](release-status.md), the Horde Edition.
 
 ## Play
 
@@ -99,7 +98,7 @@ when needed.
   server-side hitscan lag compensation work on Horde monsters just like on
   players, and remote clients hear full monster gunfire, shield loops, pain,
   death, and ambient sounds alongside animation audio. Vampiric Damage
-  (`si_vampiricDamage`) and Instagib (`si_instagib`, one-shot regular Strogg
+  (`si_vampiric`) and Instagib (`si_instagib`, one-shot regular Strogg
   and heavy hits on champions and bosses) also apply to monsters. Non-weapon
   map pickups respawn more slowly so monster drops matter
   (`g_hordeItemRespawnScale`), timed powerups pause their countdown during
@@ -145,8 +144,9 @@ when needed.
   Marines and Failed Transfers come from wave 1, Shotgun Marines and Tactical
   Transfers from wave 2, Slimy Transfers, Machinegun Marines and Grunts from
   wave 3, Railgun Tacticals from wave 4, Berserkers and Gunners from wave 5,
-  Iron Maidens from wave 6, Gladiators and Teleport Droppers from wave 7, and
-  the Light and Heavy Hover Tanks from waves 8 and 9. Teleport Droppers fire
+  Iron Maidens from wave 6, Gladiators and (**after 0.16.0**) Teleport Droppers
+  from wave 7, and the Light and Heavy Hover Tanks from waves 8 and 9.
+  Teleport Droppers fire
   shootable spawner pods that teleport in Strogg Marines and Grunts mid-fight
   and lunge in close quarters while their reinforcements are active. A type's
   first wave opens with a few of them. The Transfers stop after wave 10, the

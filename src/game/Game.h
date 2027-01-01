@@ -817,7 +817,13 @@ extern rvGameLog *				gameLog;
 //     IsJobTimelineEnabled, GetJobTimelineClockMicroseconds,
 //     RecordJobTimelineSpan, SetCurrentThreadTimelineName, and
 //     RunFrameParallelForNamed; idRenderSystem appends GetProfilerSnapshot.
-const int GAME_API_VERSION		= 71;
+// 72: soundSubtitle_t appends effect: a closed caption that describes a sound (#299).
+// 73: idCommon appends GetPresentationSampleTime (#315).
+// 74: idCommon drops GetUserCmdTime and GetUserCmdDeltaMsec, the 1000/Hz ladder that
+//     paced network games: their frames are GetUserCmdMSec() apart too.
+//     idNetworkSystem appends PresentationGameTime (#315).
+// 75: vrFrameState_t appends gripHeld and gripBound (VR-10).
+const int GAME_API_VERSION		= 75;
 
 // openQ4 (CORE-07): what the engine loads the game library for. The logical
 // module names game_sp and game_mp (com_activeGameModule) are these two modes of

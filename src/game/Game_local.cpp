@@ -6454,7 +6454,7 @@ void idGameLocal::PreparePlayerSceneForRender( idPlayer *player, bool menuPaused
 	// fraction.  Animation lives on the previous-to-current interval, whereas
 	// renderView.time is the current tic plus the same elapsed offset.
 	const int authoritativeInterval = Max( 0, time - previousTime );
-	presentationClockSample = GetPresentationTicFraction();
+	presentationClockSample = GetPresentationTicFraction( true );
 	presentationSceneFraction = GetPresentationInterpolationFraction();
 	const int maxSequentialInterval = static_cast<int>( idMath::Ceil( common->GetUserCmdMsecFloat() ) );
 	const bool sequentialInterval = authoritativeInterval > 0 && authoritativeInterval <= maxSequentialInterval &&
@@ -7721,6 +7721,51 @@ bool idGameLocal::CheatsOk( bool requirePlayer ) {
 	Printf( "You must be alive to use this command.\n" );
 
 	return false;
+}
+
+/*
+==================
+idGameLocal::IsProtectedCompanion
+
+g_protectCompanions, the companions' counterpart of "god": a character on the
+player's side, a vehicle such a character drives and the marines' tram take hits
+without losing health. The player, whatever only the player drives, and enemies
+are never covered.
+
+A mission can still kill the companion it means to. Scripts either kill outright
+(idAI::Event_RealKill never deals damage), use a "noGod" damage type, as god mode
+honours, or drop the victim to a sliver of health and let the next hit finish it.
+The stock scripts leave 1 to 10, so nobody that low is covered.
+==================
+*/
+bool idGameLocal::IsProtectedCompanion( idEntity *ent, const idDict *damageDef ) const {
+	const int SCRIPTED_VICTIM_HEALTH = 10;
+
+	if ( isMultiplayer || !g_protectCompanions.GetBool() || ent->health <= SCRIPTED_VICTIM_HEALTH ) {
+		return false;
+	}
+	if ( damageDef != NULL && damageDef->GetBool( "noGod" ) ) {
+		return false;
+	}
+	if ( ent->IsType( rvTramCar_Marine::GetClassType() ) ) {
+		return true;
+	}
+
+	const idPlayer *player = GetLocalPlayer();
+	if ( player == NULL ) {
+		return false;
+	}
+	if ( ent->IsType( rvVehicle::GetClassType() ) ) {
+		rvVehicle *vehicle = static_cast<rvVehicle *>( ent );
+		for ( int i = 0; i < vehicle->GetNumPositions(); i++ ) {
+			const idActor *driver = vehicle->GetPosition( i )->GetDriver();
+			if ( driver != NULL && !driver->IsType( idPlayer::GetClassType() ) ) {
+				return driver->team == player->team;
+			}
+		}
+		return false;
+	}
+	return ent->IsType( idAI::GetClassType() ) && static_cast<idAI *>( ent )->team == player->team;
 }
 
 /*
@@ -10834,8 +10879,10 @@ int idGameLocal::GetSpawnId( const idEntity* ent ) const {
 // Printing is deferred until collection ends to avoid changing each draw's pace.
 static const int MAX_PRESENTATION_CLOCK_SAMPLES = 8192;
 struct presentationClockSample_t {
-	double	realTimeHighRes;
-	int		gameStep, rate;
+	double	realTimeHighRes;		// when the draw was prepared
+	double	sampledTime;			// what its motion was sampled at
+	double	rate;
+	int		gameStep;
 	float	drawnYaw, authoritativeYaw, lookYaw, inputYaw, drawnZ;
 	int		look;
 	int		clientDebris, afBlends, listed, afFrames, gameplay, bse;
@@ -10913,9 +10960,10 @@ void idGameLocal::RecordPresentationClockSample( void ) {
 
 	presentationClockSample_t &sample =
 		presentationClockCaptureSamples[ presentationClockCaptureCount++ ];
-	sample.realTimeHighRes = presentationClock.SampleTimeMilliseconds();
+	sample.realTimeHighRes = presentationPrepStartTicks * 1000.0 / idLib::sys->ClockTicksPerSecond();
+	sample.sampledTime = presentationClock.SampleTimeMilliseconds();
 	sample.gameStep = GetMSec();
-	sample.rate = common->GetUserCmdHz();
+	sample.rate = GetTicRate();
 	sample.clockFraction = presentationClockSample;
 	sample.realTime = Sys_Milliseconds();
 	sample.gameTime = time;
@@ -10946,7 +10994,7 @@ void idGameLocal::RecordPresentationClockSample( void ) {
 	presentationClockCaptureDumped = true;
 	Printf( "presentationClock: %d samples\n", presentationClockCaptureCount );
 	for ( int i = 0; i < presentationClockCaptureCount; i++ ) {
-		Printf( "presentationClockSample rt=%d t=%d f=%.4f hrt=%.6f step=%d hz=%d phase=%.9f drawYaw=%.4f authYaw=%.4f look=%d lookYaw=%.4f inYaw=%.4f debris=%d afBlends=%d listed=%d afFrames=%d gameplay=%d bse=%d drawZ=%.3f prepMs=%.4f\n",
+		Printf( "presentationClockSample rt=%d t=%d f=%.4f hrt=%.6f step=%d hz=%g phase=%.9f drawYaw=%.4f authYaw=%.4f look=%d lookYaw=%.4f inYaw=%.4f debris=%d afBlends=%d listed=%d afFrames=%d gameplay=%d bse=%d drawZ=%.3f prepMs=%.4f sampled=%.6f\n",
 			presentationClockCaptureSamples[ i ].realTime,
 			presentationClockCaptureSamples[ i ].gameTime,
 			presentationClockCaptureSamples[ i ].fraction,
@@ -10966,9 +11014,22 @@ void idGameLocal::RecordPresentationClockSample( void ) {
 			presentationClockCaptureSamples[ i ].gameplay,
 			presentationClockCaptureSamples[ i ].bse,
 			presentationClockCaptureSamples[ i ].drawnZ,
-			presentationClockCaptureSamples[ i ].prepMs );
+			presentationClockCaptureSamples[ i ].prepMs,
+			presentationClockCaptureSamples[ i ].sampledTime );
 	}
 	presentationClockCaptureCount = 0;
+}
+
+/*
+================
+idGameLocal::GetTicRate
+
+How often a new tic arrives in real time: one per GetUserCmdMSec(), the game time it
+advances, whether the scheduler or the network code runs it.
+================
+*/
+double idGameLocal::GetTicRate( void ) const {
+	return 1000.0 / common->GetUserCmdMSec();
 }
 
 /*
@@ -10995,9 +11056,19 @@ by scheduling noise but never early, so an observation earlier than the predicte
 boundary is real information about a faster clock and is followed at once, while
 lateness is corrected at a strict crawl.  The anchor settles on the minimum
 observed lag, which is the boundary itself.
+
+Only the drawing may teach the clock that. The player's think asks for the time
+inside a tic, long before the drawing where a driver waits for V-Sync before the
+scene is sampled, and would make every tic seem that much too early. So every
+request but the one that prepares the scene only reads.
+
+A network game's tics keep no such beat: the server steers a client's by a
+millisecond or so with every snapshot, and by more around a long frame. The network
+code knows when each falls due, so there the clock reads that schedule instead of
+predicting it (PresentationClock::NetworkPhase).
 ================
 */
-float idGameLocal::GetPresentationTicFraction( void ) const {
+float idGameLocal::GetPresentationTicFraction( bool drawing ) const {
 	if ( presentationClockSample >= 0.0f ) {
 		return presentationClockSample;
 	}
@@ -11007,9 +11078,20 @@ float idGameLocal::GetPresentationTicFraction( void ) const {
 	if ( !isMultiplayer && cvarSystem->GetCVarBool( "com_videoFixedStep" ) ) {
 		return 1.0f;
 	}
-	const double realTime = idLib::sys->GetClockTicks() * 1000.0 / idLib::sys->ClockTicksPerSecond();
-	return presentationClock.Phase( time, Max( 1, GetMSec() ), common->GetUserCmdHz(), realTime,
-		!isMultiplayer && ( g_stopTime.GetBool() || presentationMenuPaused ) );
+	const double realTime = common->GetPresentationSampleTime();
+	if ( isMultiplayer ) {
+		double networkTime;
+		if ( !networkSystem->PresentationGameTime( realTime, networkTime ) ) {
+			return 1.0f;
+		}
+		return drawing ? presentationClock.NetworkPhase( time, Max( 1, GetMSec() ), networkTime ) :
+			presentationClock.ReadNetwork( time, Max( 1, GetMSec() ), networkTime );
+	}
+	const bool frozen = g_stopTime.GetBool() || presentationMenuPaused;
+	if ( !drawing ) {
+		return presentationClock.Read( time, Max( 1, GetMSec() ), GetTicRate(), realTime, frozen );
+	}
+	return presentationClock.Phase( time, Max( 1, GetMSec() ), GetTicRate(), realTime, frozen );
 }
 
 /*
@@ -11024,7 +11106,11 @@ int idGameLocal::GetPresentationTimeMsec( void ) const {
 		return time;
 	}
 
-	return presentationClock.MaterialTime( time, Max( 0, GetMSec() ), GetPresentationTicFraction() );
+	const float fraction = GetPresentationTicFraction();
+	if ( presentationClockSample < 0.0f ) {
+		return presentationClock.ReadMaterialTime( time, Max( 0, GetMSec() ), fraction );
+	}
+	return presentationClock.MaterialTime( time, Max( 0, GetMSec() ), fraction );
 }
 
 /*

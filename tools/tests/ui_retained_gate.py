@@ -6174,7 +6174,7 @@ def main() -> int:
     # "stock-menu rows" as remaining work. Take a name out when its stock row
     # lands; a name that already has one fails here.
     STOCK_ROWS_PENDING = {
-        'in_joystickDevicePin', 'in_joystickLayout', 'in_toggleCrouch', 'in_alwaysRun', 'in_joystickContextActions',
+        'in_joystickDevicePin', 'in_joystickLayout', 'in_alwaysRun', 'in_joystickContextActions',
         'in_joystickResponse', 'in_joystickYawSpeed', 'in_joystickPitchSpeed', 'in_joystickTurnBoost', 'in_aimAssist',
         'in_joystickLookDeadZone', 'in_joystickLookOuterDeadZone', 'in_joystickMoveDeadZone', 'in_joystickMoveOuterDeadZone',
         'in_joystickMoveDeadZoneAxial', 'in_joystickMoveCurve', 'in_gyroYawRatio', 'in_gyroPitchRatio', 'in_gyroSpace',
@@ -6197,14 +6197,14 @@ def main() -> int:
     assert TOUCH_SETTINGS <= {cvar for cvar, _kind, _extra in retained_controls.setting_rows()}, 'a touch setting names no retained row'
     # The dialogue subtitles stand on the stock-style AUDIO page and, in the
     # retained menus, on GAME OPTIONS' ACCESSIBILITY tab.
-    SUBTITLE_SETTINGS = {'ui_subtitles', 'ui_subtitleScale', 'ui_subtitleBackground', 'ui_subtitleSpeakers', 'ui_subtitleUntranscribed'}
+    SUBTITLE_SETTINGS = {'ui_subtitles', 'ui_subtitleScale', 'ui_subtitleBackground', 'ui_subtitleSpeakers', 'ui_subtitleUntranscribed', 'ui_subtitleClosedCaptions'}
     stock_audio = (ROOT / 'content/baseoq4/pak0/guis/menu/settings/audio.gui').read_text(encoding='utf-8', errors='replace')
     for cvar in sorted(SUBTITLE_SETTINGS):
         assert re.search(rf'cvar\s+"?{cvar}\b', stock_audio), f'{cvar} has no stock AUDIO row: drop its exemption'
     assert SUBTITLE_SETTINGS <= {cvar for cvar, _kind, _extra in retained_game.setting_rows()}, 'a subtitle setting names no retained row'
     controls_document = json.loads(re.sub(r'^\s*//.*$', '', (ROOT / 'content/baseoq4/pak0/guis/menu/settings/controls.rui').read_text(encoding='utf-8'), flags=re.M))
-    # The stock page's mouse and controller rows, with Free Look, Toggle Zoom
-    # and Scope Sensitivity, stand on the CONTROLS page's device tabs (issue
+    # The stock page's mouse and controller rows, with Free Look, Toggle Zoom,
+    # Toggle Crouch and Scope Sensitivity, stand on the CONTROLS page's device tabs (issue
     # #220); each stock setting stands on one page only.
     game_cvars = [cvar for cvar, _kind, _extra in retained_game.setting_rows()]
     controls_cvars = [cvar for cvar, _kind, _extra in retained_controls.setting_rows()]

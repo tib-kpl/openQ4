@@ -62,6 +62,22 @@ EXPERIMENTAL_SETTINGS = ['r_rendererSSR', 'r_rendererSSGI',
 VIDEO_SETTINGS = ['com_videoFormat', 'com_videoQuality', 'com_videoFPS', 'com_videoHeight', 'com_videoAudio', 'com_videoTiming']
 
 
+def companion_hit(name: str) -> list[str]:
+    """One blaster hit on Cortez, between his health before and after it."""
+    health = 'script "sys.println( $npc_cortez.getHealth() );"'
+    return [f'echo COMPANION {name}', health, 'damage npc_cortez 1 damage_blaster', health]
+
+
+# Game Options from a running match, by the in-game menu's own buttons.
+MP_GAME_OPTIONS = ['openq4_assertMenuActivation 4000 game', 'waitMsec 1500', 'openq4_guiAction main_b_settings', 'waitMsec 1500',
+                   'openq4_guiAction set_b_gameopts', 'waitMsec 3000']
+# The open classic Game Options page at the end of its Gameplay section, and
+# what its companion cheat row allows.
+STOCK_CHEATS = ['openq4_guiSet gui::game_section_choice 5', 'openq4_guiSet gui::gui_set_game_scroll 63', 'waitMsec 1000',
+                *[f'openq4_guiGet set_game_protectcompanions{part}' for part in
+                  ('::visible', '::noevents', '_hover::visible', '_value::forecolor')]]
+
+
 def menu_step(direction: str) -> list[str]:
     """Steps that press one semantic menu direction (no device input) and
     report where the focus went."""
@@ -1213,7 +1229,7 @@ SCENARIOS = {
     # check box over m_pitch's sign; AUDIO has no subtitle rows left.
     'game-screen-filter-stock': (None, [
         'waitMsec 9000', 'openq4_guiAction main_b_settings', 'waitMsec 1500', 'openq4_guiAction set_b_gameoptions', 'waitMsec 1500',
-        'openq4_guiSet gui::game_section_choice 9', 'openq4_guiSet gui::gui_set_game_scroll 106', 'waitMsec 1000',
+        'openq4_guiSet gui::game_section_choice 9', 'openq4_guiSet gui::gui_set_game_scroll 110', 'waitMsec 1000',
         'openq4_guiGet set_game_content::rect', 'screenshot "screenshots/stock-filter.tga"',
     ]),
     'settings-screen-filter': (None, [
@@ -1329,13 +1345,50 @@ SCENARIOS = {
     # Other ends with Record Video.
     'game-video-stock': (None, [
         'waitMsec 9000', 'openq4_guiAction main_b_settings', 'waitMsec 1500', 'openq4_guiAction set_b_gameoptions', 'waitMsec 1500',
-        'openq4_guiSet gui::game_section_choice 8', 'openq4_guiSet gui::gui_set_game_scroll 94', 'waitMsec 1000',
+        'openq4_guiSet gui::game_section_choice 8', 'openq4_guiSet gui::gui_set_game_scroll 98', 'waitMsec 1000',
         'openq4_guiGet set_game_video::visible', 'openq4_guiGet set_game_videotiming::visible', 'openq4_guiGet set_game_content::rect',
         'screenshot "screenshots/stock-video.tga"',
         'set com_videoFormat webm', 'set com_videoQuality 65', 'set com_videoFPS 30', 'set com_videoHeight 1080',
         'set com_videoAudio 0', 'set com_videoTiming realtime', 'waitMsec 800', 'screenshot "screenshots/stock-video-set.tga"',
         'bind F10 toggleVideo', 'openq4_guiAction set_b_controls', 'waitMsec 1500', 'openq4_guiAction set_b_controls_4', 'waitMsec 800',
         'waitMsec 400', 'openq4_guiGet set_ctrls_other_video::visible', 'screenshot "screenshots/stock-record-video.tga"',
+    ]),
+    # The companion cheat (g_protectCompanions, #270): GENERAL's CHEATS row
+    # turns it on in a running campaign, where the same hit then costs Cortez
+    # nothing; off again it costs him health as before. The classic page's row
+    # closes its Gameplay section and follows the CVar.
+    'game-cheats': ('game/airdefense1', [
+        'script "$npc_cortez.setUndying( 0 );"', *companion_hit('before'),
+        'openq4_assertMenuActivation 10000', 'waitMsec 1500', 'openq4_retainedGui focus nav_settings', *menu_step('accept'), 'waitMsec 1500',
+        'openq4_retainedGui focus game', *menu_step('accept'), 'waitMsec 1500', 'openq4_retainedGui focus game_protectcompanions',
+        *menu_step('accept'), 'g_protectCompanions', 'screenshot "screenshots/game-cheats.tga"',
+        *['openq4_retainedGui event onBack', 'waitMsec 1500'] * 3, 'ui_retainedStatus',
+        *companion_hit('protected'), 'set g_protectCompanions 0', *companion_hit('after'),
+        'set g_protectCompanions 1', 'set ui_retained 0', 'waitMsec 500', 'openq4_assertMenuActivation 10000', 'waitMsec 1500',
+        'GuiEvent fromMp_toGameoptions', 'waitMsec 2000', *STOCK_CHEATS, 'screenshot "screenshots/stock-cheats.tga"',
+    ]),
+    # In multiplayer, where it does nothing, the row rests on both pages.
+    'game-cheats-mp': ('mp:mp/q4dm1', [
+        *MP_GAME_OPTIONS, 'openq4_retainedGui focus game_protectcompanions', 'waitMsec 400',
+        'openq4_retainedGui report', 'screenshot "screenshots/game-cheats-mp.tga"',
+    ]),
+    'game-cheats-mp-stock': ('mp:mp/q4dm1', [*MP_GAME_OPTIONS, *STOCK_CHEATS, 'screenshot "screenshots/stock-cheats-mp.tga"']),
+    # VIRTUAL REALITY: Manual Reload ends its first column, and VR Settings
+    # Profile opens the dialog that holds Separate VR Profile. Its rows rest
+    # while VR Mode is Off.
+    'game-vr': (None, [
+        'waitMsec 9000', 'set vr_enable 1', 'openq4_guiAction main_b_settings', 'waitMsec 1500', 'openq4_guiAction set_b_gameoptions',
+        'waitMsec 1500', 'openq4_retainedGui event tab_vr', 'waitMsec 500', 'openq4_retainedGui focus game_vrmanualreload',
+        'waitMsec 1500', 'openq4_retainedGui report', 'screenshot "screenshots/game-vr.tga"', *menu_step('right'), 'vr_manualReload',
+        'waitMsec 400', 'screenshot "screenshots/game-vr-set.tga"',
+        'openq4_retainedGui focus game_vrprofile', *menu_step('accept'), 'waitMsec 800', 'openq4_retainedGui report',
+        'screenshot "screenshots/game-vr-profile.tga"', *menu_step('accept'), 'vr_separateConfig',
+    ]),
+    'game-vr-stock': (None, [
+        'waitMsec 9000', 'openq4_guiAction main_b_settings', 'waitMsec 1500', 'openq4_guiAction set_b_gameoptions', 'waitMsec 1500',
+        'openq4_guiSet gui::game_section_choice 7', 'openq4_guiSet gui::gui_set_game_scroll 87', 'waitMsec 1000',
+        'openq4_guiGet set_game_vr_manualreload::visible', 'openq4_guiGet set_game_vr_manualreload_hover::visible',
+        'screenshot "screenshots/stock-vr.tga"', 'set vr_manualReload 1', 'waitMsec 800', 'screenshot "screenshots/stock-vr-set.tga"',
     ]),
     # Stereoscopic 3D (r_stereo3D): VIRTUAL REALITY's second column ends with
     # its section; its depth rows are dimmed while it is off, and choosing Side
@@ -1352,7 +1405,7 @@ SCENARIOS = {
     # section, its rows following their CVars.
     'game-stereo-stock': (None, [
         'waitMsec 9000', 'openq4_guiAction main_b_settings', 'waitMsec 1500', 'openq4_guiAction set_b_gameoptions', 'waitMsec 1500',
-        'openq4_guiSet gui::game_section_choice 9', 'openq4_guiSet gui::gui_set_game_scroll 99', 'waitMsec 1000',
+        'openq4_guiSet gui::game_section_choice 9', 'openq4_guiSet gui::gui_set_game_scroll 103', 'waitMsec 1000',
         'openq4_guiGet set_game_stereo::visible', 'openq4_guiGet set_game_stereoswap::visible', 'openq4_guiGet set_game_content::rect',
         'screenshot "screenshots/stock-stereo.tga"',
         'set r_stereo3D 4', 'set r_stereoSeparation 3', 'set r_stereoConvergence 160', 'set r_stereoSwapEyes 1', 'waitMsec 800',
@@ -1980,7 +2033,7 @@ SCENARIO_FILES = {'arenafail': {
         'openq4_retainedGui menu accept 0', 'waitMsec 900', 'ui_arenaProgress', 'openq4_retainedGui report',
         'screenshot "screenshots/arenafail-browser.tga"'],
 }}
-SCENARIO_CVARS = {'game-video-stock': {'ui_retained': '0'},
+SCENARIO_CVARS = {'game-video-stock': {'ui_retained': '0'}, 'game-vr-stock': {'ui_retained': '0'}, 'game-cheats-mp-stock': {'ui_retained': '0'},
                   'mpcard-prompts': {'ui_retainedMultiplayer': '1'}, 'mpcard-triggers': {'ui_retainedMultiplayer': '1'},
                   'settings-controller': {'ui_retained': '0'},
                   'mpadmin': {'bot_minPlayers': '3'}, 'mpadminremote': {'net_ip': '127.0.0.1', 'ui_autoJoin': '1', 'ui_spectate': 'Play'},

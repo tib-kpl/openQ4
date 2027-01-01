@@ -358,12 +358,14 @@ static const std::set<std::string> PlayerSettings = {"ui_handicap","ui_identity"
 	"ui_hudSafeInset","g_objectivesToggle","ui_hudOpacity","ui_hudDamageDirection","ui_hudPickups","ui_hudWeaponStrip",
 	"ui_reducedFlashing","ui_retainedOpaqueBacking","ui_tooltips","r_colorVisionFilter","r_colorVisionStrength",
 	// openQ4: ACCESSIBILITY's SUBTITLES section
-	"ui_subtitles","ui_subtitleScale","ui_subtitleBackground","ui_subtitleSpeakers","ui_subtitleUntranscribed","g_corpseSink","con_allowConsole","r_screenshotFormat","r_screenshotNaming","r_screenshotCopyClipboard","r_screenshotNotice","r_screenshotSound","g_autoSkipCinematics","com_skipLogoVideos","ui_cinematicShake","g_screenShake","g_enhancedPhysics","cl_gunfov","cl_gunfov_adjust","cl_gun_x",
+	"ui_subtitles","ui_subtitleScale","ui_subtitleBackground","ui_subtitleSpeakers","ui_subtitleUntranscribed","ui_subtitleClosedCaptions","g_corpseSink","con_allowConsole","r_screenshotFormat","r_screenshotNaming","r_screenshotCopyClipboard","r_screenshotNotice","r_screenshotSound","g_autoSkipCinematics","com_skipLogoVideos","ui_cinematicShake","g_screenShake","g_enhancedPhysics","cl_gunfov","cl_gunfov_adjust","cl_gun_x",
 	"cl_gun_y","cl_gun_z","g_weaponMuzzleKick","g_viewKick","vr_enable","vr_separateConfig","vr_aimMode","vr_leftHanded","vr_turnMode","vr_snapTurnAngle",
-	"vr_moveDirection","vr_roomScale","vr_aimLaser","vr_hapticStrength","vr_twoHanded","vr_comfortVignette","vr_physicalCrouch",
+	"vr_moveDirection","vr_roomScale","vr_aimLaser","vr_hapticStrength","vr_twoHanded","vr_manualReload","vr_comfortVignette","vr_physicalCrouch",
 	"vr_playSpace","vr_body","vr_hudMode","vr_hrtf","vr_weaponPitch","vr_weaponYaw","vr_hudWidth",
 	// openQ4: GENERAL's VIDEO CAPTURE section
 	"com_videoFormat","com_videoQuality","com_videoFPS","com_videoHeight","com_videoAudio","com_videoTiming",
+	// openQ4: GENERAL's CHEATS section
+	"g_protectCompanions",
 	// openQ4: VIRTUAL REALITY's STEREOSCOPIC 3D section
 	"r_stereo3D","r_stereoSeparation","r_stereoConvergence","r_stereoSwapEyes",
 	// openQ4 (PAD): the Controller and Aim tabs
@@ -2361,7 +2363,98 @@ static void CheckContinuity(ScreenHost& host, char** paths, const char* campaign
 	}
 }
 
+// What a wheel compiles as it opens. Every slot pops to its size, and each step
+// of that compiled the slot's plates, icon and gauge again, which cost several
+// slow frames at every opening. A slot now compiles as it is first drawn and
+// once at rest; a wheel that has rested before compiles neither again.
+static void CheckWeaponWheelOpening(ScreenHost& host, char** paths) {
+	for (int variant = 0; variant < 4; ++variant) {
+		const int slots = variant % 2 ? 13 : 11;
+		const bool strogg = variant >= 2;
+		StateValues state = {{"blend",1.0},{"selected",2.0},{"weaponName",std::string("Shotgun")},{"ammo",std::string("8 / 24")}};
+		for (int i=0;i<slots;++i) {
+			const std::string slot="slot"+std::to_string(i);
+			state[slot+".owned"]=true; state[slot+".count"]=24.0;
+			state[slot+".reserve"]=std::string("24"); state[slot+".fill"]=.5; state[slot+".index"]=std::to_string(i+1);
+		}
+		Viewport viewport; viewport.canvasHeight=720; viewport.width=1920; viewport.height=1080;
+		std::vector<Diagnostic> diagnostics; std::string error; Runtime::EventEffects effects;
+		Document whole, alone;
+		Check(whole.Load(Read(paths[variant]),diagnostics) && alone.Load(Read(paths[variant]),diagnostics),"wheel document parses");
+		const auto open=[&](Runtime& wheel, const Document& document) {
+			Check(wheel.Initialize() && wheel.LoadDocument(document.Source(),"guis/hud/weapon_wheel.rui",diagnostics) && wheel.SetState(state,error,0),"wheel loads for its opening");
+			wheel.SetReducedMotion(false,0);
+		};
+		struct Opening { std::uint64_t compiled=0, resized=0, worst=0; };
+		double now=1;
+		const auto play=[&](Runtime& wheel, const char* event, int frames, int sequence) {
+			Check(wheel.RunEvent(event,now,effects,error),"wheel opens and closes"); Opening result;
+			wheel.Frame(viewport,now+=.0005); // The opening pose, before a slot shows.
+			for (int frame=1;frame<=frames;++frame) {
+				// Uneven, as in play: no opening passes through another's scales.
+				const double phase=(frame+sequence*100)*.6180339887;
+				host.draws.clear(); ++host.frame; wheel.Frame(viewport,now+=.009+.002*(phase-std::floor(phase)));
+				const auto& stats=wheel.Statistics();
+				result.compiled+=stats.vectorPathsCompiled; result.resized+=stats.vectorScaleReuses; result.worst=std::max(result.worst,stats.vectorPathsCompiled);
+			}
+			return result;
+		};
+		{
+			Runtime wheel(host); open(wheel,whole);
+			const double start=now;
+			for (int opening=0;opening<3;++opening) {
+				const auto opened=play(wheel,"open",80,opening*2);
+				std::fprintf(stderr,"Weapon wheel %d opening %d: %llu paths compiled, %llu vectors resized, at most %llu paths a frame\n",variant,opening,
+					static_cast<unsigned long long>(opened.compiled),static_cast<unsigned long long>(opened.resized),static_cast<unsigned long long>(opened.worst));
+				if (!strogg && opening) Check(opened.compiled<=3200 && opened.worst<=180 && opened.resized>400,"a wheel's later openings resize its slots");
+				// Opened, it is the wheel that never moved, vertex for vertex.
+				const auto rested=host.draws; const double at=now;
+				Runtime still(host); open(still,whole);
+				Check(still.RunEvent("open",start,effects,error),"a wheel opens at once"); still.Frame(viewport,start); still.Frame(viewport,start+2);
+				host.draws.clear(); still.InvalidatePaint(); still.Frame(viewport,start+2);
+				bool same=rested.size()==host.draws.size() && !rested.empty();
+				for (size_t i=0;same && i<rested.size();++i) {
+					const auto& a=rested[i].vertices; const auto& b=host.draws[i].vertices;
+					same=!rested[i].material==!host.draws[i].material && a.size()==b.size(); // Each view has its own glyph texture.
+					for (size_t v=0;same && v<a.size();++v) same=a[v].x==b[v].x && a[v].y==b[v].y && a[v].u==b[v].u && a[v].v==b[v].v &&
+						a[v].r==b[v].r && a[v].g==b[v].g && a[v].b==b[v].b && a[v].a==b[v].a;
+				}
+				Check(same,"an opened wheel is drawn as one that never moved"); still.CloseDocument();
+				now=at; play(wheel,"close",20,opening*2+1);
+			}
+			wheel.CloseDocument();
+		}
+		if (strogg) continue; // Its plates switch on; they do not change size.
+		// The hub opens from a slit, with hairlines that compile exactly, and a
+		// gauge's mask does too. Without them the slots are counted alone.
+		const auto& parts=alone.Model().root.children.front().children;
+		const auto hub=std::find_if(parts.begin(),parts.end(),[](const Node& node) { return node.id=="hub"; });
+		Check(hub!=parts.end() && alone.ReplaceValue("/root/children/0/children/"+std::to_string(hub-parts.begin())+"/properties/display/value","\"none\"",diagnostics),"the hub is left out");
+		for (int i=0;i<slots;++i) state["slot"+std::to_string(i)+".count"]=-1.0;
+		// Views share what they compile, so each of these has its own size.
+		std::uint64_t artwork=0; viewport.width=2560; viewport.height=1440;
+		{
+			Runtime still(host); open(still,alone);
+			Check(still.RunEvent("open",now,effects,error),"a wheel opens at once");
+			for (const double at : {.0005,2.0,2.0}) still.Frame(viewport,now+at); // Small, resized, at rest.
+			artwork=still.Statistics().vectorPathsCompiled; still.CloseDocument();
+		}
+		viewport.width=1600; viewport.height=900;
+		Runtime wheel(host); open(wheel,alone);
+		for (int opening=0;opening<3;++opening) {
+			const auto opened=play(wheel,"open",80,opening*2+7);
+			std::fprintf(stderr,"Weapon wheel %d slots, opening %d: %llu paths compiled of %llu, %llu vectors resized\n",variant,opening,
+				static_cast<unsigned long long>(opened.compiled),static_cast<unsigned long long>(artwork),static_cast<unsigned long long>(opened.resized));
+			Check(artwork>=static_cast<std::uint64_t>(2*slots) && opened.compiled==(opening ? 0 : artwork) && opened.resized>=static_cast<std::uint64_t>(9*slots),
+				"each slot compiles exactly once, at rest, and later openings none");
+			play(wheel,"close",20,opening*2+8);
+		}
+		wheel.CloseDocument();
+	}
+}
+
 static void CheckWeaponWheels(ScreenHost& host, char** paths) {
+	CheckWeaponWheelOpening(host,paths);
 	for (int variant = 0; variant < 4; ++variant) {
 		Runtime wheel(host); std::vector<Diagnostic> diagnostics; std::string error; Runtime::EventEffects effects;
 		const bool loaded = wheel.Initialize() && wheel.LoadDocument(Read(paths[variant]),"guis/hud/weapon_wheel.rui",diagnostics);
@@ -5003,6 +5096,7 @@ static void CheckControlsPage(ScreenHost& host, const char* path) {
 	for (const char* tab : {"tab-move","tab-weapons","tab-attack","tab-other","tab-mouse","tab-controller","tab-aim"})
 		Check(document.Model().FindNode(tab) != nullptr,"the stock tabs, then the devices'");
 	CheckCvarRows(document,{{"controls_freelook","in_freeLook"},{"controls_togglezoom","in_toggleZoom"},
+		{"controls_crouchkey","in_toggleCrouch"},{"controls_togglecrouch","in_toggleCrouch"},
 		{"controls_scopesensitivity","pm_zoomedSlow"},{"controls_msensitivity","sensitivity"},
 		{"controls_controller","in_joystick"},{"controls_promptstyle","in_promptStyle"},{"controls_swapconfirm","in_swapConfirmBack"}});
 	Check(document.Model().FindNode("controls-move-note") && document.Model().FindNode("controls-other-note") &&
@@ -5511,6 +5605,35 @@ static void CheckConsole(ScreenHost& host, const char* path) {
 		"mouse hover lights an unselected row without doubling over the active selection");
 	Check(text("con-comp-footer","display") == "block" && text("con-comp-count","text") == "1/12",
 		"the completion metadata footer and count badge show when enabled");
+	// The border the player drags: its tab stands on the rail at the panel's foot
+	// and lights as con.grip rises.
+	const auto normalField = bounds("con-field"), normalPanel = bounds("con-panel");
+	Check(Near(normalPanel.y+normalPanel.height-normalField.y-normalField.height,16*dp,.05f),"the handle has a strip of its own under the field");
+	Check(text("con-title","display") == "block" && Near(bounds("con-log").y,34*dp,.05f),"a panel with room has its title band");
+	const auto litAt = [&] { const auto value = runtime.PresentedValue("con-grip-lit","opacity"); return value ? float(value->data[0]) : -1.f; };
+	Check(Near(litAt(),0,.001f),"the border rests unlit");
+	Check(runtime.SetState({{"con.comp",false},{"con.scroll",0.0},{"con.panelH",72.0},{"con.grip",1.0}},error,0.48),"the border is dragged to the lowest height");
+	runtime.Frame(viewport,0.49);
+	const auto low = bounds("con-panel"), lowLog = bounds("con-log"), lowField = bounds("con-field"), grip = bounds("con-grip");
+	Check(Near(litAt(),1,.001f) && Near(grip.y+grip.height,low.y+low.height,.05f),"it lights under the pointer and stands at the panel's foot");
+	Check(Near(low.height,72*dp,.5f) && Near(lowLog.height,18*dp,.05f) && lowLog.y >= low.y && lowLog.y+lowLog.height <= lowField.y,
+		"a tenth of the view still fits a log row over the edit line");
+	for (const char* node : {"con-title","con-title-marker","con-version","con-rule"}) Check(text(node,"display") == "none","a compact panel has no title band");
+	// The sides: handles only where the view has a narrower width to offer, and
+	// the panel centred at any of them.
+	Check(text("con-side-left","display") == "none" && text("con-side-left-short","display") == "none","no side handles where nothing is narrower");
+	Check(runtime.SetState({{"con.sizable",true}},error,0.491),"the view is wide enough");
+	runtime.Frame(viewport,0.492);
+	Check(text("con-side-left-short","display") == "block" && text("con-side-right","display") == "none","a compact panel's side handles are short");
+	Check(runtime.SetState({{"con.panelH",360.0},{"con.panelW",75.0},{"con.narrow",true},{"con.sideGrip",1.0}},error,0.493),"a side is dragged in");
+	runtime.Frame(viewport,0.494);
+	const auto narrow = bounds("con-panel"), narrowLog = bounds("con-log"), narrowField = bounds("con-field");
+	Check(Near(narrow.width,panel.width*.75f,.5f) && Near(narrow.x-panel.x,panel.x+panel.width-narrow.x-narrow.width,.5f),"the panel takes three quarters of the view, centred");
+	Check(Near(narrowLog.x,narrow.x+20*dp,.5f) && Near(narrowField.x+narrowField.width,narrow.x+narrow.width-20*dp,.5f),"its log and edit line go with it");
+	Check(text("con-backing","display") == "none" && text("con-backing-narrow","display") == "block","its body ends at its sides");
+	Check(text("con-side-left","display") == "block" && text("con-side-right","display") == "block" && text("con-side-left-short","display") == "none","with a handle on each");
+	const auto sideLit = runtime.PresentedValue("con-side-right-lit","opacity");
+	Check(sideLit && Near(float(sideLit->data[0]),1,.001f),"and both light, since they move together");
 	// Notify lines while the console is up.
 	Check(runtime.SetState({{"con.open",false},{"con.n0on",true},{"con.n0s0",std::string("saved")}},error,0.5),"a notify line");
 	runtime.Frame(viewport,0.52);
@@ -5533,9 +5656,10 @@ static void CheckGamePage(ScreenHost& host, const char* path) {
 	CheckCvarRows(document,{{"game_autoreload","ui_autoReload"},{"game_gunfov","cl_gunfov"},{"game_weaponkick","g_weaponMuzzleKick"},
 		{"game_screenfilter","r_colorVisionFilter"},{"game_filterstrength","r_colorVisionStrength"},
 		{"game_crosshaircolor","g_crosshairColor"},{"game_hudscale","ui_hudScale"},{"game_console","con_allowConsole"},
-		{"game_vrsnap","vr_snapTurnAngle"},{"game_viewkick","g_viewKick"},{"game_vr","vr_enable"},{"game_vrseparateconfig","vr_separateConfig"},{"game_vrcrouch","vr_physicalCrouch"},
+		{"game_vrsnap","vr_snapTurnAngle"},{"game_viewkick","g_viewKick"},{"game_vr","vr_enable"},{"vrprofile_separate","vr_separateConfig"},{"game_vrmanualreload","vr_manualReload"},{"game_vrcrouch","vr_physicalCrouch"},
 		{"game_videoformat","com_videoFormat"},{"game_videoquality","com_videoQuality"},{"game_videofps","com_videoFPS"},
 		{"game_videoheight","com_videoHeight"},{"game_videoaudio","com_videoAudio"},{"game_videotiming","com_videoTiming"},
+		{"game_protectcompanions","g_protectCompanions"},
 		{"game_screenshotnaming","r_screenshotNaming"},{"game_screenshotclipboard","r_screenshotCopyClipboard"},
 		{"game_screenshotnotice","r_screenshotNotice"},{"game_screenshotsound","r_screenshotSound"},
 		{"game_stereo3d","r_stereo3D"},{"game_stereodepth","r_stereoSeparation"},{"game_stereoconvergence","r_stereoConvergence"},
@@ -5609,6 +5733,19 @@ static void CheckGamePage(ScreenHost& host, const char* path) {
 	host.cvars["com_videoFormat"] = std::string("mp4");
 	runtime.Frame(viewport,0.62);
 	Check(runtime.FocusControl("game_videoaudio",0.63),"an MP4 records sound again");
+	// CHEATS closes the second column; in multiplayer, where the cheat does
+	// nothing, its row rests.
+	const auto cheat = bounds("game_protectcompanions");
+	Check(std::abs(cheat.x-interface.x) < .5f && cheat.y > bounds("game_videotiming").y,"CHEATS follows VIDEO CAPTURE");
+	Check(runtime.FocusControl("game_protectcompanions",0.64),"focus Protect Companions");
+	press(MenuInput::Accept,0.65);
+	Check(std::get<bool>(taken("set.g_protectCompanions").arguments.at("value")),"Accept protects the companions");
+	Check(runtime.SetState({{"game.multiplayer",true}},error,0.66),"a multiplayer game runs");
+	runtime.Frame(viewport,0.67);
+	Check(!runtime.FocusControl("game_protectcompanions",0.68),"the cheat rests in multiplayer");
+	Check(runtime.SetState({{"game.multiplayer",false}},error,0.69),"back in the campaign");
+	runtime.Frame(viewport,0.7);
+	Check(runtime.FocusControl("game_protectcompanions",0.71),"and wakes in the campaign");
 	// HUD: the crosshair colour list reads g_crosshairColor and offers the
 	// next colour once the 220 ms tab slide settles.
 	Check(runtime.RunEvent("onTabNext",1.0,effects,error),"the next tab");
@@ -5746,6 +5883,25 @@ static void CheckGamePage(ScreenHost& host, const char* path) {
 	Check(runtime.PresentedValue("game-vr-profile-badge","display")->text == "block","VR profile badge shows when VR profile is active");
 	Check(runtime.RunEvent("tab_vr",2.98,effects,error),"switch to VIRTUAL REALITY tab");
 	runtime.Frame(viewport,3.01); runtime.Frame(viewport,3.26);
+	// Manual Reload: hand aim, and the campaign, whose guns have magazines
+	host.cvars["vr_enable"] = 1.0; host.cvars["vr_aimMode"] = 1.0;
+	runtime.Frame(viewport,3.261);
+	Check(runtime.FocusControl("game_vrmanualreload",3.262),"focus Manual Reload");
+	press(MenuInput::Right,3.263);
+	Check(std::get<double>(taken("set.vr_manualReload").arguments.at("value")) == 1,"Right turns Manual Reload on, with its guide");
+	host.cvars["vr_manualReload"] = 1.0;
+	runtime.Frame(viewport,3.2632);
+	press(MenuInput::Right,3.2634);
+	Check(std::get<double>(taken("set.vr_manualReload").arguments.at("value")) == 2,"then without it");
+	Check(runtime.SetState({{"game.multiplayer",true}},error,3.264),"a multiplayer game runs");
+	runtime.Frame(viewport,3.265);
+	Check(!runtime.FocusControl("game_vrmanualreload",3.266),"Manual Reload rests in multiplayer");
+	Check(runtime.SetState({{"game.multiplayer",false}},error,3.267),"back in the campaign");
+	host.cvars["vr_aimMode"] = 0.0;
+	runtime.Frame(viewport,3.268);
+	Check(!runtime.FocusControl("game_vrmanualreload",3.269),"and with head aim");
+	host.cvars["vr_enable"] = 0.0;
+	runtime.Frame(viewport,3.27);
 	Check(runtime.FocusControl("game_vrprofile",3.28),"focus VR Settings Profile row");
 	press(MenuInput::Accept,3.29);
 	{
@@ -5754,7 +5910,8 @@ static void CheckGamePage(ScreenHost& host, const char* path) {
 		Check(runtime.RunEvent(openActs[0].event,3.30,effects,error) && effects.actions.empty(),"vrProfileModalShow opens VR Profile modal");
 	}
 	runtime.Frame(viewport,3.32); runtime.Frame(viewport,3.62); runtime.Frame(viewport,3.68);
-	Check(runtime.FocusedControl() == "vrprofile_copy","VR Profile modal opens on Copy Desktop to VR");
+	Check(runtime.FocusedControl() == "vrprofile_separate","VR Profile modal opens on Separate VR Profile");
+	Check(runtime.FocusControl("vrprofile_copy",3.69),"focus Copy Desktop to VR");
 	press(MenuInput::Accept,3.70);
 	Check(std::get<std::string>(taken("vrProfileCopyDesktop").arguments.at("command")) == "vrProfileCopyDesktop",
 		"Copy Desktop to VR asks the session");
@@ -6770,7 +6927,7 @@ static void CheckMenusPointerReach(ScreenHost& host, char** argv) {
 		"Game Options' Files & Storage modal controls take the pointer");
 	Check(probed(CheckPointerReach(host,Sibling(argv[1],"settings/game.rui").c_str(),"guis/menu/settings/game.rui",
 		{{"vrProfile.active",true},{"storage.canOpenFolder",true}},"onActivate",1,{"vrProfileModalShow"}),
-		{"vrprofile_copy","vrprofile_reset","vrprofile_openconfig","vrProfileModal_close"}),
+		{"vrprofile_separate","vrprofile_copy","vrprofile_reset","vrprofile_openconfig","vrProfileModal_close"}),
 		"Game Options' VR Profile modal controls take the pointer");
 	for (const auto& [page, back] : std::vector<std::pair<const char*,const char*>>{
 		{"audio","audio_back"},{"controls","controls_back"},{"game","game_back"},{"system","settings_back"},{"mp_preferences","mpprefs_back"}}) {

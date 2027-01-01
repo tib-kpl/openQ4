@@ -23,17 +23,17 @@ With `ui_retained 1` (the default) the Settings screen opens the retained SETTIN
 | Page | Tab | First column | Second column |
 |---|---|---|---|
 | Controls | Movement, Weapons, Attack/Look, Other | The stock bindings | The stock bindings (Other ends with Record Video, `toggleVideo`) |
-| Controls | Mouse | Aim: Free Look, Invert Mouse, Toggle Zoom, Scope Sensitivity. Mouse Input: Sensitivity, CPI, Smoothing, View Filter | Acceleration: Mouse Accel, Accel Offset, Accel Curve, Sensitivity Cap |
+| Controls | Mouse | Aim: Free Look, Invert Mouse, Toggle Zoom, Toggle Crouch (also on Controller), Scope Sensitivity. Mouse Input: Sensitivity, CPI, Smoothing, View Filter | Acceleration: Mouse Accel, Accel Offset, Accel Curve, Sensitivity Cap |
 | Controls | Controller | Sticks: Controller Input, Stick Layout, Dead Zone, Look Sensitivity, Look Curve, Invert Look, Wheel Sensitivity, Wheel Offset. Prompts: Prompt Style, Swap Confirm and Back | Triggers and Rumble: Trigger Threshold, Rumble, Rumble Strength, the low battery rumble pair. Gyro and Touch: Gyro, Gyro Sensitivity, Touchpad Mode, Touchpad Sensitivity, Touchscreen |
-| Game Options | General | Gameplay: Auto Reload, Auto Switch, Show Decals, Corpse Sink, Corpse Time, Enhanced Physics, Auto Skip Cinematics | Interface: Language, Console Access, Screenshot Format. Video Capture: Video Format, Video Quality, Video Frame Rate, Video Resolution, Record Sound, Video Timing |
+| Game Options | General | Gameplay: Auto Reload, Auto Switch, Show Decals, Corpse Sink, Corpse Time, Enhanced Physics, Auto Skip Cinematics | Interface: Language, Console Access, Screenshot Format. Video Capture: Video Format, Video Quality, Video Frame Rate, Video Resolution, Record Sound, Video Timing. Cheats: Protect Companions |
 | Game Options | HUD | HUD: Layout, Size, Width, Safe Area Inset, Opacity, Toggle Objectives, Damage Direction, Pickup Messages, Weapon Strip | Crosshair: Custom Crosshair, the crosshair, Size, Color, Hit Marker, Animated Crosshair |
 | Game Options | View Weapon | Show Gun, Gun Position, Weapon X/Y/Z Offset | Weapon FOV, Weapon FOV Aspect, Weapon Kick |
 | Game Options | Accessibility | Motion (View Kick, Screen Shake, Cinematic Shake) and Color Vision (Screen Filter and Filter Strength) | Visibility: Reduced Flashing, Opaque Menu Backing, Menu Tooltips. Subtitles: Dialogue Subtitles, Subtitle Size, Subtitle Background, Speaker Names, Untranscribed Speech |
-| Game Options | Virtual Reality | VR Mode to Two-Handed Grip | Comfort Vignette to VR HUD Size. Stereoscopic 3D: Stereoscopic 3D, Stereo Depth, Stereo Convergence, Swap Eyes |
+| Game Options | Virtual Reality | VR Mode to Manual Reload | Comfort Vignette to VR HUD Size. Stereoscopic 3D: Stereoscopic 3D, Stereo Depth, Stereo Convergence, Swap Eyes |
 | Display | Graphics | Performance Preset, Auto-Detect, Rendering Backend and Device, Renderer Fallback, Restart Renderer | Interface: UI Scale, Text Size, UI Aspect, Reset UI Sizes |
 | Display | Screen | Display: Display Device, Expand Across Displays, Window Mode, V-Sync, Frame Rate Cap, HDR Output, HDR Peak Brightness, HDR Paper White, HDR Calibration | Display Sizing: window size, Display Resolution, custom fullscreen size, Refresh Rate |
 | Display | Image Quality | Brightness, Resolution Scale, MSAA, Post AA Mode, Anisotropic Filtering | Rendering: Specular, Bump Mapping, Sky, Ambient Light, Ambient Brightness |
-| Display | Effects | Lighting: Shadows, Character Self-Shadows, Volumetric Lighting, Contact Shadows, Skin Subsurface, Lit Decal Highlights, Reactive Decals, Irradiance Volumes, Preload Light Grids | Post-Processing: Bloom, Ambient Occlusion, Tone Mapping, Motion Blur, Depth of Field, CRT Filter |
+| Display | Effects | Lighting: Shadows, Character Self-Shadows, Volumetric Lighting, Contact Shadows, Skin Subsurface, Lit Decal Highlights, Reactive Decals, Irradiance Volumes, Preload Light Grids | Post-Processing: Bloom, Ambient Occlusion, Tone Mapping, Motion Blur, Depth of Field, Chromatic Aberration, CRT Filter, VHS Mode |
 | Display | Experimental | Advanced Lighting: Screen-Space Reflections, Screen-Space Bounce Light, Ray Tracing | Performance: Dynamic Resolution, Lowest Resolution, GPU Skinning, Character Mesh Detail |
 | Audio | (one page) | Levels, Devices | Effects: EAX, Surround Speakers, Headphone HRTF, Original Game Sound |
 | Multiplayer Preferences | Gameplay | Combat & Match: Auto-Join Match, Death Camera, Lean on Strafe, Predict Weapon Switch, Weapon Order. Recording & Identity: Auto-Record Demos, Auto-Screenshot, Auto-Save Stats, Player Identity | Network: Precache Player Models, Auto-Download, Connection Rate, Lagometer. Spectating: Follow View, Spectator Speed, Chase Camera Range, Chase Camera Height |
@@ -95,7 +95,9 @@ The retained Display page's **Window Mode** (#264) replaces the classic page's F
 | Game Options | Every Virtual Reality row after VR Mode | VR Mode is on | No OpenXR session without it. |
 | Game Options | Snap Turn Angle | Turning is Snap | Smooth turning has its own speed. |
 | Game Options | Laser Sight, Two-Handed Grip | Aim is hand aim | Head aim draws no laser and has no grip. |
+| Game Options | Manual Reload | Aim is hand aim and no multiplayer game is running | Head aim tracks no hands on the gun, and multiplayer guns have no magazines. |
 | Game Options | Custom crosshair picker | Custom Crosshair is on | Unchanged. |
+| Game Options (retained and classic) | Protect Companions | No multiplayer game is running | The game ignores `g_protectCompanions` in multiplayer. |
 | Game Options | Record Sound | Video Format is not GIF | A GIF has no sound track. |
 | Game Options | Stereo Depth, Stereo Convergence, Swap Eyes | Stereoscopic 3D is not Off | They shape a stereo frame, which needs a layout. |
 | Game Options (retained), Audio (classic) | Subtitle Size, Subtitle Background, Speaker Names, Untranscribed Speech | Subtitles is on | No subtitle is drawn with them off. |
@@ -263,6 +265,7 @@ The Game Options pane is `p_settings_game` and is included from `content/baseoq4
 | Auto Reload | `choiceDef` | `set_game_autoreload_value` | `ui_autoReload` | `No;Yes` | Boolean picker. |
 | Auto Switch | `choiceDef` | `set_game_autoswitch_value` | `ui_autoSwitch` | `Off;Always;Smart` | 0 never, 1 always (Quake 4), 2 smart (default): see `docs/user/weapon-switching.md`. |
 | Toggle Zoom | `choiceDef` | `set_game_togglezoom_value` | `in_toggleZoom` | `No;Yes` | Boolean picker. |
+| Toggle Crouch | `choiceDef` | `set_game_togglecrouch_value` | `in_toggleCrouch` | `No;Yes` | Boolean picker. A press of Jump also ends the crouch. |
 | Scope Sensitivity | `sliderDef` + `editDef` | `set_game_scopesensitivity_slider_bar`, `set_game_scopesensitivity_value` | `pm_zoomedSlow` | `1..100`, step `1` | Percent of normal mouse, gyro/touchpad mouse-look, and controller look speed while scoped. Fresh configs default to `50`. |
 | Show Decals | `choiceDef` | `set_game_showdecals_value` | `g_decals` | `No;Yes` | Boolean picker. |
 | Show Gun | `choiceDef` | `set_game_showgun_value` | `ui_showGun` | `No;Yes` | Boolean picker. |
@@ -277,6 +280,7 @@ The Game Options pane is `p_settings_game` and is included from `content/baseoq4
 | Skip Startup Logos | `choiceDef` | `set_game_skiplogos_value` | `com_skipLogoVideos` | `No;Yes` | Off by default. Takes effect at the next launch. |
 | Cinematic Shake | `choiceDef` | `set_game_cinematicshake_value` | `ui_cinematicShake` | `Off;Low;Full` (`0;0.5;1`) | Scales scripted cinematic camera shake. |
 | Enhanced Physics | `choiceDef` | `set_game_enhancedphysics_value` | `g_enhancedPhysics` | `0 No`, `1 Yes` | Yes uses the enhanced rigid-body and ragdoll solver from the next map load; No keeps the legacy simulation. Multiplayer peers follow the server. |
+| Protect Companions | `choiceDef` | `set_game_protectcompanions_value` | `g_protectCompanions` | `Off;On` | The one row under the Cheats heading. Campaign only. Not archived, so it reads Off after each launch; joining or hosting a server without cheats also turns it off. |
 
 ### Mouse
 
@@ -369,6 +373,7 @@ The Game Options pane is `p_settings_game` and is included from `content/baseoq4
 | Laser Sight | `choiceDef` | `set_game_vr_aimlaser_value` | `vr_aimLaser` | `0 Off`, `1 Dot`, `2 Dot and Beam` | Marks where controller-aimed shots land, at the target's depth. |
 | Vibration | `choiceDef` | `set_game_vr_hapticstrength_value` | `vr_hapticStrength` | `0 Off`, `0.5 Low`, `1 Full` | Controller pulses on each shot and hit. |
 | Two-Handed Grip | `choiceDef` | `set_game_vr_twohanded_value` | `vr_twoHanded` | `Disabled;Enabled` | Dedicated off-hand grip steadies rifles on the foregrip and the Blaster on the pistol grip; weapon-hand grip opens the weapon wheel. |
+| Manual Reload | `choiceDef` | `set_game_vr_manualreload_value` | `vr_manualReload` | `0 Off`, `1 With Guide`, `2 Without Guide` | Off by default. The guide shows the next step at the gun. Campaign with hand aim only: the off hand pulls and seats magazines, loads shells and works the bolt or pump (`src/game/VRReload.cpp`). |
 | Comfort Vignette | `choiceDef` | `set_game_vr_vignette_value` | `vr_comfortVignette` | `0 Off`, `0.5 Low`, `1 Full` | Darkens the edges of each eye while the stick moves or smoothly turns the player. |
 | Physical Crouch | `choiceDef` | `set_game_vr_physicalcrouch_value` | `vr_physicalCrouch` | `Disabled;Enabled` | Crouching in the room crouches the character. |
 | Play Space | `choiceDef` | `set_game_vr_playspace_value` | `vr_playSpace` | `0 Automatic`, `1 Seated`, `2 Standing` | Seated play measures height from where the player recentred; standing play from the floor, against the standing eye height (`vr_standingHeight`, learned at the first recentre or measured by `vr_calibrateHeight`). Automatic stands when the headset knows the floor. |

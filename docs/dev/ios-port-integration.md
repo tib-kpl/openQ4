@@ -1,6 +1,6 @@
 # iOS port integration inventory
 
-> **Development status:** This document describes the current source tree and its evidence, not the contents of the latest available 0.15.0 package. The 0.14.0 release was withdrawn. See [release status](../user/release-status.md).
+> **Development status:** This document describes the current source tree and its evidence, not the contents of the latest available 0.16.0 package. The 0.14.0 release was withdrawn. See [release status](../user/release-status.md).
 
 This is the IOS-01 inventory for adopting [rebelancap/openQ4-ios](https://github.com/rebelancap/openQ4-ios)
 (GPL-3.0) into openQ4. It classifies every patch the port carries, maps each one
@@ -139,7 +139,8 @@ Read on 29 November 2026 at port release **1.2.0** (`7f9dffa`, 27 November 2026)
 
 ## SDL patches
 
-All four still apply to SDL 3.4.18 (`subprojects/SDL3-3.4.18`). None of them
+All four apply to the pinned SDL-SZ (`subprojects/sdl3.wrap`); 0001 and 0003 were
+rebased for it on 31 December 2026. None of them
 compiles on Windows, Linux or Android, so they can go into the SDL wrap's
 `diff_files` with the Apple build.
 

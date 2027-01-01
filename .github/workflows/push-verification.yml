@@ -39,6 +39,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || !inputs.only_jobs || contains(format(',{0},', inputs.only_jobs), ',script-smoke,')
     name: Validation Script Smoke (${{ matrix.shard }}/2)
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -103,6 +104,8 @@ jobs:
             tools/tests/mp_mvd_quota_smoke.py \
             tools/tests/mp_mvd_seek_smoke.py \
             tools/tests/performance_presets_smoke.py \
+            tools/tests/renderer_declined_features.py \
+            tools/tests/renderer_render_thread_parity.py \
             tools/tests/renderer_transparency_batch.py \
             tools/tests/rendering_selection_smoke.py \
             tools/build/android_cross.py \
@@ -340,6 +343,9 @@ jobs:
             tools/tests/awakening_speeder_physics_contract.py \
             tools/tests/game_retail_parity_contract.py \
             tools/tests/awakening_gameplay_contract.py \
+            tools/tests/companion_protection_contract.py \
+            tools/tests/classic_flash_hold_contract.py \
+            tools/tests/room_cubemap_contract.py \
             tools/tests/awakening_content_repairs.py \
             tools/tests/voice_generation_lines.py \
             tools/tests/mp_buying_rules_contract.py \
@@ -375,6 +381,8 @@ jobs:
             tools/tests/interaction_cull_bits_test.py \
             tools/tests/awakening_status_behavior.py \
             tools/tests/clip_owner_behavior.py \
+            tools/tests/monster_pusher_landing.py \
+            tools/tests/dead_ragdoll_placement.py \
             tools/tests/clip_empty_model_behavior.py \
             tools/tests/medic_yield_behavior.py \
             tools/tests/awakening_m07_behavior.py \
@@ -455,6 +463,8 @@ jobs:
             tools/tests/macos_intel_ci.py \
             tools/tests/macos_local_validation_track.py \
             tools/tests/macos_matrix_policy.py \
+            tools/ci/retry_unacquired_macos.py \
+            tools/tests/macos_runner_retry.py \
             tools/tests/macos_native_backend_guard.py \
             tools/tests/macos_native_backend_containment.py \
             tools/tests/macos_openal_provider_policy.py \
@@ -599,7 +609,11 @@ jobs:
             tools/tests/renderer_screenshot_readback.py \
             tools/tests/renderer_supersampling_safety.py \
             tools/tests/renderer_vulkan_decal_compatibility.py \
+            tools/tests/renderer_vulkan_async_volumetrics.py \
             tools/tests/renderer_vulkan_gui_residency.py \
+            tools/tests/renderer_image_demand_load.py \
+            tools/tests/renderer_image_memory_pressure.py \
+            tools/tests/renderer_vulkan_frame_pacing.py \
             tools/tests/renderer_vulkan_frame_rings.py \
             tools/tests/renderer_vulkan_gui_upload.py \
             tools/tests/renderer_vulkan_md5r_compatibility.py \
@@ -803,12 +817,14 @@ jobs:
             tools/tests/openxr_objective_markers.py \
             tools/tests/openxr_vr_menu_smoke.py \
             tools/tests/openxr_vr_touch_smoke.py \
+            tools/tests/openxr_vr_manual_reload_smoke.py \
             tools/tests/openxr_vr_mp_smoke.py \
             tools/tests/openxr_vr_controller_profiles_smoke.py \
             tools/tests/openxr_vr_hold_closeup.py \
             tools/tests/openxr_vr_wall_clearance_smoke.py \
             tools/tests/openxr_vr_haptics_smoke.py \
             tools/tests/openxr_vr_detection_smoke.py \
+            tools/tests/openxr_vr_occlusion_smoke.py \
             tools/tests/openxr_vr_surface_buffer_smoke.py \
             tools/tests/openxr_vr_wrist_smoke.py \
             tools/tests/renderer_display_presentation.py \
@@ -857,7 +873,10 @@ jobs:
             tools/tests/ui_cursor_state_safety.py \
             tools/tests/ui_window_state_safety.py \
             tools/tests/validation_hardening.py \
+            tools/tests/vk_interaction_variants.py \
+            tools/tests/vk_post_chain.py \
             tools/tests/vk_shader_header_pin.py \
+            tools/tests/vk_spirv_capability_contract.py \
             tools/build/vulkan_material_sources.py \
             tools/tests/renderer_vulkan_material_programs.py \
             tools/tests/renderer_vulkan_material_reload.py \
@@ -889,11 +908,16 @@ jobs:
             tools/tests/renderer_surface_buffer.py \
             tools/tests/renderer_surface_buffer_contract.py \
             tools/tests/renderer_vk07_diagnostics_capture.py \
+            tools/tests/renderer_vulkan_clustered_lighting.py \
             tools/tests/renderer_vulkan_hdr_combinations.py \
             tools/tests/renderer_vulkan_material_parity.py \
             tools/tests/renderer_vulkan_state_cache.py \
             tools/tests/renderer_vulkan_vk07_contract.py \
             tools/tests/renderer_vulkan_vk08_contract.py \
+            tools/tests/renderer_image_residency_runtime.py \
+            tools/tests/renderer_vulkan_parallel_record_bench.py \
+            tools/tests/renderer_vulkan_vk09_parity.py \
+            tools/tests/screen_filters.py \
             tools/tests/user_storage_phase1.py \
             tools/tests/user_storage_phase2.py \
             tools/tests/vr_config_profile.py \
@@ -1047,6 +1071,9 @@ jobs:
           python tools/tests/awakening_speeder_physics_contract.py
           python tools/tests/game_retail_parity_contract.py
           python tools/tests/awakening_gameplay_contract.py
+          python tools/tests/companion_protection_contract.py
+          python tools/tests/classic_flash_hold_contract.py
+          python tools/tests/room_cubemap_contract.py
           python tools/tests/awakening_content_repairs.py
           python tools/tests/voice_generation_lines.py
           python tools/tests/mp_buying_rules_contract.py
@@ -1074,6 +1101,8 @@ jobs:
           python tools/tests/interaction_cull_bits_test.py
           python tools/tests/awakening_status_behavior.py
           python tools/tests/clip_owner_behavior.py
+          python tools/tests/monster_pusher_landing.py
+          python tools/tests/dead_ragdoll_placement.py
           python tools/tests/clip_empty_model_behavior.py
           python tools/tests/medic_yield_behavior.py
           python tools/tests/awakening_m07_behavior.py
@@ -1147,6 +1176,7 @@ jobs:
           python tools/tests/macos_intel_ci.py
           python tools/tests/macos_local_validation_track.py
           python tools/tests/macos_matrix_policy.py
+          python tools/tests/macos_runner_retry.py
           python tools/tests/macos_native_backend_guard.py
           python tools/tests/macos_native_backend_containment.py
           python tools/tests/macos_openal_provider_policy.py
@@ -1274,7 +1304,11 @@ jobs:
           python tools/tests/renderer_screenshot_readback.py
           python tools/tests/renderer_supersampling_safety.py
           python tools/tests/renderer_vulkan_decal_compatibility.py
+          python tools/tests/renderer_vulkan_async_volumetrics.py
           python tools/tests/renderer_vulkan_gui_residency.py
+          python tools/tests/renderer_image_demand_load.py
+          python tools/tests/renderer_image_memory_pressure.py
+          python tools/tests/renderer_vulkan_frame_pacing.py
           python tools/tests/renderer_vulkan_frame_rings.py
           python tools/tests/renderer_vulkan_gui_upload.py
           python tools/tests/renderer_vulkan_md5r_compatibility.py
@@ -1343,7 +1377,9 @@ jobs:
           python tools/tests/audio_decode_budget.py
           python tools/tests/audio_memory.py
           python tools/tests/audio_memory_class.py
+          python tools/tests/audio_mod_reverb.py
           python tools/tests/audio_stream_budget.py
+          python tools/tests/audio_streaming.py
           python tools/tests/audio_subtitles.py
           python tools/tests/physics_enhanced_solver.py
           python tools/tests/audio_scene_audit_contract.py
@@ -1466,7 +1502,10 @@ jobs:
           python tools/tests/ui_cursor_state_safety.py
           python tools/tests/ui_window_state_safety.py
           python tools/tests/validation_hardening.py
+          python tools/tests/vk_interaction_variants.py
+          python tools/tests/vk_post_chain.py
           python tools/tests/vk_shader_header_pin.py
+          python tools/tests/vk_spirv_capability_contract.py
           python tools/build/vulkan_material_sources.py --check
           python tools/tests/vk_display_color_mapping.py
           python tools/tests/vk_display_color_mapping_shader_pin.py
@@ -1491,9 +1530,12 @@ jobs:
           python tools/apple/validate_ios_qualification_report.py --self-test
           python tools/tests/core09_fast_map_contract.py
           python tools/tests/keyboard_international_contract.py
+          python tools/tests/renderer_vulkan_clustered_lighting.py
           python tools/tests/renderer_vulkan_state_cache.py
           python tools/tests/renderer_vulkan_vk07_contract.py
           python tools/tests/renderer_vulkan_vk08_contract.py
+          python tools/tests/renderer_vulkan_vk09_parity.py --self-test
+          python tools/tests/screen_filters.py
           python tools/tests/user_storage_phase1.py
           python tools/tests/user_storage_phase2.py
           python tools/tests/vr_config_profile.py
@@ -1778,7 +1820,7 @@ jobs:
             runtime_cases="renderer-foundation-selftests,renderer-pbr-visible-selftest,renderer-cluster-grid-selftest,renderer-default-safety-selftest"
             if [[ "${{ matrix.os }}" == ubuntu-* ]]; then
               runtime_cases="${runtime_cases},renderer-shadow-planner-selftest,renderer-shadow-projected-diagnostic,sdl3-x11-display-diagnostics"
-              runtime_cases="${runtime_cases},renderer-vk-clear-startup,renderer-vk-probe-source-lifecycle,renderer-vk-hdr-selftest,renderer-vk-temporal-motion-selftest,renderer-vk-fallback-drill,renderer-vk-device-fallback-drill,renderer-vk-window-recovery,renderer-vk-surface-recovery,renderer-vk-swapchain-recovery,renderer-vk-resources-recovery"
+              runtime_cases="${runtime_cases},vulkan-software"
               # Require the software Vulkan driver explicitly on both runner
               # architectures. Missing packages are failures, not skipped tests.
               shopt -s nullglob
@@ -1950,6 +1992,14 @@ jobs:
           $ErrorActionPreference = "Stop"
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/validation/validate_push.ps1 --install --fail-on-dirty --skip-python-tests --skip-test-suite locales
 
+      # This job has the OpenAL Soft build Windows packages ship; the Python check
+      # jobs have none and only check the source. Loopback needs no audio device.
+      - name: Render room rolloff on the packaged OpenAL Soft
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python tools/tests/audio_mod_reverb.py --library "$env:OPENQ4_OPENAL_ROOT/bin/OpenAL32.dll" --require-provider
+
       - name: Run Windows x64 dedicated server smoke
         shell: pwsh
         run: |
@@ -1983,14 +2033,14 @@ jobs:
           if not exist .tmp mkdir .tmp
           (
             echo python tools/tests/windows_text_store.py
-            echo python tools/tests/windows_text_collection_bridge.py --sdl-include subprojects/SDL3-3.4.18/include
-            echo python tools/tests/windows_text_collection_bridge.py --compiler cl --msvc-debug --sdl-include subprojects/SDL3-3.4.18/include
-            echo python tools/tests/windows_text_collection_bridge.py --unsupported --sdl-include subprojects/SDL3-3.4.18/include
-            echo python tools/tests/windows_text_session.py --sdl-include subprojects/SDL3-3.4.18/include
-            echo python tools/tests/windows_text_session.py --compiler cl --msvc-debug --no-mutations --sdl-include subprojects/SDL3-3.4.18/include
-            echo python tools/tests/windows_text_session.py --route-facts --sdl-include subprojects/SDL3-3.4.18/include
-            echo python tools/tests/native_input_facts.py --compiler cl --msvc-debug --no-mutations --sdl-include subprojects/SDL3-3.4.18/include
-            echo python tools/tests/native_input_terminal.py --compiler cl --msvc-debug --no-mutations --sdl-include subprojects/SDL3-3.4.18/include
+            echo python tools/tests/windows_text_collection_bridge.py --sdl-include subprojects/SDL-SZ-7cf6060f87b60a0ed46a5962a2d8011e051eb083/include
+            echo python tools/tests/windows_text_collection_bridge.py --compiler cl --msvc-debug --sdl-include subprojects/SDL-SZ-7cf6060f87b60a0ed46a5962a2d8011e051eb083/include
+            echo python tools/tests/windows_text_collection_bridge.py --unsupported --sdl-include subprojects/SDL-SZ-7cf6060f87b60a0ed46a5962a2d8011e051eb083/include
+            echo python tools/tests/windows_text_session.py --sdl-include subprojects/SDL-SZ-7cf6060f87b60a0ed46a5962a2d8011e051eb083/include
+            echo python tools/tests/windows_text_session.py --compiler cl --msvc-debug --no-mutations --sdl-include subprojects/SDL-SZ-7cf6060f87b60a0ed46a5962a2d8011e051eb083/include
+            echo python tools/tests/windows_text_session.py --route-facts --sdl-include subprojects/SDL-SZ-7cf6060f87b60a0ed46a5962a2d8011e051eb083/include
+            echo python tools/tests/native_input_facts.py --compiler cl --msvc-debug --no-mutations --sdl-include subprojects/SDL-SZ-7cf6060f87b60a0ed46a5962a2d8011e051eb083/include
+            echo python tools/tests/native_input_terminal.py --compiler cl --msvc-debug --no-mutations --sdl-include subprojects/SDL-SZ-7cf6060f87b60a0ed46a5962a2d8011e051eb083/include
           ) > .tmp\windows-text-store-checks.txt
           python tools\validation\run_parallel_commands.py < .tmp\windows-text-store-checks.txt
 

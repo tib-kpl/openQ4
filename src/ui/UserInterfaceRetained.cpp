@@ -472,10 +472,11 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"in_gyroSmoothing",{0,0,0.2,false}},{"in_gyroMenuPointer",{1}},{"in_joystickTriggerRumble",{1}},
 		{"in_joystickAdaptiveTriggers",{1}},{"in_joystickDirectionalRumble",{1}},{"in_joystickLight",{1}},
 		{"in_joystickPlayerLight",{1}},{"in_joystickLowBatteryNotice",{0,0,100,true}},
-		// SYSTEM's HDR Output, VRR, Low Latency and lighting-refinement rows (tools/ui/retained_system.py):
+		// SYSTEM's HDR Output, VRR, Low Latency, lighting-refinement and screen-filter rows (tools/ui/retained_system.py):
 		// applied live on the next frame without restarting or Keep/Revert confirmation.
 		{"r_vrr",{1}},{"r_lowLatency",{0,0,2,true,{},{0,1,2}}},
 		{"r_contactShadows",{1}},{"r_skinSubsurface",{1}},{"r_decalLitHighlights",{1}},{"r_decalSurfaceResponse",{1}},
+		{"r_chromaticAberration",{1}},{"r_vhs",{1}},
 		{"r_hdrOutput",{0,0,1,true,{},{0,1}}},{"r_hdrOutputPeak",{0,0,4000,true,{},{0,400,600,800,1000,1500,2000,4000}}},
 		{"r_hdrOutputPaperWhite",{0,0,400,true,{},{0,80,120,160,200,250,300,400}}},
 		{"r_hdrOutputSDRCurve",{0,0,1,true,{},{0,1}}},{"r_hdrOutputCalibration",{0,0,2,true,{},{0,1,2}}},
@@ -497,7 +498,7 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"r_colorVisionFilter",{0,0,3,true,{},{0,1,2,3}}},{"r_colorVisionStrength",{0,0,100,true}},
 		// ACCESSIBILITY's SUBTITLES section (AUD-07), once the AUDIO page's.
 		{"ui_subtitles",{1}},{"ui_subtitleScale",{0,1,2,false}},{"ui_subtitleBackground",{0,0,1,false}},
-		{"ui_subtitleSpeakers",{1}},{"ui_subtitleUntranscribed",{1}},
+		{"ui_subtitleSpeakers",{1}},{"ui_subtitleUntranscribed",{1}},{"ui_subtitleClosedCaptions",{1}},
 		{"g_corpseSink",{0,0,2,true,{},{0,1,2}}},{"con_allowConsole",{0,0,1,true,{},{0,1}}},
 		{"r_screenshotFormat",{0,0,2,true,{},{0,1,2}}},
 		{"r_screenshotNaming",{0,0,1,true,{},{0,1}}},{"r_screenshotCopyClipboard",{1}},
@@ -509,7 +510,7 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"vr_enable",{0,0,2,true,{},{0,1,2}}},{"vr_separateConfig",{1}},{"vr_aimMode",{0,0,1,true,{},{1,0}}},{"vr_leftHanded",{0,0,1,true,{},{0,1}}},
 		{"vr_turnMode",{0,0,1,true,{},{0,1}}},{"vr_snapTurnAngle",{0,30,90,true,{},{30,45,60,90}}},
 		{"vr_moveDirection",{0,0,1,true,{},{0,1}}},{"vr_roomScale",{1}},{"vr_aimLaser",{0,0,2,true,{},{0,1,2}}},
-		{"vr_hapticStrength",{2,0,0,false,{"0","0.5","1"}}},{"vr_twoHanded",{1}},
+		{"vr_hapticStrength",{2,0,0,false,{"0","0.5","1"}}},{"vr_twoHanded",{1}},{"vr_manualReload",{0,0,2,true,{},{0,1,2}}},
 		{"vr_comfortVignette",{2,0,0,false,{"0","0.5","1"}}},{"vr_physicalCrouch",{1}},
 		{"vr_playSpace",{0,0,2,true,{},{0,1,2}}},{"vr_body",{0,0,2,true,{},{0,1,2}}},{"vr_hudMode",{0,0,1,true,{},{1,0}}},{"vr_hrtf",{1}},
 		{"vr_weaponPitch",{0,-45,45,false}},{"vr_weaponYaw",{0,-30,30,false}},{"vr_hudWidth",{0,0.8,3.0,false}},
@@ -517,6 +518,8 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"com_videoFormat",{2,0,0,false,{"mp4","mkv","webm","mov","avi","gif"}}},{"com_videoQuality",{0,1,100,true}},
 		{"com_videoFPS",{0,24,120,true,{},{24,30,60,120}}},{"com_videoHeight",{0,0,2160,true,{},{0,480,720,1080,1440,2160}}},
 		{"com_videoAudio",{1}},{"com_videoTiming",{2,0,0,false,{"auto","fixed","realtime"}}},
+		// GENERAL's CHEATS section.
+		{"g_protectCompanions",{1}},
 		// VIRTUAL REALITY's STEREOSCOPIC 3D section (src/renderer/RenderSystem_vr.cpp).
 		{"r_stereo3D",{0,0,5,true,{},{0,1,2,3,4,5}}},{"r_stereoSeparation",{0,0,8,false}},
 		{"r_stereoConvergence",{0,32,512,false}},{"r_stereoSwapEyes",{1}}};

@@ -2,7 +2,7 @@
 sections 7, 9 and 13.7; UI-01): the stock page's rows
 (guis/menu/settings/game.gui) in the settings sub-page
 (retained_settings_rows), on five tabs of at most two
-columns: GENERAL (gameplay | interface, items and players, video capture),
+columns: GENERAL (gameplay, storage | interface, video capture, cheats),
 HUD (HUD | crosshair), VIEW WEAPON (its place | its view), ACCESSIBILITY
 (motion, color vision | visibility, subtitles) and VIRTUAL REALITY (its rows | the rest of them,
 stereoscopic 3D). In VR (retained_vr) the page opens on VIRTUAL REALITY,
@@ -36,7 +36,7 @@ from build_retained_screens import U, Document, absolute, image, keyword, length
 from retained_mp_menus import value_row
 from retained_settings_rows import (COLUMN_W, ROW_PITCH, button_row, choice, cvar_row, cvar_settings, heading, requires,
                                     rows_value_column, setting_row, settings_subpage, show_tab, slider, toggle)
-from retained_vr import SHOW as VR_SETUP_SHOW, VR_PROFILE_SHOW, setup_modal, vr_profile_modal, vr_state
+from retained_vr import SHOW as VR_SETUP_SHOW, VR_PROFILE_SEPARATE, VR_PROFILE_SHOW, setup_modal, vr_profile_modal, vr_state
 from retained_storage import SHOW as STORAGE_SHOW, storage_modal
 
 PREFIX = "game"
@@ -128,6 +128,7 @@ SECTIONS = (
         slider("game_subtitlebackground", "#str_231310", "ui_subtitleBackground", 0, 1, 0.1, 1),
         toggle("game_subtitlespeakers", "#str_231311", "ui_subtitleSpeakers"),
         toggle("game_subtitleuntranscribed", "#str_231313", "ui_subtitleUntranscribed"),
+        toggle("game_subtitleclosedcaptions", "#str_231316", "ui_subtitleClosedCaptions"),
     )),
     # On and off settings are toggles here as everywhere else; the stock
     # page listed them as Disabled and Enabled.
@@ -138,7 +139,7 @@ SECTIONS = (
         choice("game_vr", "#str_230121", "vr_enable", "#str_233505", (0, 1, 2)),
         ("opener", "game_vrsetup", "#str_233506", VR_SETUP_SHOW, None),
         ("button", "game_vrdetect", "#str_233507", "vrDetect", None),
-        toggle("game_vrseparateconfig", "#str_234240", "vr_separateConfig"),
+        # its dialog holds Separate VR Profile (vr_separateConfig)
         ("vrprofile_opener", "game_vrprofile", "#str_234241", VR_PROFILE_SHOW, None),
         choice("game_vraim", "#str_230122", "vr_aimMode", "#str_230123", (1, 0)),
         choice("game_vrhand", "#str_230124", "vr_leftHanded", "#str_230125", (0, 1)),
@@ -149,6 +150,8 @@ SECTIONS = (
         choice("game_vrlaser", "#str_230133", "vr_aimLaser", "#str_230134", (0, 1, 2)),
         choice("game_vrhaptics", "#str_230135", "vr_hapticStrength", "#str_230136", ("0", "0.5", "1")),
         toggle("game_vrtwohanded", "#str_230137", "vr_twoHanded"),
+        # Manual Reload (VR-10): magazines, shells, bolts and the pump by hand, in the campaign
+        choice("game_vrmanualreload", "#str_234452", "vr_manualReload", "#str_234455", (0, 1, 2)),
         choice("game_vrvignette", "#str_230138", "vr_comfortVignette", "#str_230136", ("0", "0.5", "1")),
         toggle("game_vrcrouch", "#str_230139", "vr_physicalCrouch"),
         choice("game_vrplayspace", "#str_231760", "vr_playSpace", "#str_231761", (0, 1, 2)),
@@ -183,6 +186,11 @@ SECTIONS = (
         toggle("game_videoaudio", "#str_232910", "com_videoAudio"),
         choice("game_videotiming", "#str_232911", "com_videoTiming", "#str_232912", VIDEO_TIMINGS),
     )),
+    # Cheats (issue #270), last on GENERAL's second column: the first is full.
+    # Not archived, so each reads Off after a launch, and off in multiplayer.
+    ("cheats", "#str_234448", (
+        toggle("game_protectcompanions", "#str_234449", "g_protectCompanions"),
+    )),
     # Files & Storage (Phase 2 user storage): capture UX toggles plus the
     # Folders & Storage modal opener under GAMEPLAY on GENERAL's first column.
     ("storage", "#str_234200", (
@@ -200,14 +208,14 @@ VERBS = ("gameGunPosition", "gameCrosshair", "gameCorpseTime", "gameLanguage")
 
 def setting_rows() -> list:
     """Every row that sets a CVar: (cvar, kind, values or range)."""
-    return cvar_settings(row for _section, _heading, rows in SECTIONS for row in rows)
+    return cvar_settings([*(row for _section, _heading, rows in SECTIONS for row in rows), VR_PROFILE_SEPARATE])
 
 
 # The tabs (section 13.7): each its id, label and two columns, a column
 # whole sections under their headings, or a run of one section's rows
 # (section, first, end) where the tab is that section alone.
 TABS = (
-    ("general", "#str_231542", (("gameplay", "storage"), ("interface", "video"))),
+    ("general", "#str_231542", (("gameplay", "storage"), ("interface", "video", "cheats"))),
     ("hud", "#str_231235", (("hud",), ("crosshair",))),
     ("viewweapon", "#str_229952", (("viewweapon", 0, VIEW_PLACE), ("viewweapon", VIEW_PLACE, None))),
     ("accessibility", "#str_232542", (("motion", "colors"), ("visibility", "subtitles"))),
@@ -237,8 +245,11 @@ def dependencies() -> dict:
       Weapon FOV Aspect while Weapon FOV is 0 too (it adjusts only a set FOV);
     - every VR row but Look for Headset with VR Mode off (no OpenXR
       session), Snap Turn Angle with smooth turning, and the Aim Laser and
-      Two-Handed Grip with head aim;
+      Two-Handed Grip with head aim, and Manual Reload with head aim or in
+      multiplayer, whose guns have no magazines;
     - Record Sound while the video format is GIF, which has no sound;
+    - Protect Companions in multiplayer, where the game ignores it
+      (idGameLocal::IsProtectedCompanion);
     - the stereo depth, convergence and eye swap with Stereoscopic 3D off;
     - the subtitle options with Dialogue Subtitles off (the game draws no
       subtitle, Subtitles.inl).
@@ -250,6 +261,7 @@ def dependencies() -> dict:
     shown = _cvar("ui_showGun")
     vr = {"op": "!=", "args": [_cvar("vr_enable"), 0]}
     hand_aim = _all(vr, {"op": "==", "args": [_cvar("vr_aimMode"), 1]})
+    campaign = {"op": "!", "args": [{"state": "game.multiplayer"}]}
     return {
         **{ident: remastered for ident in ("game_hudscale", "game_hudwidth", "game_hudinset", "game_hudopacity")},
         "game_filterstrength": {"op": "!=", "args": [_cvar("r_colorVisionFilter"), 0]},
@@ -257,17 +269,19 @@ def dependencies() -> dict:
         "game_gunfov": shown,
         "game_gunfovadjust": _all(shown, {"op": ">", "args": [_cvar("cl_gunfov"), 0]}),
         **{row[1]: vr for row in next(rows for section, _heading, rows in SECTIONS if section == "vr")[1:]
-           if row[1] not in ("game_vrdetect", "game_vrseparateconfig", "game_vrprofile")},
+           if row[1] not in ("game_vrdetect", "game_vrprofile")},
         "game_vrsnap": _all(vr, {"op": "!=", "args": [_cvar("vr_turnMode"), 1]}),
         "game_vrlaser": hand_aim,
         "game_vrtwohanded": hand_aim,
+        "game_vrmanualreload": _all(vr, {"op": "==", "args": [_cvar("vr_aimMode"), 1]}, campaign),
         "game_vrweaponpitch": hand_aim,
         "game_vrweaponyaw": hand_aim,
+        "game_protectcompanions": campaign,
         "game_videoaudio": {"op": "!=", "args": [_cvar("com_videoFormat"), "gif"]},
         **{ident: {"op": "!=", "args": [_cvar("r_stereo3D"), 0]}
            for ident in ("game_stereodepth", "game_stereoconvergence", "game_stereoswap")},
         **{ident: _cvar("ui_subtitles") for ident in ("game_subtitlesize", "game_subtitlebackground", "game_subtitlespeakers",
-                                                      "game_subtitleuntranscribed")},
+                                                      "game_subtitleuntranscribed", "game_subtitleclosedcaptions")},
     }
 
 
@@ -329,6 +343,7 @@ def game_document(touch: bool = False) -> dict:
         "game.crosshair": {"type": "number", "initial": 1}, "game.crosshairImage": {"type": "string", "initial": ""},
         "game.corpseTime": {"type": "number", "initial": 0}, "game.language": {"type": "number", "initial": 0},
         "game.languageReloaded": {"type": "boolean", "initial": False},
+        "game.multiplayer": {"type": "boolean", "initial": False},
     })
     for verb in VERBS:
         doc.actions[verb] = {"operation": "session.menuValue", "input": "number",

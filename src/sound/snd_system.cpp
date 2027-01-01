@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "SoundMemoryTrim.h"
 #include "SoundCapture.h"
 #include "SoundRadioFilter.h"
+#include "SoundTape.h"
 #include "VoiceChat.h"
 #include <algorithm>
 
@@ -53,6 +54,7 @@ idCVar ui_subtitleScale( "ui_subtitleScale", "1", CVAR_GUI | CVAR_ARCHIVE | CVAR
 idCVar ui_subtitleBackground( "ui_subtitleBackground", "0.6", CVAR_GUI | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NOCHEAT, "subtitle backing opacity", 0.0f, 1.0f );
 idCVar ui_subtitleSpeakers( "ui_subtitleSpeakers", "1", CVAR_GUI | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NOCHEAT, "show available subtitle speaker names" );
 idCVar ui_subtitleUntranscribed( "ui_subtitleUntranscribed", "1", CVAR_GUI | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NOCHEAT, "mark spoken dialogue that has no transcript instead of leaving it blank" );
+idCVar ui_subtitleClosedCaptions( "ui_subtitleClosedCaptions", "0", CVAR_GUI | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NOCHEAT, "show closed captions for sound effects and creature vocalizations" );
 idCVar s_speakerFraction( "s_speakerFraction", "0.65", CVAR_ARCHIVE | CVAR_FLOAT, "speaker attenuation fraction" );
 idCVar s_radioChatterFraction( "s_radioChatterFraction", "0.9", CVAR_ARCHIVE | CVAR_FLOAT, "radio chatter attenuation fraction" );
 idCVar s_frequencyShift( "s_frequencyShift", "1", CVAR_BOOL, "enable sound shader frequency shift playback" );
@@ -456,12 +458,12 @@ static void ListSubtitles_f( const idCmdArgs& args ) {
 	idLib::Printf("Subtitles: %d\n", count);
 	for (int i = 0; i < count; ++i) {
 		// source: installed lip-sync text, an authored subtitle/ declaration, the
-		// installed shader's script line, or none (speech without a transcript,
-		// listed while ui_subtitleUntranscribed is set).
+		// installed shader's script line, a sound effect's description, or none
+		// (speech without a transcript, listed while ui_subtitleUntranscribed is set).
 		idLib::Printf("Subtitle shader=%s emitter=%d speaker=%d time=%d duration=%d radio=%d textBytes=%d source=%s\n",
 			cues[i].shader, cues[i].emitterIndex, cues[i].speakerId, cues[i].timeMsec,
 			cues[i].durationMsec, cues[i].radio ? 1 : 0, cues[i].text ? idStr::Length(cues[i].text) : 0,
-			!cues[i].transcribed ? "none" : cues[i].authored ? "authored" : cues[i].script ? "script" : "installed");
+			!cues[i].transcribed ? "none" : cues[i].effect ? "effect" : cues[i].authored ? "authored" : cues[i].script ? "script" : "installed");
 	}
 }
 
@@ -969,6 +971,7 @@ idSoundSystemLocal::Render
 void idSoundSystemLocal::Render()
 {
 	SoundVoiceChat_Render();
+	SoundTape_Render();
 
 	// Envelope jobs of tracks loaded outside a level load (LoadSampleOutsideLevelLoad):
 	// join each once its worker is done, device or not. A level load joins its own.

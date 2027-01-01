@@ -431,6 +431,28 @@ static const vrProfile_t vrProfiles[] = {
 };
 
 /*
+====================
+VR_ProfileHasBumpers
+
+Whether the controllers have a bumper on each hand. Those open the weapon wheel
+and take the last weapon, so the weapon hand's grip is free to hold the gun.
+====================
+*/
+static bool VR_ProfileHasBumpers( const char *path ) {
+	for ( size_t p = 0; p < sizeof( vrProfiles ) / sizeof( vrProfiles[0] ); p++ ) {
+		if ( idStr::Icmp( vrProfiles[p].path, path ) != 0 ) {
+			continue;
+		}
+		int bumpers = 0;
+		for ( int b = 0; b < vrProfiles[p].numBindings; b++ ) {
+			bumpers += vrProfiles[p].bindings[b].action == VR_ACTION_BUMPER ? 1 : 0;
+		}
+		return bumpers == 2;
+	}
+	return false;
+}
+
+/*
 ===============================================================================
 
 	idVRSystemOpenXR
@@ -491,6 +513,7 @@ private:
 	struct handInput_t {
 		float				trigger;
 		float				squeeze;
+		bool				squeezeBound;	// the profile has a grip to squeeze
 		float				stickX, stickY;
 		bool				stickClick;
 		bool				primary;
@@ -720,6 +743,9 @@ private:
 	int						heldKeys[VR_MAX_KEY_SLOTS];
 	bool					weaponSqueezeHeld;	// weapon-hand grip hysteresis state
 	bool					offSqueezeHeld;		// off-hand grip hysteresis state
+	bool					offSqueezeTaken;	// this squeeze loads the gun (vr_offHandTask)
+	bool					weaponGripFromPlay;	// the grip was already squeezed as a menu opened
+	bool					offGripFromPlay;
 	bool					twoHanded;		// the off hand steadies the gun (vr_twoHanded)
 	bool					twoHandedPistol;	// two-handed grip is cupping a pistol grip (e.g. Blaster)
 	vrQuat_t				pistolGripOffset;	// initial off-hand orientation relative to weapon aim on grab
@@ -943,6 +969,9 @@ idVRSystemOpenXR::idVRSystemOpenXR( void ) {
 	memset( heldKeys, 0, sizeof( heldKeys ) );
 	weaponSqueezeHeld = false;
 	offSqueezeHeld = false;
+	offSqueezeTaken = false;
+	weaponGripFromPlay = false;
+	offGripFromPlay = false;
 	twoHanded = false;
 	twoHandedPistol = false;
 	pistolGripOffset = VR_QuatIdentity();
@@ -2155,6 +2184,9 @@ void idVRSystemOpenXR::ReleaseInput( void ) {
 	}
 	weaponSqueezeHeld = false;
 	offSqueezeHeld = false;
+	offSqueezeTaken = false;
+	weaponGripFromPlay = false;
+	offGripFromPlay = false;
 	twoHanded = false;
 	twoHandedPistol = false;
 	pistolGripOffset = VR_QuatIdentity();
@@ -3473,6 +3505,7 @@ void idVRSystemOpenXR::SyncInput( float frameSeconds ) {
 			}
 			if ( floatState.isActive ) {
 				nextHands[hand].squeeze = floatState.currentState;
+				nextHands[hand].squeezeBound = true;
 			}
 
 			XrActionStateVector2f vectorState;
@@ -3625,13 +3658,24 @@ void idVRSystemOpenXR::SyncInput( float frameSeconds ) {
 	UpdateKey( VR_SLOT_OFF_TRIGGER, K_JOY16, off.trigger > ( heldKeys[VR_SLOT_OFF_TRIGGER] ? 0.55f : 0.75f ) );
 	weaponSqueezeHeld = weapon.squeeze > ( weaponSqueezeHeld ? 0.55f : 0.75f );
 	offSqueezeHeld = off.squeeze > ( offSqueezeHeld ? 0.55f : 0.75f );
-	// In gameplay, weapon-hand grip (and off-hand bumper on Steam Frame) opens
-	// the weapon wheel (tap = last weapon), keeping off-hand grip dedicated to
-	// two-handed weapon stabilization (rifle foregrip or Blaster pistol grip)
-	// whenever vr_twoHanded is on so gripping the weapon never accidentally opens
-	// the wheel. With vr_twoHanded off, off-hand grip switches to last weapon.
+	// A squeeze that takes a magazine, a shell or the bolt (vr_manualReload) does
+	// that alone. The places overlap the foregrip's, so the game says which.
+	const bool offHandTask = vr_offHandTask.GetBool();
+	offSqueezeTaken = offSqueezeHeld && ( offSqueezeTaken || ( offHandTask && !twoHanded && !menu ) );
+	// In gameplay, weapon-hand grip opens the weapon wheel (tap = last weapon),
+	// keeping off-hand grip dedicated to two-handed weapon stabilization (rifle
+	// foregrip or Blaster pistol grip) whenever vr_twoHanded is on so gripping the
+	// weapon never accidentally opens the wheel. With vr_twoHanded off, off-hand
+	// grip switches to last weapon. On controllers with bumpers (Steam Frame) the
+	// off-hand bumper opens the wheel and the weapon-hand bumper takes the last
+	// weapon, and the weapon-hand grip does nothing: a hand bracing the gun
+	// squeezes it, which changed weapons by accident (issue #275).
 	// In menus, off-hand grip/bumper steps to the previous tab (JOY1) and
-	// weapon-hand grip/bumper steps to the next tab (JOY2).
+	// weapon-hand grip/bumper steps to the next tab (JOY2), but a grip still
+	// holding the gun as the menu opens steps nothing until it is let go.
+	weaponGripFromPlay = weaponSqueezeHeld && ( !menu || weaponGripFromPlay );
+	offGripFromPlay = offSqueezeHeld && ( !menu || offGripFromPlay );
+	const bool weaponGripIsWheel = !VR_ProfileHasBumpers( interactionProfile.c_str() );
 	const bool twoHandAllowed = vr_twoHanded.GetBool() && vr_aimMode.GetInteger() == VR_AIM_HAND;
 	const bool pistolGripWeapon = vr_weaponPistolGrip.GetBool();
 	if ( !offSqueezeHeld || !twoHandAllowed || menu || ( twoHanded && twoHandedPistol != pistolGripWeapon ) ) {
@@ -3642,7 +3686,7 @@ void idVRSystemOpenXR::SyncInput( float frameSeconds ) {
 		twoHandedPistol = false;
 	}
 	bool grabPistol = false;
-	if ( offSqueezeHeld && twoHandAllowed && !twoHanded && !menu && OffHandCanGripGun( weaponHand, grabPistol ) ) {
+	if ( offSqueezeHeld && twoHandAllowed && !twoHanded && !menu && !offHandTask && OffHandCanGripGun( weaponHand, grabPistol ) ) {
 		twoHanded = true;
 		twoHandedPistol = grabPistol;
 		if ( twoHandedPistol ) {
@@ -3661,8 +3705,8 @@ void idVRSystemOpenXR::SyncInput( float frameSeconds ) {
 			common->Printf( "OpenXR: two-handed aim held%s\n", twoHandedPistol ? " (pistol grip)" : "" );
 		}
 	}
-	UpdateKey( VR_SLOT_WHEEL, K_JOY1, menu ? ( offSqueezeHeld || off.bumper ) : ( weaponSqueezeHeld || off.bumper ) );
-	UpdateKey( VR_SLOT_LAST_WEAPON, K_JOY2, menu ? ( weaponSqueezeHeld || weapon.bumper ) : ( weapon.bumper || ( offSqueezeHeld && !twoHandAllowed ) ) );
+	UpdateKey( VR_SLOT_WHEEL, K_JOY1, menu ? ( ( offSqueezeHeld && !offGripFromPlay ) || off.bumper ) : ( ( weaponSqueezeHeld && weaponGripIsWheel ) || off.bumper ) );
+	UpdateKey( VR_SLOT_LAST_WEAPON, K_JOY2, menu ? ( ( weaponSqueezeHeld && !weaponGripFromPlay ) || weapon.bumper ) : ( weapon.bumper || ( offSqueezeHeld && !twoHandAllowed && !offSqueezeTaken ) ) );
 	UpdateKey( VR_SLOT_RIGHT_PRIMARY, K_JOY3, hands[VR_HAND_RIGHT].primary );
 	UpdateKey( VR_SLOT_RIGHT_SECONDARY, K_JOY4, hands[VR_HAND_RIGHT].secondary );
 	UpdateKey( VR_SLOT_LEFT_PRIMARY, K_JOY6, hands[VR_HAND_LEFT].primary || hands[VR_HAND_RIGHT].faceX || hands[VR_HAND_LEFT].faceX );
@@ -4578,6 +4622,10 @@ void idVRSystemOpenXR::BeginFrame( void ) {
 	frame.aimLaser = aimLaserVal;
 	frame.roomScale = roomScaleVal;
 	frame.twoHanded = twoHanded;
+	frame.gripHeld[weaponHand] = weaponSqueezeHeld;
+	frame.gripHeld[1 - weaponHand] = offSqueezeHeld;
+	frame.gripBound[VR_HAND_LEFT] = hands[VR_HAND_LEFT].squeezeBound;
+	frame.gripBound[VR_HAND_RIGHT] = hands[VR_HAND_RIGHT].squeezeBound;
 	frame.body = idMath::ClampInt( VR_BODY_OFF, VR_BODY_FULL, vr_body.GetInteger() );
 	Sys_LeaveCriticalSection( VR_INPUT_CRITICAL_SECTION );
 

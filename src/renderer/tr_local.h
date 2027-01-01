@@ -565,6 +565,10 @@ typedef struct viewDef_s {
 
 	int					areaNum;				// -1 = not in a valid area
 	idImage *			roomCube;				// what the area looks like from its middle, NULL without a bake (SurfaceBuffer.h)
+	idImage *			glassCube;				// the same for reflecting stages with r_glassRoomCubes, NULL otherwise
+	bool				glassCubeParallax;		// glassCubeBounds and glassCubeOrigin are set: look the cube up by its room
+	idBounds			glassCubeBounds;		// of the room, in world space
+	idVec3				glassCubeOrigin;		// where the cube was captured
 
 	bool *				connectedAreas;
 	// An array in frame temporary memory that lists if an area can be reached without
@@ -663,6 +667,7 @@ typedef struct {
 	renderCommand_t		commandId, *next;
 	unsigned int	buffer;
 	int		frameCount;
+	int		timeMsec;		// when the frame began, for back-buffer passes that animate
 } setBufferCommand_t;
 
 typedef struct {
@@ -1002,6 +1007,7 @@ typedef struct {
 // from the front end state
 typedef struct {
 	int					frameCount;		// used to track all images used in a frame
+	int					frameTimeMsec;	// setBufferCommand_t::timeMsec of that frame
 	const viewDef_t	*	viewDef;
 	backEndCounters_t	pc;
 
@@ -1164,6 +1170,7 @@ public:
 	void SetDebugHudTimings( int gameMsec, int waitingMsec ) override;
 	void GetDebugHudStats( renderDebugHudStats_t &stats ) const override;
 	bool GetProfilerSnapshot( renderProfilerSnapshot_t &out ) const override;
+	void TakeFrameStalls( renderFrameStalls_t &out ) override;
 	virtual void			UnCrop();
 	virtual void			GetCardCaps( bool &oldCard, bool &nv10or20 );
 	virtual bool			UploadImage( const char *imageName, const byte *data, int width, int height );
@@ -1207,7 +1214,7 @@ public:
 	virtual bool			SetVRRenderTarget( int eye );
 	virtual void			GetVRFrameResult( renderVRFrameResult_t &result ) const;
 	virtual bool			PresentScaledScene( idRenderTexture *sceneColorTarget );
-	virtual void			BeginLowLatencyFrame( void );
+	virtual int				BeginLowLatencyFrame( int presentationCap );
 	virtual void			SetActiveViewSlot( int slot );
 	virtual int				GetActiveViewSlot( void ) const;
 	virtual void			SetUIViewportOverride( int x, int y, int width, int height );
@@ -1649,6 +1656,13 @@ extern idCVar r_crtScanlineStrength;	// scanline intensity
 extern idCVar r_crtMaskStrength;		// phosphor mask intensity
 extern idCVar r_crtCurvature;			// screen curvature
 extern idCVar r_crtChromatic;			// chromatic offset in pixel units
+extern idCVar r_chromaticAberration;	// lens colour fringing over the 3D view
+extern idCVar r_chromaticAberrationAmount;
+extern idCVar r_vhs;					// VHS mode over the whole frame
+extern idCVar r_vhsAmount;
+extern idCVar r_vhsColorBleed;
+extern idCVar r_vhsNoise;
+extern idCVar r_vhsWobble;
 extern idCVar r_underwater;				// underwater view post-process
 extern idCVar r_underwaterWarp;
 extern idCVar r_underwaterBlur;
@@ -1982,7 +1996,7 @@ extern idCVar r_transparencyMaxLayers;		// per-tile ring buffer capacity (layers
 extern idCVar r_transparencyTileSize;		// screen-space tile size in pixels (16..256)
 extern idCVar r_transparencyMinTileCoverage;	// minimum tile coverage for ring-slot eviction (exempts tiny sparks/tracers)
 extern idCVar r_transparencyOpacityCutoff;	// conservative cumulative absorbing opacity threshold per tile (0.5..1.0)
-extern idCVar r_transparencyCapSkip;			// 0 = always cap, 1 = skip capping while its estimated saving does not repay its cost, 2 = never cap
+extern idCVar r_transparencyCapSkip;			// where batching and capping run: 0 = every view, 1 = views where the cap repays the cost of both, 2 = none
 extern idCVar r_showTransparencyOverdraw;	// 0 = off, 1 = screen-tile heatmap overlay, 2 = periodic console telemetry
 extern idCVar r_enhancedMaterials;		// 1 = use enhanced GLSL interaction shading for stock materials when supported
 extern idCVar r_enhancedMaterialNormalScale;	// tangent-space normal XY scale when enhanced material shading is enabled
@@ -2053,6 +2067,7 @@ extern idCVar r_useDepthBoundsTest;     // use depth bounds test to reduce shado
 extern idCVar r_interactionDepthBounds; // use hardware depth bounds test on opaque light interactions
 
 extern idCVar r_skipPostProcess;		// skip all post-process renderings
+extern idCVar r_postProcessCaptureOnDemand;	// copy the view for a post-process pass only when a material in it reads the copy
 extern idCVar r_skipGlowOverlay;		// skip glow overlay material stages
 extern idCVar r_maxViewLights;			// most lights lit per view, nearest first; 0 = no limit
 extern idCVar r_skipSuppress;			// ignore the per-view suppressions
@@ -2713,6 +2728,12 @@ void RB_LeaveDepthHack();
 // view projection with the model/weapon depth-hack transforms applied
 // (modelDepthHack wins; the weapon hack honors the cl_gunfov override);
 // shared so the fixed-function and packed-MD5R env-param paths cannot diverge
+//
+// The gun sits low and to one side of the view, so a narrow cl_gunfov magnifies
+// it off the screen: at 30 degrees nothing is left of most of them. This is the
+// narrowest one that is honored, as the angle across a 4:3 screen (#328). The
+// game keeps the gun offsets inside the same picture (VIEW_WEAPON_FOV_MIN).
+const float WEAPON_FOV_MIN = 50.0f;
 void R_GetDepthHackProjectionMatrix( const viewDef_t *viewDef, bool weaponDepthHack, float modelDepthHack, float matrix[16] );
 void RB_DrawElementsImmediate( const srfTriangles_t *tri );
 void RB_RenderTriangleSurface( const srfTriangles_t *tri );
@@ -2765,6 +2786,7 @@ bool RB_DrawSharedAuthoredPostView( const viewDef_t *viewDef,
 	drawSurf_t **drawSurfs, int firstSourceSurface, int sourceSurfaceCount );
 void RB_DrawSpecialEffects( const void *data );
 void RB_ApplyResolutionScaleToBackBuffer( void );
+void RB_ApplyVHSToBackBuffer( void );
 void RB_ApplyCRTToBackBuffer( void );
 // openQ4 VR desktop mirror (draw_common.cpp)
 void RB_VR_DrawImageRect( idImage *image, int x, int y, int width, int height, float s0, float t0, float s1, float t1 );
@@ -2846,6 +2868,7 @@ void	RB_ReportAppleGL21RouteCounters( void );
 void	RB_ARB2_MD5R_DrawDepthElements( const drawSurf_t *surf );
 void	RB_ARB2_MD5R_DrawShadowElements( const drawSurf_t *surf, int numIndexes );
 bool	RB_ARB2_BindStencilShadowDebugProgram( void );
+bool	RB_ARB2_BindRoomEnvironmentProgram( const drawSurf_t *surf, bool bumpy );
 void	RB_ARB2_MD5R_DrawBasicFog( const drawSurf_t *surf );
 void	RB_ARB2_LoadMD5RLocalViewOrigin( const drawSurf_t *surf );
 void	RB_ARB2_LoadMD5RMVPMatrix( const drawSurf_t *surf );

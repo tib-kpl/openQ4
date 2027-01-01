@@ -312,6 +312,18 @@ if get_option('build_native_tests')
     files('tools/tests/native/FrameWorkProfileTest.cpp'),
     include_directories: root_include_dir, install: false)
   test('openq4-frame-work-profile', frame_work_profile_test, timeout: 30)
+  hitch_log_test = executable('openq4-hitch-log-test',
+    files('tools/tests/native/HitchLogTest.cpp'),
+    include_directories: root_include_dir, install: false)
+  test('openq4-hitch-log', hitch_log_test, timeout: 30)
+  vulkan_frame_pacing_test = executable('openq4-vulkan-frame-pacing-test',
+    files('tools/tests/native/VulkanFramePacingTest.cpp'),
+    include_directories: root_include_dir, install: false)
+  test('openq4-vulkan-frame-pacing', vulkan_frame_pacing_test, timeout: 30)
+  vulkan_pipeline_recipes_test = executable('openq4-vulkan-pipeline-recipes-test',
+    files('tools/tests/native/VulkanPipelineRecipesTest.cpp'),
+    include_directories: root_include_dir, install: false)
+  test('openq4-vulkan-pipeline-recipes', vulkan_pipeline_recipes_test, timeout: 30)
   bse_particle_order_test = executable('openq4-bse-particle-order-test',
     files('tools/tests/native/BSEParticleOrderTest.cpp'),
     include_directories: root_include_dir, install: false)
@@ -950,6 +962,11 @@ if get_option('build_native_tests')
     include_directories: root_include_dir, install: false,
   )
   test('openq4-controller-look', controller_look_test, timeout: 30)
+  crouch_toggle_test = executable(
+    'openq4-crouch-toggle-test', files('tools/tests/native/CrouchToggleTest.cpp'),
+    include_directories: root_include_dir, install: false,
+  )
+  test('openq4-crouch-toggle', crouch_toggle_test, timeout: 30)
   on_screen_keyboard_test = executable(
     'openq4-on-screen-keyboard-test', files('tools/tests/native/OnScreenKeyboardTest.cpp'),
     include_directories: root_include_dir, install: false,
@@ -1359,6 +1376,18 @@ if get_option('build_native_tests')
     timeout: 30,
   )
 
+  vk_platform_policy_test = executable(
+    'openq4-vulkan-platform-policy-test',
+    files('tools/tests/native/VulkanPlatformPolicyTest.cpp'),
+    include_directories: [root_include_dir],
+    install: false,
+  )
+  test(
+    'openq4-vulkan-platform-policy',
+    vk_platform_policy_test,
+    timeout: 30,
+  )
+
   gpu_driven_visibility_test = executable(
     'openq4-gpu-driven-visibility-test',
     files('tools/tests/native/GpuDrivenVisibilityTest.cpp'),
@@ -1421,6 +1450,14 @@ if get_option('build_native_tests')
     install: false,
   )
   test('openq4-vr-wrist-core', openq4_vr_wrist_core_test, timeout: 30)
+
+  openq4_vr_reload_core_test = executable(
+    'openq4-vr-reload-core-test',
+    files('tools/tests/native/VRReloadCoreTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test('openq4-vr-reload-core', openq4_vr_reload_core_test, timeout: 30)
 
   openq4_openxr_runtime_probe_test = executable(
     'openq4-openxr-runtime-probe-test',
@@ -1727,6 +1764,14 @@ if get_option('build_native_tests')
     install: false,
   )
   test('openq4-sound-radio-filter', openq4_sound_radio_filter_test, timeout: 30)
+
+  openq4_sound_tape_test = executable(
+    'openq4-sound-tape-test',
+    files('tools/tests/native/SoundTapeTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test('openq4-sound-tape', openq4_sound_tape_test, timeout: 30)
 
   openq4_sound_output_recovery_test = executable(
     'openq4-sound-output-recovery-test',
@@ -2627,6 +2672,8 @@ if build_engine or get_option('build_native_tests')
       args: [meson.project_source_root() / 'tools/tests/user_storage_phase2.py'], timeout: 120)
     test('openq4-vr-config-profile', py,
       args: [meson.project_source_root() / 'tools/tests/vr_config_profile.py'], timeout: 120)
+    test('openq4-screen-filters', py,
+      args: [meson.project_source_root() / 'tools/tests/screen_filters.py'], timeout: 120)
     openq4_ui_state_test = executable(
       'openq4-ui-state-test',
       files('tools/tests/native/UiStateTest.cpp'),
@@ -4029,6 +4076,10 @@ if build_engine
     openq4_engine_sources += files('src/sys/openxr/OpenXRSystem.cpp', 'src/sys/openxr/OpenXRRuntimeProbe.cpp')
     client_engine_cpp_args += ['-DOPENQ4_OPENXR=1']
   endif
+  # The headset flavor keeps the device's motion for the player's head.
+  if host_system == 'android' and get_option('android_headset')
+    client_engine_cpp_args += ['-DOPENQ4_ANDROID_HEADSET=1']
+  endif
 
   # The in-game updater (manifest, verification, staging and its HTTPS
   # transport) is client-only too; win_update.cpp, globbed for both, compiles
@@ -4121,6 +4172,10 @@ if build_engine
         'tools/tests/native/VulkanRenderPassTrimTest.cpp',
         include_directories: root_include_dir, install: false)
       test('openq4-vulkan-render-pass-trim', vk_render_pass_trim_test, timeout: 30)
+      vk_interaction_variant_test = executable('openq4-vulkan-interaction-variant-test',
+        'tools/tests/native/VulkanInteractionVariantTest.cpp',
+        include_directories: root_include_dir, install: false)
+      test('openq4-vulkan-interaction-variant', vk_interaction_variant_test, timeout: 30)
     endif
 
     # Compile authored material shaders in process. The pinned, static compiler
